@@ -308,6 +308,21 @@ function correctedCommand(text: string) {
   return text;
 }
 
+function editedRecipients(object: string[]) {
+  const { address, recipient } = sendParts(object);
+  if (!address || !["to", "from"].includes(object[address.start - 1])) return;
+  const heading = recipientWords(recipient);
+  const current: string[] = [];
+  for (const [i, token] of heading.entries()) {
+    if (!token.includes("@") && NAME_SEPARATOR.test(token)) {
+      const next = heading.slice(i + 1);
+      if (messageAddress(next) || COMPOSING.has(next[0]) || (FILLER.has(next[1]) && !BREAK.has(next[1]))) break;
+    } else if (BREAK.has(token) || current.at(-1)?.includes("@")) break;
+    current.push(token);
+  }
+  return current;
+}
+
 export function editIdentity(run: Addressable, text: string): TaskIdentity | undefined {
   const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, "send");
   if (verb !== "make" && verb !== "fix" && verb !== "update") return;
@@ -316,16 +331,8 @@ export function editIdentity(run: Addressable, text: string): TaskIdentity | und
   const target = nameStem(object.find((word) => !FILLER.has(word)) ?? "");
   if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
   const prior = previous.editOf ?? { subject, recipient, batchRecipient: batchRecipient(previous) };
-  const address = messageAddress(object);
-  if (!address || !["to", "from"].includes(object[address.start - 1])) return prior;
-  const end = object.findIndex((word, i) => {
-    if (i < address.start || word !== ",") return false;
-    for (let j = i + 1; j < object.length && !BREAK.has(object[j]) && !punctuation(object[j]); j++) {
-      if (FILLER.has(object[j]) || (j === i + 1 && VERBS.has(object[j]))) return true;
-    }
-    return false;
-  });
-  const current = recipientWords(sendParts(end < 0 ? object : object.slice(0, end)).recipient);
+  const current = editedRecipients(object);
+  if (!current) return prior;
   const last = addressedNames(current, true).at(-1);
   const old = addressedNames(prior.batchRecipient ?? [], true);
   const confirmed = old.filter((name) => name.every((word, i) => last?.[i] === word));
@@ -510,8 +517,23 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   return singleSend(taskWords(run, "send"), body).recipient;
 }
 
+const MAILBOX_TOKEN = /(?<![^\s<>,;:()“”"])[^\s@<>,;:()“”"]+@[\p{L}\p{N}._-]*[\p{L}\p{N}]/gu;
+const SEND_TOKEN = new RegExp(String.raw`${MAILBOX_TOKEN.source}|[\p{L}\p{N}']+|[,;&:!?“”"—–]|\.(?=\s)|\s-\s`, "gu");
+
 function sendTokens(text: string) {
-  return text.toLowerCase().replace(/[’']/g, "'").match(/(?<![^\s<>,;:()“”"])[^\s@<>,;:()“”"]+@[\p{L}\p{N}._-]*[\p{L}\p{N}]|[\p{L}\p{N}']+|[,;&:!?“”"—–]|\.(?=\s)|\s-\s/gu) ?? [];
+  return text.toLowerCase().replace(/[’']/g, "'").match(SEND_TOKEN) ?? [];
+}
+
+function stopParts(text: string, separator: RegExp) {
+  if (!text.includes("@")) return text.split(separator);
+  const masked = text.replace(MAILBOX_TOKEN, (token) => "x".repeat(token.length));
+  const parts: string[] = [];
+  let start = 0;
+  for (const match of masked.matchAll(new RegExp(separator, "gi"))) {
+    parts.push(text.slice(start, match.index));
+    start = match.index + match[0].length;
+  }
+  return [...parts, text.slice(start)];
 }
 
 const separator = (word: string) => word === "," || word === "&";
@@ -711,8 +733,8 @@ function references(targets: string, exclusions: string[], names: StopName[], co
     const recipient = raw.splice(at, length);
     return { terms: termsOf(raw), recipient };
   };
-  const requested = targets.split(NAME_SEPARATOR).map(reference).filter((name) => name.terms.length || name.recipient.length);
-  const protectedNames = exclusions.flatMap((part) => part.split(/,|&|\b(?:and|plus|or)\b/i))
+  const requested = stopParts(targets, NAME_SEPARATOR).map(reference).filter((name) => name.terms.length || name.recipient.length);
+  const protectedNames = exclusions.flatMap((part) => stopParts(part, /,|&|\b(?:and|plus|or)\b/i))
     .map((part) => part.trim()).filter((part) => part && !/^please$/i.test(part)).map(reference);
   return { requested, protectedNames };
 }
@@ -748,7 +770,7 @@ function moreSpecific(target: Reference, exclusion: Reference): boolean {
 }
 
 function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
-  const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
+  const [targets, ...exclusions] = stopParts(phrase, STOP_EXCLUSION);
   const target = stopName(targets);
   const addressed = !!cards.length || (target.some((part) => part.person)
     && target.some((part) => !part.person && CHANNEL.has(nameStem(part.word))));
@@ -785,19 +807,25 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const { targets, exclusions, names, requested, protectedNames } = resolved;
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
-  const direct = names.filter((task) => requested.some((name) => matches(name, task)));
-  const candidates = direct.length ? direct : names.filter((task) => requested.some((name) => possibleEdit(name, task)));
-  const uncertainty = !direct.length && candidates.length ? { clarifyRecipient: true } : {};
+  const direct = new Set(names.filter((task) => requested.some((name) => matches(name, task))));
+  const candidates = names.filter((task) => direct.has(task) || requested.some((name) => possibleEdit(name, task)));
   const addressedJob = requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)));
   const singular = addressedJob && requested.length === 1
     && !stopName(targets).some(({ word, person }) => !person && CHANNEL.has(word) && word !== nameStem(word));
   const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
-  const selected = specific && (!addressedJob || singular) ? [specific] : candidates;
+  const excluded = new Set<string>();
+  let clarifyExclusion: string | undefined;
+  const selection = (): Extract<Control, { kind: "stop" | "clarify" }> => {
+    const eligible = (specific && !addressedJob ? [specific] : candidates).filter(({ run }) => !excluded.has(run.id));
+    const definite = eligible.filter((task) => direct.has(task));
+    const pool = singular && definite.length ? definite : eligible;
+    const selected = singular && specific && pool.includes(specific) ? [specific] : pool;
+    if (!selected.length || ((singular || clarifyExclusion) && selected.length !== 1)) return { kind: "clarify" };
+    return { kind: "stop", runs: selected.map(({ run }) => run.id), ...(selected.some((task) => !direct.has(task)) && { clarifyRecipient: true }),
+      ...(clarifyExclusion && { clarifyExclusion }) };
+  };
   if (!exclusions.length && !cards.length) {
-    if (addressedJob) {
-      if (!selected.length || (singular && selected.length !== 1)) return { kind: "clarify" };
-      return { kind: "stop", runs: selected.map(({ run }) => run.id), ...uncertainty };
-    }
+    if (addressedJob) return selection();
     if (label === "message" || label === "send") {
       if (answering) return;
       const live = runs.filter((run) => sendRoles(run).includes(label));
@@ -823,8 +851,6 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     return literal.length === 1 ? { kind: "stop", runs: [literal[0].id] } : { kind: "clarify" };
   }
   if (!protectedNames.length) return { kind: "clarify" };
-  const excluded = new Set<string>();
-  let clarifyExclusion: string | undefined;
   for (const name of protectedNames) {
     const { terms, recipient } = name;
     if (!terms.length && !recipient.length) return { kind: "clarify" };
@@ -842,7 +868,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
       if (protectsCard || recognizedMember) continue;
-      if (recipient.length && addressedJob && requested.length === 1 && selected.every((task) => task.addressed)) {
+      if (recipient.length && addressedJob && requested.length === 1 && candidates.every((task) => task.addressed)) {
         clarifyExclusion = targets.replace(/[,\s]+$/, "");
         continue;
       }
@@ -852,9 +878,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
       if (!shared.length || shared.some((word) => !target.includes(word)) || target.every((word) => terms.includes(word))) return { kind: "clarify" };
     } else excluded.add(found[0].run.id);
   }
-  const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
-  if ((singular || clarifyExclusion) && stopped.length !== 1) return { kind: "clarify" };
-  return stopped.length ? { kind: "stop", runs: stopped, ...uncertainty, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
+  return selection();
 }
 
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
@@ -877,7 +901,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
 }
 
 interface PendingTask {
-  request?: string; label?: string; tool?: string; sending?: boolean;
+  request?: string; requestSubject?: string[]; label?: string; tool?: string; sending?: boolean;
   recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
   group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][]; unresolvedEnvelope?: boolean; editSpan?: EditSpan;
 }
@@ -926,7 +950,8 @@ function requestedMailboxName(mailbox: string, { recipient, contact, possibleRec
 
 export function stopAction(pending: PendingTask): StopAction {
   const label = pending.sending ? [] : stopTerms(pending.label ?? (pending.request ? runLabel(pending.request) : ""));
-  const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subjects(taskWords({ request: pending.request ?? "" }))]);
+  const subject = pending.requestSubject ?? subjects(taskWords({ request: pending.request ?? "" }));
+  const identity = new Set([...stopTerms(pending.tool ?? ""), ...label, ...subject]);
   if (pending.sending) identity.add("send");
   if (pending.tool === "mail_send" || (pending.sending && (pending.tool === "REMY_UNSUBSCRIBE" || /^(?:GMAIL|OUTLOOK)_/.test(pending.tool ?? "")))) {
     identity.add("email");

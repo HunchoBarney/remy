@@ -6863,6 +6863,73 @@ for (const route of ["cc", "bcc", "extra_recipients", "comma", "opaque cc", "Out
   }
 }
 
+for (const name of ["Bea", "Bea Green"]) for (const suffix of ["", " and send it"]) {
+  test(`KAR-537: edited Gmail draft carries uncertainty to its Send question (${name}${suffix})`, async (t) => {
+    const reply = "GMAIL_REPLY_TO_THREAD", create = "GMAIL_CREATE_EMAIL_DRAFT", send = "GMAIL_SEND_DRAFT";
+    const { ws, frame, hooks, models, say, holdDispatch, untilReply, drain, access } = await mailFixture(t, undefined, [VOICE_CONFIRMATION], reply);
+    const model = hooks.model, calls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+      if (input.includes("/tools/")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
+      assert.ok(input.endsWith("/execute"));
+      const call = JSON.parse(String(init.body));
+      calls.push(call.tool_slug);
+      return Response.json({ result_type: "completed", data: { successful: true, data: { id: call.tool_slug === create ? "d2" : "m2" } } });
+    });
+    hooks.model = async () => appsCall({ action: "run", tool: reply,
+      arguments: { recipient_email: "ada@example.test", thread_id: "t1", message_body: "Hi", cc: ["b42@example.test"] } });
+    await say("reply", "Reply all to the email from Ada");
+    const held = holdDispatch();
+    const original = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    try {
+      await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
+      await held.preparing;
+      hooks.get = async () => {};
+      const request = "Draft an email to Ada and Cara and send it", edit = `No, update the email to Bea Green${suffix}`;
+      hooks.model = async (input) => {
+        const body = await input.clone().json() as { input: any[] };
+        const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
+        if (last.includes(request)) {
+          original.resolve();
+          await release.promise;
+          return model(input);
+        }
+        if (last.includes(edit)) return appsCall({ action: "run", tool: create,
+          arguments: { recipient_email: "b42@example.test", subject: "Work", body: "Hi" } }, models());
+        if (last.includes("Yes") && calls.includes(create)) return appsCall({ action: "run", tool: send, arguments: { draft_id: "d2" } }, models());
+        return model(input);
+      };
+      await frame(ws, "request", spokenAnswer("first", undefined, request));
+      await original.promise;
+      const edited = untilReply("edit");
+      await frame(ws, "request", spokenAnswer("edit", undefined, edit));
+      await edited;
+      release.resolve();
+      assert.equal(access().pendingAction.tool, create);
+      const created = untilReply("yes");
+      await frame(ws, "request", spokenAnswer("yes", ws.last("confirm")!.id));
+      await created;
+      assert.equal(access().pendingAction.tool, send);
+      const card = ws.last("confirm")!.id;
+      assert.deepEqual(calls, [create]);
+      const stopped = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${name}, not the email to Ada`));
+      await stopped;
+      assert.equal(access().pendingConfirm, undefined);
+      if (name === "Bea") assert.match(ws.last("reply")!.text, /name the recipient in a new request/);
+      held.release();
+      await drain();
+      await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+      await drain();
+      assert.deepEqual(calls, name === "Bea" ? [create, reply] : [create]);
+    } finally {
+      held.release();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const route of ["cc", "bcc", "comma", "opaque cc", "explicit To", "copy on send"]) {
   for (const source of ["voice", "tap"]) for (const phase of ["waiting", "crossing Yes", "approved", "positive"]) {
     test(`KAR-537: copied Gmail draft with ${route} respects Stop at ${source} (${phase})`, async (t) => {
@@ -7068,6 +7135,79 @@ for (const calendar of [false, true]) for (const plural of [false, true]) {
     } finally {
       admission?.release();
       for (const job of jobs) job.finish.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const peer of ["none", "calendar", "send"]) for (const draftFirst of [true, false]) {
+  test(`KAR-537: a protected exact draft cannot hide the edited send during admission (${peer}, draft first: ${draftFirst})`, async (t) => {
+    const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const { ws, frame, access, hooks, holdAdmission, untilReply, drain, sent } = f;
+    const original = "Send the email to Ada and Cara", edit = "No, make the email to Bea shorter, send it and then remind me to get milk";
+    const draft = "Draft an email to Bea";
+    const ready = new Map([original, edit, draft].map((request) => [request, Promise.withResolvers<void>()]));
+    const release = Promise.withResolvers<void>(), keep = Promise.withResolvers<void>();
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async (input) => {
+      const body = await input.clone().json() as { input: any[] };
+      const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
+      const request = [...ready.keys()].find((text) => last.includes(text));
+      if (!request) return model(input);
+      ready.get(request)!.resolve();
+      await (request === draft ? keep : release).promise;
+      if (request === original) return model(input);
+      if (request === edit && calls.includes("mail_send")) {
+        return modelReply([{ type: "function_call", id: "r", call_id: "r", name: "reminders", status: "completed",
+          arguments: JSON.stringify({ action: "add", title: "milk", final: true }) }]);
+      }
+      const args = request === draft ? { action: "draft", to: "Bea", body: "Hi", subject: "Work", final: true } : { action: "send", draft_id: 7 };
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed", arguments: JSON.stringify(args) }]);
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      calls.push(call.tool);
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Done.", effect: "confirmed" }));
+    });
+    let admission: ReturnType<typeof holdAdmission> | undefined;
+    try {
+      for (const request of draftFirst ? [draft, original, edit] : [original, edit, draft]) {
+        await frame(ws, "request", spokenAnswer(request === draft ? "draft" : request === edit ? "edit" : "original", undefined, request));
+        await ready.get(request)!.promise;
+      }
+      if (peer === "send") {
+        const replied = untilReply("peer");
+        await frame(ws, "request", spokenAnswer("peer", undefined, "Email Ada"));
+        await replied;
+      }
+      const card = peer === "calendar" ? await calendarSuccessor(t, f) : ws.last("confirm")?.id;
+      if (peer !== "none") assert.ok(card);
+      const reply = untilReply("stop");
+      admission = holdAdmission();
+      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, "Stop the email to Bea, not the draft to Bea"));
+      await admission.checking;
+      release.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(calls, []);
+      admission.release();
+      await Promise.all([stopping, reply]);
+      assert.match(ws.sent.find((item) => item.type === "reply" && item.id === "stop")!.text, /name the recipient in a new request/);
+      assert.ok(access().runs.has("draft"));
+      assert.equal(access().pendingConfirm?.id, card);
+      keep.resolve();
+      await drain();
+      if (peer === "send") await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+      await drain();
+      assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), ["edit"]);
+      assert.deepEqual(calls, ["mail_draft"]);
+      assert.deepEqual(sent, peer === "send" ? ["Ada@example.test"] : []);
+    } finally {
+      admission?.release();
+      release.resolve();
+      keep.resolve();
       await frame(ws, "stop");
       await drain();
     }
@@ -7303,6 +7443,78 @@ for (const route of ["to", "copying", "blind-copying", "reply all", "display", "
       }
     });
   }
+}
+
+for (const route of ["click", "press_key"]) for (const correction of ["same", "single", "list"])
+for (const phase of ["prepared", "waiting", "busy", "other channel"]) {
+  test(`KAR-537: an edited press keeps the settled destination (${route}, ${correction}, ${phase})`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, hooks, models, access, untilReply, drain } = await mailFixture(t, undefined, capabilities);
+    await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: route, input_schema: { type: "object" }, description: route }] });
+    const request = correction === "same" ? "Send the email to Bea saying Hi and then remind me to get milk" : "Send the email to Cara and Dana";
+    const edit = correction === "same" ? "No, make it shorter and then remind me to get milk"
+      : `No, update the email to ${correction === "list" ? "Ada, Bea" : "Bea"} saying Hi and then remind me to get milk`;
+    const original = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    const args = route === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
+    hooks.model = async (input) => {
+      if (models() === 1) {
+        original.resolve();
+        await release.promise;
+        return model(input);
+      }
+      return modelReply([{ type: "function_call", id: "step", call_id: "step", name: calls.length ? "reminders" : route, status: "completed",
+        arguments: JSON.stringify(calls.length ? { action: "add", title: "milk", final: true } : args) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const consent = route === "click" ? "Pressing “Send” sends this to other people. Send it? Say “yes, send it”, or “not yet”."
+        : "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”.";
+      if (call.args.approval || call.tool === "add_reminder") calls.push(call.tool);
+      const result = calls.length ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent, consent_token: "press", consent_tier: "spoken" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    hooks.get = async (key) => {
+      if (key !== "learning") return;
+      if (phase === "prepared" ? access().runs.get("edit")?.turn.consent : phase === "busy" && access().pendingConfirm?.busy) {
+        hooks.get = async () => {};
+        ready.resolve();
+        await release.promise;
+      }
+    };
+    try {
+      await frame(ws, "request", spokenAnswer("first", undefined, request));
+      await original.promise;
+      const asked = untilReply("edit");
+      await frame(ws, "request", spokenAnswer("edit", undefined, edit));
+      if (phase !== "prepared") {
+        await asked;
+        assert.ok(ws.last("confirm")?.id);
+      }
+      if (phase === "busy") await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
+      if (phase === "prepared" || phase === "busy") await ready.promise;
+      const stopped = untilReply("stop");
+      const text = phase === "other channel" ? "Stop the text to Bea" : "Stop the email to Bea";
+      await frame(ws, "request", spokenAnswer("stop", undefined, text));
+      await stopped;
+      release.resolve();
+      await drain();
+      const card = ws.last("confirm");
+      if (card) for (const request of ["late", "twice"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(calls, phase === "other channel" ? [route, "add_reminder"] : []);
+    } finally {
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
 }
 
 for (const route of ["click", "press_key", "group", "individual"]) for (const phase of ["prepared", "waiting", "crossing Yes", "busy"]) {

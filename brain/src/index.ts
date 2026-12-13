@@ -417,6 +417,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   }
   const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox, body } : mail ? { ...args, body } : args);
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task, args.text ?? body) : undefined,
+    requestSubject: !previous && !mail && !message ? job.editOf?.subject : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     editSpan: previous ? undefined : job.editOf?.editSpan, possibleRecipients, ...(envelope ?? mail) });
@@ -6302,7 +6303,7 @@ export class Home extends DurableObject<Env> {
           && action.arguments.draft_id === createdDraft && action.account?.id === approval.action.account?.id) {
         const draft = sendMailboxes(approval.action.arguments), send = sendMailboxes(action.arguments);
         const mailboxes = [...new Set([...draft, ...send])].filter((address) => address || (!draft[0] && !send[0]));
-        const draftSend = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.draftRecipient,
+        const draftSend = stopAction({ tool: action.tool, sending: true, recipient: admittedCard?.draftRecipient, editSpan: admittedCard?.editSpan,
           mailbox: mailboxes.length === 1 ? mailboxes[0] : mailboxes });
         draftSend.following = approval.following;
         return draftSend;
@@ -6635,7 +6636,7 @@ export class Home extends DurableObject<Env> {
           confirm.stopAction = macSendIdentity({ ...run, request }, tool, args, turn.consent);
         } else confirm.stopAction = replay.stopAction;
         confirm.following = replay.following;
-      } else if (action?.tool === REMY_MAC && run.proposing && (action.arguments.tool === "mail_send" || confirm.continued || action.arguments.tool === "messages_send")) {
+      } else if (action?.tool === REMY_MAC && run.proposing && this.messageSend(action, turn.consentTier, turn.consent)) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
         const body = turn.consentMailBody;

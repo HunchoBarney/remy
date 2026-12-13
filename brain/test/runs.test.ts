@@ -171,6 +171,49 @@ test("KAR-537: an explicitly readdressed edit retires its old group without turn
   }
 });
 
+test("KAR-537: exclude the exact draft before choosing a plausible edited send", () => {
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "dana@example.test" });
+  const old = { id: "send", request: "Send the email to Ada and Cara", label: "Email Ada", started: 1 };
+  const request = "No, make the email to Bea shorter, send it and then remind me to get milk";
+  const edited = { ...old, request, editOf: editIdentity(old, request) };
+  const draft = { id: "draft", request: "Draft an email to Bea", label: "Email Bea", started: 2 };
+  for (const jobs of [[draft, edited], [edited, draft]]) {
+    const stop = "Stop the email to Bea";
+    assert.deepEqual(control(stop, jobs), { kind: "stop", runs: ["draft"] });
+    for (const text of [`${stop}, not the draft`, `${stop}, not the draft to Bea`]) {
+      const expected = { kind: "stop", runs: ["send"], clarifyRecipient: true };
+      assert.deepEqual(control(text, jobs), expected);
+      assert.deepEqual(pendingReply(text, jobs, card), expected);
+      const ambiguous = [...jobs, { ...edited, id: "another" }];
+      assert.deepEqual(control(text, ambiguous), { kind: "clarify" });
+      assert.deepEqual(pendingReply(text, ambiguous, card), { kind: "clarify" });
+      const plural = text.replace("email to", "emails to");
+      assert.deepEqual(control(plural, ambiguous), { ...expected, runs: ["send", "another"] });
+    }
+  }
+});
+
+test("KAR-537: an edited list ends before the dictated body, and a literal address has its own end", () => {
+  const old = { id: "one", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
+  const expected = { kind: "stop", runs: ["one"] };
+  for (const body of ["Hi", "Thanks", "I will send it", "Bea and Cara"]) {
+    for (const list of ["Ada, Bea", "Ada and Bea", "Ada & Bea"]) {
+      const request = `No, update the email to ${list} saying ${body} and then remind me to get milk`;
+      const edited = { ...old, request, editOf: editIdentity(old, request) };
+      assert.deepEqual(edited.editOf?.batchRecipient, ["ada", "and", "bea"]);
+      assert.deepEqual(control("Stop the email to Bea, not the email to Ada", [edited]), expected);
+      assert.deepEqual(control("Stop the email to Cara", [edited]), { kind: "clarify" });
+    }
+  }
+  for (const mailbox of ["bea@example.test", "bea@then.test", "bea.and.cara@other.test", "bea@except.test"]) {
+    const request = `No, make the email to ${mailbox} shorter, leave it as a draft and then remind me to get milk`;
+    const edited = { ...old, request, editOf: editIdentity(old, request) };
+    assert.deepEqual(edited.editOf?.batchRecipient, [mailbox]);
+    assert.deepEqual(control(`Stop the email to ${mailbox}`, [edited]), expected);
+    assert.deepEqual(control("Stop the email to Bea", [edited]), { kind: "clarify" });
+  }
+});
+
 test("KAR-537: a topic ends an ordinary email addressee and a reminder cannot supply one", () => {
   const card = stopAction({ tool: "mail_send", sending: true, mailbox: "ada@example.test" });
   const job = (id: string, request: string) => ({ id, request, label: runLabel(request), started: 1 });
