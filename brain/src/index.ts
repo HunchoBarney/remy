@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -6265,7 +6265,7 @@ export class Home extends DurableObject<Env> {
       }
       if (mac && !sendPress(mac.tool, mac.args, tier, prompt)) return;
       return nextSendAction(approval, undefined, mac?.tool ?? connectorTool(action), action.tool === REMY_BULK ? "" : prompt,
-        undefined, this.sendDestinations(action));
+        undefined, this.sendDestinations(action), sendBody(action.arguments));
     };
     turn.preparingConnector = (action) => {
       if (!this.messageSend(action)) return;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
@@ -532,3 +532,24 @@ test("KAR-537: a bounded conversation label cannot protect a withdrawn member", 
   assert.equal(selected("Stop the text to Bea, not the text to Ada & Bea"), true);
   assert.equal(selected("Stop the text to Ada, not the text to Bea & Ada"), true);
 });
+
+for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]) {
+  test(`KAR-537: ${tool} keeps the declared body out of first and continued mailbox evidence`, () => {
+    const mailbox = "b42@example.test";
+    const args = tool === "GMAIL_SEND_EMAIL" ? { recipient_email: mailbox, body: "Green" }
+      : { message: { toRecipients: [{ emailAddress: { address: mailbox } }], body: { content: "Green" } } };
+    const copy = stopAction({ tool: "mail_send", sending: true, mailbox: ["ada@example.test", mailbox] });
+    for (const [phrase, name] of [["Bea Green", "Bea"], ["Bea Green saying Green", "Bea Green"], ["Bea, Green", "Bea"]]) {
+      const request = `Email ${phrase}`;
+      const first = stopAction({ tool, request, recipient: stopRecipient(request, args), mailbox, sending: true });
+      const prior = stopAction({ tool, request: "Email Cara", sending: true });
+      prior.following = followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" });
+      const next = nextSendAction(prior, undefined, tool, "", undefined, { mailbox }, sendBody(args));
+      for (const single of [first, next]) {
+        const text = `Stop the email to ${name}, not the email to Ada`;
+        assert.deepEqual(stopTargets(text, [], [single, copy])?.declines, new Set([single, copy]));
+        if (name === "Bea") assert.deepEqual(stopTargets("Stop the email to Bea Green, not the email to Bea", [], [single, copy])?.declines, new Set());
+      }
+    }
+  });
+}

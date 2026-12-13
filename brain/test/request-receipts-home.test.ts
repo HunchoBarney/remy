@@ -7822,6 +7822,7 @@ const mailAddressees = [
   ["Green, Bea", "Bea Green", ": Green", "Green"],
   ["Green, Bea", "Bea Green", ", Green", "Green"],
   ["Green, Bea", "Bea Green", " Green", "Green"],
+  ["Green, Bea", "Bea", ", Green", "Green"],
   ["Green, Bea", "Bea", " I am outside", "I am outside"],
 ];
 for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const [display, name, speech, body] of mailAddressees) for (const continued of ["", "send the email to", "reply to the email from"]) {

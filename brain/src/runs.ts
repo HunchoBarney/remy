@@ -264,7 +264,12 @@ function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false, 
   const span = list ? source.slice(at).replace(/[,&]/g, " and ") : source.slice(at);
   const clause = span.split(CLAUSE_END, 1)[0];
   if (boundary && clause.length < span.length) boundary.after = words(span.slice(clause.length))[0];
-  return tokens(clause);
+  const result = tokens(clause);
+  if (list && boundary && source.includes(",")) {
+    const original = source.slice(at).match(/[\p{L}\p{N}'’]+|[,&]/gu);
+    return result.map((word, i) => original?.[i] === "," ? "," : word);
+  }
+  return result;
 }
 
 function taskSubject(clause: string[]) {
@@ -466,6 +471,14 @@ export function sendMailboxes(args: Record<string, unknown>): (string | undefine
   return [...(primary.length ? primary : [undefined]), ...copies];
 }
 
+export function sendBody(args?: Record<string, unknown>) {
+  const message = args?.message;
+  const body = args?.body ?? args?.message_body ?? args?.text
+    ?? (message && typeof message === "object" && "body" in message ? message.body : undefined);
+  const content = body && typeof body === "object" && "content" in body ? body.content : body;
+  return typeof content === "string" ? content : undefined;
+}
+
 export function stopRecipient(request: string, args?: Record<string, unknown>, openApps?: string[], editOf?: TaskIdentity): string[] {
   if (args && (Array.isArray(args.ids) || sendMailboxes(args).length > 1)) return editOf?.batchRecipient ?? batchRecipient({ request, turn: { openApps } });
   if (editOf?.recipient?.length) return editOf.recipient;
@@ -474,7 +487,7 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   const raw = taskWords({ request, turn: { openApps } }, true, false, boundary);
   const address = messageAddress(raw);
   const spoken = address ? raw.slice(address.start, address.end) : [];
-  return beforeBody(spoken, args?.body ?? args?.message_body ?? args?.text, boundary.after);
+  return beforeBody(spoken, sendBody(args), boundary.after);
 }
 
 function beforeBody(spoken: string[], content: unknown, after?: string) {
@@ -486,20 +499,19 @@ function beforeBody(spoken: string[], content: unknown, after?: string) {
   for (let i = 1; i < spoken.length; i++) {
     if (spoken[i] === "saying" && body[0] === (spoken[i + 1] ?? after)) return spoken.slice(0, i);
     if (matches(i)) end = i;
-    if (BREAK.has(spoken[i])) {
-      if (end > 0 && end + body.length === i && NAME_SEPARATOR.test(spoken[i]) && matches(i + 1)) return spoken.slice(0, i);
-      break;
-    }
+    if (spoken[i] === "," && matches(i + 1) && spoken[i + 1 + body.length] !== "saying") return spoken.slice(0, i);
+    if (BREAK.has(spoken[i])) break;
   }
   if (after === body[0] && end + body.length === spoken.length) return spoken;
   return end > 0 ? spoken.slice(0, end) : spoken;
 }
 
 export function followingSend(run: Pick<Addressable, "request" | "turn"> | SendClause, args?: Record<string, unknown>): SendClause {
-  const { clause: raw, after } = sendClause(run);
+  const { clause, after } = sendClause(run);
+  const raw = clause.map((word) => word === "," ? "and" : word);
   const address = messageAddress(raw);
   if (!address) return [];
-  const content = args?.body ?? args?.message_body ?? args?.text;
+  const content = sendBody(args);
   const body = typeof content === "string" ? tokens(content.replace(/[,&]/g, " and ")) : [];
   const tail = raw.slice(address.start + 1);
   const at = tail.findIndex((word, i) => body[0] === word && body.every((part, j) => tail[i + j] === part));
@@ -512,7 +524,10 @@ export function followingSend(run: Pick<Addressable, "request" | "turn"> | SendC
     const next = tail.slice(i + 1);
     const target = messageAddress(next);
     if (target) {
-      if (at < i || at >= i + 1 + target.start) return after ? { clause: next, after } : next;
+      if (at < i || at >= i + 1 + target.start) {
+        const words = clause.slice(raw.length - next.length);
+        return after ? { clause: words, after } : words;
+      }
       i = at + body.length - 1;
       continue;
     }
@@ -767,11 +782,12 @@ export function stopAction(pending: PendingTask): StopAction {
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
   destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
   const end = prior.findIndex((word) => BREAK.has(word));
-  const { clause: next, after } = sendClause(previous.following ?? (end > 0 ? prior.slice(end + 1) : []));
+  const { clause, after } = sendClause(previous.following ?? (end > 0 ? prior.slice(end + 1) : []));
+  const next = clause.map((word) => word === "," ? "and" : word);
   const address = messageAddress(next);
   const recipient = address ? next.slice(address.start, address.end) : [];
-  if (address && tool === "mail_send" && typeof destinations.mailbox === "string") {
-    const names = addressedNames(beforeBody(recipient, body, after));
+  if (address && typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool))) {
+    const names = addressedNames(beforeBody(clause.slice(address.start, address.end), body, after));
     return stopAction({ request: address.role, recipient: names.length === 1 ? names[0] : undefined, tool, sending: true, ...destinations });
   }
   const group = address && addressedGroup(address.role, recipient);
