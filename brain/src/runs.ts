@@ -168,7 +168,7 @@ function capitalised(label: string): string {
 }
 
 interface EditSpan { words: string[]; minimum: number }
-export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[]; editSpan?: EditSpan; label?: string; following?: StopAction["following"] }
+export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[]; editSpan?: EditSpan; label?: string; followingSource?: string[] }
 
 /** A run as voice addresses it. */
 export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; retiredSend?: boolean; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
@@ -334,10 +334,10 @@ export function editIdentity(run: Addressable, text: string): TaskIdentity | und
   if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
   const prior = previous.editOf ?? { subject, recipient, batchRecipient: batchRecipient(previous) };
   const parts = sendParts(object);
-  const next = parts.address ? followingSend(object) : afterUnspecifiedBody(object, 0);
-  const following = next.length ? (parts.address ? next : "unresolved") : followingSend(previous);
+  const next = afterUnspecifiedBody(object, parts.address ? parts.address.start + 1 : 0);
+  const followingSource = next.length ? object : previous.editOf?.followingSource ?? taskWords(previous, "send");
   if (!parts.address || !["to", "from"].includes(object[parts.address.start - 1])) {
-    return following.length ? { ...prior, following } : prior;
+    return { ...prior, followingSource };
   }
   const current = addressHeading(parts.recipient);
   const last = addressedNames(current).at(-1);
@@ -347,8 +347,7 @@ export function editIdentity(run: Addressable, text: string): TaskIdentity | und
   const minimum = confirmed.length !== 1 ? 1 : priorSpan && confirmed[0] === old.at(-1) ? priorSpan.minimum : confirmed[0].length;
   const literal = current.some((token) => token.includes("@") && words(token).every((word, i) => last?.[i] === word));
   const editSpan = last && last.length > minimum && !literal ? { words: last, minimum } : undefined;
-  return { subject, recipient: directRecipient(current), batchRecipient: current, editSpan, label: runLabel(object.join(" ")),
-    following: following.length ? following : undefined };
+  return { subject, recipient: directRecipient(current), batchRecipient: current, editSpan, label: runLabel(object.join(" ")), followingSource };
 }
 
 export function steeringTask(run: Addressable): Addressable {
@@ -558,11 +557,12 @@ function directRecipient(recipient: string[]) {
   return recipient.flatMap((word) => word.includes("@") ? tokens(word) : word);
 }
 
-function sendParts(raw: string[], content?: unknown, list = true, count?: number) {
+function sendParts(raw: string[], content?: unknown, list = true, count?: number, edited = false) {
   const boundary = raw.findIndex((word) => punctuation(word) && !(list && separator(word)));
   const clause = raw.slice(0, boundary < 0 ? raw.length : boundary).map((word) => separator(word) ? "and" : word);
-  const address = messageAddress(clause);
-  if (!address) return { clause, recipient: [], start: -1, end: -1 };
+  const target = messageAddress(clause);
+  if (!target && !(edited && clause[0] === "it")) return { clause, recipient: [], start: -1, end: -1 };
+  const address = target ?? { start: 0, end: clause.length };
   const body = typeof content === "string" ? bodyTokens(content) : [];
   const marker = clause.indexOf("saying", address.start + 1);
   const heading = clause.slice(address.start + 1, marker < 0 ? clause.length : marker);
@@ -608,7 +608,7 @@ function sendParts(raw: string[], content?: unknown, list = true, count?: number
     while (stop > address.start && punctuation(raw[stop - 1])) stop--;
     if (raw[stop - 1] === "saying") stop--;
   }
-  return { clause, address, recipient: clause.slice(address.start, stop), start, end, quoted, declared: declared ? marker + 1 : undefined };
+  return { clause, address: target, after: address.start + 1, recipient: clause.slice(address.start, stop), start, end, quoted, declared: declared ? marker + 1 : undefined };
 }
 
 function singleSend(raw: string[], body?: string) {
@@ -652,15 +652,15 @@ function afterUnspecifiedBody(raw: string[], start: number): string[] | "unresol
 export function followingSend(run: Pick<Addressable, "request" | "turn" | "editOf"> | string[] | "unresolved",
   args?: Record<string, unknown>, clipped = false, preview?: string): string[] | "unresolved" {
   if (run === "unresolved") return run;
-  if (!Array.isArray(run) && run.editOf?.following) return run.editOf.following;
-  const raw = Array.isArray(run) ? run : taskWords(run, "send");
-  const { address, clause, start, end, quoted, declared } = sendParts(raw, sendBody(args));
-  if (!address) return [];
+  const source = Array.isArray(run) ? undefined : run.editOf?.followingSource;
+  const raw = Array.isArray(run) ? run : source ?? taskWords(run, "send");
+  const { after, clause, start, end, quoted, declared } = sendParts(raw, sendBody(args), true, undefined, !!source);
+  if (after === undefined) return [];
   if (quoted && !end) return "unresolved";
   if (start < 0) {
-    const next = afterUnspecifiedBody(raw, address.start + 1);
-    if (!declared || afterUnspecifiedBody(raw.slice(0, declared), address.start + 1).length) return next;
-    if (clipped) return "unresolved";
+    const next = afterUnspecifiedBody(raw, after);
+    if (!declared || afterUnspecifiedBody(raw.slice(0, declared), after).length) return next;
+    if (clipped || (source && next.length)) return "unresolved";
     if (next !== "unresolved" || !preview || clause.length === raw.length) return next;
     const dictated = raw.slice(declared, clause.length).filter((word) => !punctuation(word));
     if (dictated.join(" ") !== bodyTokens(preview).join(" ")) return next;
@@ -668,7 +668,8 @@ export function followingSend(run: Pick<Addressable, "request" | "turn" | "editO
     return bounded.length ? bounded : next;
   }
   if (!quoted && clipped) return "unresolved";
-  for (let i = address.start + 1; i < raw.length; i++) {
+  if (source && !quoted && declared && start !== declared && afterUnspecifiedBody(raw, declared).length) return "unresolved";
+  for (let i = after; i < raw.length; i++) {
     if (i === start) {
       i = end - 1;
       while (i + 1 < raw.length && punctuation(raw[i + 1]) && !separator(raw[i + 1])) i++;
@@ -1103,7 +1104,8 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
     }
-    const relevant = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word) || possible(word));
+    const relevant = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word) || possible(word)
+      || (action.unresolvedContinuation && COMPOSING.has(word)));
     const unassigned = (name: Reference) => relevant(name) && !(name.mailbox && card.literalRecipients)
       && (card.possibleRecipients?.some((part) => name.recipient.every((word, i) => part[i] === word))
         || card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word))));

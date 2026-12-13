@@ -9159,7 +9159,7 @@ for (const readdress of edited ? [false, true] : [false]) for (const to of readd
 }
 
 for (const change of ["edit", "renew", "edit and renew", "continue and renew", "different envelope", "edit destination", "edit destination and renew",
-  "edit then continue", "edit then continue and renew"])
+  "edit then continue", "edit then continue and renew", "edit repeat then continue", "edit repeat then continue and renew"])
 for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"]) {
   test(`KAR-537: the requested draft role stays with the same Mail operation (${change}, ${to})`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
@@ -9201,7 +9201,9 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
       if (edited) {
         await editing.promise;
         const reply = untilReply("edit");
-        await frame(ws, "request", spokenAnswer("edit", undefined, readdress ? "No, make the draft to Bea shorter" : "No, make it shorter"));
+        const correction = change.includes("repeat") ? "No, make it shorter and then send the draft to Bea and then remind me to get milk"
+          : readdress ? "No, make the draft to Bea shorter" : "No, make it shorter";
+        await frame(ws, "request", spokenAnswer("edit", undefined, correction));
         await reply;
         resume.resolve();
       }
@@ -9431,6 +9433,68 @@ for (const { route, quoted, marker } of mailQuotations) for (const target of ["B
       assert.notEqual(access().pendingConfirm?.id, second.id);
     } finally {
       hold.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const body of ["Hi and then email Dana", "Hi", "Hello"]) for (const target of ["Bea", "Dana"]) {
+  test(`KAR-537: edited content cannot protect the next Send press (${body}, ${target})`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, hooks, models, untilReply, drain, sent } = await mailFixture(t, undefined, capabilities);
+    await frame(ws, "hello", { device: "mac", runs: true, capabilities, tools: [{ name: "click", input_schema: { type: "object" }, description: "click" }] });
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    const editing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    hooks.model = async (input) => {
+      if (models() === 1) {
+        editing.resolve();
+        await resume.promise;
+        return model(input);
+      }
+      if (models() === 2) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "cara@example.test", body } });
+      const press = models() === 4;
+      if (!press && !calls.includes("click")) return model(input);
+      const args = press ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { action: "add", title: "milk", final: true };
+      return modelReply([{ type: "function_call", id: `m${models()}`, call_id: `m${models()}`, name: press ? "click" : "reminders",
+        status: "completed", arguments: JSON.stringify(args) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approved = call.args.approval || call.tool === "add_reminder";
+      if (approved) calls.push(call.tool);
+      const result = approved ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent_token: "press", consent_tier: "spoken", consent: "Pressing “Send” sends this to other people. Send it?" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    try {
+      await frame(ws, "request", spokenAnswer("ask", undefined, "Email Cara saying Hi and then email Dana"));
+      await editing.promise;
+      const asked = untilReply("edit");
+      await frame(ws, "request", spokenAnswer("edit", undefined, "No, make it shorter"));
+      await asked;
+      resume.resolve();
+      await drain();
+      const first = ws.last("confirm")!.id;
+      await frame(ws, "request", spokenAnswer("first", first));
+      await drain();
+      const card = ws.last("confirm")!;
+      assert.notEqual(card.id, first);
+      assert.match(card.prompt, /Pressing/);
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}`));
+      await drain();
+      if (body !== "Hi") assert.match(ws.last("reply")!.text, /new request/);
+      assert.deepEqual(calls, []);
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(calls, body === "Hi" && target === "Bea" ? ["click", "add_reminder"] : []);
+      assert.deepEqual(sent, ["cara@example.test"]);
+    } finally {
+      resume.resolve();
       await frame(ws, "stop");
       await drain();
     }
