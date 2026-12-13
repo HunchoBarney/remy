@@ -490,3 +490,19 @@ test("KAR-537: an exact withdrawn mailbox is evidence for one Stop, not an alias
   const display = stopAction({ tool: "mail_send", sending: true, display: "Bea", mailbox: "b42@example.test" });
   assert.deepEqual(blocked(display, group), new Set([display]));
 });
+
+test("KAR-537: only a unique whole conversation label can exclude an open group from a broad Stop", () => {
+  const group = (title: string) => ({ ...stopAction({ tool: "messages_send", sending: true }), unresolvedChat: title });
+  const direct = stopAction({ tool: "messages_send", sending: true, contact: "Sam Woods" });
+  for (const title of ["Sam Woods", "Ada & Bea", "Bea & Ada", "Ada, Bea", "Bea, Ada"]) {
+    const chat = group(title), duplicate = group(title);
+    const excluded = `Cancel the texts, not the text to ${title}`;
+    const selected = (text: string, ...others: typeof direct[]) => stopTargets(text, [], [chat, ...others], chat, { bound: false })!.declines;
+    assert.equal(selected(excluded).has(chat), false);
+    assert.equal(selected(excluded, duplicate).has(chat), true);
+    assert.equal(selected(`Cancel the texts, not the text to ${title.split(/[ ,]/)[0]}`).has(chat), true);
+    assert.equal(selected(`Stop the text to Bea, not the text to ${title}`).has(chat), true);
+    if (title === "Sam Woods") assert.equal(selected(excluded, direct).has(chat), true);
+    if (title === "Ada & Bea") assert.equal(selected("Cancel the texts, not the text to Bea & Ada").has(chat), true);
+  }
+});

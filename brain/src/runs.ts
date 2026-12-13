@@ -217,11 +217,11 @@ const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
-  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; opaqueGroup?: boolean; unresolvedChat?: boolean;
+  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; opaqueGroup?: boolean; unresolvedChat?: string;
   mailboxes?: string[]; mailboxRecipient?: string[];
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
 }
-interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
+interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction }
 
 function stopName(part: string) {
   const raw = tokens(part);
@@ -529,7 +529,8 @@ function references(targets: string, exclusions: string[], names: StopName[], co
   return { requested, protectedNames };
 }
 
-function matches({ terms, recipient, literal }: Reference, task: StopName): boolean {
+function matches({ terms, recipient, literal, conversation }: Reference, task: StopName): boolean {
+  if (conversation) return task === conversation;
   if (recipient.length) return (!task.addressed || task.addressed.length === recipient.length)
     && task.recipients.some((name) => recipient.every((word, i) => name[i] === word)) && terms.every((word) => task.subjects.has(word));
   if (task.recipients.some((name) => name.length && terms.includes(nameStem(name[0])))) return false;
@@ -561,6 +562,22 @@ function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
   const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
   const names = runs.map((run) => stopTask(run, !!cards.length));
   return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], !!cards.length) };
+}
+
+function excludedConversation({ requested, exclusions, names }: ReturnType<typeof resolveNames>, cards: StopAction[]): Reference | undefined {
+  if (exclusions.length !== 1 || requested.length !== 1 || requested[0].recipient.length || requested[0].terms.length !== 1) return;
+  const [role] = requested[0].terms;
+  if (role !== "message" && role !== "text" && role !== "send") return;
+  const literal = stopName(exclusions[0]);
+  const terms = literal.filter((part) => !part.person).map((part) => nameStem(part.word));
+  const recipient = literal.filter((part) => part.person).map((part) => part.word);
+  if (!recipient.length || !terms.length) return;
+  const clause = exclusions[0].trim().toLowerCase();
+  const found = cards.filter((card) => card.unresolvedChat && card.subjects.has(role)
+    && terms.every((word) => card.subjects.has(word)) && clause.endsWith(` ${card.unresolvedChat.toLowerCase()}`)
+    && words(card.unresolvedChat).join(" ") === recipient.join(" "));
+  if (found.length !== 1 || [...names, ...cards].some((task) => matches({ terms, recipient }, task))) return;
+  return { conversation: found[0], terms, recipient: [] };
 }
 
 function namedStop(phrase: string, runs: Addressable[], answering: boolean, cards: StopName[] = [], resolved = resolveNames(phrase, runs, cards)): Extract<Control, { kind: "stop" | "clarify" }> | undefined {
@@ -734,7 +751,10 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       return { action, card: { ...action, recipients: alias?.length ? [recipient, alias] : [recipient], unknownRecipient }, index };
     });
   });
-  const resolved = resolveNames(phrase, runs, cards.map(({ card }) => card));
+  const identities = cards.map(({ card }) => card);
+  const resolved = resolveNames(phrase, runs, identities);
+  const conversation = excludedConversation(resolved, identities);
+  if (conversation) resolved.protectedNames = [conversation];
   const { requested, protectedNames, names } = resolved;
   const declines = new Set<StopAction>();
   const decisions = cards.map(({ action, card, index }) => {

@@ -345,7 +345,7 @@ function messageAddress(prompt: string, args: Record<string, unknown>) {
   const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(prompt);
   const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
   const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
-  return { who, chat: title?.[1] ?? title?.[2] ?? who, group: !!title?.[2], text: parts?.[1] ?? fresh?.[2] ?? args.text };
+  return { who, chat: title?.[1] ?? title?.[2] ?? who, group: title?.[2], text: parts?.[1] ?? fresh?.[2] ?? args.text };
 }
 
 function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, prompt = "") {
@@ -372,7 +372,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(envelope ?? mail) });
   if (message?.group && !action.opaqueGroup) {
-    return { ...action, recipients: [[]], unknownRecipient: true, unresolvedChat: true };
+    return { ...action, recipients: [[]], unknownRecipient: true, unresolvedChat: message.group };
   }
   if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
     retainRequestedContact(action, previous?.following ?? task, args.text ?? /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1]);
