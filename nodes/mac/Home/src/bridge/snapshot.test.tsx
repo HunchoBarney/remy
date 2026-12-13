@@ -8,6 +8,8 @@ import type { Bridge, FeedItem, Inbound, Outbound } from "./types"
 import { RemyProvider } from "@/state"
 import { NextUp } from "@/components/next-up"
 import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { Home } from "@/views/home"
 import { Tasks } from "@/views/tasks"
 import { Inbox } from "@/views/inbox"
 import { toast } from "sonner"
@@ -403,12 +405,12 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(travel()).toMatchObject([{ event: event.id, place: "Studio 4", start: event.start }])
   })
 
-  function reopenRemindersBrainFirst() {
+  function reopenRemindersBrainFirst(view: "Home" | "Tasks" = "Tasks") {
     const first = open()
     const mac = {
-      type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true }],
+      type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true, default: true }],
       tasks: [
-        { id: "mac:m1", list: "mac:l", title: "Check schedule", done: false },
+        { id: "mac:m1", list: "mac:l", title: "Check schedule", done: false, due: view === "Home" ? Date.now() + 60_000 : undefined },
         { id: "mac:m2", list: "mac:l", title: "Next thing", done: false },
       ],
     }
@@ -422,14 +424,96 @@ describe("stale rows on screen (KAR-525)", () => {
     document.body.append(el)
     const root = createRoot(el)
     unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
-    act(() => root.render(<RemyProvider client={client}><Tasks /></RemyProvider>))
-    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "All")!.click())
-    const button = () => el.querySelector<HTMLButtonElement>('button[aria-label="Complete “Check schedule”"]')
+    act(() => root.render(<TooltipProvider><RemyProvider client={client}>{view === "Home" ? <Home go={() => {}} /> : <Tasks />}</RemyProvider></TooltipProvider>))
+    if (view === "Tasks") act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "All")!.click())
+    const button = () => el.querySelector<HTMLButtonElement>('button[aria-label^="Complete "][aria-label*="Check schedule"]')
     expect(button()).toBeTruthy()
     push({ type: "connection", state: "online" })
     push(brain)
     return { el, button, sent, push, mac }
   }
+
+  it.each([
+    ["Home", "Enter"], ["Home", "Space"], ["Tasks", "Enter"], ["Tasks", "Space"],
+  ] as const)("%s holds %s begun on a saved reminder through repeats until release", async (view, key) => {
+    const { button, sent, push, mac } = reopenRemindersBrainFirst(view)
+    const target = button()!
+    act(() => target.focus())
+    const dispatch = (type: "keydown" | "keyup", repeat = false) => {
+      const event = new KeyboardEvent(type, { key: key === "Space" ? " " : key, repeat, bubbles: true, cancelable: true })
+      act(() => { target.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    expect(dispatch("keydown")).toBe(true)
+    push({ ...mac, tasks: [{ ...mac.tasks[0], title: "New urgent task" }, mac.tasks[1]] })
+    expect(target.getAttribute("aria-label")).toContain("New urgent task")
+    expect(dispatch("keydown", true)).toBe(true)
+    expect(dispatch("keydown", true)).toBe(true)
+    expect(dispatch("keyup")).toBe(true)
+    expect(sent.filter((m) => m.type === "tasks.complete")).toEqual([])
+    expect(dispatch("keydown")).toBe(false)
+    expect(dispatch("keyup")).toBe(false)
+    await act(async () => target.click())
+    expect(sent.filter((m) => m.type === "tasks.complete")).toMatchObject([{ task: "mac:m1", done: true }])
+  })
+
+  function typeNewTask(el: HTMLElement) {
+    const input = el.querySelector<HTMLInputElement>('input[aria-label="New task"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Draft title")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    return input
+  }
+
+  it("keeps the new task draft until a deliberate submission to a fresh writable list", () => {
+    const { el, sent, push, mac } = reopenRemindersBrainFirst()
+    const input = typeNewTask(el)
+    const form = input.form!
+    const submit = () => act(() => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+    const creates = () => sent.filter((m) => m.type === "tasks.create")
+    const add = () => el.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(add().disabled).toBe(true)
+    submit()
+    expect(creates()).toEqual([])
+    expect(input.value).toBe("Draft title")
+    expect(input.readOnly).toBe(false)
+    push({ ...mac, lists: [{ ...mac.lists[0], writable: false }] })
+    submit()
+    expect(creates()).toEqual([])
+    push({ ...mac, lists: [{ ...mac.lists[0], default: false }, { ...mac.lists[0], id: "mac:new", name: "New list" }] })
+    expect(input.value).toBe("Draft title")
+    expect(el.querySelector<HTMLSelectElement>('select[aria-label="List"]')?.value).toBe("mac:new")
+    const repeat = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })
+    act(() => { input.dispatchEvent(repeat) })
+    expect(repeat.defaultPrevented).toBe(true)
+    expect(creates()).toEqual([])
+    expect(add().disabled).toBe(false)
+    act(() => add().click())
+    submit()
+    expect(creates()).toMatchObject([{ task: { title: "Draft title", list: "mac:new" } }])
+  })
+
+  it("allows a confirmed Mac destination while a saved Brain list is still waiting", () => {
+    firstOpen()
+    const { client, push, sent } = open()
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><Tasks /></RemyProvider>))
+    const input = typeNewTask(el)
+    push({ type: "tasks", part: "mac", lists: [{ id: "mac-l", name: "Reminders", source: "mac", writable: true }], tasks: [] })
+    const list = el.querySelector<HTMLSelectElement>('select[aria-label="List"]')!
+    const choose = (id: string) => act(() => { list.value = id; list.dispatchEvent(new Event("change", { bubbles: true })) })
+    const submit = () => act(() => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
+    choose("b-l")
+    submit()
+    expect(sent.filter((m) => m.type === "tasks.create")).toEqual([])
+    choose("mac-l")
+    submit()
+    expect(sent.filter((m) => m.type === "tasks.create")).toMatchObject([{ task: { title: "Draft title", list: "mac-l" } }])
+  })
 
   it("holds a saved reminder if only the brain has sent tasks", async () => {
     const { button, sent, push, mac } = reopenRemindersBrainFirst()

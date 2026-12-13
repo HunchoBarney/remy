@@ -24,6 +24,7 @@ export function useStaleSince(parts: readonly SnapshotPart[]) {
 export function Fresh({ parts, children }: { parts: readonly SnapshotPart[]; children: ReactNode }) {
   const stale = useStaleSince(parts) !== null
   const heldPointer = useRef(false)
+  const heldKeys = useRef(new Set<string>())
   const hold = (event: SyntheticEvent, startedStale = false) => {
     const target = event.target as Element
     const blocked = stale && !target.closest("[data-live], input, textarea, [contenteditable]")
@@ -33,6 +34,7 @@ export function Fresh({ parts, children }: { parts: readonly SnapshotPart[]; chi
     if (event.type === "pointerdown") return
     event.preventDefault()
     window.dispatchEvent(new Event(HELD))
+    return true
   }
   return (
     <div
@@ -40,7 +42,14 @@ export function Fresh({ parts, children }: { parts: readonly SnapshotPart[]; chi
       aria-busy={stale || undefined}
       onPointerDownCapture={hold}
       onClickCapture={(event) => hold(event, event.detail > 0 && heldPointer.current)}
-      onKeyDownCapture={(event) => (event.key === "Enter" || event.key === " ") && hold(event)}
+      onKeyDownCapture={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return
+        if (!event.repeat) heldKeys.current.delete(event.key)
+        if (hold(event, heldKeys.current.has(event.key))) heldKeys.current.add(event.key)
+      }}
+      onKeyUpCapture={(event) => {
+        if (heldKeys.current.delete(event.key)) hold(event, true)
+      }}
     >
       {children}
     </div>
