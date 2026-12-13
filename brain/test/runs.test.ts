@@ -214,6 +214,33 @@ test("KAR-537: an edited list ends before the dictated body, and a literal addre
   }
 });
 
+test("KAR-537: ordinary jobs and presses agree about complete names after readdressing", () => {
+  const original = { id: "one", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
+  for (const name of ["Will", "Will Price", "Ada Will", "Will Woods", "Price", "Go", "Bea Price"]) {
+    for (const addresses of [`${name} and Lee`, `Lee and ${name}`, `Lee, ${name}`]) {
+      const request = `No, update the email to ${addresses} saying Hi and then remind me to get milk`;
+      const editOf = editIdentity(original, request)!;
+      const edited = { ...original, request, editOf };
+      const stop = `Stop the email to ${name}, not the email to Lee`;
+      assert.deepEqual(control(stop, [edited]), { kind: "stop", runs: ["one"] }, addresses);
+      const batch = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, mailbox: ["lee@example.test", "b42@example.test"],
+        recipient: editOf.batchRecipient });
+      assert.deepEqual(pendingReply(stop, [], batch), { kind: "decline" }, addresses);
+      assert.deepEqual(control("Stop the email to Hi", [edited]), { kind: "clarify" });
+    }
+  }
+});
+
+test("KAR-537: distinct literal addresses stay distinct before the proposal", () => {
+  const old = { id: "one", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
+  for (const address of ["bea@example.test", "bea@example-test", "bea.example@test", "bea@other.test"]) {
+    const request = `No, make the email to ${address} shorter, leave it as a draft`;
+    const edited = { ...old, request, editOf: editIdentity(old, request) };
+    assert.deepEqual(control("Stop the email to bea@example.test", [edited]),
+      address === "bea@example.test" ? { kind: "stop", runs: ["one"] } : { kind: "clarify" });
+  }
+});
+
 test("KAR-537: a topic ends an ordinary email addressee and a reminder cannot supply one", () => {
   const card = stopAction({ tool: "mail_send", sending: true, mailbox: "ada@example.test" });
   const job = (id: string, request: string) => ({ id, request, label: runLabel(request), started: 1 });

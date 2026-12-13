@@ -7445,7 +7445,7 @@ for (const route of ["to", "copying", "blind-copying", "reply all", "display", "
   }
 }
 
-for (const route of ["click", "press_key"]) for (const correction of ["same", "single", "list"])
+for (const route of ["click", "press_key"]) for (const correction of ["same", "single", "list", "Bea and Ada Will", "Ada Price and Bea", "Ada and Bea Price"])
 for (const phase of ["prepared", "waiting", "busy", "other channel"]) {
   test(`KAR-537: an edited press keeps the settled destination (${route}, ${correction}, ${phase})`, async (t) => {
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
@@ -7453,8 +7453,9 @@ for (const phase of ["prepared", "waiting", "busy", "other channel"]) {
     await frame(ws, "hello", { device: "mac", runs: true, capabilities,
       tools: [{ name: route, input_schema: { type: "object" }, description: route }] });
     const request = correction === "same" ? "Send the email to Bea saying Hi and then remind me to get milk" : "Send the email to Cara and Dana";
+    const list = correction === "list" ? "Ada, Bea" : correction === "single" ? "Bea" : correction;
     const edit = correction === "same" ? "No, make it shorter and then remind me to get milk"
-      : `No, update the email to ${correction === "list" ? "Ada, Bea" : "Bea"} saying Hi and then remind me to get milk`;
+      : `No, update the email to ${list} saying Hi and then remind me to get milk`;
     const original = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     const args = route === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
@@ -7498,7 +7499,8 @@ for (const phase of ["prepared", "waiting", "busy", "other channel"]) {
       if (phase === "busy") await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
       if (phase === "prepared" || phase === "busy") await ready.promise;
       const stopped = untilReply("stop");
-      const text = phase === "other channel" ? "Stop the text to Bea" : "Stop the email to Bea";
+      const target = correction.split(" and ")[1] ?? "Bea";
+      const text = `Stop the ${phase === "other channel" ? "text" : "email"} to ${target}`;
       await frame(ws, "request", spokenAnswer("stop", undefined, text));
       await stopped;
       release.resolve();
@@ -8367,8 +8369,8 @@ for (const { second, bounded, direct, title } of competingChats) for (const phas
   });
 }
 
-for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const via of ["typed", "voice"]) {
-  test(`KAR-537: the published Mail approval retains the full requested name (${copy}, match: ${match}, ${via})`, async (t) => {
+for (const who of ["Bea Green", "Bea Price"]) for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const via of ["typed", "voice"]) {
+  test(`KAR-537: the published Mail approval retains the full requested name (${copy}, match: ${match}, ${via})${who === "Bea Green" ? "" : ` for ${who}`}`, async (t) => {
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
@@ -8381,7 +8383,7 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
     hooks.get = async () => {};
     const send = ws.send.bind(ws), calls: string[] = [];
     hooks.model = async () => modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",
-      arguments: JSON.stringify({ action: "draft", to: "Bea", subject: "Work", body: "Hi", send: true }) }], models());
+      arguments: JSON.stringify({ action: "draft", to: who === "Bea Green" ? "Bea" : who, subject: "Work", body: "Hi", send: true }) }], models());
     t.mock.method(ws, "send", (raw: string) => {
       send(raw);
       const call = JSON.parse(raw);
@@ -8395,7 +8397,7 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
     const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     try {
       const published = untilReply("single");
-      await frame(ws, "request", spokenAnswer("single", undefined, "Email Bea Green saying Hi and then remind me to get milk"));
+      await frame(ws, "request", spokenAnswer("single", undefined, `Email ${who} saying Hi and then remind me to get milk`));
       await published;
       const card = ws.last("confirm")!;
       assert.match(card.prompt, /b42@example.test/);
@@ -8409,7 +8411,7 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
       const yes = frame(ws, "request", spokenAnswer("approve", card.id));
       await ready.promise;
       const reply = untilReply("stop");
-      await frame(ws, "request", { ...spokenAnswer("stop", undefined, "Stop the email to Bea Green, not the email to Ada"), via });
+      await frame(ws, "request", { ...spokenAnswer("stop", undefined, `Stop the email to ${who}, not the email to Ada`), via });
       await reply;
       assert.deepEqual([...sent, ...calls], []);
       held.release();
@@ -8950,7 +8952,8 @@ for (const route of ["Gmail", "Mail", "batch", "grouped", "grouped punctuation"]
   });
 }
 
-for (const [names, body] of [["Ada May and Bea", "May"], ["Ada, Bea and Cara", "Bea"]]) {
+for (const [names, body, target = "Bea", keep = "Ada"] of [["Ada May and Bea", "May"], ["Ada, Bea and Cara", "Bea"],
+  ["Ada Price and Bea", "Hi", "Bea", "Ada Price"], ["Ada and Bea Price", "Hi", "Bea Price"]]) {
   for (const route of ["cc", "bcc", "Mail"]) for (const withdraw of [true, false]) {
     test(`KAR-537: a quoted body cannot end the recipient list early (${names}, ${route}, withdraw: ${withdraw})`, async (t) => {
       const { ws, frame, hooks, models, access, untilReply, say, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
@@ -8988,7 +8991,7 @@ for (const [names, body] of [["Ada May and Bea", "May"], ["Ada, Bea and Cara", "
         await ready.promise;
         if (withdraw) {
           const reply = untilReply("withdraw");
-          await frame(ws, "request", spokenAnswer("withdraw", undefined, "Stop the email to Bea, not the email to Ada"));
+          await frame(ws, "request", spokenAnswer("withdraw", undefined, `Stop the email to ${target}, not the email to ${keep}`));
           await reply;
         }
         assert.deepEqual([...sent, ...calls], []);
