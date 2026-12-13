@@ -6566,7 +6566,7 @@ export class Home extends DurableObject<Env> {
       const action = turn.consentAction;
       if (!confirm.continued && this.messageSend(action, turn.consentTier, turn.consent)) confirm.group = intendedGroup(steeringTask(run));
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
-      if (action?.tool === REMY_MAC && run.proposing && (envelope || confirm.continued || action.arguments.tool === "messages_send")) {
+      if (action?.tool === REMY_MAC && run.proposing && (action.arguments.tool === "mail_send" || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
         const body = turn.consentMailBody;
@@ -6676,8 +6676,10 @@ export class Home extends DurableObject<Env> {
         const preview = body === undefined ? mailPreview(reply) : undefined;
         const clipped = !!preview && [...preview].length >= 160 && reply.endsWith("…”?");
         confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped, preview);
-        if (!confirm.continued) confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox, turn.consentRecipient);
-        if (!confirm.continued && (!confirm.requestedTo || confirm.requestedTo.includes("@"))) confirm.recipient = requestedRecipient({ body }, request);
+        if (!confirm.continued && !confirm.stopAction) {
+          confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox, turn.consentRecipient);
+          confirm.recipient = requestedRecipient({ body }, request);
+        }
       }
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,

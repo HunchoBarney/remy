@@ -7870,6 +7870,71 @@ for (const { second, bounded, direct, title } of competingChats) for (const phas
   });
 }
 
+for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const via of ["typed", "voice"]) {
+  test(`KAR-537: the published Mail approval retains the full requested name (${copy}, match: ${match}, ${via})`, async (t) => {
+    const tool = "GMAIL_REPLY_TO_THREAD";
+    const { ws, frame, say, access, hooks, models, holdDispatch, untilReply, drain, sent } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
+    const args = { recipient_email: "ada@example.test", thread_id: "t1", message_body: "Hi", [copy]: [match ? "b42@example.test" : "b42@other.test"] };
+    hooks.model = async () => appsCall({ action: "run", tool, arguments: args });
+    await say("reply", "Reply all to the email from Ada");
+    const held = holdDispatch();
+    await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
+    await held.preparing;
+    hooks.get = async () => {};
+    const send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async () => modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",
+      arguments: JSON.stringify({ action: "draft", to: "Bea", subject: "Work", body: "Hi", send: true }) }], models());
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.args.approval || call.tool === "add_reminder") calls.push(call.tool);
+      const result = call.tool === "mail_draft" ? { ok: true, text: "Drafted “Work” to b42@example.test as draft 7; it's open in Mail. Ask before sending it." }
+        : call.tool === "mail_send" && !call.args.approval ? { ok: false, consent_token: "single", consent_tier: "spoken",
+          consent: "Send the email to b42@example.test, “Work”, saying “Hi”?" } : { ok: true, text: "Done.", effect: "confirmed" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    try {
+      const published = untilReply("single");
+      await frame(ws, "request", spokenAnswer("single", undefined, "Email Bea Green saying Hi and then remind me to get milk"));
+      await published;
+      const card = ws.last("confirm")!;
+      assert.match(card.prompt, /b42@example.test/);
+      hooks.get = async (key) => {
+        if (key !== "learning" || !access().pendingConfirm?.busy) return;
+        ready.resolve();
+        await release.promise;
+      };
+      hooks.model = async () => modelReply([{ type: "function_call", id: "r", call_id: "r", name: "reminders", status: "completed",
+        arguments: JSON.stringify({ action: "add", title: "milk", final: true }) }], models());
+      const yes = frame(ws, "request", spokenAnswer("approve", card.id));
+      await ready.promise;
+      const reply = untilReply("stop");
+      await frame(ws, "request", { ...spokenAnswer("stop", undefined, "Stop the email to Bea Green, not the email to Ada"), via });
+      await reply;
+      assert.deepEqual([...sent, ...calls], []);
+      held.release();
+      release.resolve();
+      await yes;
+      await drain();
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request });
+        await drain();
+      }
+      assert.deepEqual(calls, []);
+      assert.deepEqual(sent, match ? [] : ["ada@example.test"]);
+      assert.equal(access().pendingConfirm, undefined);
+    } finally {
+      held.release();
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 const longMailBody = "I am nearly done with the presentation for tomorrow and plan to meet you at the office around three in the afternoon to talk about the updated deadlines and responsibilities";
 const mailAddressees = [
   ...["Green", "Hi", "Send the email"].map((body) => ["Green, Bea", "Bea Green", "", body, "", `stored ${body}`]),
