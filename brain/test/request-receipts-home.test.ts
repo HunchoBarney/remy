@@ -7270,24 +7270,27 @@ for (const via of ["typed", "voice"]) for (const edit of [false, true]) {
   });
 }
 
-for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
+for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada", "bea@example.in", "bea-saying@example.test"]) for (const draft of [false, true])
 for (const approving of [false, true]) for (const via of ["typed", "voice"])
 for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", "missing", "solo", "crossing"]) : [""])
 for (const edited of via === "voice" && (!exclusion || exclusion === "crossing") ? [false, true] : [false])
-for (const variant of heading === "Bea" && draft && !exclusion ? edited ? ["", "literal", "reminder"] : ["", "literal"] : [""]) {
+for (const variant of heading !== "Bea" || exclusion ? [""] : !draft ? ["", "shared"] : edited ? ["", "literal", "reminder"] : ["", "literal"]) {
   const mixed = heading.includes(" and ");
-  const literal = variant === "literal";
-  const to = literal ? "bea.smith@example.test" : "Bea";
+  const literal = variant === "literal" || variant === "shared";
+  const to = literal ? "bea.smith@example.test" : heading.includes("@") ? heading : "Bea";
   const peerAddress = literal ? "bea-smith@example.test" : mixed ? "Dana@example.test" : "Ada@example.test";
   const solo = exclusion === "solo" || exclusion === "crossing";
   const suffix = variant ? ` with ${variant} boundary` : heading !== "Bea" ? ` to ${heading}` : exclusion ? ` with ${exclusion} exclusion` : "";
   test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${suffix}${edited ? " after edit" : ""}`, async (t) => {
     const { ws, frame, access, hooks, models, holdAdmission, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
-    const request = edited && variant ? "Draft an email to Cara and Dana"
-      : `${draft ? "Draft an" : "Send the"} email to ${literal ? to : heading} and then remind me to get milk`;
-    const correction = variant === "reminder" ? "No, make the email to Bea shorter and remind me to get milk"
-      : `No, make the email to ${literal ? to : heading} shorter, ${draft ? "leave it as a draft" : "send it"} and then remind me to get milk`;
+    const list = variant === "shared" ? `${peerAddress} and ${to}` : literal ? to : heading;
+    const request = edited && variant ? `${draft ? "Draft an" : "Send the"} email to Cara and Dana`
+      : heading === "bea@example.in" ? `${draft ? "Draft" : "Send"} ${heading} an email and then remind me to get milk`
+      : `${draft ? "Draft an" : "Send the"} email to ${list} and then remind me to get milk`;
+    const correction = heading.includes("@") ? "No, make it shorter"
+      : variant === "reminder" ? "No, make the email to Bea shorter and remind me to get milk"
+      : `No, make the email to ${list} shorter, ${draft ? "leave it as a draft" : "send it"} and then remind me to get milk`;
     const original = Promise.withResolvers<void>();
     const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
@@ -7343,6 +7346,7 @@ for (const variant of heading === "Bea" && draft && !exclusion ? edited ? ["", "
       }
       const stopped = untilReply("stop");
       const stop = exclusion ? "Stop the email to Bea, not the email to Zed"
+        : variant === "shared" ? `Stop the email to ${to}, not the email to ${peerAddress}`
         : mixed ? "Stop the email to Bea, not the email to Ada" : `Stop the email to ${to}`;
       if (exclusion === "crossing") admission = holdAdmission();
       const stopping = frame(ws, "request", { ...spokenAnswer("stop", undefined, stop), via });

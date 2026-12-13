@@ -284,6 +284,43 @@ test("KAR-537: literal mailbox punctuation survives both sides of selection", ()
   }
 });
 
+test("KAR-537: literal exceptions protect separate jobs without exempting a shared address list", () => {
+  const dotted = "bea.smith@example.test", hyphenated = "bea-smith@example.test";
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "dana@example.test" });
+  for (const [target, keep] of [[dotted, hyphenated], [hyphenated, dotted]]) {
+    const text = `Stop the email to ${target}, not the email to ${keep}`;
+    const peer = { id: "other", request: `Draft an email to ${keep}`, label: "Email Bea", started: 2 };
+    for (const list of [`${target}, ${keep}`, `${keep}, ${target}`, `${target} and ${keep}`, `${keep} and ${target}`]) {
+      const task = { id: "job", request: `Send the email to ${list} and then remind me to get milk`, label: "Email Bea", started: 1 };
+      const request = `No, update the email to ${list} saying Hi`;
+      const edited = { ...task, request, editOf: editIdentity(task, request) };
+      for (const job of [task, edited]) {
+        for (const jobs of [[job], [job, peer], [peer, job]]) {
+          const result = { kind: "stop", runs: ["job"] };
+          assert.deepEqual(control(text, jobs), result);
+          assert.deepEqual(pendingReply(text, jobs, card), result);
+        }
+        assert.deepEqual(control(`Stop the email to ${target}, not the email to ${target}`, [job]), { kind: "clarify" });
+      }
+    }
+  }
+});
+
+test("KAR-537: literal tokens cannot supply a channel or end the addressee in either request order", () => {
+  for (const mailbox of ["bea@example.in", "bea@saying.test", "bea-saying@example.test", "bea.and.email@other.test"]) {
+    for (const head of [`Draft ${mailbox} an email`, `Draft an email to ${mailbox}`]) {
+      const request = `${head} and then remind me to get milk`;
+      const task = { id: "job", request, label: runLabel(request), started: 1 };
+      const edit = "No, make it shorter";
+      for (const job of [task, { ...task, request: edit, editOf: editIdentity(task, edit) }]) {
+        assert.deepEqual(control(`Stop the email to ${mailbox}`, [job]), { kind: "stop", runs: ["job"] }, request);
+        assert.deepEqual(control("Stop the email to Bea", [job]), { kind: "clarify" });
+        assert.deepEqual(control(`Stop the text to ${mailbox}`, [job]), { kind: "clarify" });
+      }
+    }
+  }
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });

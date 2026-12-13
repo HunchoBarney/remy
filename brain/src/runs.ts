@@ -259,11 +259,14 @@ function taskWords(run: Pick<Addressable, "request" | "turn">, bounded: boolean 
     }
   }
   if (placed && start === first && CHANNEL.has(raw[first])) start++;
-  if (!bounded) return raw.slice(start);
+  if (!bounded && !source.includes("@")) return raw.slice(start);
   const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
   if (at === undefined) return [];
   const span = source.slice(at);
-  return bounded === "send" ? sendTokens(span) : tokens(span.split(CLAUSE_END, 1)[0]);
+  if (bounded === "send") return sendTokens(span);
+  const clause = bounded ? span.split(CLAUSE_END, 1)[0] : span;
+  const parts = sendTokens(clause).filter((token) => !punctuation(token));
+  return bounded ? parts : parts.map(wordOf);
 }
 
 function taskSubject(clause: string[]) {
@@ -685,7 +688,8 @@ function taskAddressees(run: Addressable, original: string[]) {
   if (run.chat) return { recipients: [original] };
   const recipient = run.editOf ? run.editOf.batchRecipient ?? original : batchRecipient(run);
   const names = addressedNames(recipient);
-  if (!names[0]?.every((word, i) => word === original[i])) return { recipients: [original] };
+  const first = directRecipient(original);
+  if (!names[0]?.every((word, i) => word === first[i])) return { recipients: [first] };
   return { recipients: names, literalRecipients: addressHeading(recipient).filter((word) => word.includes("@")) };
 }
 
@@ -768,6 +772,10 @@ function moreSpecific(target: Reference, exclusion: Reference): boolean {
   const role = (word: string) => word === "text" ? "message" : word;
   return target.recipient.length > exclusion.recipient.length
     && exclusion.terms.every((word) => target.terms.some((term) => role(term) === role(word)));
+}
+
+function sameRecipient(a: Reference, b: Reference) {
+  return a.mailbox && b.mailbox ? a.mailbox === b.mailbox : a.recipient.join(" ") === b.recipient.join(" ");
 }
 
 function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
@@ -860,7 +868,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const found = names.filter((task) => {
       if (!matches(name, task)) return false;
       if (name.recipient.length && task.recipients.length > 1 && requested.some((target) =>
-        target.recipient.length && target.recipient.join(" ") !== name.recipient.join(" ") && (matches(target, task) || possibleEdit(target, task)))) {
+        target.recipient.length && !sameRecipient(target, name) && (matches(target, task) || possibleEdit(target, task)))) {
         recognizedMember = true;
         return false;
       }
