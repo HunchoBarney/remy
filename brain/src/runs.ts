@@ -315,7 +315,8 @@ function addressHeading(recipient: string[]) {
       const next = heading.slice(i + 1);
       const end = next.findIndex((word) => BREAK.has(word) || NAME_SEPARATOR.test(word));
       const part = next.slice(0, end < 0 ? next.length : end);
-      if (messageAddress(next) || part.some((word) => COMPOSING.has(word))) return heading.slice(0, i);
+      const instruction = FILLER.has(part[1]) && (next[end] === "to" || (part.length > 2 && VERBS.has(part[0])));
+      if (messageAddress(part) || instruction || part.some((word) => COMPOSING.has(word))) return heading.slice(0, i);
     } else if (BREAK.has(wordOf(token)) || heading[i - 1]?.includes("@")) return heading.slice(0, i);
   }
   return heading;
@@ -375,7 +376,7 @@ export function sendRoles(run: Addressable, classify?: (text: string) => string 
 
 function messageAddress(raw: string[]) {
   const first = raw.findIndex((word) => !FILLER.has(word));
-  if (first < 0) return;
+  if (first < 0 || raw.slice(0, first).some((word) => NAME_SEPARATOR.test(word))) return;
   let channel = first;
   if (COMPOSING.has(nameStem(raw[first]))) {
     channel = -1;
@@ -414,7 +415,8 @@ export function intendedGroup(run: Pick<Addressable, "request" | "turn" | "editO
 
 function addressedGroup(role: string, recipient: string[]) {
   const names = addressedNames(recipient);
-  if (names.length > 1) return { role, names };
+  const literals = addressHeading(recipient).filter((word) => word.includes("@"));
+  if (names.length > 1) return { role, names, ...(literals.length && { literalRecipients: literals }) };
 }
 
 export function groupConversation(action: StopAction, title?: string, chat?: unknown): StopAction {
@@ -667,7 +669,7 @@ export function followingSend(run: Pick<Addressable, "request" | "turn"> | strin
       i = end - 1;
       continue;
     }
-    if (!NAME_SEPARATOR.test(word) || VERBS.has(next[0])) break;
+    if (!NAME_SEPARATOR.test(word)) break;
   }
   return [];
 }
@@ -702,9 +704,9 @@ function stopTask(run: Addressable, competing: boolean) {
     ...addressees, addressed, editSpan: addressed && !run.chat ? run.editOf?.editSpan : undefined };
 }
 
-function possibleEdit({ terms, recipient }: Reference, task: StopName): boolean {
+function possibleEdit({ terms, recipient, mailbox }: Reference, task: StopName): boolean {
   const span = task.editSpan;
-  return !!span && recipient.length >= span.minimum && recipient.length < span.words.length
+  return !mailbox && !!span && recipient.length >= span.minimum && recipient.length < span.words.length
     && recipient.every((word, i) => span.words[i] === word) && terms.every((word) => task.subjects.has(word));
 }
 
@@ -968,15 +970,18 @@ export function stopAction(pending: PendingTask): StopAction {
     const group = pending.group;
     if (group) {
       if (!identity.has("email")) identity.add(group.role);
-      return { words: identity, subjects: identity, label, sending: true, recipients: group.names, editSpan, nextRecipient: 0, opaqueGroup: true };
+      return { words: identity, subjects: identity, label, sending: true, recipients: group.names, editSpan,
+        literalRecipients: group.literalRecipients, nextRecipient: 0, opaqueGroup: true };
     }
   }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
     typeof value === "string" && value.trim() ? [words(value)] : []);
-  if (pending.recipient?.length) recipients.push(directRecipient(pending.recipient));
-  if (!recipients.length) recipients.push(directRecipient(stopRecipient(pending.request ?? "")));
+  const requested = pending.recipient?.length ? pending.recipient : !recipients.length ? stopRecipient(pending.request ?? "") : undefined;
+  if (requested) recipients.push(directRecipient(requested));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
+  const literals = mailbox.includes("@") ? [mailbox.toLowerCase()] : requested && addressHeading(requested).filter((word) => word.includes("@"));
   return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending, mailRequest, editSpan,
+    literalRecipients: literals?.length ? literals : undefined,
     mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: requestedMailboxName(mailbox, pending), possibleRecipients: pending.possibleRecipients,
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }
@@ -1031,8 +1036,10 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     return action.recipients.slice(start).map((recipient, i) => {
       const index = start + i;
       const alias = action.members?.[index].alias;
+      const mailbox = action.mailboxes?.[index];
       const unknownRecipient = !recipient.length && !alias?.length;
-      return { action, card: { ...action, recipients: alias?.length ? [recipient, alias] : [recipient], unknownRecipient }, index };
+      const literalRecipients = mailbox?.includes("@") ? [mailbox.toLowerCase()] : undefined;
+      return { action, card: { ...action, recipients: alias?.length ? [recipient, alias] : [recipient], literalRecipients, unknownRecipient }, index };
     });
   });
   const identities = cards.map(({ card }) => card);
@@ -1056,7 +1063,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       card = { ...card, words: identity, subjects: identity };
     }
     const relevant = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word) || possible(word));
-    const unassigned = (name: Reference) => relevant(name)
+    const unassigned = (name: Reference) => relevant(name) && !(name.mailbox && card.literalRecipients)
       && (card.possibleRecipients?.some((part) => name.recipient.every((word, i) => part[i] === word))
         || card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word))));
     const targets = requested.filter((name) => compatible(name) || possibleEdit(name, card)

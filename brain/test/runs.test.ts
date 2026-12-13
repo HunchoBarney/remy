@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
@@ -231,6 +231,27 @@ test("KAR-537: ordinary jobs and presses agree about complete names after readdr
   }
 });
 
+test("KAR-537: a later action cannot absorb the preceding stand-alone name", () => {
+  for (const member of ["Will", "Go", "Price", "Ada Will", "Bea Green"]) {
+    for (const next of ["email Cara", "then email Cara", "draft an email to Cara"]) {
+      const request = `Send the email to Lee and ${member} and ${next}`;
+      const task = { id: "job", request, label: runLabel(request), started: 1 };
+      const group = intendedGroup(task);
+      assert.deepEqual(group?.names, [["lee"], member.toLowerCase().split(" ")], request);
+      const stop = `Stop the email to ${member}, not the email to Lee`;
+      const press = stopAction({ tool: "click", sending: true, group, request });
+      assert.deepEqual(pendingReply(stop, [], press), { kind: "decline" });
+      assert.deepEqual(control(stop, [task]), { kind: "stop", runs: ["job"] });
+      assert.deepEqual(pendingReply("Stop the email to Cara", [], press), { kind: "clarify" });
+      for (const body of [undefined, "Hi"]) {
+        const suffix = body ? " saying Hi" : "";
+        const following = followingSend({ request: request + suffix }, { body });
+        assert.deepEqual(following, (next + suffix).toLowerCase().split(" "), request);
+      }
+    }
+  }
+});
+
 test("KAR-537: distinct literal addresses stay distinct before the proposal", () => {
   const old = { id: "one", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   for (const address of ["bea@example.test", "bea@example-test", "bea.example@test", "bea@other.test"]) {
@@ -238,6 +259,42 @@ test("KAR-537: distinct literal addresses stay distinct before the proposal", ()
     const edited = { ...old, request, editOf: editIdentity(old, request) };
     assert.deepEqual(control("Stop the email to bea@example.test", [edited]),
       address === "bea@example.test" ? { kind: "stop", runs: ["one"] } : { kind: "clarify" });
+  }
+});
+
+test("KAR-537: literal mailbox punctuation survives both sides of selection", () => {
+  const dotted = "bea.smith@example.test", hyphenated = "bea-smith@example.test";
+  const first = { id: "draft", request: `Draft an email to ${dotted}`, label: "Email Bea", started: 1 };
+  const other = { ...first, request: `Draft an email to ${hyphenated}` };
+  const stop = `Stop the email to ${dotted}`;
+  for (const list of [`${dotted}, cara@example.test`, `cara@example.test, ${dotted}`]) {
+    const request = `Send the email to ${list} saying Hi`;
+    const press = stopAction({ tool: "click", sending: true, request, group: intendedGroup({ request }), recipient: stopRecipient(request) });
+    assert.deepEqual(pendingReply(stop, [], press), { kind: "decline" });
+    assert.deepEqual(pendingReply(`Stop the email to ${hyphenated}`, [], press), { kind: "clarify" });
+  }
+  for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL", "mail_send"]) {
+    const card = (mailbox: string) => stopAction({ tool, sending: true, mailbox, request: `Email ${mailbox}` });
+    for (const text of [stop, `${stop}, not the email to ${hyphenated}`]) {
+      assert.deepEqual(pendingReply(text, [first], card(hyphenated)), { kind: "stop", runs: ["draft"] });
+      assert.deepEqual(pendingReply(text, [other], card(dotted)), { kind: "decline" });
+      const both = stopAction({ tool, sending: true, mailbox: [hyphenated, dotted] });
+      assert.deepEqual(stopTargets(text, [], [both])!.recipients.get(both), new Set([1]));
+    }
+  }
+});
+
+test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
+  const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
+  const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
+  for (const tail of ["remind me", "add a reminder", "set a reminder", "then remind me"]) {
+    const suffix = ` and ${tail} to get milk`;
+    const edit = `No, make the email to Bea shorter${suffix}`;
+    const job = { ...old, request: edit, editOf: editIdentity(old, edit) };
+    assert.deepEqual(control("Stop the email to Bea", [job]), { kind: "stop", runs: ["job"], clarifyRecipient: true });
+    const request = `Send the email to Bea Green${suffix}`;
+    const card = stopAction({ tool: "mail_send", sending: true, mailbox: "b42@example.test", recipient: stopRecipient(request) });
+    assert.deepEqual(stopTargets("Stop the email to Bea Green, not the email to Ada", [], [card, copy])!.declines, new Set([card, copy]));
   }
 });
 

@@ -7273,23 +7273,29 @@ for (const via of ["typed", "voice"]) for (const edit of [false, true]) {
 for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
 for (const approving of [false, true]) for (const via of ["typed", "voice"])
 for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", "missing", "solo", "crossing"]) : [""])
-for (const edited of via === "voice" && (!exclusion || exclusion === "crossing") ? [false, true] : [false]) {
+for (const edited of via === "voice" && (!exclusion || exclusion === "crossing") ? [false, true] : [false])
+for (const variant of heading === "Bea" && draft && !exclusion ? edited ? ["", "literal", "reminder"] : ["", "literal"] : [""]) {
   const mixed = heading.includes(" and ");
+  const literal = variant === "literal";
+  const to = literal ? "bea.smith@example.test" : "Bea";
+  const peerAddress = literal ? "bea-smith@example.test" : mixed ? "Dana@example.test" : "Ada@example.test";
   const solo = exclusion === "solo" || exclusion === "crossing";
-  const suffix = heading !== "Bea" ? ` to ${heading}` : exclusion ? ` with ${exclusion} exclusion` : "";
+  const suffix = variant ? ` with ${variant} boundary` : heading !== "Bea" ? ` to ${heading}` : exclusion ? ` with ${exclusion} exclusion` : "";
   test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${suffix}${edited ? " after edit" : ""}`, async (t) => {
     const { ws, frame, access, hooks, models, holdAdmission, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
-    const request = `${draft ? "Draft an" : "Send the"} email to ${heading} and then remind me to get milk`;
-    const correction = `No, make the email to ${heading} shorter, ${draft ? "leave it as a draft" : "send it"} and then remind me to get milk`;
+    const request = edited && variant ? "Draft an email to Cara and Dana"
+      : `${draft ? "Draft an" : "Send the"} email to ${literal ? to : heading} and then remind me to get milk`;
+    const correction = variant === "reminder" ? "No, make the email to Bea shorter and remind me to get milk"
+      : `No, make the email to ${literal ? to : heading} shorter, ${draft ? "leave it as a draft" : "send it"} and then remind me to get milk`;
     const original = Promise.withResolvers<void>();
     const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     hooks.model = async (input) => {
       const body = await input.clone().json() as { input: any[] };
       const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
-      if (last.includes("Email Dana")) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
-        arguments: { recipient_email: "Dana@example.test", body: "Hi" } });
+      if (last.includes("Email Dana") || (literal && last.includes(`Email ${peerAddress}`))) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: peerAddress, body: "Hi" } });
       if (edited && last.includes(request)) {
         original.resolve();
         await release.promise;
@@ -7298,7 +7304,7 @@ for (const edited of via === "voice" && (!exclusion || exclusion === "crossing")
       if (!last.includes(edited ? correction : request)) return model(input);
       preparing.resolve();
       await release.promise;
-      const args = draft ? { action: "draft", to: "Bea", subject: "Work", body: "Hi" } : { action: "send", draft_id: 7 };
+      const args = draft ? { action: "draft", to, subject: "Work", body: "Hi" } : { action: "send", draft_id: 7 };
       return modelReply([{ type: "function_call", id: "m", call_id: "m", name: calls.length ? "reminders" : "mail", status: "completed",
         arguments: JSON.stringify(calls.length ? { action: "add", title: "milk", final: true } : args) }], models());
     };
@@ -7324,7 +7330,7 @@ for (const edited of via === "voice" && (!exclusion || exclusion === "crossing")
       }
       if (!solo) {
         const replied = untilReply("peer");
-        await frame(ws, "request", spokenAnswer("peer", undefined, mixed ? "Email Dana" : "Email Ada"));
+        await frame(ws, "request", spokenAnswer("peer", undefined, literal ? `Email ${peerAddress}` : mixed ? "Email Dana" : "Email Ada"));
         await replied;
       }
       const peer = ws.last("confirm")?.id;
@@ -7337,7 +7343,7 @@ for (const edited of via === "voice" && (!exclusion || exclusion === "crossing")
       }
       const stopped = untilReply("stop");
       const stop = exclusion ? "Stop the email to Bea, not the email to Zed"
-        : mixed ? "Stop the email to Bea, not the email to Ada" : "Stop the email to Bea";
+        : mixed ? "Stop the email to Bea, not the email to Ada" : `Stop the email to ${to}`;
       if (exclusion === "crossing") admission = holdAdmission();
       const stopping = frame(ws, "request", { ...spokenAnswer("stop", undefined, stop), via });
       if (admission) {
@@ -7358,7 +7364,7 @@ for (const edited of via === "voice" && (!exclusion || exclusion === "crossing")
       if (peer) await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
       await drain();
       assert.deepEqual(calls, []);
-      assert.deepEqual(sent, peer ? [mixed ? "Dana@example.test" : "Ada@example.test"] : []);
+      assert.deepEqual(sent, peer ? [peerAddress] : []);
     } finally {
       admission?.release();
       held?.release();
@@ -7445,7 +7451,7 @@ for (const route of ["to", "copying", "blind-copying", "reply all", "display", "
   }
 }
 
-for (const route of ["click", "press_key"]) for (const correction of ["same", "single", "list", "Bea and Ada Will", "Ada Price and Bea", "Ada and Bea Price"])
+for (const route of ["click", "press_key"]) for (const correction of ["same", "single", "list", "Bea and Ada Will", "Ada Price and Bea", "Ada and Bea Price", "Ada and Will"])
 for (const phase of ["prepared", "waiting", "busy", "other channel"]) {
   test(`KAR-537: an edited press keeps the settled destination (${route}, ${correction}, ${phase})`, async (t) => {
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
@@ -7454,8 +7460,9 @@ for (const phase of ["prepared", "waiting", "busy", "other channel"]) {
       tools: [{ name: route, input_schema: { type: "object" }, description: route }] });
     const request = correction === "same" ? "Send the email to Bea saying Hi and then remind me to get milk" : "Send the email to Cara and Dana";
     const list = correction === "list" ? "Ada, Bea" : correction === "single" ? "Bea" : correction;
+    const next = correction === "Ada and Will" ? "and then email Cara" : "saying Hi";
     const edit = correction === "same" ? "No, make it shorter and then remind me to get milk"
-      : `No, update the email to ${list} saying Hi and then remind me to get milk`;
+      : `No, update the email to ${list} ${next} and then remind me to get milk`;
     const original = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     const args = route === "click" ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { key: "Return", pid: 1, window_id: 9 };
