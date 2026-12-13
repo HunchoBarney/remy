@@ -167,14 +167,15 @@ function capitalised(label: string): string {
   return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, 24);
 }
 
-export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[] }
+interface EditSpan { words: string[]; minimum: number }
+export interface TaskIdentity { subject: string[]; recipient?: string[]; batchRecipient?: string[]; editSpan?: EditSpan; label?: string }
 
 /** A run as voice addresses it. */
 export interface Addressable { id: string; request: string; label: string; started: number; turn?: { openApps?: string[]; pendingAction?: unknown }; sendHints?: string[]; retiredSend?: boolean; chat?: string; editOf?: TaskIdentity; approval?: StopAction; approvalFor?: string; nonSendApproval?: boolean; asking?: boolean }
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
-  | { kind: "stop"; runs: string[]; clarifyExclusion?: string }
+  | { kind: "stop"; runs: string[]; clarifyExclusion?: string; clarifyRecipient?: boolean }
   | { kind: "keep" }
   | { kind: "clarify" }
   | { kind: "status"; runs: string[] }
@@ -215,12 +216,12 @@ const meaningful = (word: string) => word !== "ones" && !ADDRESS_FILLER.has(word
 const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
-interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
+interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[]; editSpan?: EditSpan }
 export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; continued?: boolean; unresolvedContinuation?: boolean;
   mailboxes?: string[]; mailboxRecipient?: string[]; possibleRecipients?: string[][];
-  mailRequest?: Pick<PendingTask, "recipient" | "contact">;
+  mailRequest?: Pick<PendingTask, "recipient" | "contact" | "editSpan">;
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction }
@@ -288,9 +289,9 @@ function taskName(run: Addressable, resolveAddress = false) {
   if (COMPOSING.has(first)) {
     for (let i = raw.indexOf(request[0]) + 1; i < raw.length && !BREAK.has(raw[i]); i++) heading.add(nameStem(raw[i]));
   }
-  const target = resolveAddress && COMPOSING.has(first) ? messageAddress(clause) : undefined;
-  const leading = target && target.end < clause.length ? target : undefined;
-  if (leading) subject.push(leading.role);
+  const target = resolveAddress ? messageAddress(clause) : undefined;
+  const leading = target && (target.source || target.end < clause.length) ? target : undefined;
+  if (leading) subject.push(leading.source ?? leading.role);
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
   const start = clause.indexOf(request[address]) + 1;
@@ -308,13 +309,31 @@ function correctedCommand(text: string) {
 }
 
 export function editIdentity(run: Addressable, text: string): TaskIdentity | undefined {
-  const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, true);
+  const [verb, ...object] = taskWords({ ...run, request: correctedCommand(text) }, "send");
   if (verb !== "make" && verb !== "fix" && verb !== "update") return;
   const previous = steeringTask(run);
   const { subject, recipient } = taskName(previous, true);
   const target = nameStem(object.find((word) => !FILLER.has(word)) ?? "");
   if (object[0] !== "it" && !((CHANNEL.has(target) || COMPOSING.has(target)) && subject.includes(target))) return;
-  return { subject, recipient, batchRecipient: previous.editOf?.batchRecipient ?? batchRecipient(previous) };
+  const prior = previous.editOf ?? { subject, recipient, batchRecipient: batchRecipient(previous) };
+  const address = messageAddress(object);
+  if (!address || !["to", "from"].includes(object[address.start - 1])) return prior;
+  const end = object.findIndex((word, i) => {
+    if (i < address.start || word !== ",") return false;
+    for (let j = i + 1; j < object.length && !BREAK.has(object[j]) && !punctuation(object[j]); j++) {
+      if (FILLER.has(object[j]) || (j === i + 1 && VERBS.has(object[j]))) return true;
+    }
+    return false;
+  });
+  const current = recipientWords(sendParts(end < 0 ? object : object.slice(0, end)).recipient);
+  const last = addressedNames(current, true).at(-1);
+  const old = addressedNames(prior.batchRecipient ?? [], true);
+  const confirmed = old.filter((name) => name.every((word, i) => last?.[i] === word));
+  const priorSpan = previous.editOf?.editSpan;
+  const minimum = confirmed.length !== 1 ? 1 : priorSpan && confirmed[0] === old.at(-1) ? priorSpan.minimum : confirmed[0].length;
+  const literal = current.some((token) => token.includes("@") && words(token).every((word, i) => last?.[i] === word));
+  const editSpan = last && last.length > minimum && !literal ? { words: last, minimum } : undefined;
+  return { subject, recipient: directRecipient(current), batchRecipient: current, editSpan, label: runLabel(object.join(" ")) };
 }
 
 export function steeringTask(run: Addressable): Addressable {
@@ -661,7 +680,13 @@ function stopTask(run: Addressable, competing: boolean) {
   const addressed = !settled && recipient?.length ? recipient : undefined;
   const recipients = settled ? [] : addressed ? taskAddressees(run, addressed) : [directRecipient(stopRecipient(run.request, undefined, run.turn?.openApps))];
   return { run, words: new Set([...stopTerms(run.label), ...primary]), subjects: new Set(primary),
-    recipients, addressed };
+    recipients, addressed, editSpan: addressed && !run.chat ? run.editOf?.editSpan : undefined };
+}
+
+function possibleEdit({ terms, recipient }: Reference, task: StopName): boolean {
+  const span = task.editSpan;
+  return !!span && recipient.length >= span.minimum && recipient.length < span.words.length
+    && recipient.every((word, i) => span.words[i] === word) && terms.every((word) => task.subjects.has(word));
 }
 
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {
@@ -760,7 +785,9 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const { targets, exclusions, names, requested, protectedNames } = resolved;
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
-  const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
+  const direct = names.filter((task) => requested.some((name) => matches(name, task)));
+  const candidates = direct.length ? direct : names.filter((task) => requested.some((name) => possibleEdit(name, task)));
+  const uncertainty = !direct.length && candidates.length ? { clarifyRecipient: true } : {};
   const addressedJob = requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)));
   const singular = addressedJob && requested.length === 1
     && !stopName(targets).some(({ word, person }) => !person && CHANNEL.has(word) && word !== nameStem(word));
@@ -769,7 +796,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   if (!exclusions.length && !cards.length) {
     if (addressedJob) {
       if (!selected.length || (singular && selected.length !== 1)) return { kind: "clarify" };
-      return { kind: "stop", runs: selected.map(({ run }) => run.id) };
+      return { kind: "stop", runs: selected.map(({ run }) => run.id), ...uncertainty };
     }
     if (label === "message" || label === "send") {
       if (answering) return;
@@ -806,7 +833,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const found = names.filter((task) => {
       if (!matches(name, task)) return false;
       if (name.recipient.length && task.recipients.length > 1 && requested.some((target) =>
-        target.recipient.length && target.recipient.join(" ") !== name.recipient.join(" ") && matches(target, task))) {
+        target.recipient.length && target.recipient.join(" ") !== name.recipient.join(" ") && (matches(target, task) || possibleEdit(target, task)))) {
         recognizedMember = true;
         return false;
       }
@@ -827,7 +854,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   }
   const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
   if ((singular || clarifyExclusion) && stopped.length !== 1) return { kind: "clarify" };
-  return stopped.length ? { kind: "stop", runs: stopped, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
+  return stopped.length ? { kind: "stop", runs: stopped, ...uncertainty, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
 }
 
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
@@ -852,7 +879,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
 interface PendingTask {
   request?: string; label?: string; tool?: string; sending?: boolean;
   recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
-  group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][]; unresolvedEnvelope?: boolean;
+  group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][]; unresolvedEnvelope?: boolean; editSpan?: EditSpan;
 }
 
 function batchNames(destinations: unknown[], { labels, recipient = [], unresolvedEnvelope }: PendingTask) {
@@ -907,16 +934,17 @@ export function stopAction(pending: PendingTask): StopAction {
     identity.delete("text");
   }
   if (pending.tool === "messages_send") identity.add("text");
-  const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact } : undefined;
+  const editSpan = pending.editSpan;
+  const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact, editSpan } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
-    return { words: identity, subjects: identity, label, sending: true, mailRequest, possibleRecipients: pending.possibleRecipients,
+    return { words: identity, subjects: identity, label, sending: true, mailRequest, editSpan, possibleRecipients: pending.possibleRecipients,
       ...batchNames(pending.mailbox, pending) };
   }
   if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
     const group = pending.group;
     if (group) {
       if (!identity.has("email")) identity.add(group.role);
-      return { words: identity, subjects: identity, label, sending: true, recipients: group.names, nextRecipient: 0, opaqueGroup: true };
+      return { words: identity, subjects: identity, label, sending: true, recipients: group.names, editSpan, nextRecipient: 0, opaqueGroup: true };
     }
   }
   const recipients = [pending.contact, pending.display, pending.mailbox].flatMap((value) =>
@@ -924,7 +952,7 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.recipient?.length) recipients.push(directRecipient(pending.recipient));
   if (!recipients.length) recipients.push(directRecipient(stopRecipient(pending.request ?? "")));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
-  return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending, mailRequest,
+  return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending, mailRequest, editSpan,
     mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: requestedMailboxName(mailbox, pending), possibleRecipients: pending.possibleRecipients,
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }
@@ -959,6 +987,7 @@ export function nextSendAction(previous: StopAction, request: string | undefined
 }
 
 function namedMailbox(action: StopAction, name: Reference) {
+  if (possibleEdit(name, action)) return;
   const { mailboxes, mailboxRecipient } = action;
   if (action.completed || action.resolvingRecipient || mailboxes?.length !== 1 || !/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(mailboxes[0])) return;
   if (mailboxRecipient && name.recipient.every((word, i) => mailboxRecipient[i] === word)) return mailboxes[0];
@@ -966,7 +995,7 @@ function namedMailbox(action: StopAction, name: Reference) {
 
 interface ActionSelection {
   stopped: Set<string>; declines: Set<StopAction>; recipients: Map<StopAction, Set<number>>;
-  clarifyExclusion?: string;
+  clarifyExclusion?: string; clarifyRecipient?: boolean;
   resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<StopAction, StopAction | undefined>;
 }
 
@@ -1006,12 +1035,12 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     const unassigned = (name: Reference) => relevant(name)
       && (card.possibleRecipients?.some((part) => name.recipient.every((word, i) => part[i] === word))
         || card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word))));
-    const targets = requested.filter((name) => compatible(name)
+    const targets = requested.filter((name) => compatible(name) || possibleEdit(name, card)
       || (!name.recipient.length && name.terms.length === 1 && possible(name.terms[0]))
       || (unassigned(name) && !cards.some((other) => other.action === action && matches(name, other.card)))
       || (card.unknownRecipient && relevant(name)
         && !names.some((task) => matches(name, task)) && !cards.some((other) => matches(name, other.card))));
-    const protectedCard = protectedNames.some((name) => !(action.opaqueGroup && targets.length && name.recipient.length)
+    const protectedCard = protectedNames.some((name) => !possibleEdit(name, card) && !(action.opaqueGroup && targets.length && name.recipient.length)
       && (matches(name, card) || (!targets.length && compatible(name))) && !targets.some((target) => moreSpecific(target, name))
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
@@ -1029,10 +1058,11 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const steer = namedStop(phrase, runs, true, involved ? decisions.map(({ card }) => card) : [], resolved);
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();
+  let clarifyRecipient = false;
   const recipients = new Map<StopAction, Set<number>>();
   const protectedActions = new Set(decisions.filter(({ protectedCard }) => protectedCard).map(({ action }) => action));
   for (const name of requested) {
-    const jobs = selected.filter((task) => matches(name, task));
+    const jobs = selected.filter((task) => matches(name, task) || possibleEdit(name, task));
     const withdraw = decisions.filter(({ card, targets, protectedCard }) => !protectedCard && targets.includes(name)
       && (name.recipient.length || jobs.length !== 1 || (!card.recipients[0].length && card.label.length && card.label.every((word) => name.terms.includes(word)))));
     if (name.recipient.length) {
@@ -1044,8 +1074,12 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
         }
       }
     }
-    if (!withdraw.length) for (const job of jobs) stopped.add(job.run.id);
+    if (!withdraw.length) for (const job of jobs) {
+      stopped.add(job.run.id);
+      if (possibleEdit(name, job)) clarifyRecipient = true;
+    }
     for (const { action, index } of withdraw) {
+      if (possibleEdit(name, action)) clarifyRecipient = true;
       declines.add(action);
       if (index !== undefined && (name.recipient.length || protectedActions.has(action))) {
         const selected = recipients.get(action) ?? new Set<number>();
@@ -1074,7 +1108,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     }
     return decisions;
   } : undefined;
-  return { stopped, declines, recipients, resolve, clarifyExclusion: steer?.kind === "stop" ? steer.clarifyExclusion : undefined };
+  return { stopped, declines, recipients, resolve, clarifyRecipient, clarifyExclusion: steer?.kind === "stop" ? steer.clarifyExclusion : undefined };
 }
 
 export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,
@@ -1132,7 +1166,8 @@ export function pendingReply(text: string, running: Addressable[], card = stopAc
   const ids = selectedRuns(running, selected);
   if (selected.declines.has(card)) return ids.length ? { kind: "decline", runs: ids } : { kind: "decline" };
   const clarifyExclusion = "clarifyExclusion" in selected ? selected.clarifyExclusion : undefined;
-  return ids.length ? { kind: "stop", runs: ids, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
+  return ids.length ? { kind: "stop", runs: ids, ...(clarifyExclusion && { clarifyExclusion }),
+    ...("clarifyRecipient" in selected && selected.clarifyRecipient && { clarifyRecipient: true }) } : { kind: "clarify" };
 }
 
 /**
@@ -1168,7 +1203,8 @@ export function control(text: string, running: Addressable[], answering = false,
       return named;
     }
     const ids = selectedRuns(runs, action);
-    return ids.length ? { kind: "stop", runs: ids, ...(action.clarifyExclusion && { clarifyExclusion: action.clarifyExclusion }) } : { kind: "clarify" };
+    return ids.length ? { kind: "stop", runs: ids, ...(action.clarifyExclusion && { clarifyExclusion: action.clarifyExclusion }),
+      ...(action.clarifyRecipient && { clarifyRecipient: true }) } : { kind: "clarify" };
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {
     const named = addressed(said, runs);

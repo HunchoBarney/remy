@@ -129,6 +129,48 @@ test("KAR-537: repeated same-task edits retain bounded addressees, not correctio
   }
 });
 
+test("KAR-537: a reply job keeps its bounded source across edits before proposal", () => {
+  const stop = "Stop the email to Bea";
+  for (const prefix of ["Reply to the latest email from", "Reply all to the email from", "Draft a reply to the email from"]) {
+    for (const to of ["Bea", "Bea Green", "Cara"]) {
+      const request = `${prefix} ${to} saying I got an email from Bea and then remind me to call Bea`;
+      const job = { id: "one", request, label: runLabel(request), started: 1 };
+      const edit = "No, make it shorter";
+      for (const task of [job, { ...job, request: edit, editOf: editIdentity(job, edit) }]) {
+        assert.deepEqual(control(stop, [task]), to === "Bea" ? { kind: "stop", runs: ["one"] } : { kind: "clarify" }, request);
+      }
+    }
+  }
+});
+
+test("KAR-537: an explicitly readdressed edit retires its old group without turning a shorter match into copy evidence", () => {
+  const old = { id: "edited", request: "Draft an email to Ada and Cara", label: "Email Ada", started: 1 };
+  const peer = { id: "peer", request: "Draft an email to Cara", label: "Email Cara", started: 2 };
+  const stop = "Stop the email to Bea";
+  const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
+  for (const request of ["No, update the email to Bea", "No, make the email to Bea shorter", "No, make the email to Bea Green"]) {
+    const editOf = editIdentity(old, request)!;
+    const job = { ...old, request, editOf };
+    const next = { ...job, request: "No, fix it", editOf: editIdentity(job, "No, fix it") };
+    const possible = !request.endsWith("Bea");
+    for (const task of [job, next]) {
+      assert.deepEqual(control("Stop the email to Ada", [task]), { kind: "clarify" });
+      assert.deepEqual(control("Stop the email to Cara", [task, peer]), { kind: "stop", runs: ["peer"] });
+      assert.deepEqual(control(stop, [task, peer]), { kind: "stop", runs: ["edited"], ...(possible && { clarifyRecipient: true }) });
+      if (request.endsWith("Green")) {
+        assert.deepEqual(control(`${stop} Green`, [task]), { kind: "stop", runs: ["edited"] });
+        assert.deepEqual(task.editOf?.recipient, ["bea", "green"]);
+      }
+      const current = stopAction({ tool: "mail_send", sending: true, mailbox: "b42@example.test",
+        recipient: stopRecipient(task.request, {}, [], task.editOf), editSpan: task.editOf?.editSpan });
+      for (const actions of [[current, copy], [copy, current]]) {
+        const result = stopTargets(stop, [], actions, undefined, { bound: false })!;
+        assert.deepEqual(result.declines, new Set(possible ? [current] : [current, copy]));
+      }
+    }
+  }
+});
+
 test("KAR-537: a topic ends an ordinary email addressee and a reminder cannot supply one", () => {
   const card = stopAction({ tool: "mail_send", sending: true, mailbox: "ada@example.test" });
   const job = (id: string, request: string) => ({ id, request, label: runLabel(request), started: 1 });

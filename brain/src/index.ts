@@ -182,7 +182,7 @@ type RequestContext = {
   voiceConfirmation?: string | null;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
-    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; proposals?: ProposalCheck[];
+    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; clarifyRecipient?: boolean; proposals?: ProposalCheck[];
     resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<Run | SendApproval, StopAction | undefined>;
     release?(): void;
   };
@@ -419,7 +419,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task, args.text ?? body) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
-    possibleRecipients, ...(envelope ?? mail) });
+    editSpan: previous ? undefined : job.editOf?.editSpan, possibleRecipients, ...(envelope ?? mail) });
   if (message?.group || (message && args.group === true && !prompt)) return groupConversation(action, message?.group, args.chat);
   if (!envelope && args.group !== true && previous?.following !== "unresolved" && (previous?.following || tool === "messages_send")) {
     retainRequestedContact(action, previous?.following ?? task, args.text ?? body);
@@ -1214,7 +1214,7 @@ export class Home extends DurableObject<Env> {
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
   private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>;
     recipient?: string[]; requestedTo?: string; display?: string; mailbox?: string; continued?: boolean; following?: StopAction["following"]; draftRecipient?: string[]; group?: ReturnType<typeof intendedGroup>;
-    stopAction?: StopAction; send?: SendApproval; possibleRecipients?: string[][];
+    stopAction?: StopAction; send?: SendApproval; possibleRecipients?: string[][]; editSpan?: StopAction["editSpan"];
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
@@ -4047,7 +4047,7 @@ export class Home extends DurableObject<Env> {
       tool: mac?.tool ?? (action && connectorTool(action)), sending: this.messageSend(action, card.mac?.tier, card.sent?.prompt) || unsubscribe,
       request, label: card.continued ? undefined : this.pendingRun?.label,
       contact: mac?.tool === "messages_send" && mac.args?.group !== true ? mac.args?.chat : card.requestedTo,
-      recipient: card.recipient, display: card.display, group: card.group, possibleRecipients: card.possibleRecipients,
+      recipient: card.recipient, display: card.display, group: card.group, possibleRecipients: card.possibleRecipients, editSpan: card.editSpan,
       ...(card.mailbox ? { mailbox: card.mailbox } : this.sendDestinations(action)),
     });
   }
@@ -4130,7 +4130,7 @@ export class Home extends DurableObject<Env> {
       const request = steeringTask(job).request;
       const envelope = mac?.tool === "mail_send" ? mailEnvelope(consent) : undefined;
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
-        group: intendedGroup(steeringTask(job)),
+        group: intendedGroup(steeringTask(job)), editSpan: job.editOf?.editSpan,
         possibleRecipients: envelope && draftAddressees(steeringTask(job), job.turn.consentMailBody, envelope.mailbox),
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
         recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: job.turn.consentMailBody } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
@@ -4143,13 +4143,13 @@ export class Home extends DurableObject<Env> {
       ? stopTargets(text, pinned ? others : others.filter((run) => !prepared.has(run)), options, focus === send && send ? current(send) : focus,
         { bound: pinned, choosing, waiting: !!waiting && !active.includes(waiting), continuations }) : undefined;
     if (!selected) {
-      if (pinned || ingress.confirmation || !others.length) return;
-      const ordinary = control(text, others);
+      if (pinned || !others.length || (ingress.confirmation && (!other || other.sending || pendingReply(text, others, other)))) return;
+      const ordinary = control(text, others, !!other);
       if (ordinary?.kind !== "stop" && ordinary?.kind !== "clarify") return;
       const jobs = ordinary.kind === "stop" ? others.filter((run) => ordinary.runs.includes(run.id)) : others;
       if (!jobs.some((run) => run.node === node && (this.messageSend(run.turn.consentAction) || sendRoles(run).length))) return;
       if (ordinary.kind === "clarify") return { jobs: [], targets: [] };
-      return { jobs, targets: [], clarifyExclusion: ordinary.clarifyExclusion, release: pauseDispatch(jobs) };
+      return { jobs, targets: [], clarifyExclusion: ordinary.clarifyExclusion, clarifyRecipient: ordinary.clarifyRecipient, release: pauseDispatch(jobs) };
     }
     const jobs = others.filter((run) => selected.stopped.has(run.id) || (prepared.has(run) && selected.declines.has(prepared.get(run)!)));
     const all = "all" in selected && selected.all;
@@ -4184,6 +4184,7 @@ export class Home extends DurableObject<Env> {
     const unresolvedContinuation = !resolve && [...selected.declines].some((step) => step.unresolvedContinuation);
     return { send, remotes, jobs, targets, recipients, wholeSend, unresolvedChat, unresolvedContinuation, resolve, proposals,
       clarifyExclusion: "clarifyExclusion" in selected ? selected.clarifyExclusion : undefined,
+      clarifyRecipient: "clarifyRecipient" in selected && selected.clarifyRecipient,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
   }
 
@@ -5641,7 +5642,7 @@ export class Home extends DurableObject<Env> {
     this.runs.delete(run.id);
     ws.send(JSON.stringify({ type: "ended", id: run.id }));
     for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id: run.id }));
-    return { label: steeringTask(run).label, slot: run.slot, sendHints, editOf };
+    return { label: editOf?.label ?? steeringTask(run).label, slot: run.slot, sendHints, editOf };
   }
 
   /** Appends to the conversation one write at a time, so runs that finish together keep each other's turns. */
@@ -5696,6 +5697,7 @@ export class Home extends DurableObject<Env> {
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = stopped ?? (steer.clarifyExclusion && runs.length === 1
         ? `I stopped the remaining steps for “${steer.clarifyExclusion}”. I couldn’t match the exception. Which task did you want to keep?`
+        : steer.clarifyRecipient ? "I held back the edited task because I couldn’t verify the recipient. Please name the recipient in a new request."
         : runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
         : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
         : runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
@@ -5831,6 +5833,7 @@ export class Home extends DurableObject<Env> {
         && (selected.some((item) => item === target) || [...stopped].some((item) => item === target)));
       const fresh = "Please name the recipient in a new request.";
       const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do." + (withdrawal.unresolvedContinuation ? ` ${fresh}` : "")
+        : withdrawal.clarifyRecipient && !withdrawal.clarifyExclusion && !dispatched ? `I held back the edited task because I couldn’t verify the recipient. ${fresh}`
         : withdrawal.unresolvedContinuation && !dispatched ? `I held back the next send because I couldn’t verify the recipient. ${fresh}`
         : withdrawal.unresolvedChat && !dispatched ? "I held back the message because I couldn’t verify the group. Please name the chat in a new request."
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
@@ -6613,6 +6616,7 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm) {
       confirm.continued = !!(turn.releasedMac || replay?.continued || (admittedCard && !replay && turn.consequential));
       const action = turn.consentAction;
+      if (!confirm.continued) confirm.editSpan = run.editOf?.editSpan;
       if (!confirm.continued && this.messageSend(action, turn.consentTier, turn.consent)) confirm.group = intendedGroup(steeringTask(run));
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
       if (renewingMail) {
@@ -6637,7 +6641,7 @@ export class Home extends DurableObject<Env> {
         const body = turn.consentMailBody;
         const possibleRecipients = draftAddressees(confirm.continued ? approval?.following : steeringTask(run), body, envelope.mailbox);
         confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, { ...envelope, possibleRecipients }, body)
-          : stopAction({ tool: "mail_send", sending: true, ...envelope, possibleRecipients, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
+          : stopAction({ tool: "mail_send", sending: true, ...envelope, editSpan: confirm.editSpan, possibleRecipients, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
       if (approval && (approval.completed || renewingMac) && action && this.messageSend(action, turn.consentTier, turn.consent)) {
         approval.preparing = this.stopIdentity({ ...confirm }, action);

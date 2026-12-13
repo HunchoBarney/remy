@@ -7027,9 +7027,10 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
-for (const plural of [false, true]) {
-  test(`KAR-537: a duplicate job finishing during Stop admission cannot resolve the target (plural: ${plural})`, async (t) => {
-    const { ws, frame, access, hooks, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+for (const calendar of [false, true]) for (const plural of [false, true]) {
+  test(`KAR-537: a duplicate job finishing during Stop admission cannot resolve the target (plural: ${plural})${calendar ? " with calendar" : ""}`, async (t) => {
+    const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const { ws, frame, access, hooks, holdAdmission, untilReply, drain } = f;
     const request = "Draft an email to Ada and Bea and then remind me to get milk";
     const jobs = ["first", "second"].map((id) => ({ id, ready: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>() }));
     const model = hooks.model;
@@ -7046,6 +7047,7 @@ for (const plural of [false, true]) {
         await frame(ws, "request", spokenAnswer(job.id, undefined, request));
         await job.ready.promise;
       }
+      const card = calendar ? await calendarSuccessor(t, f) : undefined;
       const first = untilReply("first"), stopped = untilReply("stop");
       admission = holdAdmission();
       const text = `Stop the ${plural ? "emails" : "email"} to Bea, not the email to Ada`;
@@ -7061,10 +7063,67 @@ for (const plural of [false, true]) {
       jobs[1].finish.resolve();
       await drain();
       assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), plural ? ["second"] : []);
+      assert.equal(access().pendingConfirm?.id, card);
       assert.equal(next, 2);
     } finally {
       admission?.release();
       for (const job of jobs) job.finish.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const heading of ["Reply to the latest email from Bea", "Reply all to the email from Bea", "Send the email to Bea", "Draft an email to Ada and Cara"])
+for (const via of ["typed", "voice"]) for (const edit of [false, true]) {
+  const replacing = heading.endsWith("Cara");
+  test(`KAR-537: a calendar question preserves the original Stop selection (${heading}, ${via}, edit: ${edit})`, async (t) => {
+    const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const { ws, frame, access, hooks, holdAdmission, untilReply, drain, sent } = f;
+    const request = `${heading} saying Hi and then remind me to get milk`;
+    const correction = replacing ? "No, make the email to Bea shorter, leave it as a draft and then remind me to get milk" : "No, make it shorter";
+    const ready = Promise.withResolvers<void>(), original = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const model = hooks.model;
+    hooks.model = async (input) => {
+      const body = await input.clone().json() as { input: any[] };
+      const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
+      if (edit && last.includes(request)) {
+        original.resolve();
+        await release.promise;
+        return model(input);
+      }
+      if (!last.includes(edit ? correction : request)) return model(input);
+      ready.resolve();
+      await release.promise;
+      return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: `${replacing && !edit ? "Ada" : "Bea"}@example.test`, body: "Hi" } });
+    };
+    let admission: ReturnType<typeof holdAdmission> | undefined;
+    try {
+      await frame(ws, "request", spokenAnswer("first", undefined, request));
+      if (edit) {
+        await original.promise;
+        await frame(ws, "request", spokenAnswer("edit", undefined, correction));
+      }
+      await ready.promise;
+      const card = await calendarSuccessor(t, f);
+      admission = holdAdmission();
+      const replied = untilReply("stop");
+      const text = `Stop the email to ${replacing && !edit ? "Ada" : "Bea"}`;
+      const stopping = frame(ws, "request", { ...spokenAnswer("stop", undefined, text), via });
+      await admission.checking;
+      release.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      admission.release();
+      await Promise.all([stopping, replied]);
+      await drain();
+      assert.equal(access().pendingConfirm?.id, card);
+      assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), [edit ? "edit" : "first"]);
+      if (replacing && edit) assert.match(ws.sent.find((item) => item.type === "reply" && item.id === "stop")!.text, /name the recipient in a new request/);
+      assert.deepEqual(sent, []);
+    } finally {
+      admission?.release();
+      release.resolve();
       await frame(ws, "stop");
       await drain();
     }
