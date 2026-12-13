@@ -368,7 +368,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
   const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
   const body = mail ? job.turn.consentMailBody : undefined;
-  const possibleRecipients = draftAddressees(previous ? previous.following : task, body, envelope?.mailbox);
+  const possibleRecipients = draftAddressees(previous ? previous.following : task, body, envelope?.mailbox, job.turn.consentRecipient);
   const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
   if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, { ...envelope, possibleRecipients }, body);
   if (previous?.following && mail?.mailbox) {
@@ -6676,7 +6676,7 @@ export class Home extends DurableObject<Env> {
         const preview = body === undefined ? mailPreview(reply) : undefined;
         const clipped = !!preview && [...preview].length >= 160 && reply.endsWith("…”?");
         confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped, preview);
-        if (!confirm.continued) confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox);
+        if (!confirm.continued) confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox, turn.consentRecipient);
         if (!confirm.continued && (!confirm.requestedTo || confirm.requestedTo.includes("@"))) confirm.recipient = requestedRecipient({ body }, request);
       }
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,

@@ -747,6 +747,25 @@ test("KAR-537: a clipped Mail preview cannot turn an opaque draft address into a
   }
 });
 
+test("KAR-537: a supplied draft name and body distinguish the contact from a longer requested name", () => {
+  const mailbox = "s23@example.test";
+  for (const [to, body] of [["Sam", "Woods is late"], ["Sam Lee", "Woods is late"], ["Jean Paul", "West"]]) {
+    const request = `Email ${to} ${body}`;
+    const following = followingSend({ request: `Email Ada saying OK and then ${request}` }, { body: "OK" });
+    const longer = `${to} ${body.split(" ")[0]}`;
+    for (const source of [{ request }, following]) {
+      const possibleRecipients = draftAddressees(source, body, mailbox, to);
+      assert.equal(possibleRecipients, undefined);
+      const draft = stopAction({ tool: "mail_send", sending: true, mailbox, contact: to, recipient: stopRecipient(request, { body }), possibleRecipients });
+      const blocked = (target: string, keep: string) =>
+        stopTargets(`Cancel the email to ${target}, not the email to ${keep}`, [], [draft], draft)?.declines.has(draft);
+      assert.ok(blocked(to, longer));
+      assert.ok(!blocked(longer, to));
+      assert.ok(draftAddressees(source, body, mailbox)?.length);
+    }
+  }
+});
+
 test("KAR-537: a possible draft addressee can withhold the draft but cannot identify other copies", () => {
   const tool = "mail_send", mailbox = "b42@example.test";
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", mailbox] });

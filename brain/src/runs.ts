@@ -560,12 +560,14 @@ function singleSend(raw: string[], body?: string) {
   return sendParts(raw, body, false);
 }
 
-export function draftAddressees(run: Pick<Addressable, "request" | "turn"> | StopAction["following"], suppliedBody: string | undefined, mailbox: unknown) {
+export function draftAddressees(run: Pick<Addressable, "request" | "turn"> | StopAction["following"], suppliedBody: string | undefined,
+  mailbox: unknown, suppliedTo?: string) {
   if (!suppliedBody || !run || run === "unresolved") return;
   const raw = Array.isArray(run) ? run : taskWords(run, "send");
   const list = Array.isArray(mailbox);
-  const { start, address, quoted, declared, clause } = sendParts(raw, suppliedBody, list);
+  const { start, address, quoted, declared, clause, recipient } = sendParts(raw, suppliedBody, list);
   if (!address || start < 0 || start >= address.end || quoted || declared) return;
+  if (!list && suppliedTo && !suppliedTo.includes("@") && words(suppliedTo).join(" ") === recipient.map(wordOf).join(" ")) return;
   if (list && raw[start - 1] === "," && addressedNames(clause.slice(address.start, start)).length >= mailbox.length) return;
   return addressedNames(clause.slice(address.start, address.end));
 }
