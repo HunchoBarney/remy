@@ -7027,16 +7027,20 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
-for (const draft of [false, true]) for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
-  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})`, async (t) => {
+for (const recipients of ["Bea", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
+for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
+  const mixed = recipients !== "Bea";
+  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${mixed ? ` to ${recipients}` : ""}`, async (t) => {
     const { ws, frame, access, hooks, models, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
-    const request = `${draft ? "Draft an" : "Send the"} email to Bea and then remind me to get milk`;
+    const request = `${draft ? "Draft an" : "Send the"} email to ${recipients} and then remind me to get milk`;
     const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     hooks.model = async (input) => {
       const body = await input.clone().json() as { input: any[] };
       const last = JSON.stringify(body.input.findLast((row) => row.role === "user")?.content);
+      if (last.includes("Email Dana")) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "Dana@example.test", body: "Hi" } });
       if (!last.includes(request)) return model(input);
       preparing.resolve();
       await release.promise;
@@ -7055,28 +7059,29 @@ for (const draft of [false, true]) for (const approving of [false, true]) for (c
     try {
       await frame(ws, "request", spokenAnswer("first", undefined, request));
       await preparing.promise;
-      const replied = untilReply("ada");
-      await frame(ws, "request", spokenAnswer("ada", undefined, "Email Ada"));
+      const replied = untilReply("peer");
+      await frame(ws, "request", spokenAnswer("peer", undefined, mixed ? "Email Dana" : "Email Ada"));
       await replied;
-      const ada = ws.last("confirm")!.id;
+      const peer = ws.last("confirm")!.id;
       if (approving) {
         held = holdDispatch();
-        await frame(ws, "confirm.answer", { id: ada, source: "tap", yes: true });
+        await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
         await held.preparing;
         hooks.get = async () => {};
       }
       const stopped = untilReply("stop");
-      await frame(ws, "request", { ...spokenAnswer("stop", undefined, "Stop the email to Bea"), via });
+      const stop = mixed ? "Stop the email to Bea, not the email to Ada" : "Stop the email to Bea";
+      await frame(ws, "request", { ...spokenAnswer("stop", undefined, stop), via });
       await stopped;
       held?.release();
       release.resolve();
       await drain();
       assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), ["first"]);
-      assert.equal(access().pendingConfirm?.id, approving ? undefined : ada);
-      await frame(ws, "confirm.answer", { id: ada, source: "tap", yes: true });
+      assert.equal(access().pendingConfirm?.id, approving ? undefined : peer);
+      await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
       await drain();
       assert.deepEqual(calls, []);
-      assert.deepEqual(sent, ["Ada@example.test"]);
+      assert.deepEqual(sent, [mixed ? "Dana@example.test" : "Ada@example.test"]);
     } finally {
       held?.release();
       release.resolve();

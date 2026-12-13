@@ -64,6 +64,21 @@ test("KAR-537: a separate job keeps its current addressees, not a reminder, body
   }
 });
 
+test("KAR-537: recognizing an excluded member does not exempt the indivisible job", () => {
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "dana@example.test" });
+  const separate = { id: "separate", request: "Draft an email to Ada", label: "Email Ada", started: 2 };
+  for (const to of ["Ada and Bea", "Bea and Ada"]) {
+    const mixed = { id: "mixed", request: `Send the email to ${to} and then remind me to get milk`, label: "Email", started: 1 };
+    for (const runs of [[mixed], [mixed, separate], [separate, mixed]]) {
+      const stop = "Stop the email to Bea, not the email to Ada";
+      const result = { kind: "stop", runs: ["mixed"] };
+      assert.deepEqual(control(stop, runs), result);
+      assert.deepEqual(pendingReply(stop, runs, card), result);
+      assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Cara", runs, card), { kind: "clarify" });
+    }
+  }
+});
+
 test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
   const request = "On my PC send the email to Ada";
   const first = stopAction({ request, tool: "computer", sending: true });

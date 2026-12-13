@@ -724,8 +724,11 @@ function moreSpecific(target: Reference, exclusion: Reference): boolean {
 
 function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
   const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
-  const names = runs.map((run) => stopTask(run, !!cards.length));
-  return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], !!cards.length) };
+  const target = stopName(targets);
+  const addressed = !!cards.length || (!!exclusions.length && target.some((part) => part.person)
+    && target.some((part) => !part.person && CHANNEL.has(nameStem(part.word))));
+  const names = runs.map((run) => stopTask(run, addressed));
+  return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], addressed) };
 }
 
 function conversationLabel(requested: Reference[], exclusions: string[]) {
@@ -791,15 +794,19 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const { terms, recipient } = name;
     if (!terms.length && !recipient.length) return { kind: "clarify" };
     const protectsCard = cards.some((card) => matches(name, card));
+    let recognizedMember = false;
     const found = names.filter((task) => {
       if (!matches(name, task)) return false;
       if (name.recipient.length && task.recipients.length > 1 && requested.some((target) =>
-        target.recipient.length && target.recipient.join(" ") !== name.recipient.join(" ") && matches(target, task))) return false;
+        target.recipient.length && target.recipient.join(" ") !== name.recipient.join(" ") && matches(target, task))) {
+        recognizedMember = true;
+        return false;
+      }
       return (!recipient.length && !protectsCard) || !requested.some((target) => moreSpecific(target, name) && matches(target, task));
     });
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
-      if (protectsCard) continue;
+      if (protectsCard || recognizedMember) continue;
       if (!specific || requested.length !== 1 || terms.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
       const target = requested[0].terms;
       const shared = terms.filter((word) => specific.words.has(word));
