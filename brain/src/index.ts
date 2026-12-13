@@ -417,7 +417,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   }
   const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox, body } : mail ? { ...args, body } : args);
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task, args.text ?? body) : undefined,
-    requestSubject: !previous && !mail && !message ? job.editOf?.subject : undefined,
+    requestSubject: !previous && !message ? job.editOf?.subject : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     editSpan: previous ? undefined : job.editOf?.editSpan, possibleRecipients, ...(envelope ?? mail) });

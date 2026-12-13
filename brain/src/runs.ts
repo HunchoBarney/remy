@@ -221,7 +221,7 @@ export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; continued?: boolean; unresolvedContinuation?: boolean;
   mailboxes?: string[]; mailboxRecipient?: string[]; possibleRecipients?: string[][];
-  mailRequest?: Pick<PendingTask, "recipient" | "contact" | "editSpan">;
+  mailRequest?: Pick<PendingTask, "requestSubject" | "recipient" | "contact" | "editSpan">;
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction; mailbox?: string }
@@ -989,7 +989,8 @@ export function stopAction(pending: PendingTask): StopAction {
   }
   if (pending.tool === "messages_send") identity.add("text");
   const editSpan = pending.editSpan;
-  const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact, editSpan } : undefined;
+  const mailRequest = pending.tool === "mail_send"
+    ? { requestSubject: subject, recipient: pending.recipient, contact: pending.contact, editSpan } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
     return { words: identity, subjects: identity, label, sending: true, mailRequest, editSpan, possibleRecipients: pending.possibleRecipients,
       ...batchNames(pending.mailbox, pending) };

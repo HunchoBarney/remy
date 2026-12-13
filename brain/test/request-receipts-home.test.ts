@@ -9097,6 +9097,83 @@ for (const [names, body, target = "Bea", keep = "Ada"] of [["Ada May and Bea", "
   }
 }
 
+for (const change of ["edit", "renew", "edit and renew", "continue and renew", "different envelope"])
+for (const to of ["Bea", "Zed"]) {
+  test(`KAR-537: the requested draft role stays with the same Mail operation (${change}, ${to})`, async (t) => {
+    const { ws, frame, hooks, models, access, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const edited = change.startsWith("edit"), continued = change.startsWith("continue");
+    const renewed = change !== "edit", changed = change === "different envelope";
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    const editing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    hooks.model = async (request) => {
+      if (edited && models() === 1) {
+        editing.resolve();
+        await resume.promise;
+        return model(request);
+      }
+      if (continued && models() === 1) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "cara@example.test", body: "OK" } });
+      const first = models() === (continued ? 3 : edited ? 2 : 1);
+      if (!first && !calls.includes("fresh")) return model(request);
+      const args = first ? { action: "send", draft_id: 42, final: false } : { action: "add", title: "milk", final: true };
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: first ? "mail" : "reminders", status: "completed",
+        arguments: JSON.stringify(args) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approval = call.args.approval;
+      if (approval || call.tool === "add_reminder") calls.push(approval ?? call.tool);
+      const mailbox = approval && changed ? "d93@example.test" : "b42@example.test";
+      const result = approval === "fresh" || call.tool === "add_reminder" ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent_token: renewed && !approval ? "initial" : "fresh", consent_tier: "spoken",
+          consent: `Send the email to ${mailbox}, “Lunch”, saying “Hi”?` };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    try {
+      const request = `${continued ? "Email Cara saying “OK” and then " : ""}Send the draft to Bea and then remind me to get milk`;
+      await frame(ws, "request", spokenAnswer("ask", undefined, request));
+      if (edited) {
+        await editing.promise;
+        const reply = untilReply("edit");
+        await frame(ws, "request", spokenAnswer("edit", undefined, "No, make it shorter"));
+        await reply;
+        resume.resolve();
+      }
+      await drain();
+      if (continued) {
+        await frame(ws, "request", spokenAnswer("first", ws.last("confirm")!.id));
+        await drain();
+      }
+      const original = ws.last("confirm")!;
+      assert.match(original.prompt, /b42@example.test/);
+      if (renewed) {
+        await frame(ws, "confirm.answer", { id: original.id, source: "tap", yes: true });
+        await drain();
+        assert.notEqual(ws.last("confirm")!.id, original.id);
+      }
+      const card = ws.last("confirm")!;
+      assert.match(card.prompt, changed ? /d93@example.test/ : /b42@example.test/);
+      await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the draft to ${to}`));
+      await drain();
+      const withdraw = to === "Bea" && !changed;
+      assert.equal(access().pendingConfirm?.id, withdraw ? undefined : card.id);
+      const before = renewed ? ["initial"] : [];
+      assert.deepEqual(calls, before);
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(calls, withdraw ? before : [...before, "fresh", "add_reminder"]);
+      assert.deepEqual(sent, continued ? ["cara@example.test"] : []);
+    } finally {
+      resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 for (const continued of [false, true]) for (const preview of ["Hi", "May", "Bea Green", "Green", "May and Bea Green"]) {
   for (const withdraw of [true, false]) for (const phase of preview === "Hi" ? ["", "waiting", "tap", "voice"] : [""]) {
     const suffix = phase ? ` with addressed draft (${phase})` : "";
