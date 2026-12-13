@@ -7027,14 +7027,15 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
-for (const route of ["to", "copying", "blind-copying", "reply all", "display"]) {
+for (const route of ["to", "copying", "blind-copying", "reply all", "display", "reversed display"]) {
   for (const phase of ["waiting", "crossing Yes", "busy", "sent", "protected", "positive"]) {
     test(`KAR-537: Mail recipients on one draft (${route}, ${phase})`, async (t) => {
       const { ws, frame, hooks, models, say, access, untilReply, holdAdmission, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
       const reply = route === "reply all";
       const other = route === "display" ? "Bea <b42@example.test>" : route === "to" ? "Bea <bea@example.test>"
         : `${reply ? "copying" : route} bea@example.test`;
-      const description = `to Ada <ada@example.test>, ${other}, from cara@example.test, attaching cara@example.test, “Cara”, saying “Hi Cara”`;
+      const to = route === "reversed display" ? "Bea <b42@example.test>, Ada <ada@example.test>" : `Ada <ada@example.test>, ${other}`;
+      const description = `to ${to}, from cara@example.test, attaching cara@example.test, “Cara”, saying “Hi Cara”`;
       const consent = `Send the email ${description}?`;
       const model = hooks.model;
       hooks.model = async (request) => {
@@ -8014,6 +8015,7 @@ for (const [phase, before, after] of [
   ["initial named", namedTo],
   ["bare then named", "b42@example.test, d93@example.test", namedTo],
   ["same named", namedTo, namedTo],
+  ["unrequested pair", "Bea <b42@example.test>, Dana <d93@example.test>"],
 ]) for (const target of ["Bea Green", "Dana", "none"]) {
   test(`KAR-537: an ambiguous Mail recipient boundary cannot identify a separate copy (${phase}, ${target})`, async (t) => {
     const renew = !!after;

@@ -329,22 +329,23 @@ function mailRecipients(prompt?: string) {
   const first = boundaries.values().next().value;
   if (!first) return;
   const addresses: { role: string; address: string; display?: string }[] = [];
-  let end = 0, ambiguous = false;
+  let end = 0, alternateEnd = false, alternateSplit = false;
   for (const match of text.matchAll(/(?:^|, )(?:((?:blind-)?copying )?([^<>,\s@]+@[^<>,\s@]+)|(.+?) <([^<>,\s@]+@[^<>,\s@]+)>)(?=, |$)/gsy)) {
     const at = match.index + match[0].length;
     if (end) {
-      if (boundaries.has(at)) ambiguous = true;
+      if (boundaries.has(at)) alternateEnd = true;
       continue;
     }
     const [, role, bare, display, mailbox] = match;
-    if (display && addresses.length) ambiguous = true;
+    if (display && addresses.length) alternateSplit = true;
     addresses.push({ role: role ?? "", address: bare ?? mailbox, display: display?.trim() });
     if (boundaries.has(at)) end = at;
   }
   const recipients = text.slice(0, end || first);
-  if (!end && (addresses.length || recipients.includes("@") || /, (?:blind-)?copying /.test(recipients))) ambiguous = true;
+  const incomplete = alternateEnd || (!end && (!!addresses.length || recipients.includes("@") || /, (?:blind-)?copying /.test(recipients)));
+  const ambiguous = incomplete || alternateSplit;
   const key = !ambiguous && end ? jcs(addresses.map(({ role, address }) => [role, address])) : undefined;
-  return { recipients, addresses, ambiguous, key };
+  return { recipients, addresses, ambiguous, incomplete, key };
 }
 
 function mailEnvelope(prompt?: string) {
@@ -353,7 +354,7 @@ function mailEnvelope(prompt?: string) {
   const { addresses, ambiguous } = region;
   if (!ambiguous && addresses.length < 2) return;
   const mailbox = addresses.map(({ address }) => address);
-  if (ambiguous) mailbox.push("");
+  if (region.incomplete) mailbox.push("");
   return { mailbox, labels: addresses.map(({ display }) => display), unresolvedEnvelope: ambiguous };
 }
 

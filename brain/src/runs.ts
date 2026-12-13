@@ -823,7 +823,7 @@ interface PendingTask {
   group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][]; unresolvedEnvelope?: boolean;
 }
 
-function batchNames(destinations: unknown[], labels: PendingTask["labels"], recipient: string[] = []) {
+function batchNames(destinations: unknown[], { labels, recipient = [], unresolvedEnvelope }: PendingTask) {
   const mailboxes = destinations.map((mailbox) => typeof mailbox === "string" ? mailbox.trim() : "");
   const recipients = mailboxes.map(words);
   const owners = new Map<string, string | number | null>();
@@ -841,9 +841,15 @@ function batchNames(destinations: unknown[], labels: PendingTask["labels"], reci
   }));
   const known = [...recipients, ...members.map(({ alias }) => alias)];
   const captions = labels?.flatMap((label, i) => label && !members[i].alias.length ? [label] : []) ?? [];
-  const unassigned = [...addressedNames(recipient), ...[...new Set(captions)].flatMap((text) => text.split(NAME_SEPARATOR)).map(words)]
+  const requested = addressedNames(recipient);
+  const unassigned = [...requested, ...[...new Set(captions)].flatMap((text) => text.split(NAME_SEPARATOR)).map(words)]
     .filter((name) => name.length && !known.some((address) => name.every((word, i) => word === address[i])));
-  return { recipients, nextRecipient: 0, members, unassigned, mailboxes };
+  const batch = { recipients, nextRecipient: 0, members, unassigned };
+  if (!unresolvedEnvelope) return { ...batch, mailboxes };
+  const remaining = new Set(requested.map((name) => name.join(" ")));
+  const identified = remaining.size === members.length && requested.length === members.length
+    && members.every(({ alias }) => remaining.delete(alias.join(" ")));
+  return { ...batch, unresolvedContinuation: !identified };
 }
 
 function requestedMailboxName(mailbox: string, { recipient, contact, possibleRecipients }: PendingTask) {
@@ -871,10 +877,8 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.tool === "messages_send") identity.add("text");
   const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
-    const batch = batchNames(pending.mailbox, pending.labels, pending.recipient);
     return { words: identity, subjects: identity, label, sending: true, mailRequest, possibleRecipients: pending.possibleRecipients,
-      unresolvedContinuation: pending.unresolvedEnvelope,
-      ...batch, mailboxes: pending.unresolvedEnvelope ? undefined : batch.mailboxes };
+      ...batchNames(pending.mailbox, pending) };
   }
   if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
     const group = pending.group;
