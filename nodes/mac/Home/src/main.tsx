@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useMemo, useState } from "react"
+import { lazy, StrictMode, Suspense, useEffect, useMemo, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { ThemeProvider } from "next-themes"
 import { MotionConfig } from "motion/react"
@@ -39,9 +39,10 @@ function NativeApp() {
   )
 }
 
-const mock = new MockBrain()
+const mock = isNative() ? null : new MockBrain()
+const DayPreview = import.meta.env.MODE === "day-strip" ? lazy(() => import("./day-preview")) : null
 
-function PreviewApp() {
+function PreviewApp({ mock }: { mock: MockBrain }) {
   const params = new URLSearchParams(location.search)
   const [mode, setMode] = useState<MockMode>((params.get("state") as MockMode) ?? "live")
   const [reduce, setReduce] = useState(params.has("reduce"))
@@ -60,7 +61,8 @@ function PreviewApp() {
   })
   const [epoch, setEpoch] = useState(0)
   const client = useClientFor(() => {
-    setClockHour(hour === "now" ? null : Number(hour))
+    if (DayPreview) setClockHour(14, 0)
+    else setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
     return new RemyClient(mock)
   }, [epoch])
@@ -68,6 +70,7 @@ function PreviewApp() {
     setHourState(next)
     setEpoch((e) => e + 1)
   }
+  if (DayPreview) return <RemyProvider client={client}><Suspense><DayPreview /></Suspense></RemyProvider>
   const change = (next: MockMode) => {
     setMode(next)
     setEpoch((e) => e + 1)
@@ -113,7 +116,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider attribute="class" defaultTheme={isNative() ? "system" : "light"} enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
-        {isNative() ? <NativeApp /> : <PreviewApp />}
+        {mock ? <PreviewApp mock={mock} /> : <NativeApp />}
         <Toaster position="bottom-center" closeButton={false} />
       </TooltipProvider>
     </ThemeProvider>

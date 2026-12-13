@@ -358,7 +358,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     const missing = batch.filter((i) => !i.draft && replyEdits[i.id] === undefined).map((i) => i.id)
     if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
   }
-  useTriageKeys(Boolean(cards))
+  useTriageKeys(Boolean(cards || onSeeAll))
   useEffect(() => {
     const open = () => draftAll()
     window.addEventListener("remy:draft-all", open)
@@ -369,7 +369,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     <Section
       title={title}
       action={
-        <span className="flex items-center gap-2 text-small text-muted-foreground">
+        <span className="flex flex-wrap items-center gap-2 text-small text-muted-foreground">
           {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>Draft {Math.min(DRAFT_BATCH, drafts.length)} replies</Button>}
           {loaded.feed && waiting.length > 0 ? (
             <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
@@ -377,6 +377,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
               <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
           ) : loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          {onSeeAll && <Button size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
       }
     >
@@ -425,7 +426,6 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             {main.length > limit && (
               <div className="ml-1.5 flex items-center gap-1">
                 <ShowMore hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
-                {more && onSeeAll && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={onSeeAll}>Open Inbox</Button>}
               </div>
             )}
           </div>

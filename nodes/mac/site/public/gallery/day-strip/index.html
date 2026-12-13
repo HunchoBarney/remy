@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remy for Mac — Day strip</title>
+<style>
+  :root{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Inter",system-ui,sans-serif;background:#f6f7fa;color:#1b1e26;--muted:#525965;--border:#dcdfe5}
+  :root.dark{background:#18191d;color:#f5f5f7;color-scheme:dark;--muted:#c4c7d0;--border:#393b42}
+  main{width:min(100% - 36px,1080px);margin:36px auto 60px}
+  h1{font-size:clamp(26px,4vw,36px);letter-spacing:-.04em;margin:0}
+  header,form,nav,label{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  header{justify-content:space-between}
+  label{gap:5px}
+  nav{border-block:1px solid var(--border);padding:12px 0;margin:20px 0}
+  a{color:inherit;text-underline-offset:4px}
+  p,figcaption{color:var(--muted)}
+  figure{margin:0 0 25px}
+  img{display:block;border-radius:12px;max-width:100%;height:auto;box-shadow:0 0 0 1px var(--border)}
+  figcaption{margin-top:9px;font-size:14px}
+  .grid{display:flex;flex-wrap:wrap;gap:20px}
+  .grid figure{min-width:0}
+  h2{font-size:20px;letter-spacing:-.02em;margin:32px 0 14px}
+  h2,figure{scroll-margin-top:18px}
+  @media(max-width:740px){main{margin-top:20px}form,nav{gap:10px 15px} .grid{gap:0}}
+</style>
+<main>
+  <header>
+    <h1>Home · Day strip</h1>
+    <form><label><input id="dark" type="checkbox"> Dark</label><label><input id="reduced" type="checkbox"> Reduce motion</label></form>
+  </header>
+  <p>Mac Home uses the existing calendar and weather. All examples here are synthetic. WHOOP is available only in the preview.</p>
+  <nav aria-label="Gallery"><a href="#home">Home</a><a href="#sample">With sample</a><a href="#details">Details</a><a href="#states">Missing data</a><a href="#mobile">Narrow</a><a href="#before">Before</a></nav>
+  <div id="scenes"></div>
+  <h2 id="before">Before</h2>
+  <figure><a href="before.webp"><img src="before.webp" alt="Original Mac Home with the day header in the calendar column and message cards under active runs."></a><figcaption>Previous layout · main’s standard example, light appearance</figcaption></figure>
+</main>
+<script>
+  const dark = document.getElementById("dark")
+  const reduced = document.getElementById("reduced")
+  const scenes = document.getElementById("scenes")
+  function show() {
+    document.documentElement.classList.toggle("dark", dark.checked)
+    const variant = `${dark.checked ? "dark" : "light"}${reduced.checked ? "-reduced" : ""}`
+    const frame = (id, caption) => {
+      const src = `${id}-${variant}.webp`
+      return `<figure><a href="${src}"><img src="${src}" alt="${caption}"></a><figcaption>${caption}</figcaption></figure>`
+    }
+    scenes.innerHTML = `
+      <h2 id="home">Home without WHOOP</h2>
+      ${frame("home","Day strip, visible decisions, calendar, tasks and active runs")}
+      ${frame("off","53° now, 48° near the 6:05 PM departure for Climbing")}
+      <h2 id="sample">With the preview sample</h2>
+      ${frame("sample","Sleep and Recovery alongside the weather")}
+      ${frame("strip","7h 24m asleep, 1h below the sample goal, 72% Recovery")}
+      <h2 id="details">Details</h2>
+      <div class="grid">
+        ${frame("weather","Hourly forecast and leave time")}
+        ${frame("sleep","Sleep stages and supporting values")}
+        ${frame("prep","Meeting prep from existing threads")}
+      </div>
+      <h2 id="states">Missing data</h2>
+      ${frame("partial","Incomplete stages · no total or composition bar")}
+      ${frame("empty","No reading")}
+      ${frame("stale","Stale reading")}
+      ${frame("unlinked","Not connected")}
+      <h2 id="mobile">Narrow layout</h2>
+      ${frame("mobile","Home at 390 px · the day grid keeps its time scale")}
+    `
+  }
+  document.querySelector("form").addEventListener("change", show)
+  show()
+</script>
+</html>
