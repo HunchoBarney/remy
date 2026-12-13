@@ -7615,3 +7615,111 @@ for (const tool of ["mail", "messages", "click"]) {
     }
   });
 }
+
+for (const route of ["Mail", "Gmail", "continued", "single", "reply", "different"]) for (const copy of ["cc", "bcc"]) {
+  test(`KAR-537: opaque ${copy} on ${route} checks the current operation before a late tap`, async (t) => {
+    const { ws, frame, hooks, models, ask, holdDispatch, untilReply, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const continued = route === "continued" || route === "single";
+    const reply = route === "reply" || route === "different";
+    const model = hooks.model;
+    const destination = route === "reply" ? "b42@example.test" : "other@example.test";
+    if (!continued) hooks.model = async () => appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: destination, body: "Hi" } });
+    const id = continued ? undefined : await ask("held", "Bea");
+    const held = id ? holdDispatch() : undefined;
+    if (held) {
+      await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+      await held.preparing;
+      hooks.get = async () => {};
+    }
+    const first = continued ? 3 : 2;
+    hooks.model = async (request) => {
+      if (models() < first) return model(request);
+      if (route === "Gmail") return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "ada@example.test", [copy]: ["b42@example.test"], body: "Hi" } }, models());
+      const draft = models() === first;
+      return modelReply([{ type: "function_call", id: `s${models()}`, call_id: `s${models()}`, status: "completed",
+        name: draft ? "mail" : "reminders", arguments: JSON.stringify(draft ? { action: "send", draft_id: 7, final: false }
+          : { action: "add", title: "milk", final: true }) }], models());
+    };
+    const recipients = route === "single" ? "a17@example.test" : `Ada <ada@example.test>, ${copy === "bcc" ? "blind-" : ""}copying b42@example.test`;
+    const consent = `Send the email to ${recipients}, from sender@example.test, “Lunch”, saying “Hi”?`;
+    const send = ws.send.bind(ws), calls: string[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approved = call.args.approval || call.tool === "add_reminder";
+      if (approved) calls.push(call.tool);
+      const result = approved ? { ok: true, text: "Done.", effect: "confirmed" } : { ok: false, consent, consent_token: "copy", consent_tier: "spoken" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    try {
+      const task = reply ? "Reply all to the email from Ada" : route === "Gmail" ? `Email Ada and ${copy} Bea`
+        : `Send the email to Ada${route === "single" ? "" : " and Bea"}`;
+      const asked = untilReply("ask");
+      await frame(ws, "request", spokenAnswer("ask", undefined, `${continued ? "Email Ada and then " : ""}${task} and then remind me to get milk`));
+      await asked;
+      if (continued) {
+        await frame(ws, "request", spokenAnswer("first", ws.last("confirm")!.id));
+        await drain();
+      }
+      const card = ws.last("confirm")!;
+      assert.notEqual(card.id, id);
+      if (route === "Gmail") assert.match(card.prompt, /b42@example\.test/);
+      else assert.equal(card.prompt, consent);
+      const stopped = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, "Stop the email to Bea, not the email to Ada"));
+      await stopped;
+      held?.release();
+      await drain();
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(sent, continued ? ["Ada@example.test"] : []);
+      assert.deepEqual(calls, route === "different" || route === "single" ? ["mail_send", "add_reminder"] : []);
+    } finally {
+      held?.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const title of ["Ada & Bea", "Bea & Ada", "Ada, Bea", "Bea, Ada"]) for (const target of ["Ada", "Bea"]) {
+  test(`KAR-537: open group ${title} cannot identify ${target} or authorize a late Yes`, async (t) => {
+    const { ws, say, frame, hooks, models, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async () => modelReply([{ type: "function_call", id: `s${models()}`, call_id: `s${models()}`, status: "completed",
+      name: "messages", arguments: JSON.stringify({ action: "send", text: "Hi", ...(models() === 1 ? {} : { chat: "Cara" }), final: true }) }], models());
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const consent = call.args.chat ? "Send “Hi” to Cara, one-on-one, in Messages?" : `Send “Hi” to the group ${title} in Messages?`;
+      if (call.args.approval) calls.push(call.args.approval);
+      const result = call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent, consent_token: call.args.chat ?? "group", consent_tier: "spoken" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    await say("ask", "Text this chat saying Hi");
+    const old = ws.last("confirm")!;
+    assert.match(old.prompt, /to the group/);
+    await say("stop", `Stop the text to ${target}, not the text to ${target === "Ada" ? "Bea" : "Ada"}`);
+    assert.match(ws.last("reply")!.text, /couldn’t verify the group/);
+    await frame(ws, "confirm.answer", { id: old.id, yes: true, source: "tap" });
+    await drain();
+    assert.deepEqual(calls, []);
+    await say("fresh", "Text Cara saying Hi");
+    const fresh = ws.last("confirm")!;
+    assert.notEqual(fresh.id, old.id);
+    await frame(ws, "request", spokenAnswer("stale", old.id, "Yes, send it"));
+    await drain();
+    assert.deepEqual(calls, []);
+    for (const request of ["new", "duplicate"]) {
+      await frame(ws, "confirm.answer", { id: fresh.id, yes: true, source: "tap", request });
+      await drain();
+    }
+    assert.deepEqual(calls, ["Cara"]);
+  });
+}

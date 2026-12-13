@@ -476,3 +476,17 @@ test("a stop says which stopped runs were partway through a step, since a starte
   assert.equal(midStep([{ name: "the grocery list one", place: "in TextEdit" }, { name: "the dana one", place: "in Messages" }], false),
     "The grocery list one and the dana one were partway through steps in TextEdit and in Messages, so those may still finish.");
 });
+
+test("KAR-537: an exact withdrawn mailbox is evidence for one Stop, not an alias chain", () => {
+  const single = (recipient: string, mailbox: string) => stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: [recipient], mailbox });
+  const copy = (mailbox: string) => stopAction({ tool: "mail_send", sending: true, mailbox: ["ada@example.test", mailbox] });
+  const bea = single("bea", "b42@example.test"), other = single("bea", "elsewhere@example.test");
+  const group = copy("b42@example.test"), separate = copy("b42@other.test"), next = copy("ada@example.test");
+  const text = "Stop the email to Bea, not the email to Ada";
+  const blocked = (...actions: ReturnType<typeof single>[]) => stopTargets(text, [], actions, undefined, { bound: false })!.declines;
+  assert.deepEqual(blocked(group, bea, separate, next), new Set([bea, group]));
+  assert.deepEqual(blocked(group, bea, other), new Set([bea, other]));
+  assert.deepEqual(blocked(group, separate, next), new Set());
+  const display = stopAction({ tool: "mail_send", sending: true, display: "Bea", mailbox: "b42@example.test" });
+  assert.deepEqual(blocked(display, group), new Set([display]));
+});

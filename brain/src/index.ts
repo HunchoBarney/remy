@@ -180,7 +180,7 @@ type ClarificationPrompt = ClarificationSelection & {
 type RequestContext = {
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
-  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; proposals?: ProposalCheck[]; release?(): void };
+  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; withdrawnMailboxes?: Set<string>; wholeSend?: boolean; unresolvedChat?: boolean; proposals?: ProposalCheck[]; release?(): void };
   admission?: { live(): boolean; finish(): void }; started?: boolean;
 };
 function sameClarificationScope(a: ClarificationScope | null, b: ClarificationScope | null): boolean {
@@ -345,7 +345,7 @@ function messageAddress(prompt: string, args: Record<string, unknown>) {
   const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(prompt);
   const who = parts?.[2] ?? fresh?.[1] ?? (typeof args.chat === "string" && args.chat.trim() ? args.chat : undefined);
   const title = /^(?:the chat “(.+)”|the group (.+))$/.exec(parts?.[2] ?? "");
-  return { who, chat: title?.[1] ?? title?.[2] ?? who, text: parts?.[1] ?? fresh?.[2] ?? args.text };
+  return { who, chat: title?.[1] ?? title?.[2] ?? who, group: !!title?.[2], text: parts?.[1] ?? fresh?.[2] ?? args.text };
 }
 
 function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, prompt = "") {
@@ -353,18 +353,27 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const task = steeringTask(job);
   const request = previous ? undefined : task.request;
   const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
+  const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
+  const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
+  if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, envelope);
+  if (previous?.following?.length && mail?.mailbox && !mail.display && !job.turn.consentRecipient) {
+    return nextSendAction(previous, undefined, tool, "", undefined, mail);
+  }
   if (previous && tool === "mail_send" && !prompt && !job.turn.consentRecipient) {
     return nextSendAction(previous, undefined, tool, "");
   }
-  if (previous && tool !== "mail_send" && (tool !== "messages_send" || args.group === true)) {
+  if (previous && tool !== "mail_send" && (!message || args.group === true || message.group)) {
     const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt);
     if (tool !== "messages_send" || next.opaqueGroup) return next;
   }
-  const recipient = tool === "messages_send" ? messageAddress(prompt, args) : envelope ? { recipient_email: envelope.mailbox } : args;
+  const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox } : args);
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
-    ...(tool === "mail_send" ? envelope ?? mailAddress(prompt) : {}) });
+    ...(envelope ?? mail) });
+  if (message?.group && !action.opaqueGroup) {
+    return { ...action, recipients: [[]], unknownRecipient: true, unresolvedChat: true };
+  }
   if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
     retainRequestedContact(action, previous?.following ?? task, args.text ?? /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1]);
   }
@@ -372,7 +381,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
 }
 
 function resolvingSend(identity: StopAction, tool: string, args: Record<string, unknown>): StopAction {
-  const titleOnly = tool === "messages_send" && args.group === true && !identity.opaqueGroup;
+  const titleOnly = tool === "messages_send" && args.group === true && !!args.chat && !identity.opaqueGroup;
   return { ...identity, recipients: titleOnly ? [[]] : identity.recipients, unknownRecipient: true, resolvingRecipient: !titleOnly };
 }
 
@@ -4112,7 +4121,9 @@ export class Home extends DurableObject<Env> {
       const known = job.chat && (declines(text, [], true) || namesCurrentChat(text, proposal.identity));
       proposals.push({ target: job.approval ?? job, proposal, wait: known ? undefined : proposal.resolved });
     }
-    return { send, remotes, jobs, targets, recipients, wholeSend, proposals,
+    const unresolvedChat = [...selected.declines].some((step) => step.unresolvedChat);
+    const withdrawnMailboxes = "withdrawnMailboxes" in selected ? selected.withdrawnMailboxes : undefined;
+    return { send, remotes, jobs, targets, recipients, withdrawnMailboxes, wholeSend, unresolvedChat, proposals,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
   }
 
@@ -5685,8 +5696,9 @@ export class Home extends DurableObject<Env> {
         if (!wait || proposal.retired) continue;
         const actual = await wait;
         const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
-        if (actual && decision?.declines.has(actual)) {
-          if (actual.opaqueGroup && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
+        if (actual && (decision?.declines.has(actual) || actual.mailboxes?.some((address) => withdrawal.withdrawnMailboxes?.has(address)))) {
+          if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
+          if (actual.opaqueGroup && decision && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
         } else excluded.add(target);
       }
       if (ingress?.admission?.live() === false || work?.abort.signal.aborted) return stoppedBeforeRun();
@@ -5724,6 +5736,7 @@ export class Home extends DurableObject<Env> {
       const retry = withdrawal.proposals?.some(({ target, proposal }) => proposal.busy === "press"
         && (selected.some((item) => item === target) || [...stopped].some((item) => item === target)));
       const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do."
+        : withdrawal.unresolvedChat && !dispatched ? "I held back the message because I couldn’t verify the group. Please name the chat in a new request."
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {
         const prefix = dispatched ? warning + " " : declined ? "I declined the pending action. " : "";
@@ -6494,10 +6507,11 @@ export class Home extends DurableObject<Env> {
       const action = turn.consentAction;
       if (!confirm.continued && this.messageSend(action, turn.consentTier, turn.consent)) confirm.group = intendedGroup(steeringTask(run));
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
-      if (envelope) confirm.stopAction = stopAction({ tool: "mail_send", sending: true, ...envelope,
-        recipient: confirm.continued ? undefined : requestedRecipient({ recipient_email: envelope.mailbox }) });
-      else if (action?.tool === REMY_MAC && run.proposing && (confirm.continued || action.arguments.tool === "messages_send")) {
+      if (action?.tool === REMY_MAC && run.proposing && (envelope || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
+      } else if (envelope) {
+        confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, envelope)
+          : stopAction({ tool: "mail_send", sending: true, ...envelope, recipient: requestedRecipient({ recipient_email: envelope.mailbox }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
       if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
     }
