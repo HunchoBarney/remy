@@ -349,6 +349,10 @@ function mailAddress(prompt: string) {
   return { display: named?.[1] ?? (to?.includes("@") ? undefined : to), mailbox: named?.[2] ?? (to?.includes("@") ? to : undefined) };
 }
 
+function mailBody(prompt: string) {
+  return /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1];
+}
+
 function messageAddress(prompt: string, args: Record<string, unknown>) {
   const parts = /^Send “([\s\S]*)” to (.+?)(?:, one-on-one)?,? in Messages\?$/.exec(prompt);
   const fresh = /^Start a new chat with (.+?) and send “([\s\S]*)”\?$/.exec(prompt);
@@ -363,10 +367,10 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const request = previous ? undefined : task.request;
   const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
   const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
+  const body = mail ? mailBody(prompt) : undefined;
   const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
   if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, envelope);
-  if (previous?.following?.length && mail?.mailbox) {
-    const body = /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1];
+  if (previous?.following && mail?.mailbox) {
     return nextSendAction(previous, undefined, tool, "", undefined, { ...mail, contact: job.turn.consentRecipient }, body);
   }
   if (previous && tool === "mail_send" && !prompt && !job.turn.consentRecipient) {
@@ -377,14 +381,14 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
     if (tool !== "messages_send") return next;
     if (next.opaqueGroup) return groupConversation(next, message?.group, args.chat);
   }
-  const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox } : args);
+  const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox } : mail ? { ...args, body } : args);
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(envelope ?? mail) });
   if (message?.group || (message && args.group === true && !prompt)) return groupConversation(action, message?.group, args.chat);
   if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
-    retainRequestedContact(action, previous?.following ?? task, args.text ?? /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1]);
+    retainRequestedContact(action, previous?.following ?? task, args.text ?? body);
   }
   return action;
 }
@@ -1175,7 +1179,7 @@ export class Home extends DurableObject<Env> {
   private pendingAction?: AppAction;
   /** The confirm the Home window shows for `pending`, when it was asked, and the message it went out as, sent again to the install's next socket. */
   private pendingConfirm?: { id: string; at: number; sent?: Record<string, unknown>; cloud?: CloudHold; busy?: boolean; withdrawn?: boolean; answers?: Set<string>;
-    recipient?: string[]; requestedTo?: string; display?: string; mailbox?: string; continued?: boolean; following?: string[]; draftRecipient?: string[]; group?: ReturnType<typeof intendedGroup>;
+    recipient?: string[]; requestedTo?: string; display?: string; mailbox?: string; continued?: boolean; following?: StopAction["following"]; draftRecipient?: string[]; group?: ReturnType<typeof intendedGroup>;
     stopAction?: StopAction; send?: SendApproval;
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   private pendingRecipient?: RecipientQuestion;
@@ -6657,7 +6661,7 @@ export class Home extends DurableObject<Env> {
       if (name === "mail_send") {
         confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
         Object.assign(confirm, mailAddress(reply));
-        const body = /, saying “([\s\S]*?)…?”\?$/.exec(reply)?.[1];
+        const body = mailBody(reply);
         confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body });
         if (!confirm.continued && (!confirm.requestedTo || confirm.requestedTo.includes("@"))) confirm.recipient = requestedRecipient({ body }, request);
       }

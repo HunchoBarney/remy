@@ -216,11 +216,12 @@ const termsOf = (raw: string[]) => raw.filter(meaningful).map(nameStem);
 const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
+type SendClause = string[] | { clause: string[]; after: string };
 export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string;
   mailboxes?: string[]; mailboxRecipient?: string[];
-  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
+  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: SendClause;
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction }
 
@@ -235,7 +236,7 @@ function stopName(part: string) {
   });
 }
 
-function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false, list = false) {
+function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false, list = false, boundary?: { after?: string }) {
   const source = withoutDevice(run.request).replace(REQUEST_PREFIX, "");
   const raw = words(source);
   const first = raw.findIndex((word) => !FILLER.has(word));
@@ -260,8 +261,10 @@ function taskWords(run: Pick<Addressable, "request" | "turn">, bounded = false, 
   if (!bounded) return raw.slice(start);
   const at = [...source.matchAll(/[\p{L}\p{N}'’]+/gu)][start]?.index;
   if (at === undefined) return [];
-  const span = source.slice(at);
-  return tokens((list ? span.replace(/[,&]/g, " and ") : span).split(CLAUSE_END, 1)[0]);
+  const span = list ? source.slice(at).replace(/[,&]/g, " and ") : source.slice(at);
+  const clause = span.split(CLAUSE_END, 1)[0];
+  if (boundary && clause.length < span.length) boundary.after = words(span.slice(clause.length))[0];
+  return tokens(clause);
 }
 
 function taskSubject(clause: string[]) {
@@ -419,12 +422,20 @@ function addressedNames(recipient: string[]) {
   return names;
 }
 
-export function retainRequestedContact(action: StopAction, run: Pick<Addressable, "request" | "turn"> | string[], body: unknown) {
-  const request = Array.isArray(run) ? run : taskWords(run, true, true);
+function sendClause(run: Pick<Addressable, "request" | "turn"> | SendClause) {
+  if (Array.isArray(run)) return { clause: run, after: undefined };
+  if ("clause" in run) return run;
+  const boundary: { after?: string } = {};
+  const clause = taskWords(run, true, true, boundary);
+  return { clause, after: boundary.after };
+}
+
+export function retainRequestedContact(action: StopAction, run: Pick<Addressable, "request" | "turn"> | SendClause, body: unknown) {
+  const { clause: request, after } = sendClause(run);
   const address = messageAddress(request);
   if (!address || !action.subjects.has(address.role)) return;
   const spoken = request.slice(address.start, address.end);
-  const names = addressedNames(beforeBody(spoken, body));
+  const names = addressedNames(beforeBody(spoken, body, after));
   if (names.length !== 1) return;
   const [full] = names;
   if (action.recipients.some((name) => name.length && name.length < full.length && name.every((part, i) => part === full[i]))) {
@@ -459,21 +470,33 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   if (args && (Array.isArray(args.ids) || sendMailboxes(args).length > 1)) return editOf?.batchRecipient ?? batchRecipient({ request, turn: { openApps } });
   if (editOf?.recipient?.length) return editOf.recipient;
   if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
-  const raw = taskWords({ request, turn: { openApps } }, true);
+  const boundary: { after?: string } = {};
+  const raw = taskWords({ request, turn: { openApps } }, true, false, boundary);
   const address = messageAddress(raw);
   const spoken = address ? raw.slice(address.start, address.end) : [];
-  return beforeBody(spoken, args?.body ?? args?.message_body ?? args?.text);
+  return beforeBody(spoken, args?.body ?? args?.message_body ?? args?.text, boundary.after);
 }
 
-function beforeBody(spoken: string[], content: unknown) {
+function beforeBody(spoken: string[], content: unknown, after?: string) {
   if (typeof content !== "string") return spoken;
   const body = words(content);
-  const end = spoken.findIndex((word, i) => i > 0 && body[0] === word && body.every((part, j) => spoken[i + j] === part));
+  if (!body.length) return spoken;
+  const matches = (i: number) => body[0] === spoken[i] && body.every((part, j) => spoken[i + j] === part);
+  let end = -1;
+  for (let i = 1; i < spoken.length; i++) {
+    if (spoken[i] === "saying" && body[0] === (spoken[i + 1] ?? after)) return spoken.slice(0, i);
+    if (matches(i)) end = i;
+    if (BREAK.has(spoken[i])) {
+      if (end > 0 && end + body.length === i && NAME_SEPARATOR.test(spoken[i]) && matches(i + 1)) return spoken.slice(0, i);
+      break;
+    }
+  }
+  if (after === body[0] && end + body.length === spoken.length) return spoken;
   return end > 0 ? spoken.slice(0, end) : spoken;
 }
 
-export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[], args?: Record<string, unknown>) {
-  const raw = Array.isArray(run) ? run : taskWords(run, true, true);
+export function followingSend(run: Pick<Addressable, "request" | "turn"> | SendClause, args?: Record<string, unknown>): SendClause {
+  const { clause: raw, after } = sendClause(run);
   const address = messageAddress(raw);
   if (!address) return [];
   const content = args?.body ?? args?.message_body ?? args?.text;
@@ -489,7 +512,7 @@ export function followingSend(run: Pick<Addressable, "request" | "turn"> | strin
     const next = tail.slice(i + 1);
     const target = messageAddress(next);
     if (target) {
-      if (at < i || at >= i + 1 + target.start) return next;
+      if (at < i || at >= i + 1 + target.start) return after ? { clause: next, after } : next;
       i = at + body.length - 1;
       continue;
     }
@@ -744,11 +767,11 @@ export function stopAction(pending: PendingTask): StopAction {
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
   destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
   const end = prior.findIndex((word) => BREAK.has(word));
-  const next = previous.following ?? (end > 0 ? prior.slice(end + 1) : []);
+  const { clause: next, after } = sendClause(previous.following ?? (end > 0 ? prior.slice(end + 1) : []));
   const address = messageAddress(next);
   const recipient = address ? next.slice(address.start, address.end) : [];
   if (address && tool === "mail_send" && typeof destinations.mailbox === "string") {
-    const names = addressedNames(beforeBody(recipient, body));
+    const names = addressedNames(beforeBody(recipient, body, after));
     return stopAction({ request: address.role, recipient: names.length === 1 ? names[0] : undefined, tool, sending: true, ...destinations });
   }
   const group = address && addressedGroup(address.role, recipient);
@@ -848,11 +871,15 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       }
     }
   }
-  const captured = resolvingChats || resolvingMail ? runs.map((run) => ({ ...run })) : undefined;
+  const captured = resolvingChats || resolvingMail ? {
+    runs: runs.map((run) => ({ ...run })),
+    actions: new Map(actions.map((action) => [action, { ...action }])),
+  } : undefined;
   const resolve = captured ? (results: Map<StopAction, StopAction | undefined>) => {
-    const originals = new Map(actions.map((action) => [action, results.has(action) ? results.get(action) : action]));
+    const originals = new Map<StopAction, StopAction | undefined>(captured.actions);
+    for (const [original, actual] of results) if (originals.has(original)) originals.set(original, actual);
     const current = [...originals.values()].filter((action) => action !== undefined);
-    const final = actionStop(phrase, captured, current, generic, true);
+    const final = actionStop(phrase, captured.runs, current, generic, true);
     const decisions = new Map<StopAction, StopAction | undefined>();
     for (const original of declines) {
       const actual = originals.get(original);

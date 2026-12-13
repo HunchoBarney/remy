@@ -7814,8 +7814,19 @@ for (const { second, bounded, direct, title } of competingChats) for (const phas
   });
 }
 
-for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const display of ["Bea", "Smith, Bea"]) for (const continued of ["", "send the email to", "reply to the email from"]) {
-  const scenario = continued ? `a continued Mail recipient (${continued} ${display})` : display === "Bea" ? "a late single mailbox" : "a comma-formatted Mail recipient";
+const mailAddressees = [
+  ["Bea", "Bea", " saying Hi", "Hi"],
+  ["Smith, Bea", "Bea", " saying Hi", "Hi"],
+  ["Green, Bea", "Bea Green", " saying Green", "Green"],
+  ["Green, Bea", "Bea Green", " saying “Green”", "Green"],
+  ["Green, Bea", "Bea Green", ": Green", "Green"],
+  ["Green, Bea", "Bea Green", ", Green", "Green"],
+  ["Green, Bea", "Bea Green", " Green", "Green"],
+  ["Green, Bea", "Bea", " I am outside", "I am outside"],
+];
+for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const [display, name, speech, body] of mailAddressees) for (const continued of ["", "send the email to", "reply to the email from"]) {
+  const scenario = body !== "Hi" ? `Mail body boundary (${continued || "initial"} ${name}${speech})`
+    : continued ? `a continued Mail recipient (${continued} ${display})` : display === "Bea" ? "a late single mailbox" : "a comma-formatted Mail recipient";
   test(`KAR-537: ${scenario} competes with an earlier ${copy} (match: ${match})`, async (t) => {
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdAdmission, holdDispatch, untilReply, drain, sent } =
@@ -7845,23 +7856,23 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
     });
     if (continued) {
       const replied = untilReply("cara");
-      await frame(ws, "request", spokenAnswer("cara", undefined, `Reply to the email from Cara saying OK and then ${continued} Bea saying Hi`));
+      await frame(ws, "request", spokenAnswer("cara", undefined, `Reply to the email from Cara saying OK and then ${continued} ${name}${speech}`));
       await replied;
       const first = ws.last("confirm")!.id;
       assert.notEqual(first, card.id);
       await frame(ws, "request", spokenAnswer("single", first));
-    } else await frame(ws, "request", spokenAnswer("single", undefined, "Send the email to Bea saying Hi"));
+    } else await frame(ws, "request", spokenAnswer("single", undefined, `Send the email to ${name}${speech}`));
     const id = await proposed.promise;
     const admission = holdAdmission();
     try {
       const reply = untilReply("stop");
-      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, "Stop the email to Bea, not the email to Ada"));
+      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${name}, not the email to Ada`));
       await admission.checking;
       held.release();
       await new Promise<void>((resolve) => setImmediate(resolve));
       const earlier = continued ? ["cara@example.test"] : [];
       assert.deepEqual(sent, earlier);
-      await frame(ws, "result", { id, ok: false, consent: `Send the email to ${display} <b42@example.test>, saying “Hi”?`, consent_token: "single", consent_tier: "spoken" });
+      await frame(ws, "result", { id, ok: false, consent: `Send the email to ${display} <b42@example.test>, saying “${body}”?`, consent_token: "single", consent_tier: "spoken" });
       admission.release();
       await Promise.all([stopping, reply]);
       await drain();
@@ -7875,6 +7886,75 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
     } finally {
       held.release();
       admission.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const phase of ["before", "after", "no Stop"]) {
+  test(`KAR-537: Gmail completion during Mail ${copy} resolution (${phase}, match: ${match})`, async (t) => {
+    const dispatched = Promise.withResolvers<void>(), result = Promise.withResolvers<void>();
+    const { ws, frame, hooks, say, models, holdAdmission, untilReply, drain, sent } = await mailFixture(t, async () => {
+      dispatched.resolve();
+      await result.promise;
+    }, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const model = hooks.model, calls: string[] = [];
+    hooks.model = async (request) => {
+      if (models() === 1) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL",
+        arguments: { recipient_email: "b42@example.test", body: "Hi" } });
+      if (models() === 3 || calls.length === 1) {
+        const reply = models() === 3;
+        return modelReply([{ type: "function_call", id: `s${models()}`, call_id: `s${models()}`, status: "completed",
+          name: reply ? "mail" : "reminders", arguments: JSON.stringify(reply ? { action: "reply", id: 31, body: "OK", reply_all: true, send: true }
+            : { action: "add", title: "milk", final: true }) }], models());
+      }
+      return model(request);
+    };
+    const address = match ? "b42@example.test" : "b42@other.test";
+    const details = `to Ada <ada@example.test>, ${copy === "cc" ? "" : "blind-"}copying ${address}, from sender@example.test, “Lunch”, saying “OK”`;
+    const proposed = Promise.withResolvers<string>(), send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.tool === "mail_reply") return queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true,
+        text: `Drafted a reply as draft 7: ${details}. It's open in Mail. Ask before sending it.` }));
+      if (call.tool === "mail_send" && !call.args.approval) return proposed.resolve(call.id);
+      calls.push(call.tool);
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Done.", effect: "confirmed" }));
+    });
+    await say("first", "Email Bea saying Hi");
+    const yes = frame(ws, "request", spokenAnswer("approve", ws.last("confirm")!.id));
+    await dispatched.promise;
+    await frame(ws, "request", spokenAnswer("reply", undefined, "Reply all to the email from Ada saying OK and then remind me to get milk"));
+    const id = await proposed.promise;
+    const admission = phase === "no Stop" ? undefined : holdAdmission();
+    try {
+      const replied = admission && untilReply("stop");
+      const stop = admission && frame(ws, "request", spokenAnswer("stop", undefined, "Stop the email to Bea, not the email to Ada"));
+      await admission?.checking;
+      if (phase === "before") {
+        result.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await frame(ws, "result", { id, ok: false, consent: `Send the email ${details}?`, consent_token: "copy", consent_tier: "spoken" });
+      admission?.release();
+      await Promise.all([stop, replied]);
+      assert.deepEqual(calls, []);
+      result.resolve();
+      await yes;
+      await drain();
+      const card = ws.last("confirm")!;
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(sent, ["b42@example.test"]);
+      assert.deepEqual(calls, admission && match ? [] : ["mail_send", "add_reminder"]);
+    } finally {
+      result.resolve();
+      admission?.release();
       await frame(ws, "stop");
       await drain();
     }
