@@ -371,6 +371,11 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   return action;
 }
 
+function resolvingSend(identity: StopAction, tool: string, args: Record<string, unknown>): StopAction {
+  const titleOnly = tool === "messages_send" && args.group === true && !identity.opaqueGroup;
+  return { ...identity, recipients: titleOnly ? [[]] : identity.recipients, unknownRecipient: true, resolvingRecipient: !titleOnly };
+}
+
 async function finishApproval(approval: SendApproval, turn: Turn) {
   approval.completed = true;
   while (approval.checks.size) await Promise.all(approval.checks);
@@ -5241,7 +5246,7 @@ export class Home extends DurableObject<Env> {
         const identity = macSendIdentity(going, tool, args);
         const known = tool === "messages_send" && identity.opaqueGroup;
         proposal = going.proposing = known ? { identity } : {
-          identity: { ...identity, recipients: tool === "messages_send" && args.group !== true ? identity.recipients : [[]], unknownRecipient: true, opaqueGroup: false, nextRecipient: undefined },
+          identity: resolvingSend(identity, tool, args),
           resolved: new Promise<StopAction | undefined>((resolve) => { resolveProposal = resolve; }),
         };
         if (going.approval) going.approval.preparing = proposal.identity;
@@ -5262,7 +5267,7 @@ export class Home extends DurableObject<Env> {
           resolveProposal?.(actual);
           if (going.proposing === proposal) {
             going.proposing = actual && proposal.busy ? {
-              identity: { ...actual, recipients: [[]], unknownRecipient: true, opaqueGroup: false, nextRecipient: undefined },
+              identity: resolvingSend(actual, tool, args),
               resolved: Promise.resolve(actual), busy: proposal.busy,
             } : actual ? { identity: actual } : undefined;
             if (going.approval?.preparing === proposal.identity) {

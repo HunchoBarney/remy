@@ -7494,3 +7494,73 @@ for (const [label, consequence] of [
     }
   });
 }
+
+for (const route of ["click", "Return", "copies", "Ada only", "busy"]) for (const target of ["Bea", "Ada", "none"]) {
+  test(`KAR-537: held Gmail to Bea and simultaneous ${route} proposal with Stop for ${target}`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, ask, hooks, models, holdDispatch, holdAdmission, untilReply, drain, sent } = await mailFixture(t, undefined, capabilities);
+    const mail = route === "copies" || route === "Ada only";
+    const tool = mail ? "mail" : route === "Return" ? "press_key" : "click";
+    if (!mail) await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: tool, input_schema: { type: "object" }, description: tool }] });
+    const id = await ask("gmail", "Bea"), held = holdDispatch();
+    await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+    await held.preparing;
+    hooks.get = async () => {};
+    const args = mail ? { action: "send", draft_id: 7, final: false } : route === "Return"
+      ? { key: "Return", pid: 1, window_id: 9 } : { pid: 1, window_id: 9, element_token: "s00000001:1" };
+    const consent = mail ? `Send the email to Ada <ada@example.test>${route === "copies" ? ", blind-copying bea@example.test" : ""}, saying “Hi”?`
+      : route === "Return" ? "That key in “Message” could submit it, and “Send” is right there. Do you want me to press it? Say “yes”, or “not yet”."
+      : "Pressing “Send” sends this to other people. Send it?";
+    const question = { ok: false, consent, consent_token: "step", consent_tier: "spoken" };
+    const send = ws.send.bind(ws), calls: string[] = [], first = Promise.withResolvers<string>();
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      calls.push(call.args.approval ?? call.tool);
+      if (calls.length === 1) return first.resolve(call.id);
+      const result = call.args.approval || call.tool === "add_reminder" ? { ok: true, text: "Done.", effect: "confirmed" } : question;
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    hooks.model = async () => modelReply([{ type: "function_call", id: `step${models()}`, call_id: `step${models()}`, status: "completed",
+      name: models() === 2 ? tool : "reminders", arguments: JSON.stringify(models() === 2 ? args : { action: "add", title: "milk", final: true }) }], models());
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await frame(ws, "request", spokenAnswer("mac", undefined, `Send the email to ${mail ? "Ada" : "Ada and Bea"} and then remind me to get milk`));
+    const call = await first.promise;
+    if (route === "busy") {
+      await frame(ws, "result", { id: call, ok: false, busy: { app: "Safari", run: "holder" } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    const admission = target !== "none" ? holdAdmission() : undefined;
+    try {
+      const reply = admission && untilReply("stop");
+      const stop = admission && frame(ws, "request", spokenAnswer("stop", undefined,
+        `Stop the email to ${target}, not the email to ${target === "Bea" ? "Ada" : "Bea"}`));
+      await admission?.checking;
+      if (route !== "busy") await frame(ws, "result", { id: call, ...question });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      admission?.release();
+      await Promise.all([stop, reply]);
+      const initial = mail ? "mail_send" : tool;
+      assert.deepEqual(calls, [initial]);
+      t.mock.timers.tick(1100);
+      held.release();
+      await drain();
+      const card = ws.last("confirm")!;
+      const survives = target === "none" || (route === "Ada only" && target === "Bea");
+      if (survives) assert.equal(card.prompt, consent);
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request });
+        await drain();
+      }
+      assert.deepEqual(sent, target === "Bea" ? [] : ["Bea@example.test"]);
+      assert.deepEqual(calls, survives ? [initial, ...(route === "busy" ? [initial] : []), "step", "add_reminder"] : [initial]);
+    } finally {
+      admission?.release();
+      held.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}

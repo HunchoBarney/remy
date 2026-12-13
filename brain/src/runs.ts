@@ -217,7 +217,7 @@ const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
-  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; opaqueGroup?: boolean;
+  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; opaqueGroup?: boolean;
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[] }
@@ -725,6 +725,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   });
   const resolved = resolveNames(phrase, runs, cards.map(({ card }) => card));
   const { requested, protectedNames, names } = resolved;
+  const declines = new Set<StopAction>();
   const decisions = cards.map(({ action, card, index }) => {
     if (generic && card.sending && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
       const identity = new Set([...card.words, "message"]);
@@ -739,13 +740,14 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     const protectedCard = protectedNames.some((name) => matches(name, card) && !targets.some((target) => moreSpecific(target, name))
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
+    if (action.resolvingRecipient && requested.some((name) =>
+      name.recipient.length && name.terms.every((word) => card.subjects.has(word)))) declines.add(action);
     return { card, action, index, targets, protectedCard, unresolvedExclusion: protectedNames.some(unassigned) };
   });
-  if (!decisions.some(({ targets, protectedCard, unresolvedExclusion }) => targets.length || protectedCard || unresolvedExclusion)) return;
+  if (!declines.size && !decisions.some(({ targets, protectedCard, unresolvedExclusion }) => targets.length || protectedCard || unresolvedExclusion)) return;
   const steer = namedStop(phrase, runs, true, decisions.map(({ card }) => card), resolved);
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();
-  const declines = new Set<StopAction>();
   const recipients = new Map<StopAction, Set<number>>();
   const protectedActions = new Set(decisions.filter(({ protectedCard }) => protectedCard).map(({ action }) => action));
   for (const name of requested) {
