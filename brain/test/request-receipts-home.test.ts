@@ -8130,8 +8130,9 @@ for (const route of ["draft", "reply", "existing"]) for (const quoted of [true, 
   });
 }
 
-for (const phase of ["busy", "publication"]) for (const named of [false, true]) for (const target of ["Bea", "Dana", "none"]) {
-  test(`KAR-537: an unresolved Mail continuation keeps its channel (${phase}, named: ${named}, ${target})`, async (t) => {
+for (const channel of ["email", "text"]) for (const phase of ["busy", "publication"]) for (const named of [false, true]) for (const target of ["Bea", "Dana", "none"]) {
+  const scenario = channel === "email" ? "an unresolved Mail continuation keeps its channel" : "an unresolved press can be a text after Mail";
+  test(`KAR-537: ${scenario} (${phase}, named: ${named}, ${target})`, async (t) => {
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
     const { ws, frame, hooks, models, say, access, untilReply, drain } = await mailFixture(t, undefined, capabilities);
     await frame(ws, "hello", { device: "mac", runs: true, capabilities, tools: [{ name: "click", input_schema: { type: "object" }, description: "click" }] });
@@ -8161,7 +8162,7 @@ for (const phase of ["busy", "publication"]) for (const named of [false, true]) 
           : named ? "Send the email to Ada?" : "Pressing “Send” sends this to other people. Send it?" };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
-    await say("ask", `Email Cara saying ${body} and then email Bea saying Hi and then remind me to get milk`);
+    await say("ask", `Email Cara saying ${body} and then ${channel} Bea saying Hi and then remind me to get milk`);
     const first = ws.last("confirm")!.id;
     if (phase === "busy") t.mock.timers.enable({ apis: ["setTimeout"] });
     else hooks.get = async (key) => {
@@ -8177,10 +8178,10 @@ for (const phase of ["busy", "publication"]) for (const named of [false, true]) 
       const withheld = target !== "none" && (!named || phase === "busy");
       if (target !== "none") {
         const reply = untilReply("stop");
-        await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}, not the email to Ada`));
+        await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the ${channel} to ${target}, not the ${channel} to Ada`));
         await reply;
-        if (withheld) assert.match(ws.last("reply")!.text, /new request/);
       }
+      const response = ws.last("reply")?.text;
       if (phase === "busy") t.mock.timers.tick(1100);
       resume.resolve();
       await drain();
@@ -8196,8 +8197,69 @@ for (const phase of ["busy", "publication"]) for (const named of [false, true]) 
         expected.push("approved", "add_reminder");
       }
       assert.deepEqual(calls, expected);
+      if (withheld) assert.match(response!, /new request/);
     } finally {
       resume.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const body of ["“Hi”", "I got an email from Ada", "Hi and then email Dana the notes."]) for (const target of ["Bea", "Ada", "none"]) {
+  test(`KAR-537: a generic first press keeps the next Gmail boundary (${body}, ${target})`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, hooks, models, say, holdDispatch, untilReply, sent, drain } = await mailFixture(t, undefined, capabilities);
+    await frame(ws, "hello", { device: "mac", runs: true, capabilities, tools: [{ name: "click", input_schema: { type: "object" }, description: "click" }] });
+    const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async (request) => {
+      if (models() === 2) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "b42@example.test", body: "Hi" } }, 2);
+      const first = models() === 1;
+      if (!first && (!sent.length || calls.includes("add_reminder"))) return model(request);
+      const args = first ? { pid: 1, window_id: 9, element_token: "s00000001:1" } : { action: "add", title: "milk", final: true };
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: first ? "click" : "reminders", status: "completed",
+        arguments: JSON.stringify(args) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approved = call.args.approval || call.tool === "add_reminder";
+      if (approved) calls.push(call.tool);
+      const result = approved ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent_token: "first", consent_tier: "spoken", consent: "Pressing “Send” sends this to other people. Send it?" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    await say("ask", `Text Cara saying ${body} and then email Bea saying Hi and then remind me to get milk`);
+    const first = ws.last("confirm")!.id;
+    await frame(ws, "request", spokenAnswer("first", first));
+    await drain();
+    const second = ws.last("confirm")!;
+    assert.notEqual(second.id, first);
+    assert.match(second.prompt, /b42@example.test/);
+    const hold = holdDispatch();
+    const yes = frame(ws, "request", spokenAnswer("approve", second.id));
+    try {
+      await hold.preparing;
+      if (target !== "none") {
+        const reply = untilReply("stop");
+        await frame(ws, "request", spokenAnswer("stop", second.id, `Stop the email to ${target}, not the email to ${target === "Bea" ? "Ada" : "Bea"}`));
+        await reply;
+        if (body.startsWith("Hi and then")) assert.match(ws.last("reply")!.text, /new request/);
+      }
+      assert.deepEqual(sent, []);
+      hold.release();
+      await yes;
+      await drain();
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: second.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      const allowed = target === "none" || (target === "Ada" && !body.startsWith("Hi and then"));
+      assert.deepEqual(sent, allowed ? ["b42@example.test"] : []);
+      assert.deepEqual(calls, allowed ? ["click", "add_reminder"] : ["click"]);
+    } finally {
+      hold.release();
       await frame(ws, "stop");
       await drain();
     }

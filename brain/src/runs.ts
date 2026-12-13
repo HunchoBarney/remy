@@ -494,10 +494,10 @@ function sendParts(raw: string[], content?: unknown, list = true, clipped = fals
   const address = messageAddress(clause);
   if (!address) return { clause, recipient: [], start: -1, end: -1 };
   const body = typeof content === "string" ? tokens(content) : [];
+  const marker = clause.indexOf("saying", address.start + 1);
+  const declared = marker >= 0 && !clause.slice(address.start + 1, marker).some((word) => BREAK.has(word) && !NAME_SEPARATOR.test(word));
   let start = -1, end = -1;
   if (body.length) {
-    const marker = clause.indexOf("saying", address.start + 1);
-    const declared = marker >= 0 && !clause.slice(address.start + 1, marker).some((word) => BREAK.has(word) && !NAME_SEPARATOR.test(word));
     for (let i = declared ? marker + 1 : address.start + 1; i < raw.length; i++) {
       if (punctuation(raw[i])) continue;
       if (raw[i] === body[0] || (clipped && body.length === 1 && raw[i].startsWith(body[0]))) {
@@ -522,36 +522,66 @@ function sendParts(raw: string[], content?: unknown, list = true, clipped = fals
     while (stop > address.start && punctuation(raw[stop - 1])) stop--;
     if (raw[stop - 1] === "saying") stop--;
   }
-  return { clause, address, recipient: clause.slice(address.start, stop), start, end };
+  return { clause, address, recipient: clause.slice(address.start, stop), start, end, declared: declared ? marker + 1 : undefined };
+}
+
+function afterUnspecifiedBody(raw: string[], start: number): string[] | "unresolved" {
+  let next: string[] | undefined, recipient = -1;
+  for (let i = start; i < raw.length; i++) {
+    const word = raw[i];
+    if (word === "“" || word === '"') {
+      i = raw.indexOf(word === "“" ? "”" : '"', i + 1);
+      if (i < 0) return "unresolved";
+      continue;
+    }
+    if (!NAME_SEPARATOR.test(word) && word !== "then") continue;
+    const rest = raw.slice(i + 1);
+    const address = messageAddress(rest);
+    if (!address) continue;
+    const at = i + 1 + address.start;
+    if (at === recipient) continue;
+    if (next) return "unresolved";
+    recipient = at;
+    next = rest;
+  }
+  return next ?? [];
 }
 
 export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[] | "unresolved",
   args?: Record<string, unknown>, clipped = false): string[] | "unresolved" {
   if (run === "unresolved") return run;
   const raw = Array.isArray(run) ? run : taskWords(run, "send");
-  const { address, clause, start, end } = sendParts(raw, sendBody(args), true, clipped);
-  let bodyEnd = end;
+  const body = sendBody(args);
+  const { address, clause, start, end, declared } = sendParts(raw, body, true, clipped);
+  if (!address) return [];
+  let bodyStart = start, bodyEnd = end;
   if (clipped) {
     const opening = raw[start - 1];
     if (start < 0 || (opening !== "“" && opening !== '"')) return "unresolved";
     const closing = raw.indexOf(opening === "“" ? "”" : '"', start);
     if (closing < end) return "unresolved";
     bodyEnd = closing + 1;
+  } else if (!body) {
+    const opening = declared ?? clause.length;
+    if (raw[opening] === "“" || raw[opening] === '"') {
+      bodyStart = opening;
+      bodyEnd = raw.indexOf(raw[opening] === "“" ? "”" : '"', opening + 1) + 1;
+      if (!bodyEnd) return "unresolved";
+    } else return afterUnspecifiedBody(raw, declared ?? address.start + 1);
   }
-  if (!address) return [];
   for (let i = address.start + 1; i < raw.length; i++) {
-    if (i === start) {
+    if (i === bodyStart) {
       i = bodyEnd - 1;
       while (i + 1 < raw.length && punctuation(raw[i + 1]) && !separator(raw[i + 1])) i++;
       continue;
     }
-    if (i >= clause.length && (start < 0 || i < start && !punctuation(raw[i]))) break;
+    if (i >= clause.length && (bodyStart < 0 || i < bodyStart && !punctuation(raw[i]))) break;
     const word = separator(raw[i]) ? "and" : raw[i];
     if (!BREAK.has(word)) continue;
     const next = raw.slice(i + 1);
     const target = messageAddress(next);
     if (target) {
-      if (start < i || start >= i + 1 + target.start) return next;
+      if (bodyStart < i || bodyStart >= i + 1 + target.start) return next;
       i = bodyEnd - 1;
       continue;
     }
@@ -811,9 +841,8 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   const { address, recipient } = sendParts(following === "unresolved" ? [] : following, body);
   const continued = (part: PendingTask) => {
     const action = stopAction({ ...part, tool, sending: true, ...destinations });
-    if (![...action.subjects].some((word) => CHANNEL.has(word))) {
-      const channels = address?.source ? [address.source] : [...previous.subjects].filter((word) => CHANNEL.has(word));
-      action.words = action.subjects = new Set([...action.subjects, ...channels]);
+    if (address?.source && ![...action.subjects].some((word) => CHANNEL.has(word))) {
+      action.words = action.subjects = new Set([...action.subjects, address.source]);
     }
     return action;
   };
@@ -830,7 +859,7 @@ export function nextSendAction(previous: StopAction, request: string | undefined
     return named ? action : { ...action, unresolvedContinuation: true };
   }
   if (destinations.mailbox && !action.unknownRecipient) return action;
-  return { ...action, recipients: [[]], unknownRecipient: true };
+  return { ...action, recipients: [[]], unknownRecipient: true, unresolvedContinuation: !request };
 }
 
 function namedMailbox(action: StopAction, name: Reference) {
@@ -866,26 +895,26 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     && identities.some((card) => card.resolvingChat && matches(requested[0], card));
   const resolvingMail = !settled && identities.some((card) => card.resolvingRecipient && card.subjects.has("email")
     && requested.some((name) => name.recipient.length && name.terms.every((word) => card.subjects.has(word))));
-  const possibleChannels = requested.flatMap((name) => name.recipient.length
-    ? name.terms.filter((word) => CHANNEL.has(word) && MESSAGING.has(word)) : []);
   const decisions = cards.map(({ action, card, index }) => {
     const addressed = action.unresolvedContinuation || card.recipients.some((name) => name.length);
-    if (card.sending && addressed && possibleChannels.length && ![...card.subjects].some((word) => CHANNEL.has(word))) {
-      card = { ...card, subjects: new Set([...card.subjects, ...possibleChannels]) };
-    }
-    if (generic && card.sending && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
+    const unknownChannel = card.sending && addressed && ![...card.subjects].some((word) => CHANNEL.has(word));
+    const possible = (word: string) => unknownChannel && CHANNEL.has(word) && MESSAGING.has(word);
+    const compatible = (name: Reference) => matches(name, card) || (unknownChannel && !!name.recipient.length
+      && matches({ ...name, terms: name.terms.filter((word) => !possible(word)) }, card));
+    if (generic && card.sending && ![...requested, ...protectedNames].some(compatible)) {
       const identity = new Set([...card.words, "message"]);
       card = { ...card, words: identity, subjects: identity };
     }
-    const relevant = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word));
+    const relevant = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word) || possible(word));
     const unassigned = (name: Reference) => relevant(name)
       && card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word)));
-    const targets = requested.filter((name) => matches(name, card)
+    const targets = requested.filter((name) => compatible(name)
+      || (!name.recipient.length && name.terms.length === 1 && possible(name.terms[0]))
       || (unassigned(name) && !cards.some((other) => other.action === action && matches(name, other.card)))
       || (card.unknownRecipient && relevant(name)
         && !names.some((task) => matches(name, task)) && !cards.some((other) => matches(name, other.card))));
     const protectedCard = protectedNames.some((name) => !(action.opaqueGroup && targets.length && name.recipient.length)
-      && matches(name, card) && !targets.some((target) => moreSpecific(target, name))
+      && (matches(name, card) || (!targets.length && compatible(name))) && !targets.some((target) => moreSpecific(target, name))
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
     if ((action.resolvingRecipient || action.unresolvedChat) && requested.some(relevant)) declines.add(action);

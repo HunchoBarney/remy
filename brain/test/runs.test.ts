@@ -533,6 +533,24 @@ test("KAR-537: a bounded conversation label cannot protect a withdrawn member", 
   assert.equal(selected("Stop the text to Ada, not the text to Bea & Ada"), true);
 });
 
+test("KAR-537: completed channels cannot exclude the next unresolved press", () => {
+  for (const tool of ["mail_send", "messages_send"]) {
+    const prior = stopAction({ tool, sending: true });
+    prior.following = "unresolved";
+    for (const channel of ["text", "email"]) {
+      const text = `Stop the ${channel} to Bea, not the ${channel} to Ada`;
+      for (const adapter of ["click", "press_key", "computer"]) {
+        const press = nextSendAction(prior, undefined, adapter, "Pressing “Send” sends this to other people. Send it?");
+        assert.ok(stopTargets(text, [], [press], press, { bound: false })?.declines.has(press));
+        assert.ok(stopTargets(`Stop the ${channel}s`, [], [press], press, { bound: false })?.declines.has(press));
+        assert.ok(!press.subjects.has("email") && !press.subjects.has("text"));
+        const other = nextSendAction(prior, undefined, adapter, `Send the ${channel === "text" ? "email" : "text"} to Bea?`);
+        assert.ok(!stopTargets(text, [], [other], other, { bound: false })?.declines.has(other));
+      }
+    }
+  }
+});
+
 test("KAR-537: a separate unaddressed press does not acquire the channel of an identified withdrawal", () => {
   const email = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"], mailbox: "ada@example.test" });
   const click = { ...stopAction({ tool: "click", sending: true, request: "Click Send" }), resolvingRecipient: true };
