@@ -3895,6 +3895,43 @@ test("KAR-432: read flight confirmations enter the scoped mail intake without be
     [["question", false, "fixture"], ["flight", false, "fixture"]]);
 });
 
+test("KAR-376: a lone FYI refreshes the capable feed without a suggestion, reply or alert", async () => {
+  const { instance, sql, ws, sent, connect } = home();
+  const legacy = connect();
+  const inside = instance as any;
+  const now = Date.now();
+  const summary = "The west entrance is closed Thursday.";
+  const message = {
+    messageId: "notice", threadId: "closure", labelIds: ["INBOX", "UNREAD"], sender: "Avery <avery@example.test>",
+    subject: "FYI: West entrance closed Thursday", messageText: "Synthetic private body", messageTimestamp: new Date(now - 1000).toISOString(),
+    payload: { headers: [{ name: "From", value: "Avery <avery@example.test>" }] },
+  };
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    const query = String(args.query);
+    return { messages: query.includes("is:unread") || query.startsWith("after:") ? [message] : [] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  inside.cloudReads = async () => ({ feedApps: ["gmail"], run, gmail });
+  inside.promiseReader = () => undefined;
+  inside.checkMail = async (_home: string, at: number) => inside.mail.check(inside.feed.newMail(gmail, true), at,
+    async () => [{ intent: "informational", actions: [], reply_expected: false, summary }]);
+  ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture", mailActions: true });
+  legacy.ws.serializeAttachment({ home: "owner", suggestions: true });
+  await inside.refreshMail("owner", "UTC", ws);
+  const frame = sent.findLast((m) => m.type === "feed");
+  assert.deepEqual(frame?.updates, [summary]);
+  assert.deepEqual(frame?.items, []);
+  assert.equal(JSON.stringify(frame).includes("Synthetic private body"), false);
+  assert.equal(sent.some((m) => m.type === "offer.alert" || m.type === "suggestion" || m.suggestions?.length), false);
+  assert.equal(legacy.sent.some((m) => m.updates), false);
+  assert.equal((await inside.feedNow("owner", "UTC")).updates, undefined);
+  assert.equal((await inside.feedNow("owner", "UTC", ["reply"], false, true)).updates, undefined);
+  assert.deepEqual(sql.exec("SELECT * FROM feed_drafts").toArray(), []);
+  inside.feed.hide(`gmail:${accountKey("fixture")}:notice`);
+  assert.equal((await inside.feedNow("owner", "UTC", undefined, false, true)).updates?.length ?? 0, 0);
+});
+
 test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {
   const now = Date.now();
   const { instance, ws: stale, connect, stored, work } = home();

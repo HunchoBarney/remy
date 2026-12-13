@@ -1,0 +1,62 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound, Outbound } from "@/bridge/types"
+import { RemyProvider } from "@/state"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { NeedsYou } from "./needs-you"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const summary = "The west entrance closes Thursday for painting; use the east entrance."
+const update: Inbound = { type: "feed", items: [], updates: [summary] }
+let unmount: () => void
+afterEach(() => unmount())
+
+function mount(full = false) {
+  const sent: Outbound[] = []
+  let receive: (message: Inbound) => void
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (f) => { receive = f; return () => {} } })
+  client.start()
+  const push = (m: Inbound) => act(() => receive(m))
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove(); client.dispose() }
+  push({ type: "settings", settings: { account_key: "one", epoch: "first", apps: [], hotkey: "" } })
+  push({ type: "connection", state: "online" })
+  act(() => root.render(<RemyProvider client={client}><TooltipProvider><NeedsYou full={full} cards={!full} /></TooltipProvider></RemyProvider>))
+  return { client, push, el, sent }
+}
+
+it.each([true, false])("renders one read-only update outside triage and drafts (Inbox: %s)", (full) => {
+  const { client, push, el, sent } = mount(full)
+  push(update)
+  push(update)
+  expect(el.querySelector('[aria-label="Updates"]')?.textContent).toContain(summary)
+  expect(el.textContent?.split(summary)).toHaveLength(2)
+  expect(el.querySelector('[aria-label="Updates"] :is(button, a, [role="button"]), [data-item]')).toBeNull()
+  expect(client.state.feed).toEqual([])
+  expect(sent.some((m) => m.type === "feed.draft" || m.type === "feed.send")).toBe(false)
+})
+
+it("drops updates on a legacy or empty feed, disconnect, sign-out or account change", () => {
+  const { push, el, client } = mount()
+  push(update)
+  act(() => client.send({ type: "account.sign_out" }))
+  expect(el.textContent).not.toContain(summary)
+  for (const next of [
+    { type: "feed", items: [] },
+    { type: "feed", items: [], updates: [] },
+    { type: "feed" },
+    { type: "settings", settings: { account_key: "two", epoch: "first", apps: [], hotkey: "" } },
+    { type: "settings", settings: { epoch: "next", apps: [], hotkey: "" } },
+    { type: "connection", state: "offline" },
+  ] satisfies Inbound[]) {
+    push(update)
+    expect(el.textContent).toContain(summary)
+    push(next)
+    expect(el.textContent).not.toContain(summary)
+  }
+})

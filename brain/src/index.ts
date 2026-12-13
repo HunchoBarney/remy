@@ -2243,7 +2243,7 @@ export class Home extends DurableObject<Env> {
         this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       }
     }
-    if (freshMail && sockets.length) {
+    if (sockets.some((socket) => attached(socket).mailActions) && (freshMail || (feed && this.hasMailUpdate(feed.items)))) {
       const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
       for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
     }
@@ -2275,6 +2275,10 @@ export class Home extends DurableObject<Env> {
   private mailEnabled(): boolean {
     const settings = this.suggestions.settings();
     return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
+  }
+
+  private hasMailUpdate(items: FeedItem[]): boolean {
+    return items.some((item) => item.app === "gmail" && item.kind === "reply" && this.mail.get(item.id, item.at, true)?.intent === "informational");
   }
 
   private async checkMail(home: string | undefined, now: number, timeZone: string, sources: readonly MailSource[],
@@ -2339,7 +2343,7 @@ export class Home extends DurableObject<Env> {
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
       await this.deliverFresh(fresh, current, now, timeZone, []);
       for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
-      if (!localOnly && fresh.length) {
+      if (!localOnly && sockets.some((socket) => attached(socket).mailActions) && (fresh.length || this.hasMailUpdate(items))) {
         const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
         for (const socket of sockets) if (attached(socket).mailActions) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot }));
       }
@@ -4568,7 +4572,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false): Promise<{ items: unknown[]; at: number; partial?: string[] }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false): Promise<{ items: unknown[]; at: number; partial?: string[]; updates?: string[] }> {
     const { feedApps, run, gmail, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal) throw error;
@@ -4588,7 +4592,9 @@ export class Home extends DurableObject<Env> {
       const names = failed.map((app) => APP_NAMES[app] ?? CALENDAR_APPS[app]?.name ?? app).join(", ");
       throw new Refusal(`Couldn't check ${names}. Try again.`);
     }
-    return { items: shown, at: Date.now(), ...(partial.length ? { partial } : {}) };
+    const updates = mailActions && gmail.length && !kinds?.length && !partial.includes("gmail") && this.mailEnabled()
+      ? this.mail.updates(this.feed.newMail(gmail, true), Date.now(), timeZone) : [];
+    return { items: shown, at: Date.now(), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */

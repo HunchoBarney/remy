@@ -24,6 +24,7 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  updates: string[]
   unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
   place: Place | null
@@ -85,6 +86,7 @@ const initial: RemyState = {
   deviceStates: {},
   deviceCode: null,
   feed: [],
+  updates: [],
   unavailableFeedDetails: {},
   partial: [],
   place: null,
@@ -367,6 +369,7 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
+    if (message.type === "account.sign_out" || (message.type === "apps.disconnect" && message.slug === "gmail")) this.set({ updates: [] })
     const id = message.id ?? nextId()
     if (message.type === "open") target = "open"
     if (target) {
@@ -632,7 +635,7 @@ export class RemyClient {
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.set({ connection, updates: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()
@@ -790,8 +793,11 @@ export class RemyClient {
         const { catalog: _cleared, ...errors } = s.errors
         return this.set({ errors, catalog: { ...s.catalog, apps: [...s.catalog.apps, ...list(message.apps, [])], total: message.total, next: message.next, categories: message.categories ?? s.catalog.categories, loading: false } })
       }
-      case "settings":
-        return this.set({ settings: message.settings })
+      case "settings": {
+        const settings = message.settings
+        const changed = s.settings && (s.settings.epoch !== settings.epoch || s.settings.account_key !== settings.account_key || s.settings.account?.home !== settings.account?.home)
+        return this.set({ settings, ...(changed ? { updates: [] } : {}) })
+      }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
       case "tv.pairing": {
@@ -873,6 +879,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
+          updates: s.connection === "online" && Array.isArray(message.items) ? list(message.updates, []) : [],
           unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),

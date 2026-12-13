@@ -283,6 +283,19 @@ export class MailActions {
     return { found, covered };
   }
 
+  updates(items: IncomingMail[], now: number, timeZone: string): string[] {
+    const summaries = new Set<string>();
+    for (const item of items) {
+      if ((item.app ?? "gmail") !== "gmail" || item.kind !== "person" || !item.canReply
+        || !item.labels?.includes("INBOX") || !item.labels.includes("UNREAD") || item.labels.includes("CATEGORY_PROMOTIONS")) continue;
+      const verdict = this.get(item.id, item.at, item.canReply);
+      if (verdict?.intent !== "informational" || verdict.reply_expected || !verdict.summary.trim()) continue;
+      if (this.candidates([item], now, {}, { timeZone, localOnly: true }).length) continue;
+      summaries.add(verdict.summary);
+    }
+    return [...summaries];
+  }
+
   candidates(items: IncomingMail[], now: number, profile: TravelProfile = {},
     policy?: { timeZone: string; localOnly?: boolean }): Candidate[] {
     const cards = policy ? this.cards(items, now, policy.timeZone) : { found: [], covered: new Set<string>() };

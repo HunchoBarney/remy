@@ -1,6 +1,6 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
-import { mockMailOffers } from "./mock-mail"
+import { mockMailOffers, mockMailUpdates } from "./mock-mail"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
@@ -514,7 +514,7 @@ export class MockBrain implements Bridge {
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
-  private mailScene = false
+  private mailScene = ""
   private scanScene = ""
   private scan?: ScanFrame
   private travelProfileAsked = false
@@ -626,7 +626,7 @@ export class MockBrain implements Bridge {
     this.timers.forEach(clearTimeout)
     this.timers.clear()
     this.mode = mode
-    this.mailScene = Boolean(mailScene)
+    this.mailScene = mailScene
     this.travelProfileAsked = false
     this.data = seed(clock())
     this.calendarDelete = undefined
@@ -1087,7 +1087,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
       case "feed.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), updates: mockMailUpdates(this.mailScene), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)
