@@ -5483,9 +5483,10 @@ for (const pipeline of [false, true]) {
 }
 
 for (const route of ["Mail", "Messages", "individual", "ordinary", "withdrawn", "declined", "busy Stop", "superseded", "expired",
-  "uncertain", "unconfirmed", "unknown effect", "renewal", "reused token", "same message", "spoken", "concurrent"]) {
+  "uncertain", "unconfirmed", "unknown effect", "renewal", "reused token", "same message", "spoken", "concurrent",
+  "Mail then unknown", "Messages then unknown", "Mail then unsure", "Messages then unsure"]) {
   test(`KAR-539: only an explicit answer to the distinct second question can send (${route})`, async (t) => {
-    const receipts = route !== "ordinary", group = route !== "individual", mail = route !== "Messages" && route !== "same message";
+    const receipts = route !== "ordinary", group = route !== "individual", mail = !route.startsWith("Messages") && route !== "same message";
     const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1", ...(receipts ? [PIPELINE] : [])];
     const { ws, connect, frame, access, hooks, models, drain } = await mailFixture(t, undefined, capabilities);
     assert.equal(ws.last("features")!.types.includes(CAP), receipts);
@@ -5522,28 +5523,36 @@ for (const route of ["Mail", "Messages", "individual", "ordinary", "withdrawn", 
         : call.tool === "add_reminder" ? { ok: true, text: "Added milk." }
         : !call.args.approval ? { ok: false, consent: prompt, consent_token: token, consent_tier: "spoken" }
         : prior && route === "uncertain" ? { ok: false, unsure: true, error: "Uncertain." }
-        : prior && route === "unconfirmed" ? { ok: true, unsure: true, text: "Uncertain." }
-        : prior && route === "unknown effect" ? { ok: true, text: "Unknown.", effect: "unknown" }
+        : (prior ? route === "unconfirmed" : route.endsWith("then unsure")) ? { ok: true, unsure: true, text: "Uncertain." }
+        : (prior ? route === "unknown effect" : route.endsWith("then unknown")) ? { ok: true, text: "Unknown.", effect: "unknown" }
         : prior && route === "renewal" ? { ok: false, consent: prompt, consent_token: "renewed", consent_tier: "spoken" }
         : { ok: true, text: "Sent." };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
     const request = async (text: string) => {
-      await frame(ws, "request", { ...spokenAnswer(crypto.randomUUID(), undefined, text), reserve: receipts });
+      const id = crypto.randomUUID();
+      await frame(ws, "request", { ...spokenAnswer(id, undefined, text), reserve: receipts });
       await drain();
+      return id;
     };
     const tap = (id: string, socket = ws) => frame(socket, "confirm.answer", { id, yes: true, source: "tap", request: crypto.randomUUID() });
     const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     try {
-      await request(`${mail ? "Email Cara" : "Text Cara and Dina"} saying Hi and then text ${chat} saying Hi and then remind me to get milk`);
+      const id = await request(`${mail ? "Email Cara" : "Text Cara and Dina"} saying Hi and then text ${chat} saying Hi and then remind me to get milk`);
+      const checkUnknown = async () => {
+        assert.equal(access().pendingConfirm, undefined);
+        assert.match(ws.last("reply")!.text, /couldn’t confirm|couldn't confirm/i);
+        await frame(ws, "request.status", { request: id });
+        assert.equal(receipt(ws).state, "unknown");
+      };
       const first = ws.last("confirm")!;
       assert.equal(!!first.run, receipts);
       await tap(first.id);
       await drain();
       const earlier = [mail ? "mail_send:first" : "messages_send:first"];
       assert.deepEqual(calls, earlier);
-      if (route === "uncertain" || route === "unconfirmed") {
-        assert.equal(access().pendingConfirm, undefined);
+      if (route === "uncertain" || route === "unconfirmed" || route === "unknown effect") {
+        await checkUnknown();
         await tap(first.id);
         await drain();
         assert.deepEqual(calls, earlier);
@@ -5598,6 +5607,11 @@ for (const route of ["Mail", "Messages", "individual", "ordinary", "withdrawn", 
       await drain();
       await tap(second.id);
       await drain();
+      if (route.endsWith("then unknown") || route.endsWith("then unsure")) {
+        assert.deepEqual(calls, [...earlier, "messages_send:second"]);
+        await checkUnknown();
+        return;
+      }
       if (route === "superseded") assert.equal(access().pendingConfirm.id, ws.last("confirm")!.id);
       const allowed = ["Mail", "Messages", "individual", "ordinary", "spoken", "concurrent"].includes(route);
       assert.deepEqual(calls, allowed ? [...earlier, "messages_send:second", "add_reminder"] : earlier);

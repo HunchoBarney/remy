@@ -5409,7 +5409,9 @@ export class Home extends DurableObject<Env> {
             || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open."
             || !read && legacyCuaUnknown(tool, args, result.error ?? "");
           const receiptSend = going?.approval?.receipt === id && !going.approval.completed && (tool === "mail_send" || tool === "messages_send");
-          if ((!result.ok || tool === REMY_SHOW_VIEW || receiptSend) && !result.consent && (result.unsure === true || legacyUnknown)) {
+          const unknownEffect = receiptSend && result.effect !== undefined && result.effect !== "confirmed";
+          const uncertain = (!result.ok || tool === REMY_SHOW_VIEW || receiptSend) && (result.unsure === true || legacyUnknown);
+          if (!result.consent && (unknownEffect || uncertain)) {
             return settle(unanswered(`${tool} didn't confirm its outcome`, result.result_code));
           }
           const { unsure: _ignored, ...answered } = result;
@@ -6773,7 +6775,7 @@ export class Home extends DurableObject<Env> {
         ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
       const released = turn.releasedMac?.result;
       const nextMessage = resuming && replay && !replay.continued && !replay.withdrawn && approval?.dispatched
-        && released?.ok === true && !released.unsure && !unconfirmed && (released.effect === undefined || released.effect === "confirmed")
+        && released?.ok === true && !released.unsure && !unconfirmed
         && name === "messages_send" && heldMac && distinctMessage(heldMac, args) && turn.consent !== admittedPrompt
         && admittedToken && turn.consentToken && turn.consentToken !== admittedToken;
       if (!nextMessage) confirm.answers = replay?.answers;
