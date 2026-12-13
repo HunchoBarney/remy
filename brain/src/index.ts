@@ -326,30 +326,32 @@ function mailRecipients(prompt?: string) {
   if (!prompt?.startsWith(prefix)) return;
   const text = prompt.slice(prefix.length);
   const boundaries = new Set([...text.matchAll(/, (?:from |attaching |“|saying “)/g)].map((match) => match.index));
-  const end = boundaries.values().next().value;
-  if (!end) return;
-  const recipients = text.slice(0, end);
+  const first = boundaries.values().next().value;
+  if (!first) return;
   const addresses: { role: string; address: string; display?: string }[] = [];
-  let consumed = 0, ambiguous = false;
-  for (const match of text.matchAll(/(?:^|, )((?:blind-)?copying )?(?:([^<>,\s@]+@[^<>,\s@]+)|([^<>]+?) <([^<>,\s@]+@[^<>,\s@]+)>)(?=, |$)/gy)) {
+  let end = 0, ambiguous = false;
+  for (const match of text.matchAll(/(?:^|, )(?:((?:blind-)?copying )?([^<>,\s@]+@[^<>,\s@]+)|(.+?) <([^<>,\s@]+@[^<>,\s@]+)>)(?=, |$)/gsy)) {
     const at = match.index + match[0].length;
-    if (at > end) {
+    if (end) {
       if (boundaries.has(at)) ambiguous = true;
       continue;
     }
-    addresses.push({ role: match[1] ?? "", address: match[2] ?? match[4], display: match[3]?.trim() });
-    consumed = at;
+    const [, role, bare, display, mailbox] = match;
+    if (display && addresses.length) ambiguous = true;
+    addresses.push({ role: role ?? "", address: bare ?? mailbox, display: display?.trim() });
+    if (boundaries.has(at)) end = at;
   }
-  if (consumed !== end && (addresses.length || recipients.includes("@"))) ambiguous = true;
-  const key = !ambiguous && consumed === end ? jcs(addresses.map(({ role, address }) => [role, address])) : undefined;
+  const recipients = text.slice(0, end || first);
+  if (!end && (addresses.length || recipients.includes("@") || /, (?:blind-)?copying /.test(recipients))) ambiguous = true;
+  const key = !ambiguous && end ? jcs(addresses.map(({ role, address }) => [role, address])) : undefined;
   return { recipients, addresses, ambiguous, key };
 }
 
 function mailEnvelope(prompt?: string) {
   const region = mailRecipients(prompt);
   if (!region) return;
-  const { recipients, addresses, ambiguous } = region;
-  if (!ambiguous && addresses.length < 2 && !recipients.includes(", copying ") && !recipients.includes(", blind-copying ")) return;
+  const { addresses, ambiguous } = region;
+  if (!ambiguous && addresses.length < 2) return;
   const mailbox = addresses.map(({ address }) => address);
   if (ambiguous) mailbox.push("");
   return { mailbox, labels: addresses.map(({ display }) => display), unresolvedEnvelope: ambiguous };
@@ -366,9 +368,9 @@ function sendPress(tool: string, args: Record<string, unknown>, tier?: NodeResul
 }
 
 function mailAddress(prompt: string) {
-  const to = mailRecipients(prompt)?.recipients.trim();
-  const named = /^(.+?)\s*<([^<>]+)>$/.exec(to ?? "");
-  return { display: named?.[1] ?? (to?.includes("@") ? undefined : to), mailbox: named?.[2] ?? (to?.includes("@") ? to : undefined) };
+  const region = mailRecipients(prompt);
+  const single = region?.key && region.addresses.length === 1 ? region.addresses[0] : undefined;
+  return { display: single?.display ?? (region?.addresses.length ? undefined : region?.recipients.trim()), mailbox: single?.address };
 }
 
 function mailPreview(prompt = "") {

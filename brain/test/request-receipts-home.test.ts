@@ -7940,6 +7940,11 @@ for (const [before, after] of [
   ["Bea @ Acme <b42@example.test>", "b42@example.test"],
   ["b42@example.test", "b42@example.test <b42@example.test>"],
   ["b42@example.test", "Green, Bea <b42@example.test>"],
+  ["b42@example.test", "Green, copying Bea <b42@example.test>"],
+  ["b42@example.test", "blind-copying Bea <b42@example.test>"],
+  ["b42@example.test", "Green, from London <b42@example.test>"],
+  ["b42@example.test", "Green, “Bea” <b42@example.test>"],
+  ["b42@example.test", "Green, Bea <Sales> <b42@example.test>"],
   ["Dana <b42@example.test>", "b42@example.test"],
   ["b42@example.test", "Dana <b42@example.test>"],
 ]) for (const target of ["Bea Green", "Dana"]) for (const match of [true, false]) {
@@ -8000,8 +8005,18 @@ for (const [before, after] of [
   });
 }
 
-for (const phase of ["initial", "changed", "same"]) for (const target of ["Bea Green", "Dana", "none"]) {
+const quotedTo = "b42@example.test, “Dana” <d93@example.test>";
+const namedTo = "b42@example.test, Dana <d93@example.test>";
+for (const [phase, before, after] of [
+  ["initial", quotedTo],
+  ["changed", "b42@example.test", quotedTo],
+  ["same", quotedTo, quotedTo],
+  ["initial named", namedTo],
+  ["bare then named", "b42@example.test, d93@example.test", namedTo],
+  ["same named", namedTo, namedTo],
+]) for (const target of ["Bea Green", "Dana", "none"]) {
   test(`KAR-537: an ambiguous Mail recipient boundary cannot identify a separate copy (${phase}, ${target})`, async (t) => {
+    const renew = !!after;
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
@@ -8021,8 +8036,8 @@ for (const phase of ["initial", "changed", "same"]) for (const target of ["Bea G
       if (call.type !== "call") return;
       const approval = call.args.approval;
       if (approval) calls.push(approval);
-      const to = phase === "changed" && !approval ? "b42@example.test" : "b42@example.test, “Dana” <d93@example.test>";
-      const result = approval === "fresh" || (phase === "initial" && approval) ? { ok: true, text: "Sent.", effect: "confirmed" }
+      const to = approval ? after : before;
+      const result = approval === "fresh" || (!renew && approval) ? { ok: true, text: "Sent.", effect: "confirmed" }
         : { ok: false, consent_token: approval ? "fresh" : "initial", consent_tier: "spoken",
           consent: `Send the email to ${to}, “Work”, saying “Hi”?` };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
@@ -8035,23 +8050,27 @@ for (const phase of ["initial", "changed", "same"]) for (const target of ["Bea G
     try {
       await request("ask", undefined, "Send the email to Bea Green");
       const old = ws.last("confirm")!.id;
-      if (phase !== "initial") await request("renew", old, "Yes");
+      if (renew) await request("renew", old, "Yes");
       const id = ws.last("confirm")!.id;
-      if (phase !== "initial") assert.notEqual(id, old);
+      if (renew) assert.notEqual(id, old);
+      const card = access().pendingConfirm;
+      assert.equal(card.following, "unresolved");
+      assert.ok(!card.stopAction.mailboxes?.includes("b42@example.test"));
+      if (renew) assert.equal(card.stopAction.mailRequest?.recipient, undefined);
       if (target !== "none") {
         await request("stop", undefined, `Stop the email to ${target}, not the email to Ada`);
         assert.match(ws.last("reply")!.text, /new request/);
         assert.equal(access().pendingConfirm, undefined);
       }
       assert.deepEqual(sent, []);
-      const expected = phase === "initial" ? [] : ["initial"];
+      const expected = renew ? ["initial"] : [];
       assert.deepEqual(calls, expected);
       held.release();
       for (const key of ["late", "duplicate"]) {
         await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: key });
         await drain();
       }
-      assert.deepEqual(calls, target === "none" ? [...expected, phase === "initial" ? "initial" : "fresh"] : expected);
+      assert.deepEqual(calls, target === "none" ? [...expected, renew ? "fresh" : "initial"] : expected);
       assert.deepEqual(sent, ["ada@example.test"]);
     } finally {
       held.release();

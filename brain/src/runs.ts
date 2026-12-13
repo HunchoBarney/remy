@@ -871,9 +871,10 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.tool === "messages_send") identity.add("text");
   const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
+    const batch = batchNames(pending.mailbox, pending.labels, pending.recipient);
     return { words: identity, subjects: identity, label, sending: true, mailRequest, possibleRecipients: pending.possibleRecipients,
       unresolvedContinuation: pending.unresolvedEnvelope,
-      ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
+      ...batch, mailboxes: pending.unresolvedEnvelope ? undefined : batch.mailboxes };
   }
   if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
     const group = pending.group;
