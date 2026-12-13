@@ -349,7 +349,7 @@ function mailAddress(prompt: string) {
   return { display: named?.[1] ?? (to?.includes("@") ? undefined : to), mailbox: named?.[2] ?? (to?.includes("@") ? to : undefined) };
 }
 
-function mailBody(prompt: string) {
+function mailBody(prompt = "") {
   return /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1];
 }
 
@@ -369,7 +369,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
   const body = mail ? mailBody(prompt) : undefined;
   const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
-  if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, envelope);
+  if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, envelope, body);
   if (previous?.following && mail?.mailbox) {
     return nextSendAction(previous, undefined, tool, "", undefined, { ...mail, contact: job.turn.consentRecipient }, body);
   }
@@ -377,12 +377,12 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
     return nextSendAction(previous, undefined, tool, "");
   }
   if (previous && tool !== "mail_send" && (!message || args.group === true || message.group)) {
-    const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt);
+    const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt, undefined, {}, sendBody(args));
     if (tool !== "messages_send") return next;
     if (next.opaqueGroup) return groupConversation(next, message?.group, args.chat);
   }
-  const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox } : mail ? { ...args, body } : args);
-  const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
+  const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox, body } : mail ? { ...args, body } : args);
+  const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task, args.text ?? body) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(envelope ?? mail) });
@@ -4098,7 +4098,7 @@ export class Home extends DurableObject<Env> {
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
         group: intendedGroup(steeringTask(job)),
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
-        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
+        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: mailBody(consent) } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
         ...(envelope ?? this.sendDestinations(action)) });
       prepared.set(job, step);
       if (!pinned) options.push(step);
@@ -5296,10 +5296,12 @@ export class Home extends DurableObject<Env> {
           const sending = tool === "messages_send" || tool === "mail_send" || sendPress(tool, args, result.consent_tier, result.consent);
           const actual = result.busy && tool === "messages_send" && args.group === true && !proposal.identity.opaqueGroup ? proposal.identity
             : sending && (result.consent || result.busy) ? macSendIdentity(going, tool, args, result.consent) : undefined;
-          proposal.retired = !actual && !result.ok && !result.unsure;
+          const current = this.runs.get(id) === going && going.proposing === proposal && !going.stopped
+            && !going.replaced && !going.turn.abort.signal.aborted && !going.approval?.withdrawn;
+          proposal.retired = !current || (!actual && !result.ok && !result.unsure);
           if (result.busy) proposal.busy = tool === "messages_send" || tool === "mail_send" ? "send" : "press";
-          resolveProposal?.(actual);
-          if (going.proposing === proposal) {
+          resolveProposal?.(current ? actual : undefined);
+          if (current) {
             going.retiredSend = proposal.retired && !result.consent && (!!role || sendRoles(going).includes("send"));
             going.proposing = actual && proposal.busy ? {
               identity: resolvingSend(actual, tool),
@@ -6260,7 +6262,7 @@ export class Home extends DurableObject<Env> {
       if (!approval.sending || !this.messageSend(action, tier, prompt)) return;
       const mac = action.tool === REMY_MAC ? action.arguments as { tool: string; args: Record<string, unknown> } : undefined;
       if (mac?.tool === "messages_send" && mac.args.group === true) {
-        const next = nextSendAction(approval, undefined, mac.tool, "");
+        const next = nextSendAction(approval, undefined, mac.tool, "", undefined, {}, sendBody(mac.args));
         if (next.opaqueGroup) return next;
       }
       if (mac && !sendPress(mac.tool, mac.args, tier, prompt)) return;
@@ -6560,8 +6562,9 @@ export class Home extends DurableObject<Env> {
       if (action?.tool === REMY_MAC && run.proposing && (envelope || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
-        confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, envelope)
-          : stopAction({ tool: "mail_send", sending: true, ...envelope, recipient: requestedRecipient({ recipient_email: envelope.mailbox }) });
+        const body = mailBody(turn.consent);
+        confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, envelope, body)
+          : stopAction({ tool: "mail_send", sending: true, ...envelope, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
       if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
     }

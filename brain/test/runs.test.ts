@@ -539,6 +539,19 @@ for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]) {
     const args = tool === "GMAIL_SEND_EMAIL" ? { recipient_email: mailbox, body: "Green" }
       : { message: { toRecipients: [{ emailAddress: { address: mailbox } }], body: { content: "Green" } } };
     const copy = stopAction({ tool: "mail_send", sending: true, mailbox: ["ada@example.test", mailbox] });
+    for (const [source, phrase, body] of [
+      ["“OK”", "Bea Green saying Green", "Green"],
+      ["OK!", "Bea I am outside, please hurry", "I am outside, please hurry"],
+      ["“Hi, Bea”", "Bea Green saying Green", "Green"],
+    ]) {
+      const prior = stopAction({ tool, request: "Email Cara", sending: true });
+      const request = `Email Cara saying ${source} and then email ${phrase} and then remind me to get milk`;
+      prior.following = followingSend({ request }, { body: source.replace(/[“”]/g, "") });
+      const next = nextSendAction(prior, undefined, tool, "", undefined, { mailbox }, body);
+      const name = body === "Green" ? "Bea Green" : "Bea";
+      const text = `Stop the email to ${name}, not the email to Ada`;
+      assert.deepEqual(stopTargets(text, [], [next, copy])?.declines, new Set([next, copy]));
+    }
     for (const [phrase, name] of [["Bea Green", "Bea"], ["Bea Green saying Green", "Bea Green"], ["Bea, Green", "Bea"]]) {
       const request = `Email ${phrase}`;
       const first = stopAction({ tool, request, recipient: stopRecipient(request, args), mailbox, sending: true });
