@@ -7936,6 +7936,101 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
   });
 }
 
+for (const [before, after, target, keep] of [
+  ["Ada <ada@example.test>", "Ada <ada@example.test>, copying bea@example.test", "Bea", false],
+  ["Ada <ada@example.test>", "Ada <ada@example.test>, blind-copying bea@example.test", "bea@example.test", false],
+  ["Ada <ada@example.test>", "Ada <ada@example.test>, copying bea@example.test", "Cara", true],
+  ["b42@example.test", "b42@example.test, Dana <d93@example.test>", "Bea Green", false],
+  ["b42@example.test", "Dana <d93@example.test>", "Bea Green", true],
+] as const) for (const crossing of [false, true]) {
+  test(`KAR-537: Stop sees the renewed Mail envelope before publication (${after}, ${target}, crossing: ${crossing})`, async (t) => {
+    const tool = "GMAIL_REPLY_TO_THREAD";
+    const { ws, frame, say, access, hooks, models, holdDispatch, holdAdmission, untilReply, drain, sent } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
+    const peer = target === "Bea Green";
+    const model = hooks.model;
+    let held: ReturnType<typeof holdDispatch> | undefined;
+    if (peer) {
+      hooks.model = async () => appsCall({ action: "run", tool, arguments: {
+        recipient_email: "ada@example.test", thread_id: "t1", message_body: "Hi", cc: ["b42@example.test"],
+      } });
+      await say("reply", "Reply all to the email from Ada");
+      held = holdDispatch();
+      await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
+      await held.preparing;
+    }
+    hooks.get = async () => {};
+    const calls: string[] = [], send = ws.send.bind(ws);
+    hooks.model = async (request) => {
+      const { input } = await request.clone().json() as { input: any[] };
+      if (JSON.stringify(input.findLast((row) => row.role === "user")?.content).includes("Stop")) return model(request);
+      const remind = calls.includes("fresh");
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: remind ? "reminders" : "mail", status: "completed",
+        arguments: JSON.stringify(remind ? { action: "add", title: "milk", final: true } : { action: "send", draft_id: 7 }) }], models());
+    };
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approval = call.args.approval;
+      if (approval || call.tool === "add_reminder") calls.push(approval ?? call.tool);
+      const result = approval === "fresh" || call.tool === "add_reminder" ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent_token: approval ? "fresh" : "initial", consent_tier: "spoken",
+          consent: `Send the email to ${approval ? after : before}, “Work”, saying “Hi”?` };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    let admission: ReturnType<typeof holdAdmission> | undefined;
+    try {
+      const asked = untilReply("ask");
+      await frame(ws, "request", spokenAnswer("ask", undefined, `Send the email to ${peer ? "Bea Green" : "Ada"} and then remind me to get milk`));
+      await asked;
+      const old = ws.last("confirm")!.id;
+      hooks.get = async (key) => {
+        if (key !== "learning" || access().runs.get("renew")?.turn.consentToken !== "fresh") return;
+        hooks.get = async () => {};
+        ready.resolve();
+        await release.promise;
+      };
+      const renewal = frame(ws, "request", spokenAnswer("renew", old));
+      await ready.promise;
+      assert.equal(ws.last("confirm")!.id, old);
+      admission = crossing ? holdAdmission() : undefined;
+      const replied = untilReply("stop");
+      const stop = frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}, not the email to Ada`));
+      if (admission) {
+        await admission.checking;
+        release.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        admission.release();
+      }
+      await Promise.all([stop, replied]);
+      if (!keep) assert.doesNotMatch(ws.last("reply")!.text, /already started/);
+      if (peer && !keep) assert.match(ws.last("reply")!.text, /new request/);
+      release.resolve();
+      held?.release();
+      await renewal;
+      await drain();
+      const current = ws.last("confirm")!.id;
+      assert.equal(current !== old, keep);
+      assert.equal(access().pendingConfirm?.id, keep ? current : undefined);
+      assert.deepEqual(calls, ["initial"]);
+      for (const id of [old, current, current]) {
+        await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: crypto.randomUUID() });
+        await drain();
+      }
+      assert.deepEqual(calls, keep ? ["initial", "fresh", "add_reminder"] : ["initial"]);
+      assert.deepEqual(sent, peer ? ["ada@example.test"] : []);
+    } finally {
+      admission?.release();
+      release.resolve();
+      held?.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 const addressInPreview = "Please contact Dana <d93@example.test>, from 9am on Tuesday.";
 for (const [before, after, oldPreview = "Hi", preview = "Hi"] of [
   ["b42@example.test", "Bea @ Acme <b42@example.test>"],

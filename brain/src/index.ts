@@ -4071,7 +4071,7 @@ export class Home extends DurableObject<Env> {
 
   private retireQuestion(ws: WebSocket, card: NonNullable<Home["pendingConfirm"]>): boolean {
     const replay = card.busy && [...this.runs.values()].find((run) => card.answers?.has(run.id)
-      && run.turn.pendingAction === this.pendingAction && run.dispatched !== undefined);
+      && run.turn.pendingAction === this.pendingAction && run.dispatched !== undefined && !run.turn.consent);
     if (replay) {
       card.withdrawn = true;
       this.runStopped(replay.id);
@@ -6622,7 +6622,9 @@ export class Home extends DurableObject<Env> {
         confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, { ...envelope, possibleRecipients }, body)
           : stopAction({ tool: "mail_send", sending: true, ...envelope, possibleRecipients, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
-      if (approval?.completed && action && this.messageSend(action, turn.consentTier, turn.consent)) approval.preparing = this.stopIdentity({ ...confirm }, action);
+      if (approval && (approval.completed || renewingMail) && action && this.messageSend(action, turn.consentTier, turn.consent)) {
+        approval.preparing = this.stopIdentity({ ...confirm }, action);
+      }
     }
     if (!run.replaced && !unconfirmed && state === "confirm" && this.receiptOpen(id) && remoteCloud && turn.consentAction && turn.consentAction.tool !== REMY_MAC) {
       const { node, home, keyed } = attachment;
