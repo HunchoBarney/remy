@@ -7724,11 +7724,17 @@ for (const title of ["Ada & Bea", "Bea & Ada", "Ada, Bea", "Bea, Ada"]) for (con
   });
 }
 
-for (const phase of ["pending", "shown", "approving"]) for (const second of ["same", "other", "direct", "failed"]) for (const bounded of ["", "first", "second", "both"]) {
-  if (bounded && second !== "same" && second !== "other") continue;
-  const title = bounded ? "Ada & Bea" : "Sam Woods";
+const competingChats = [
+  ...["same", "other", "direct", "failed"].flatMap((second) =>
+    (second === "same" || second === "other" ? ["", "first", "second", "both"] : [""])
+      .map((bounded) => ({ second, bounded, direct: "", title: bounded ? "Ada & Bea" : "Sam Woods" }))),
+  ...["Ada", "Bea"].flatMap((direct) => ["Team", "Ada & Bea", "Bea & Ada"]
+    .map((title) => ({ second: title, bounded: "", direct, title }))),
+];
+for (const phase of ["pending", "shown", "approving"]) for (const { second, bounded, direct, title } of competingChats) {
   const firstNamed = bounded === "first" || bounded === "both", secondNamed = bounded === "second" || bounded === "both";
-  const scenario = bounded ? `bounded group label (${bounded}) competes with the original` : "a late conversation label competes with the original";
+  const scenario = direct ? `a title-only group competes with ${direct}`
+    : bounded ? `bounded group label (${bounded}) competes with the original` : "a late conversation label competes with the original";
   test(`KAR-537: ${scenario} ${phase} group (${second})`, async (t) => {
     const { ws, frame, access, hooks, models, untilReply, holdAdmission, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const first = Promise.withResolvers<string>(), next = Promise.withResolvers<string>();
@@ -7736,8 +7742,9 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
     hooks.model = async (request) => {
       if (models() > 2) return model(request);
       const named = models() === 1 ? firstNamed : secondNamed;
+      const destination = direct && models() === 1 ? { chat: direct } : named || direct ? { group: true, chat: title } : {};
       return modelReply([{ type: "function_call", id: `s${models()}`, call_id: `s${models()}`, status: "completed", name: "messages",
-        arguments: JSON.stringify({ action: "send", ...(named ? { group: true, chat: title } : {}), text: models() === 1 ? "First" : "Second", final: true }) }], models());
+        arguments: JSON.stringify({ action: "send", ...destination, text: models() === 1 ? "First" : "Second", final: true }) }], models());
     };
     t.mock.method(ws, "send", (raw: string) => {
       send(raw);
@@ -7749,13 +7756,14 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
     });
     const show = (id: string, body: string, who: string) => frame(ws, "result", { id, ok: false, consent_tier: "spoken",
       consent_token: body, consent: `Send “${body}” to ${who} in Messages?` });
-    await frame(ws, "request", spokenAnswer("one", undefined, `Text ${firstNamed ? "Ada and Bea" : "this chat"} saying First`));
+    await frame(ws, "request", spokenAnswer("one", undefined, `Text ${direct || (firstNamed ? "Ada and Bea" : "this chat")} saying First`));
     const a = await first.promise;
-    await frame(ws, "request", spokenAnswer("two", undefined, `Text ${secondNamed ? "Ada and Bea" : "this chat"} saying Second`));
+    await frame(ws, "request", spokenAnswer("two", undefined, `Text ${direct ? `the group ${title}` : secondNamed ? "Ada and Bea" : "this chat"} saying Second`));
     const b = await next.promise;
+    const showFirst = () => show(a, "First", direct ? `${direct}, one-on-one,` : `the group ${title}`);
     if (phase !== "pending") {
       const asked = untilReply("one");
-      await show(a, "First", `the group ${title}`);
+      await showFirst();
       await asked;
     }
     const busy = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -7768,9 +7776,10 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
     const admission = holdAdmission();
     try {
       const replied = untilReply("stop");
-      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, `Cancel the texts, not the text to ${title}`));
+      const text = direct ? "Stop the text to Bea, not the text to Ada" : `Cancel the texts, not the text to ${title}`;
+      const stopping = frame(ws, "request", spokenAnswer("stop", undefined, text));
       await admission.checking;
-      if (phase === "pending") await show(a, "First", `the group ${title}`);
+      if (phase === "pending") await showFirst();
       if (second === "failed") await frame(ws, "result", { id: b, ok: false, error: "No chat found." });
       else await show(b, "Second", second === "direct" ? "Sam Woods, one-on-one," : second === "other" ? "the group Alex Grey" : `the group ${title}`);
       admission.release();
@@ -7780,12 +7789,14 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
       await yes;
       await drain();
       const card = ws.last("confirm");
-      if (second === "same") assert.equal(access().pendingConfirm, undefined);
+      const both = second === "same" || direct === "Bea";
+      if (both) assert.equal(access().pendingConfirm, undefined);
+      if (direct && !both && id && !yes) assert.equal(access().pendingConfirm?.id, id);
       if (card) for (const request of ["late", "duplicate"]) {
         await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request });
         await drain();
       }
-      assert.deepEqual(calls, second === "same" ? [] : [second === "direct" ? "Second" : "First"]);
+      assert.deepEqual(calls, both ? [] : [second === "direct" ? "Second" : "First"]);
     } finally {
       admission.release();
       release.resolve();
@@ -7795,21 +7806,27 @@ for (const phase of ["pending", "shown", "approving"]) for (const second of ["sa
   });
 }
 
-for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const display of ["Bea", "Smith, Bea"]) {
-  const scenario = display === "Bea" ? "a late single mailbox" : "a comma-formatted Mail recipient";
+for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const display of ["Bea", "Smith, Bea"]) for (const continued of ["", "send the email to", "reply to the email from"]) {
+  const scenario = continued ? `a continued Mail recipient (${continued} ${display})` : display === "Bea" ? "a late single mailbox" : "a comma-formatted Mail recipient";
   test(`KAR-537: ${scenario} competes with an earlier ${copy} (match: ${match})`, async (t) => {
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdAdmission, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
     const args = { recipient_email: "ada@example.test", thread_id: "t1", message_body: "Hi", [copy]: [match ? "b42@example.test" : "b42@other.test"] };
+    const model = hooks.model;
     hooks.model = async () => appsCall({ action: "run", tool, arguments: args });
     await say("reply", "Reply all to the email from Ada");
     const card = ws.last("confirm")!, held = holdDispatch();
     await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
     await held.preparing;
     hooks.get = async () => {};
-    hooks.model = async () => modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail",
-      arguments: JSON.stringify({ action: "send", draft_id: 7, final: true }), status: "completed" }], models());
+    hooks.model = async (request) => {
+      if (continued && models() === 2) return appsCall({ action: "run", tool,
+        arguments: { recipient_email: "cara@example.test", thread_id: "t2", message_body: "OK" } });
+      if (continued && models() === 3) return model(request);
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail",
+        arguments: JSON.stringify({ action: "send", draft_id: 7, final: true }), status: "completed" }], models());
+    };
     const proposed = Promise.withResolvers<string>(), send = ws.send.bind(ws);
     t.mock.method(ws, "send", (raw: string) => {
       send(raw);
@@ -7818,7 +7835,14 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
       if (!call.args.approval) return proposed.resolve(call.id);
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, effect: "confirmed", text: "Sent." }));
     });
-    await frame(ws, "request", spokenAnswer("single", undefined, "Send the email to Bea saying Hi"));
+    if (continued) {
+      const replied = untilReply("cara");
+      await frame(ws, "request", spokenAnswer("cara", undefined, `Reply to the email from Cara saying OK and then ${continued} Bea saying Hi`));
+      await replied;
+      const first = ws.last("confirm")!.id;
+      assert.notEqual(first, card.id);
+      await frame(ws, "request", spokenAnswer("single", first));
+    } else await frame(ws, "request", spokenAnswer("single", undefined, "Send the email to Bea saying Hi"));
     const id = await proposed.promise;
     const admission = holdAdmission();
     try {
@@ -7827,7 +7851,8 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
       await admission.checking;
       held.release();
       await new Promise<void>((resolve) => setImmediate(resolve));
-      assert.deepEqual(sent, []);
+      const earlier = continued ? ["cara@example.test"] : [];
+      assert.deepEqual(sent, earlier);
       await frame(ws, "result", { id, ok: false, consent: `Send the email to ${display} <b42@example.test>, saying “Hi”?`, consent_token: "single", consent_tier: "spoken" });
       admission.release();
       await Promise.all([stopping, reply]);
@@ -7837,7 +7862,7 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
         await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true, request });
         await drain();
       }
-      assert.deepEqual(sent, match ? [] : ["ada@example.test"]);
+      assert.deepEqual(sent, match ? earlier : [...earlier, "ada@example.test"]);
       assert.deepEqual(ws.sent.filter((row) => row.type === "call").map((row) => row.args.approval), [undefined]);
     } finally {
       held.release();

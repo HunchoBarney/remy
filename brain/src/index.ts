@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, type Control, control, declines, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -365,8 +365,9 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
   const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
   if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, envelope);
-  if (previous?.following?.length && mail?.mailbox && !mail.display && !job.turn.consentRecipient) {
-    return nextSendAction(previous, undefined, tool, "", undefined, mail);
+  if (previous?.following?.length && mail?.mailbox) {
+    const body = /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1];
+    return nextSendAction(previous, undefined, tool, "", undefined, { ...mail, contact: job.turn.consentRecipient }, body);
   }
   if (previous && tool === "mail_send" && !prompt && !job.turn.consentRecipient) {
     return nextSendAction(previous, undefined, tool, "");
@@ -374,27 +375,22 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   if (previous && tool !== "mail_send" && (!message || args.group === true || message.group)) {
     const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt);
     if (tool !== "messages_send") return next;
-    if (next.opaqueGroup) return { ...next, groupTitle: message?.group };
+    if (next.opaqueGroup) return groupConversation(next, message?.group, args.chat);
   }
   const recipient = message ?? (envelope ? { recipient_email: envelope.mailbox } : args);
   const action = stopAction({ tool, sending: true, request, group: !previous ? intendedGroup(task) : undefined,
     contact: tool === "messages_send" && args.group !== true ? args.chat : job.turn.consentRecipient,
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(envelope ?? mail) });
-  if (message?.group) {
-    if (action.opaqueGroup) return { ...action, groupTitle: message.group };
-    return { ...action, recipients: [[]], unknownRecipient: true, unresolvedChat: message.group };
-  }
+  if (message?.group || (message && args.group === true && !prompt)) return groupConversation(action, message?.group, args.chat);
   if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
     retainRequestedContact(action, previous?.following ?? task, args.text ?? /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1]);
   }
   return action;
 }
 
-function resolvingSend(identity: StopAction, tool: string, args: Record<string, unknown>): StopAction {
-  const titleOnly = tool === "messages_send" && args.group === true && !!args.chat && !identity.opaqueGroup;
-  return { ...identity, recipients: titleOnly ? [[]] : identity.recipients, unknownRecipient: true,
-    resolvingRecipient: !titleOnly, resolvingChat: tool === "messages_send" };
+function resolvingSend(identity: StopAction, tool: string): StopAction {
+  return { ...identity, unknownRecipient: true, resolvingRecipient: true, resolvingChat: tool === "messages_send" };
 }
 
 async function finishApproval(approval: SendApproval, turn: Turn) {
@@ -5279,7 +5275,7 @@ export class Home extends DurableObject<Env> {
         const identity = macSendIdentity(going, tool, args);
         going.retiredSend = false;
         proposal = going.proposing = {
-          identity: resolvingSend(identity, tool, args),
+          identity: resolvingSend(identity, tool),
           resolved: new Promise<StopAction | undefined>((resolve) => { resolveProposal = resolve; }),
         };
         if (going.approval) going.approval.preparing = proposal.identity;
@@ -5294,14 +5290,15 @@ export class Home extends DurableObject<Env> {
       const settle = (result: NodeResult) => {
         if (going && proposal) {
           const sending = tool === "messages_send" || tool === "mail_send" || sendPress(tool, args, result.consent_tier, result.consent);
-          const actual = sending && (result.consent || result.busy) ? macSendIdentity(going, tool, args, result.consent) : undefined;
+          const actual = result.busy && tool === "messages_send" && args.group === true && !proposal.identity.opaqueGroup ? proposal.identity
+            : sending && (result.consent || result.busy) ? macSendIdentity(going, tool, args, result.consent) : undefined;
           proposal.retired = !actual && !result.ok && !result.unsure;
           if (result.busy) proposal.busy = tool === "messages_send" || tool === "mail_send" ? "send" : "press";
           resolveProposal?.(actual);
           if (going.proposing === proposal) {
             going.retiredSend = proposal.retired && !result.consent && (!!role || sendRoles(going).includes("send"));
             going.proposing = actual && proposal.busy ? {
-              identity: resolvingSend(actual, tool, args),
+              identity: resolvingSend(actual, tool),
               resolved: Promise.resolve(actual), busy: proposal.busy,
             } : actual ? { identity: actual } : undefined;
             if (going.approval?.preparing === proposal.identity) {
@@ -5645,19 +5642,22 @@ export class Home extends DurableObject<Env> {
     return [...this.runs.values()].filter((run) => !run.stopped && (!run.turn.abort.signal.aborted || run.turn.consent !== undefined));
   }
 
+  private stopRuns(runs: Run[], stopped?: string) {
+    for (const run of runs) if (!run.stopped) this.stopRun(run);
+    const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
+    const said = stopped ?? (runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
+      : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
+      : runs.length > 1 && runs.length === this.runs.size && runs.every((run) => this.runs.get(run.id) === run)
+        ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
+    return cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said;
+  }
+
   /** A spoken stop or progress question about the runs going now, answered from their state. */
-  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = "", stopped?: string): Promise<void> {
+  private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = ""): Promise<void> {
     if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
     if (steer.kind === "clarify") return this.say(ws, id, text, via, "I didn't stop anything. Say “stop” followed by the task name.");
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
-    if (steer.kind === "stop") {
-      for (const run of runs) this.stopRun(run);
-      const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
-      const said = stopped ?? (runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
-        : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
-        : runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
-      return this.say(ws, id, text, via, prefix + (cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said));
-    }
+    if (steer.kind === "stop") return this.say(ws, id, text, via, prefix + this.stopRuns(runs));
     const now = Date.now();
     return this.say(ws, id, text, via, runs.map((run) => {
       const minutes = Math.floor((now - run.started) / 60_000);
@@ -5710,10 +5710,23 @@ export class Home extends DurableObject<Env> {
     if (staleSocket()) return;
     const withdrawal = ingress?.withdrawal;
     if (withdrawal) {
-      const { send, remotes = [], jobs, targets } = withdrawal;
+      const { send, remotes = [], jobs, targets, proposals = [] } = withdrawal;
+      const stopped = new Set<Run>();
+      const node = attached(ws).node;
+      const stale = () => !node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
+        || attached(ws).node !== node || (send && node !== send.node);
+      if (!node || stale()) return;
+      if (!withdrawal.resolve && proposals.some(({ wait }) => wait)) {
+        for (const { target, proposal, wait } of proposals) {
+          if (wait || proposal.retired || !("turn" in target) || !target.chat || target.proposing !== proposal) continue;
+          if (target.node !== node || this.runs.get(target.id) !== target || target.stopped) continue;
+          this.stopRun(target);
+          stopped.add(target);
+        }
+      }
       const excluded = new Set<Run | SendApproval>();
       const results = new Map<StopAction, StopAction | undefined>();
-      for (const { target, proposal, wait } of withdrawal.proposals ?? []) {
+      for (const { target, proposal, wait } of proposals) {
         if (proposal.retired) {
           excluded.add(target);
           results.set(proposal.identity, undefined);
@@ -5736,15 +5749,14 @@ export class Home extends DurableObject<Env> {
         else if (actual.opaqueGroup) withdrawal.wholeSend = true;
       }
       if (ingress?.admission?.live() === false || work?.abort.signal.aborted) return stoppedBeforeRun();
-      const node = attached(ws).node;
-      if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) || (send && node !== send.node)) return;
+      if (stale()) return;
       const held = remotes.filter((remote) => !excluded.has(remote.job) && this.remoteCurrent(remote, ws));
       const running = this.steeringRuns();
       const live = this.activeSends(node, ws, running);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
       const selected = targets.filter((target) => !excluded.has(target) && (live.includes(target) || waiting(target)));
-      const stopped = new Set(jobs.filter((job) => !excluded.has(job) && running.includes(job)
-        && !remotes.some((remote) => remote.job === job && !held.includes(remote))));
+      for (const job of jobs) if (!excluded.has(job) && running.includes(job)
+        && !remotes.some((remote) => remote.job === job && !held.includes(remote))) stopped.add(job);
       if (!stopped.size && !held.length && !selected.length && !excluded.size && (targets.length || remotes.length || (send && !live.includes(send) && !waiting(send)))) return void await confirmationChanged();
       let dispatched = false, declined = false;
       for (const target of selected) {
@@ -5774,7 +5786,7 @@ export class Home extends DurableObject<Env> {
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {
         const prefix = dispatched ? warning + " " : declined ? "I declined the pending action. " : "";
-        return void await this.steer(ws, id, text, via, { kind: "stop", runs: [...stopped].map((run) => run.id) }, prefix, withheld);
+        return void await this.say(ws, id, text, via, prefix + this.stopRuns([...stopped], withheld));
       }
       if (!selected.length) return void await this.steer(ws, id, text, via, { kind: "clarify" });
       return void await this.say(ws, id, text, via, dispatched ? warning : withheld ?? "Okay, I won't do that.");

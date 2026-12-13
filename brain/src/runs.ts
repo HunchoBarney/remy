@@ -391,6 +391,21 @@ function addressedGroup(role: string, recipient: string[]) {
   if (names.length > 1) return { role, names };
 }
 
+export function groupConversation(action: StopAction, title?: string, chat?: unknown): StopAction {
+  if (action.opaqueGroup) {
+    const requested = action.recipients.map((name) => name.join(" ")).join(" and ");
+    const first = action.recipients[0].join(" ");
+    const qualified = [title, chat].some((label) => {
+      if (typeof label !== "string") return false;
+      const whole = words(label.replace(/[,&]/g, " and ")).join(" ");
+      const prefix = requested.length - whole.length - 1;
+      return prefix > 0 && prefix < first.length && requested.endsWith(` ${whole}`);
+    });
+    if (!qualified) return { ...action, groupTitle: title };
+  }
+  return { ...action, opaqueGroup: false, nextRecipient: undefined, recipients: [[]], unknownRecipient: true, unresolvedChat: title };
+}
+
 function addressedNames(recipient: string[]) {
   const names: string[][] = [];
   for (const part of recipientWords(recipient).join(" ").split(NAME_SEPARATOR)) {
@@ -727,11 +742,15 @@ export function stopAction(pending: PendingTask): StopAction {
 }
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
-  destinations: Pick<PendingTask, "mailbox" | "labels"> = {}): StopAction {
+  destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
   const end = prior.findIndex((word) => BREAK.has(word));
   const next = previous.following ?? (end > 0 ? prior.slice(end + 1) : []);
   const address = messageAddress(next);
   const recipient = address ? next.slice(address.start, address.end) : [];
+  if (address && tool === "mail_send" && typeof destinations.mailbox === "string") {
+    const names = addressedNames(beforeBody(recipient, body));
+    return stopAction({ request: address.role, recipient: names.length === 1 ? names[0] : undefined, tool, sending: true, ...destinations });
+  }
   const group = address && addressedGroup(address.role, recipient);
   if ((!group || destinations.mailbox) && stopRecipient(prompt).length) return stopAction({ request: prompt, tool, sending: true, ...destinations });
   if (address && recipient.length) {
