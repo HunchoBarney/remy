@@ -217,7 +217,7 @@ const stopTerms = (part: string) => termsOf(words(part));
 
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
-  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; opaqueGroup?: boolean; unresolvedChat?: string;
+  label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean; opaqueGroup?: boolean; unresolvedChat?: string;
   mailboxes?: string[]; mailboxRecipient?: string[];
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
 }
@@ -543,11 +543,12 @@ function matches({ terms, recipient, literal, conversation }: Reference, task: S
   return match && (!at || at === task.addressed?.length);
 }
 
-export function namesCurrentChat(text: string, action: StopAction) {
+export function namesCurrentChat(text: string, action: StopAction, includeBroad = false) {
   const stop = STOP.exec(text.trim().replace(REQUEST_PREFIX, ""));
   if (!stop) return false;
-  const [target] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
+  const [target, ...exclusions] = (stop[1] ?? stop[2] ?? "").split(STOP_EXCLUSION);
   const { requested } = references(target, [], [action], true);
+  if (includeBroad && conversationLabel(requested, exclusions) && matches(requested[0], action)) return true;
   return requested.some((name) => name.recipient.length && action.recipients.some((addressed) =>
     matches(name, { ...action, recipients: [addressed], addressed })));
 }
@@ -564,7 +565,7 @@ function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
   return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], !!cards.length) };
 }
 
-function excludedConversation({ requested, exclusions, names }: ReturnType<typeof resolveNames>, cards: StopAction[]): Reference | undefined {
+function conversationLabel(requested: Reference[], exclusions: string[]) {
   if (exclusions.length !== 1 || requested.length !== 1 || requested[0].recipient.length || requested[0].terms.length !== 1) return;
   const [role] = requested[0].terms;
   if (role !== "message" && role !== "text" && role !== "send") return;
@@ -573,6 +574,13 @@ function excludedConversation({ requested, exclusions, names }: ReturnType<typeo
   const recipient = literal.filter((part) => part.person).map((part) => part.word);
   if (!recipient.length || !terms.length) return;
   const clause = exclusions[0].trim().toLowerCase();
+  return { role, terms, recipient, clause };
+}
+
+function excludedConversation({ requested, exclusions, names }: ReturnType<typeof resolveNames>, cards: StopAction[]): Reference | undefined {
+  const label = conversationLabel(requested, exclusions);
+  if (!label) return;
+  const { role, terms, recipient, clause } = label;
   const found = cards.filter((card) => card.unresolvedChat && card.subjects.has(role)
     && terms.every((word) => card.subjects.has(word)) && clause.endsWith(` ${card.unresolvedChat.toLowerCase()}`)
     && words(card.unresolvedChat).join(" ") === recipient.join(" "));
@@ -678,7 +686,7 @@ function batchNames(destinations: unknown[], labels: PendingTask["labels"], reci
   }));
   const known = [...recipients, ...members.map(({ alias }) => alias)];
   const captions = labels?.flatMap((label, i) => label && !members[i].alias.length ? [label] : []) ?? [];
-  const unassigned = [recipientWords(recipient).join(" "), ...new Set(captions)].flatMap((text) => text.split(NAME_SEPARATOR)).map(words)
+  const unassigned = [...addressedNames(recipient), ...[...new Set(captions)].flatMap((text) => text.split(NAME_SEPARATOR)).map(words)]
     .filter((name) => name.length && !known.some((address) => name.every((word, i) => word === address[i])));
   return { recipients, nextRecipient: 0, members, unassigned, mailboxes };
 }
@@ -708,7 +716,8 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.recipient?.length) recipients.push(pending.recipient);
   if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
-  const mailboxRecipient = pending.recipient?.length ? pending.recipient : typeof pending.contact === "string" ? words(pending.contact) : undefined;
+  const names = mailbox && pending.recipient?.length ? addressedNames(pending.recipient) : [];
+  const mailboxRecipient = names.length === 1 ? names[0] : !names.length && typeof pending.contact === "string" ? words(pending.contact) : undefined;
   return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending,
     mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: mailbox ? mailboxRecipient : undefined,
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
@@ -739,7 +748,12 @@ function namedMailbox(action: StopAction, name: Reference) {
   if (mailboxRecipient?.length === name.recipient.length && name.recipient.every((word, i) => mailboxRecipient[i] === word)) return mailboxes[0];
 }
 
-function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], generic = false) {
+interface ActionSelection {
+  stopped: Set<string>; declines: Set<StopAction>; recipients: Map<StopAction, Set<number>>;
+  resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<StopAction, StopAction | undefined>;
+}
+
+function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], generic = false, settled = false): ActionSelection | undefined {
   if (!actions.length) return;
   const cards = actions.flatMap<{ action: StopAction; card: StopAction; index?: number }>((action) => {
     if (action.nextRecipient === undefined) return [{ action, card: action }];
@@ -757,6 +771,10 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   if (conversation) resolved.protectedNames = [conversation];
   const { requested, protectedNames, names } = resolved;
   const declines = new Set<StopAction>();
+  const resolvingChats = !settled && conversationLabel(requested, resolved.exclusions)
+    && identities.some((card) => card.resolvingChat && matches(requested[0], card));
+  const resolvingMail = !settled && identities.some((card) => card.resolvingRecipient && card.subjects.has("email")
+    && requested.some((name) => name.recipient.length && name.terms.every((word) => card.subjects.has(word))));
   const decisions = cards.map(({ action, card, index }) => {
     if (generic && card.sending && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
       const identity = new Set([...card.words, "message"]);
@@ -773,6 +791,8 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
     if ((action.resolvingRecipient || action.unresolvedChat) && requested.some(relevant)) declines.add(action);
+    if (resolvingChats && (action.resolvingChat || action.unresolvedChat) && targets.length) declines.add(action);
+    if (resolvingMail && action.mailboxes?.length && !action.completed) declines.add(action);
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));
     return { card, action, index, targets, protectedCard, unresolvedExclusion };
   });
@@ -781,7 +801,6 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();
   const recipients = new Map<StopAction, Set<number>>();
-  const withdrawnMailboxes = new Set<string>();
   const protectedActions = new Set(decisions.filter(({ protectedCard }) => protectedCard).map(({ action }) => action));
   for (const name of requested) {
     const jobs = selected.filter((task) => matches(name, task));
@@ -791,7 +810,6 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       const identified = new Set(withdraw.map(({ action }) => namedMailbox(action, name)).filter((mailbox) => mailbox !== undefined));
       if (identified.size === 1) {
         const [mailbox] = identified;
-        withdrawnMailboxes.add(mailbox);
         for (const candidate of decisions) {
           if (candidate.action.mailboxes?.[candidate.index ?? 0] === mailbox && !withdraw.includes(candidate)) withdraw.push(candidate);
         }
@@ -807,7 +825,23 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       }
     }
   }
-  return { stopped, declines, recipients, withdrawnMailboxes };
+  const captured = resolvingChats || resolvingMail ? runs.map((run) => ({ ...run })) : undefined;
+  const resolve = captured ? (results: Map<StopAction, StopAction | undefined>) => {
+    const originals = new Map(actions.map((action) => [action, results.has(action) ? results.get(action) : action]));
+    const current = [...originals.values()].filter((action) => action !== undefined);
+    const final = actionStop(phrase, captured, current, generic, true);
+    const decisions = new Map<StopAction, StopAction | undefined>();
+    for (const original of declines) {
+      const actual = originals.get(original);
+      const keep = actual && final?.declines.has(actual) ? actual : undefined;
+      decisions.set(original, keep);
+      const indices = keep && final?.recipients.get(keep);
+      if (indices) recipients.set(original, indices);
+      else recipients.delete(original);
+    }
+    return decisions;
+  } : undefined;
+  return { stopped, declines, recipients, resolve };
 }
 
 export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,

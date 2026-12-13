@@ -506,3 +506,20 @@ test("KAR-537: only a unique whole conversation label can exclude an open group 
     if (title === "Ada & Bea") assert.equal(selected("Cancel the texts, not the text to Bea & Ada").has(chat), true);
   }
 });
+
+test("KAR-537: a later clause is neither the single recipient nor an unassigned copy", () => {
+  const text = "Stop the email to Bea, not the email to Ada";
+  const tool = "GMAIL_SEND_EMAIL";
+  const reply = stopAction({ tool, sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
+  for (const suffix of [" saying Hi", " and then remind me to get milk", " saying Hi and then remind me to get milk"]) {
+    const request = `Email Bea${suffix}`;
+    const single = stopAction({ request, tool, sending: true, recipient: stopRecipient(request, { body: "Hi" }), mailbox: "b42@example.test" });
+    assert.deepEqual(stopTargets(text, [], [single, reply])?.declines, new Set([single, reply]));
+  }
+  const mailbox = ["ada@example.test", "c42@example.test"];
+  for (const suffix of [" saying Hi Bea", " and then remind me to call Bea"]) {
+    const request = `Send the email to Ada and Cara${suffix}`;
+    const other = stopAction({ request, tool, sending: true, recipient: stopRecipient(request, { recipient_email: mailbox }), mailbox });
+    assert.deepEqual(stopTargets(text, [], [other])?.declines, new Set());
+  }
+});

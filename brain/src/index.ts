@@ -180,7 +180,12 @@ type ClarificationPrompt = ClarificationSelection & {
 type RequestContext = {
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
-  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; withdrawnMailboxes?: Set<string>; wholeSend?: boolean; unresolvedChat?: boolean; proposals?: ProposalCheck[]; release?(): void };
+  withdrawal?: {
+    send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
+    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; proposals?: ProposalCheck[];
+    resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<Run | SendApproval, StopAction | undefined>;
+    release?(): void;
+  };
   admission?: { live(): boolean; finish(): void }; started?: boolean;
 };
 function sameClarificationScope(a: ClarificationScope | null, b: ClarificationScope | null): boolean {
@@ -382,7 +387,8 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
 
 function resolvingSend(identity: StopAction, tool: string, args: Record<string, unknown>): StopAction {
   const titleOnly = tool === "messages_send" && args.group === true && !!args.chat && !identity.opaqueGroup;
-  return { ...identity, recipients: titleOnly ? [[]] : identity.recipients, unknownRecipient: true, resolvingRecipient: !titleOnly };
+  return { ...identity, recipients: titleOnly ? [[]] : identity.recipients, unknownRecipient: true,
+    resolvingRecipient: !titleOnly, resolvingChat: tool === "messages_send" };
 }
 
 async function finishApproval(approval: SendApproval, turn: Turn) {
@@ -4072,7 +4078,7 @@ export class Home extends DurableObject<Env> {
     const prepared = new Map<Run, StopAction>();
     for (const job of others) {
       if (!pinned && !answeringSend && job.node === node && job.proposing
-          && (!job.chat || (!waiting && others.length === 1) || namesCurrentChat(text, job.proposing.identity))) {
+          && (!job.chat || (!waiting && others.length === 1) || namesCurrentChat(text, job.proposing.identity, true))) {
         prepared.set(job, job.proposing.identity);
         options.push(job.proposing.identity);
         continue;
@@ -4121,9 +4127,19 @@ export class Home extends DurableObject<Env> {
       const known = job.chat && (declines(text, [], true) || namesCurrentChat(text, proposal.identity));
       proposals.push({ target: job.approval ?? job, proposal, wait: known ? undefined : proposal.resolved });
     }
-    const unresolvedChat = [...selected.declines].some((step) => step.unresolvedChat);
-    const withdrawnMailboxes = "withdrawnMailboxes" in selected ? selected.withdrawnMailboxes : undefined;
-    return { send, remotes, jobs, targets, recipients, withdrawnMailboxes, wholeSend, unresolvedChat, proposals,
+    const recheck = "resolve" in selected && selected.resolve;
+    const originals = new Map<Run | SendApproval, StopAction>();
+    if (recheck) {
+      for (const target of targets) originals.set(target, current(target));
+      for (const [job, step] of prepared) if (selected.declines.has(step)) originals.set(job, step);
+      for (const remote of remotes) originals.set(remote.job, remote.identity);
+    }
+    const resolve = recheck ? (results: Map<StopAction, StopAction | undefined>) => {
+      const decisions = recheck(results);
+      return new Map([...originals].map(([target, step]) => [target, decisions.get(step)]));
+    } : undefined;
+    const unresolvedChat = !resolve && [...selected.declines].some((step) => step.unresolvedChat);
+    return { send, remotes, jobs, targets, recipients, wholeSend, unresolvedChat, resolve, proposals,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
   }
 
@@ -5691,20 +5707,33 @@ export class Home extends DurableObject<Env> {
     if (withdrawal) {
       const { send, remotes = [], jobs, targets } = withdrawal;
       const excluded = new Set<Run | SendApproval>();
+      const results = new Map<StopAction, StopAction | undefined>();
       for (const { target, proposal, wait } of withdrawal.proposals ?? []) {
-        if (proposal.retired) excluded.add(target);
-        if (!wait || proposal.retired) continue;
+        if (proposal.retired) {
+          excluded.add(target);
+          results.set(proposal.identity, undefined);
+          continue;
+        }
+        if (!wait) continue;
         const actual = await wait;
-        const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
-        if (actual && (decision?.declines.has(actual) || actual.mailboxes?.some((address) => withdrawal.withdrawnMailboxes?.has(address)))) {
-          if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
-          if (actual.opaqueGroup && decision && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
-        } else excluded.add(target);
+        if (withdrawal.resolve) results.set(proposal.identity, actual);
+        else {
+          const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
+          if (actual && decision?.declines.has(actual)) {
+            if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
+            if (actual.opaqueGroup && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
+          } else excluded.add(target);
+        }
+      }
+      if (withdrawal.resolve) for (const [target, actual] of withdrawal.resolve(results)) {
+        if (!actual) excluded.add(target);
+        else if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
+        else if (actual.opaqueGroup) withdrawal.wholeSend = true;
       }
       if (ingress?.admission?.live() === false || work?.abort.signal.aborted) return stoppedBeforeRun();
       const node = attached(ws).node;
       if (!node || this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws) || (send && node !== send.node)) return;
-      const held = remotes.filter((remote) => this.remoteCurrent(remote, ws));
+      const held = remotes.filter((remote) => !excluded.has(remote.job) && this.remoteCurrent(remote, ws));
       const running = this.steeringRuns();
       const live = this.activeSends(node, ws, running);
       const waiting = (target: SendApproval) => target === this.pendingConfirm?.send && target.action === this.pendingAction && this.waiting(ws);
