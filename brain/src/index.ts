@@ -182,7 +182,7 @@ type RequestContext = {
   voiceConfirmation?: string | null;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
-    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; proposals?: ProposalCheck[];
+    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; proposals?: ProposalCheck[];
     resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<Run | SendApproval, StopAction | undefined>;
     release?(): void;
   };
@@ -4148,7 +4148,7 @@ export class Home extends DurableObject<Env> {
       if (ordinary?.kind !== "stop") return;
       const jobs = others.filter((run) => ordinary.runs.includes(run.id));
       if (!jobs.some((run) => run.node === node && (this.messageSend(run.turn.consentAction) || sendRoles(run).includes("send")))) return;
-      return { jobs, targets: [], release: pauseDispatch(jobs) };
+      return { jobs, targets: [], clarifyExclusion: ordinary.clarifyExclusion, release: pauseDispatch(jobs) };
     }
     const jobs = others.filter((run) => selected.stopped.has(run.id) || (prepared.has(run) && selected.declines.has(prepared.get(run)!)));
     const all = "all" in selected && selected.all;
@@ -4182,6 +4182,7 @@ export class Home extends DurableObject<Env> {
     const unresolvedChat = !resolve && [...selected.declines].some((step) => step.unresolvedChat);
     const unresolvedContinuation = !resolve && [...selected.declines].some((step) => step.unresolvedContinuation);
     return { send, remotes, jobs, targets, recipients, wholeSend, unresolvedChat, unresolvedContinuation, resolve, proposals,
+      clarifyExclusion: "clarifyExclusion" in selected ? selected.clarifyExclusion : undefined,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
   }
 
@@ -5692,7 +5693,9 @@ export class Home extends DurableObject<Env> {
     if (steer.kind === "stop") {
       for (const run of runs) this.stopRun(run);
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
-      const said = stopped ?? (runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
+      const said = stopped ?? (steer.clarifyExclusion && runs.length === 1
+        ? `I stopped the remaining steps for “${steer.clarifyExclusion}”. I couldn’t match the exception. Which task did you want to keep?`
+        : runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
         : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
         : runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
       return this.say(ws, id, text, via, prefix + (cut.length ? `${said} ${midStep(cut, runs.length === 1)}` : said));
@@ -5832,7 +5835,8 @@ export class Home extends DurableObject<Env> {
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {
         const prefix = dispatched ? warning + " " : declined ? "I declined the pending action. " : "";
-        return void await this.steer(ws, id, text, via, { kind: "stop", runs: [...stopped].map((run) => run.id) }, prefix, withheld);
+        return void await this.steer(ws, id, text, via, { kind: "stop", runs: [...stopped].map((run) => run.id),
+          clarifyExclusion: withdrawal.clarifyExclusion }, prefix, withheld);
       }
       if (!selected.length) return void await this.steer(ws, id, text, via, { kind: "clarify" });
       return void await this.say(ws, id, text, via, dispatched ? warning : withheld ?? "Okay, I won't do that.");

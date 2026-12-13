@@ -7028,9 +7028,11 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
 }
 
 for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
-for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
+for (const approving of [false, true]) for (const via of ["typed", "voice"])
+for (const exclusion of heading === "Bea" ? (approving ? ["", "missing"] : ["", "missing", "solo"]) : [""]) {
   const mixed = heading.includes(" and ");
-  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${heading === "Bea" ? "" : ` to ${heading}`}`, async (t) => {
+  const suffix = heading !== "Bea" ? ` to ${heading}` : exclusion ? ` with ${exclusion} exclusion` : "";
+  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${suffix}`, async (t) => {
     const { ws, frame, access, hooks, models, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const request = `${draft ? "Draft an" : "Send the"} email to ${heading} and then remind me to get milk`;
@@ -7059,10 +7061,13 @@ for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
     try {
       await frame(ws, "request", spokenAnswer("first", undefined, request));
       await preparing.promise;
-      const replied = untilReply("peer");
-      await frame(ws, "request", spokenAnswer("peer", undefined, mixed ? "Email Dana" : "Email Ada"));
-      await replied;
-      const peer = ws.last("confirm")!.id;
+      if (exclusion !== "solo") {
+        const replied = untilReply("peer");
+        await frame(ws, "request", spokenAnswer("peer", undefined, mixed ? "Email Dana" : "Email Ada"));
+        await replied;
+      }
+      const peer = ws.last("confirm")?.id;
+      if (exclusion !== "solo") assert.ok(peer);
       if (approving) {
         held = holdDispatch();
         await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
@@ -7070,18 +7075,21 @@ for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
         hooks.get = async () => {};
       }
       const stopped = untilReply("stop");
-      const stop = mixed ? "Stop the email to Bea, not the email to Ada" : "Stop the email to Bea";
+      const stop = exclusion ? "Stop the email to Bea, not the email to Zed"
+        : mixed ? "Stop the email to Bea, not the email to Ada" : "Stop the email to Bea";
       await frame(ws, "request", { ...spokenAnswer("stop", undefined, stop), via });
       await stopped;
+      if (exclusion) assert.match(ws.last("reply")!.text, /stopped the remaining steps for “email to Bea”.*Which task did you want to keep/);
       held?.release();
       release.resolve();
       await drain();
       assert.deepEqual(ws.sent.filter((item) => item.type === "run.stopped").map((item) => item.id), ["first"]);
       assert.equal(access().pendingConfirm?.id, approving ? undefined : peer);
-      await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
+      await frame(ws, "request", spokenAnswer("late", "retired", "Yes, send it"));
+      if (peer) await frame(ws, "confirm.answer", { id: peer, source: "tap", yes: true });
       await drain();
       assert.deepEqual(calls, []);
-      assert.deepEqual(sent, [mixed ? "Dana@example.test" : "Ada@example.test"]);
+      assert.deepEqual(sent, peer ? [mixed ? "Dana@example.test" : "Ada@example.test"] : []);
     } finally {
       held?.release();
       release.resolve();

@@ -74,7 +74,11 @@ test("KAR-537: recognizing an excluded member does not exempt the indivisible jo
       const result = { kind: "stop", runs: ["mixed"] };
       assert.deepEqual(control(stop, runs), result);
       assert.deepEqual(pendingReply(stop, runs, card), result);
-      assert.deepEqual(pendingReply("Stop the email to Bea, not the email to Cara", runs, card), { kind: "clarify" });
+      const missing = "Stop the email to Bea, not the email to Cara";
+      const hold = { ...result, clarifyExclusion: "email to Bea" };
+      assert.deepEqual(pendingReply(missing, runs, card), hold);
+      assert.deepEqual(control(missing, runs), hold);
+      assert.deepEqual(pendingReply(missing, [...runs, { ...mixed, id: "another" }], card), { kind: "clarify" });
     }
   }
 });

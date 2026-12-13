@@ -174,7 +174,7 @@ export interface Addressable { id: string; request: string; label: string; start
 
 /** What a request says about the runs already going. `runs` are ids, newest first. */
 export type Control =
-  | { kind: "stop"; runs: string[] }
+  | { kind: "stop"; runs: string[]; clarifyExclusion?: string }
   | { kind: "keep" }
   | { kind: "clarify" }
   | { kind: "status"; runs: string[] }
@@ -760,10 +760,10 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const { targets, exclusions, names, requested, protectedNames } = resolved;
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
+  const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!exclusions.length && !cards.length) {
     if (requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)))) {
-      const jobs = names.filter((task) => requested.some((name) => matches(name, task)));
-      return jobs.length ? { kind: "stop", runs: jobs.map(({ run }) => run.id) } : { kind: "clarify" };
+      return candidates.length ? { kind: "stop", runs: candidates.map(({ run }) => run.id) } : { kind: "clarify" };
     }
     if (label === "message" || label === "send") {
       if (answering) return;
@@ -773,7 +773,6 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const named = exact.length === 1 && !(answering && VERBS.has(label)) ? [exact[0].id] : addressed(phrase, runs);
     return named.length ? { kind: "stop", runs: named } : undefined;
   }
-  const candidates = names.filter((task) => requested.some((name) => matches(name, task)));
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
   if (!exclusions.length) {
@@ -794,6 +793,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const selected = specific ? [specific] : candidates;
   if (!protectedNames.length) return { kind: "clarify" };
   const excluded = new Set<string>();
+  let clarifyExclusion: string | undefined;
   for (const name of protectedNames) {
     const { terms, recipient } = name;
     if (!terms.length && !recipient.length) return { kind: "clarify" };
@@ -811,6 +811,11 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     if (found.length > 1) return { kind: "clarify" };
     if (!found.length) {
       if (protectsCard || recognizedMember) continue;
+      if (recipient.length && candidates.length === 1 && candidates[0].addressed && requested.length === 1
+        && requested[0].recipient.length && requested[0].terms.some((word) => CHANNEL.has(word))) {
+        clarifyExclusion = targets.replace(/[,\s]+$/, "");
+        continue;
+      }
       if (!specific || requested.length !== 1 || terms.some((word) => NOT_WHO.has(word))) return { kind: "clarify" };
       const target = requested[0].terms;
       const shared = terms.filter((word) => specific.words.has(word));
@@ -818,7 +823,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     } else excluded.add(found[0].run.id);
   }
   const stopped = selected.filter(({ run }) => !excluded.has(run.id)).map(({ run }) => run.id);
-  return stopped.length ? { kind: "stop", runs: stopped } : { kind: "clarify" };
+  return stopped.length ? { kind: "stop", runs: stopped, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
 }
 
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
@@ -957,6 +962,7 @@ function namedMailbox(action: StopAction, name: Reference) {
 
 interface ActionSelection {
   stopped: Set<string>; declines: Set<StopAction>; recipients: Map<StopAction, Set<number>>;
+  clarifyExclusion?: string;
   resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<StopAction, StopAction | undefined>;
 }
 
@@ -1064,7 +1070,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     }
     return decisions;
   } : undefined;
-  return { stopped, declines, recipients, resolve };
+  return { stopped, declines, recipients, resolve, clarifyExclusion: steer?.kind === "stop" ? steer.clarifyExclusion : undefined };
 }
 
 export function stopTargets(text: string, running: Addressable[], actions: StopAction[], focus?: StopAction,
@@ -1121,7 +1127,8 @@ export function pendingReply(text: string, running: Addressable[], card = stopAc
   if (!selected) return;
   const ids = selectedRuns(running, selected);
   if (selected.declines.has(card)) return ids.length ? { kind: "decline", runs: ids } : { kind: "decline" };
-  return ids.length ? { kind: "stop", runs: ids } : { kind: "clarify" };
+  const clarifyExclusion = "clarifyExclusion" in selected ? selected.clarifyExclusion : undefined;
+  return ids.length ? { kind: "stop", runs: ids, ...(clarifyExclusion && { clarifyExclusion }) } : { kind: "clarify" };
 }
 
 /**
@@ -1157,7 +1164,7 @@ export function control(text: string, running: Addressable[], answering = false,
       return named;
     }
     const ids = selectedRuns(runs, action);
-    return ids.length ? { kind: "stop", runs: ids } : { kind: "clarify" };
+    return ids.length ? { kind: "stop", runs: ids, ...(action.clarifyExclusion && { clarifyExclusion: action.clarifyExclusion }) } : { kind: "clarify" };
   }
   if (QUESTION.test(said) && PROGRESS.test(said)) {
     const named = addressed(said, runs);
