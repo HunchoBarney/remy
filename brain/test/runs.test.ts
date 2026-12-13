@@ -533,6 +533,14 @@ test("KAR-537: a bounded conversation label cannot protect a withdrawn member", 
   assert.equal(selected("Stop the text to Ada, not the text to Bea & Ada"), true);
 });
 
+test("KAR-537: a separate unaddressed press does not acquire the channel of an identified withdrawal", () => {
+  const email = stopAction({ tool: "GMAIL_SEND_EMAIL", sending: true, recipient: ["ada"], mailbox: "ada@example.test" });
+  const click = { ...stopAction({ tool: "click", sending: true, request: "Click Send" }), resolvingRecipient: true };
+  const reply = { ...stopAction({ tool: "click", sending: true, request: "Reply to Ada" }), resolvingRecipient: true };
+  const selected = stopTargets("Stop the email to Ada", [], [email, click, reply], email, { bound: false });
+  assert.deepEqual(selected?.declines, new Set([email, reply]));
+});
+
 test("KAR-537: a reply source is confined to the address, not the body or a later task", () => {
   const withdraw = "Stop the email to Bea, not the email to Ada";
   const protect = "Stop the email to Ada, not the email to Bea";

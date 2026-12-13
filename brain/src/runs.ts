@@ -869,7 +869,8 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const possibleChannels = requested.flatMap((name) => name.recipient.length
     ? name.terms.filter((word) => CHANNEL.has(word) && MESSAGING.has(word)) : []);
   const decisions = cards.map(({ action, card, index }) => {
-    if (card.sending && possibleChannels.length && ![...card.subjects].some((word) => CHANNEL.has(word))) {
+    const addressed = action.unresolvedContinuation || card.recipients.some((name) => name.length);
+    if (card.sending && addressed && possibleChannels.length && ![...card.subjects].some((word) => CHANNEL.has(word))) {
       card = { ...card, subjects: new Set([...card.subjects, ...possibleChannels]) };
     }
     if (generic && card.sending && ![...requested, ...protectedNames].some((name) => matches(name, card))) {
