@@ -24,6 +24,8 @@ export interface Segment {
   place?: string;
   flight?: string;
   company?: string;
+  /** For an appointment, the provider named by "appointment with …" or "appointment at …", when the email names one. */
+  provider?: string;
   confirmation?: string;
   /** False when the arrival or end time wasn't in the source, so the end is an estimate. */
   end_known: boolean;
@@ -156,7 +158,8 @@ export function timesIn(text: string): Found<number>[] {
   return found.sort((a, b) => a.at - b.at);
 }
 
-const plain = (text: string) => text.replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
+const plain = (text: string, cellBreak = "\n") => text.replace(/<\/t[dh]\b[^>]*>/gi, cellBreak)
+  .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
   .replace(/&rarr;|&#8594;/g, "→").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ");
 const instant = (day: Day, minutes: number, zone: string) => zonedInstant(day.y, day.m, day.d, Math.floor(minutes / 60), minutes % 60, zone);
 const allDay = (day: Day, zone: string) => zonedInstant(day.y, day.m, day.d, 0, 0, zone);
@@ -223,9 +226,9 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
   return segments;
 }
 
-const NAME = "([A-Z][\\w'’&.-]*(?:\\s(?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
+const NAME = "([A-Z][\\w'’&.-]*(?:[ \\t](?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
 const label = (words: string) => new RegExp(`\\b(?:${words})\\s*(?:date|time|date and time)?\\s*(?::|on\\b|-|–)?\\s*`, "gi");
-const trimName = (name: string | undefined) => name?.replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
+const trimName = (name: string | undefined) => name?.replace(/(?<!\b(?:Dr|St|Mr|Mrs|Ms|Mt|Jr|Sr|Ste|Ave))\.\s.*$/, "").replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
 const NAMED_ZONES: Record<string, string> = { P: "America/Los_Angeles", M: "America/Denver", C: "America/Chicago", E: "America/New_York", A: "America/Halifax" };
 /** The zone printed right after a clock time ("3:00 PM PST", "10 am (ET)"), when Remy knows it. */
 const statedZone = (text: string, end: number | undefined) => {
@@ -254,11 +257,17 @@ function hotel(text: string, subject: string, source: string, sentAt: number, ho
   const start = allDay(checkIn.day.value, home);
   const end = allDay(checkOut.day.value, home);
   if (end <= start || end - start > 60 * DAY) return;
-  const place = trimName(new RegExp(`\\b(?:[Ss]tay at|[Rr]eservation at|[Bb]ooking at|[Ww]elcome to|[Ss]taying at)\\s+(?:the\\s+)?${NAME}`).exec(subject + ". " + text)?.[1]);
+  const place = trimName(new RegExp(`\\b(?:[Ss]tay at|[Rr]eservation at|[Bb]ooking at|[Ww]elcome to|[Ss]taying at)\\s+(?:the\\s+)?${NAME}`).exec(subject + "\n" + text)?.[1]);
   return {
     kind: "hotel", source, title: place ? `Stay at ${place}` : "Hotel stay", start, end, all_day: true, zone: home,
     ...(place ? { place } : {}), end_known: true, quote: quote(text, checkIn.at, checkOut.day.end),
   };
+}
+
+function rentalAirport(place: string | undefined): string | undefined {
+  if (!place) return;
+  const code = /\(([A-Z]{3})\)/.exec(place)?.[1] ?? /^([A-Z]{3})$/.exec(place)?.[1];
+  return code && AIRPORTS[code] ? code : undefined;
 }
 
 function car(text: string, subject: string, source: string, sentAt: number, zone: string): Segment | undefined {
@@ -271,15 +280,17 @@ function car(text: string, subject: string, source: string, sentAt: number, zone
   if (!pick || pick.minutes === undefined) return;
   const drop = labelled(text, "drop[- ]?off|return", dates, times);
   const where = /\bpick[- ]?up (?:location|at|from)\s*:?\s*([^.;\n]{3,80}?)(?=\s+(?:drop|return|pick)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim();
-  const airport = /\(([A-Z]{3})\)|\b([A-Z]{3})\b/.exec(where ?? "");
-  const code = airport?.[1] ?? airport?.[2];
-  const local = code && AIRPORTS[code] ? AIRPORTS[code][0] : zone;
+  const returnPlace = /\b(?:drop[- ]?off|return) location\b\s*:?\s*([^.;\n]*?)(?=\s+(?:drop|return|pick)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim()
+    ?? /\b(?:drop[- ]?off|return) (?:at|to)\s+(?!\d{1,2}[:.])([^.;\n]+)/i.exec(text)?.[1]?.trim();
+  const from = rentalAirport(where);
+  const to = returnPlace === undefined && !/\bone[- ]way\b/i.test(all) ? from : rentalAirport(returnPlace);
+  const local = from ? AIRPORTS[from][0] : zone;
   const start = instant(pick.day.value, pick.minutes, local);
-  const end = drop && drop.minutes !== undefined ? instant(drop.day.value, drop.minutes, local) : NaN;
+  const end = drop && drop.minutes !== undefined ? instant(drop.day.value, drop.minutes, to ? AIRPORTS[to][0] : local) : NaN;
   const known = Number.isFinite(end) && end > start && end - start <= 60 * DAY;
   return {
     kind: "car", source, title: `${company ?? "Rental car"} pick-up`, start, end: known ? end : start + 1_800_000, zone: local,
-    ...(company ? { company } : {}), ...(where ? { place: where } : {}), end_known: known, quote: quote(text, pick.at, (drop?.day.end ?? pick.day.end) + 12),
+    ...(company ? { company } : {}), ...(where ? { place: where } : {}), from, to, end_known: known, quote: quote(text, pick.at, (drop?.day.end ?? pick.day.end) + 12),
   };
 }
 
@@ -329,7 +340,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
     return { day, at: day.at, minutes: time?.value, clockEnd: time?.end };
   }).find((one) => one.minutes !== undefined);
   if (!when || when.minutes === undefined) return;
-  const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + ". " + text)?.[1]);
+  const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + "\n" + text)?.[1]);
   const title = who ? `Appointment with ${who}` : withoutReferences(subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
   const place = /\b(?:location|address|where|clinic|office)\s*:\s*([^;\n]{3,100}?)(?=\s+(?:date|time|when|phone|please|to cancel)\b|[;\n]|\.\s|$)/i.exec(text)?.[1]?.trim();
   const zone = statedZone(text, when.clockEnd) ?? home;
@@ -337,13 +348,13 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
   const duration = /\b(\d{2,3})[- ]?min(?:ute)?s?\b/i.exec(text);
   const minutes = duration ? Math.min(240, Number(duration[1])) : 0;
   const cancel = /\bcancel(?:l?ations?)?\b[^.]{0,60}?\b(\d{1,3})\s*(hours?|days?)\b/i.exec(text);
-  return { kind: "appointment", source, title, start, end: start + (minutes || 60) * 60_000, zone, ...(place ? { place } : {}),
+  return { kind: "appointment", source, title, start, end: start + (minutes || 60) * 60_000, zone, ...(place ? { place } : {}), ...(who ? { provider: who } : {}),
     end_known: minutes > 0, quote: quote(text, when.at, when.day.end + 14),
     ...(cancel ? { cancel_by: start - Number(cancel[1]) * (cancel[2].startsWith("day") ? DAY : 3_600_000) } : {}) };
 }
 
 /** A bill, renewal or other due date stated in an email, with its amount when the email prints one next to it. */
-export interface DueNotice { type: "bill" | "renewal"; title: string; due: number; amount?: string; autopay?: boolean; quote: string }
+export interface DueNotice { type: "bill" | "renewal"; title: string; due: number; amount?: string; autopay?: boolean; quote: string; provider?: string }
 
 export function readDue(mail: ReadableMail & { from?: string }, home: string): DueNotice | undefined {
   const text = plain(mail.body ?? mail.text);
@@ -361,7 +372,7 @@ export function readDue(mail: ReadableMail & { from?: string }, home: string): D
   const auto = /\bauto-?pay(?:ment)?\s+(?:is\s+)?(on|off|enabled|disabled|set up|not set up)\b/i.exec(all)?.[1]?.toLowerCase();
   const who = mail.from?.trim() || mail.subject.slice(0, 40);
   return {
-    type: renewal ? "renewal" : "bill", title: renewal ? `${who} renews` : `Pay ${who} bill`, due,
+    type: renewal ? "renewal" : "bill", title: renewal ? `${who} renews` : `Pay ${who} bill`, due, ...(mail.from?.trim() ? { provider: mail.from.trim() } : {}),
     ...(amount ? { amount } : {}), ...(auto ? { autopay: auto === "on" || auto === "enabled" || auto === "set up" } : {}),
     quote: quote(text, found.at, found.day.end),
   };
@@ -370,16 +381,17 @@ export function readDue(mail: ReadableMail & { from?: string }, home: string): D
 export interface ReadableMail { id: string; subject: string; text: string; body?: string; at: number }
 
 /**
- * Every trip segment one email states. Flight times are local to their airports; a car uses its pick-up airport,
+ * Every trip segment one email states. Flight and rental times are local to their airports; a car falls back to its pick-up airport,
  * else the flight's destination in the same email, else `home`; all-day stays and tickets are dates in `home`,
  * the person's own zone, which is how both calendars store all-day events.
  */
 export function readItinerary(mail: ReadableMail, home: string): Segment[] {
-  const text = plain(mail.body ?? mail.text);
+  const body = mail.body ?? mail.text;
+  const text = plain(body);
   const head = mail.subject + " " + text.slice(0, 400);
   if (CANCELLED.test(head) || !BOOKED.test(mail.subject + " " + text)) return [];
   const code = confirmation(text) ?? confirmation(mail.subject);
-  const air = flights(text, mail.id, mail.at);
+  const air = flights(/<\/t[dh]\b/i.test(body) ? plain(body, " ") : text, mail.id, mail.at);
   const there = air[0] ? AIRPORTS[air[0].to!][0] : home;
   const found: Segment[] = [...air, ...[hotel(text, mail.subject, mail.id, mail.at, home), car(text, mail.subject, mail.id, mail.at, there)]
     .filter((one): one is Segment => Boolean(one))];

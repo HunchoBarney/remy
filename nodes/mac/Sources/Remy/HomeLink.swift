@@ -83,6 +83,13 @@ final class HomeLink {
     /// Which Home a card's yes was given in: new whenever the account
     /// changes, sent in settings, and checked before each card write.
     private var homeEpoch = UUID().uuidString
+    /// An opaque key for the signed-in account, so Home keeps a card
+    /// preference per account and never carries it into another one.
+    private var accountKey: String?
+
+    static func accountKey(_ id: String) -> String {
+        SHA256.hash(data: Data(("remy-home-" + id).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
     /// Card write keys this Mac has started, so a repeat never starts a second add.
     private var claimed: Set<String> = []
     /// Who this Mac is signed in as, read from the brain when Home starts.
@@ -551,9 +558,12 @@ final class HomeLink {
         let session = homeSession
         Task {
             guard let account = await Account.details(), session == homeSession, held?() != true else { return }
-            if let id = account["id"] as? String { savedHome(account: id) }
-            guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
+            let id = account["id"] as? String
+            if let id { savedHome(account: id) }
+            let key = id.map(Self.accountKey)
+            guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn || key != accountKey else { return }
             signedIn = named
+            accountKey = key
             settingsChanged()
         }
     }
@@ -563,6 +573,7 @@ final class HomeLink {
         forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
+        accountKey = nil
         UserDefaults.standard.removeObject(forKey: Self.undoKey)
         UserDefaults.standard.removeObject(forKey: Self.receiptKey)
         signedIn = nil
@@ -650,6 +661,7 @@ final class HomeLink {
             "apps": apps,
             "wake": ["on": wake?() ?? true],
             "epoch": homeEpoch,
+            "account_key": accountKey ?? "",
         ]
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }

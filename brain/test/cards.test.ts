@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appointmentCard, dueCard, groupTrips, tripCard } from "../src/cards.ts";
+import { appointmentCard, dueCard, groupTrips, shownName, shownPlace, tripCard } from "../src/cards.ts";
 import { AIRPORTS, readDue, readItinerary, withoutReferences } from "../src/itinerary.ts";
 import { MailActions, MAIL_RULE, MAIL_RULES } from "../src/mail-actions.ts";
 import type { IncomingMail } from "../src/mail-source.ts";
@@ -34,6 +34,19 @@ test("a schedule change keeps the new times and drops the superseded ones", () =
   assert.equal(legs.length, 1);
   assert.match(legs[0].quote, /New schedule|Air Canada flight AC 563/);
   assert.equal(legs[0].start, readItinerary(F.flightMail, home)[0].start);
+});
+
+test("a labeled flight across table cells still offers its flight, check-in, leave and packing steps", () => {
+  const cells = ["Fri, Dec 18, 2026", "Flight AC 563", "departs 7:05 AM", "YVR", "arrives 9:31 AM", "SFO"];
+  const body = `<table><tr><td>${cells.join("</td><td>")}</td></tr></table>`;
+  const item = mail(F.flightMail, { text: "Booking confirmed", body });
+  const card = new MailActions(memorySql()).candidates([item], now, {}, { timeZone: home, localOnly: true })[0]?.suggestion.card;
+  assert.equal(card?.title, "Flight to SFO, Fri 7:05 am");
+  assert.deepEqual(card.steps.map((step) => step.label), ["Add the flight to your calendar", "Check-in reminder", "Leave-by reminder", "Packing list"]);
+  const flight = card.steps[0].events![0];
+  assert.equal(flight.title, "Flight AC 563 YVR → SFO");
+  assert.equal(flight.start, readItinerary(F.flightMail, home)[0].start);
+  assert.equal(iso(flight.end), "2026-12-18T17:31:00.000Z");
 });
 
 test("cancelled bookings, fare sales and bills give no trip", () => {
@@ -88,6 +101,28 @@ test("flight, car and hotel emails make one trip card that one yes can act on", 
   assert.equal(card.facts.at(-1)!.value, "QX7K2M (flight) · H48211907 (car) · 77301459 (hotel)");
   assert.ok(!card.facts.some((one) => one.label === "Weather"));
   assert.ok(!card.steps.some((one) => one.label === "Documents to check"));
+});
+
+test("rental pickup and return use their own airports and local times, without guessing a one-way drop-off", () => {
+  const rental = (extra: string) => {
+    const item = mail(F.carMail, { text: F.carMail.text.replace("Vehicle:", extra + " Vehicle:") });
+    const [offer] = new MailActions(memorySql()).candidates([item], now, {}, { timeZone: home, localOnly: true });
+    return offer.suggestion.card!;
+  };
+  const places = (extra: string) => rental(extra).steps[0].events!.map((event) => event.place);
+  const pickup = "San Francisco (SFO)";
+  assert.deepEqual(places(""), [pickup, pickup]);
+  assert.deepEqual(places("Return location: Los Angeles International Airport (LAX)."), [pickup, "Los Angeles (LAX)"]);
+  assert.deepEqual(places("Drop-off location: Downtown office."), [pickup, undefined]);
+  assert.deepEqual(places("Return location: SAN JOSE DOWNTOWN."), [pickup, undefined]);
+  assert.deepEqual(places("Return location: SAN FRANCISCO DOWNTOWN."), [pickup, undefined]);
+  assert.deepEqual(places("Return location: SAN."), [pickup, "San Diego (SAN)"]);
+  assert.deepEqual(places("One-way rental."), [pickup, undefined]);
+  const trip = rental("Drop-off location: JFK.");
+  const back = trip.steps[0].events![1];
+  assert.equal(back.place, "New York (JFK)");
+  assert.equal(iso(back.start), "2026-12-21T21:00:00.000Z");
+  assert.match(trip.facts[0].value, /return Mon, Dec 21 4:00 pm/);
 });
 
 test("weather and documents appear only with a citation, and an uncited claim is never used", () => {
@@ -160,7 +195,7 @@ test("bills and renewals become one to-do with the due date and amount from the 
   assert.equal(card.title, "Pay Xfinity bill, due Thu, Dec 17");
   assert.equal(card.steps[0].label, "Add to to-dos");
   assert.equal(card.steps[0].task!.due, bill.due - 2 * 86_400_000);
-  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay a bill", "Due Thu, Dec 17"]);
+  assert.deepEqual([card.steps[0].task!.title, card.steps[0].task!.notes], ["Pay Xfinity bill", "Due Thu, Dec 17"]);
   assert.equal(card.steps[0].task!.exact!.title, "Pay Xfinity bill, $48.00");
   assert.match(card.steps[0].task!.exact!.notes!, /mail\.google\.com/);
   const renewal = readDue({ ...F.renewalMail, from: "Streamly" }, home)!;
@@ -221,18 +256,211 @@ test("a calendar title taken from a subject carries no booking or account refere
   assert.ok(visit && !/BK-20391/.test(visit.title), visit?.title);
 });
 
-test("what a yes writes by default names no clinic, place, hotel or amount; the exact details wait for the person to include them", () => {
+test("what a yes writes by default names the trip, place and provider as the card shows them, and leaves amounts and email links for the person to include", () => {
   const [visit] = readItinerary(F.appointmentMail, home);
   const card = appointmentCard(visit, now, home)!;
-  const event = card.steps[0].events![0];
-  assert.equal(event.title, "Appointment");
-  assert.equal((event as { place?: string }).place, undefined);
-  assert.equal(event.exact!.title, visit.title);
-  assert.ok(!/Rivera/.test(card.steps[1].task!.title));
+  assert.equal(card.steps[0].events![0].title, visit.title);
+  assert.equal(card.steps[0].events![0].place, undefined);
   const trip = tripCard(groupTrips([F.flightMail, F.carMail, F.hotelMail].flatMap((one) => readItinerary(one, home)))[0], now, home, [])!;
-  const written = trip.steps.flatMap((step) => step.events ?? []);
-  assert.ok(written.every((one) => !("place" in one)));
-  assert.equal(written.find((one) => one.all_day)!.title, "Hotel stay");
-  const plainText = JSON.stringify(trip.steps.map((step) => [...(step.events ?? []).map(({ exact, ...rest }) => rest), step.task && (({ exact, ...rest }) => rest)(step.task)]));
-  for (const named of ["SFO", "San Francisco", "Vancouver", "AC 563", "Hertz", "Juniper"]) assert.ok(!plainText.includes(named), named);
+  const written = JSON.stringify(trip.steps.map((step) => [step.events, step.task && (({ exact, ...rest }) => rest)(step.task)]));
+  for (const named of ["SFO", "AC 563", "Hertz", "Juniper"]) assert.ok(written.includes(named), named);
+  assert.ok(!/QX7K2M|https?:/.test(written));
+  const bill = dueCard({ source: F.billMail.id, notice: readDue({ ...F.billMail, from: "Xfinity" }, home)!, url: "https://mail.google.com/mail/u/0/#all/t", now, home })!;
+  const task = bill.steps[0].task!;
+  assert.ok(!/\$|mail\.google/.test(task.title + task.notes));
+  assert.match(task.exact!.title! + task.exact!.notes!, /\$48\.00[\s\S]*mail\.google\.com/);
+});
+
+test("a calendar location is a known airport named from the catalog, never text from the mail", () => {
+  assert.equal(shownPlace("Rivera Dental, 412 Pine St"), undefined);
+  assert.equal(shownPlace("1375 E Buena Vista Dr, Orlando, FL 32830"), undefined);
+  assert.equal(shownPlace("412 Pine St, door code 4821"), undefined);
+  assert.equal(shownPlace("Suite 3, buzz #12 at the side gate"), undefined);
+  assert.equal(shownPlace("Clinic, call (415) 555-0134 on arrival"), undefined);
+  const [visit] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace(/Location: [^\n.;]*/, "Location: 412 Pine St, door code 4821") }, home);
+  const card = appointmentCard(visit, now, home)!;
+  assert.equal(card.steps[0].events![0].place, undefined);
+});
+
+test("a bill's default to-do names the provider only when the label carries no money, figures or account words", () => {
+  assert.equal(shownName("Pay Xfinity bill"), true);
+  assert.equal(shownName("Pay Hydro - balance $412.08 bill"), false);
+  assert.equal(shownName("Pay Acct 4471 bill"), false);
+  const notice = { ...readDue({ ...F.billMail, from: "Xfinity" }, home)!, title: "Pay Hydro (balance 412.08) bill" };
+  const task = dueCard({ source: F.billMail.id, notice, now, home })!.steps[0].task!;
+  assert.equal(task.title, "Pay a bill");
+  assert.doesNotMatch(task.exact!.title!, /Hydro|412/);
+});
+
+test("a default write names an appointment, stay or event only when its name carries no money, figures, codes or contact words", () => {
+  assert.equal(shownName("Appointment with Dr. Rivera Dental"), true);
+  assert.equal(shownName("Dental appointment confirmed - $45 copay due at visit"), false);
+  assert.equal(shownName("Cleaning, call 415-555-0142 to reschedule, gate code 4471"), false);
+  assert.equal(shownName("Stay at The Lofts Lockbox K-4471"), false);
+  assert.equal(shownName("Hamilton Order A7731X Section"), false);
+  assert.equal(shownName("Pay billing@chase.com bill"), false);
+  assert.equal(shownName("Pay chase.com bill"), false);
+  assert.equal(shownName("Pay https://pay.example bill"), false);
+  assert.equal(shownName("Appointment with St. Mary Clinic"), true);
+  const at = now + 3 * 86_400_000;
+  const seg = (kind: "appointment" | "hotel" | "event", title: string, place?: string) => ({ kind, source: "m1", title, start: at, end: at + 3_600_000, zone: home, ...(place ? { place } : {}) }) as never;
+  const appt = appointmentCard(seg("appointment", "Dental appointment confirmed - $45 copay due at visit", "12 Elm St Unit 3, keypad 4471"), now, home)!;
+  assert.equal(appt.steps[0].events![0].title, "Appointment");
+  assert.equal(appt.steps[0].events![0].place, undefined);
+  assert.match(appt.steps[1].task!.title, /^Appointment tomorrow at /);
+  const stay = tripCard([seg("hotel", "Stay at The Lofts Lockbox K-4471", "The Lofts Lockbox K-4471")], now, home)!;
+  const written = JSON.stringify(stay.steps.map((step) => [step.events, step.task]));
+  assert.doesNotMatch(written, /4471|Lockbox/);
+  assert.match(written, /Hotel stay/);
+  const show = tripCard([seg("event", "Hamilton Order A7731X Section")], now, home)!;
+  assert.equal(show.steps[0].events![0].title, "Event");
+});
+
+test("no address, venue, code, fee or instruction from mail is written as a location, in any form", () => {
+  assert.equal(shownPlace("12 Elm St Unit 3, keypad 4471"), undefined);
+  assert.equal(shownPlace("12 Elm St, ring 4471"), undefined);
+  assert.equal(shownPlace("12 Elm St, side entrance 4471"), undefined);
+  assert.equal(shownPlace("doxy.me/drrivera"), undefined);
+  assert.equal(shownPlace("meet.google.com/abc-defg-hij"), undefined);
+  assert.equal(shownPlace("zoom.us/my/drrivera"), undefined);
+  assert.equal(shownPlace("12 Elm St, copay 45.00 USD due at visit"), undefined);
+  assert.equal(shownPlace("１２ Elm St, ４４７１"), undefined);
+  assert.equal(shownPlace("St. Mary Clinic, 412 Pine St"), undefined);
+  assert.equal(shownPlace("Zoom meeting ID 812 345 678"), undefined);
+  assert.equal(shownPlace("Microsoft Teams meeting 290 557 349 712"), undefined);
+  assert.equal(shownPlace("Google Meet abc-defg-hij"), undefined);
+  assert.equal(shownPlace("Unit 4, combo 452"), undefined);
+  assert.equal(shownPlace("Back unit, keycode 452"), undefined);
+  assert.equal(shownPlace("combination 452"), undefined);
+  assert.equal(shownPlace("Suite 4, PW 4521"), undefined);
+  assert.equal(shownPlace("Side lot, KC 4521"), undefined);
+  assert.equal(shownPlace("4521"), undefined);
+  assert.equal(shownPlace("12 Elm St, 030 12 34 56"), undefined);
+  assert.equal(shownPlace("12 Elm St, 45 dollars at the desk"), undefined);
+  assert.equal(shownPlace("Rear studio, 4521 then push"), undefined);
+  assert.equal(shownPlace("Unit 4, 4521 to get in"), undefined);
+  assert.equal(shownPlace("12 Elm St, 4521 unlocks the back"), undefined);
+  assert.equal(shownPlace("Orpheum Theatre, 4521 at the box"), undefined);
+  assert.equal(shownPlace("12 Elm St, 45 euros cash at the desk"), undefined);
+  assert.equal(shownPlace("30 pounds on arrival"), undefined);
+  assert.equal(shownPlace("45 to pay at the desk"), undefined);
+  assert.equal(shownPlace("1 Market St, 812345 bridge line"), undefined);
+  assert.equal(shownPlace("12 Elm St, 4471 to unlock"), undefined);
+  assert.equal(shownPlace("Rooftop studio, 4521 unlocks the terrace"), undefined);
+  assert.equal(shownPlace("Rear studio, 4521 then the lane"), undefined);
+  assert.equal(shownPlace("Unit 4, 4521 opens the close"), undefined);
+  assert.equal(shownPlace("12 Elm St, 4521 unlocks the side way"), undefined);
+  assert.equal(shownPlace("Tennis centre, 45 euros at the front court"), undefined);
+  assert.equal(shownPlace("Harbour Marina, 30 pounds parking at the Square"), undefined);
+  assert.equal(shownPlace("Rivera Dental, 45 cash to the Dr"), undefined);
+  assert.equal(shownPlace("Orpheum Theatre, 4521 at the box office plaza"), undefined);
+  assert.equal(shownPlace("Union Station, 45 euros cash on the way"), undefined);
+  assert.equal(shownPlace("The Lofts, X7K2M9"), undefined);
+  assert.equal(shownPlace("The Lofts, K4P 7M2"), undefined);
+  assert.equal(shownPlace("Rivera Dental, Patient ID 48213"), undefined);
+  assert.equal(shownPlace("Rivera Dental, Member ID 48213"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 48213"), undefined);
+  assert.equal(shownPlace("Rivera Dental, Guest ID 48213-2201"), undefined);
+  assert.equal(shownPlace("Rivera Dental, Locker CA 45210"), undefined);
+  assert.equal(shownPlace("Orpheum Theatre, Patron ID 48213"), undefined);
+  assert.equal(shownPlace("Union Station, Renter ID 48213"), undefined);
+  assert.equal(shownPlace("Rivera Dental, CA 45210"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ACT 4521"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 84213"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 80412"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 89977"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 84213-2201"), undefined);
+  assert.equal(shownPlace("50 S Main St, Salt Lake City, UT 84111"), undefined);
+  assert.equal(shownPlace("1375 E Buena Vista Dr, Orlando, FL 32830-1000"), undefined);
+  assert.equal(shownPlace("4521 Way"), undefined);
+  assert.equal(shownPlace("1 Main St, Boise, ID 83702"), undefined);
+  assert.equal(shownPlace("Boise, ID 83702"), undefined);
+  assert.equal(shownPlace("Rivera Dental, ID 83702"), undefined);
+  assert.equal(shownPlace("Rivera Dental, 412 Pine St, ID 83702"), undefined);
+  assert.equal(shownPlace("Rivera Dental, Boise ID 83702"), undefined);
+  assert.equal(shownPlace("Studio, ON K4P 7M2"), undefined);
+  assert.equal(shownPlace("Studio, London SW1A 2AA"), undefined);
+  assert.equal(shownPlace("12 Elm St, keys in the glovebox."), undefined);
+  assert.equal(shownPlace("12 Elm St, keys under the mat."), undefined);
+  assert.equal(shownPlace("12 Elm St, spare under the blue planter"), undefined);
+  assert.equal(shownPlace("12 Elm St, Keys In The Glovebox"), undefined);
+  assert.equal(shownPlace("Orpheum Theatre, Keys At The Box Office"), undefined);
+  assert.equal(shownPlace("1 Main St, Boise, ID 83702, Spare Under The Mat"), undefined);
+  assert.equal(shownPlace("Rear studio, push hard"), undefined);
+  assert.equal(shownPlace("12 Elm St, VIC 3412"), undefined);
+  assert.equal(shownPlace("Hotel Juniper Bay"), undefined);
+  assert.equal(shownPlace("Walt Disney World"), undefined);
+  assert.equal(shownPlace("San Francisco International Airport (SFO)"), "San Francisco (SFO)");
+  assert.equal(shownPlace("REAR STUDIO, 4521 UNLOCKS THE SIDE WAY"), undefined);
+  assert.equal(shownPlace("UNIT 4, 4521 OPENS THE CLOSE"), undefined);
+  assert.equal(shownPlace("TENNIS CENTRE, 45 EUROS AT THE FRONT COURT"), undefined);
+  assert.equal(shownPlace("RIVERA DENTAL, 45 CASH TO THE DR"), undefined);
+  assert.equal(shownPlace("Rear Studio, 4521 Unlocks The Side Way"), undefined);
+  assert.equal(shownPlace("Union Station, 45 Euros Cash On The Way"), undefined);
+  assert.equal(shownPlace("350 FIFTH AVE"), undefined);
+  assert.equal(shownPlace("1 Market St"), undefined);
+  assert.equal(shownPlace("Keys Under The Mat (ZZZ)"), undefined);
+  assert.equal(shownPlace("Musée du Louvre"), undefined);
+  assert.equal(shownPlace("Gare de Lyon"), undefined);
+  assert.equal(shownPlace("Orpheum Theatre"), undefined);
+  assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), undefined);
+  assert.equal(shownPlace("10 Downing St, London SW1A 2AA"), undefined);
+  assert.equal(shownPlace("200 Bay St, Toronto, ON M5J 2J2"), undefined);
+  assert.equal(shownPlace("20 W 34th St, New York, NY 10001"), undefined);
+  assert.equal(shownPlace("12 Martin Luther King Jr Blvd"), undefined);
+  assert.equal(shownPlace("350 FIFTH AVE"), undefined);
+  assert.equal(shownPlace("123 5th Ave"), undefined);
+  assert.equal(shownPlace("12 Elm St Unit 3"), undefined);
+  assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), undefined);
+  assert.equal(shownPlace("100 Example Street, Suite 4"), undefined);
+  assert.equal(shownPlace("412 Pine St Suite 200"), undefined);
+  assert.equal(shownPlace("Orpheum Theatre, 1192 Market St, San Francisco, CA 94102"), undefined);
+  assert.equal(shownPlace("1375 E Buena Vista Dr, Orlando, FL 32830"), undefined);
+  assert.equal(shownPlace("Suite 400, 1 Market St, San Francisco, CA 94105"), undefined);
+  assert.equal(shownPlace("200 Bay St, Toronto, ON M5J 2J2"), undefined);
+  assert.equal(shownPlace("10 Downing St, London SW1A 2AA"), undefined);
+  assert.equal(shownPlace("1600 Amphitheatre Pkwy, Mountain View, CA 94043, USA"), undefined);
+  assert.equal(shownName("Massage booked - wifi password Sunflower"), false);
+  assert.equal(shownPlace("12 Elm St, 4471"), undefined);
+  assert.equal(shownPlace("1600 Amphitheatre Pkwy, Mountain View, CA 94043"), undefined);
+  assert.equal(shownPlace("1 Martin Pl, Sydney NSW 2000"), undefined);
+});
+
+test("a name from mail stops at the end of its line or table cell, and a name with any digit or line break is written as its kind", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental is confirmed", "Harbor Physio\nBuzz Unit Four Upon Arrival. It is confirmed") }, home);
+  assert.doesNotMatch(visit.title, /Buzz/);
+  const [cell] = readItinerary({ ...F.appointmentMail, text: "", body: "<table><tr><td>Your appointment with Harbor Physio</td><td>Key Under Blue Planter</td></tr><tr><td>Tue, Dec 8, 2026 at 2:30 PM</td></tr></table>" }, home);
+  assert.equal(cell.title, "Appointment with Harbor Physio");
+  assert.equal(shownName("Appointment with Harbor Physio\nBuzz Unit Four"), false);
+  assert.equal(shownName("Appointment confirmed – Dr. Sato ０３ １２３４ ５６７８"), false);
+});
+
+test("a default title never comes from a subject line: an appointment without a named provider, or a bill without a sender name, is written as its kind", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Appointment confirmed QXRTVZ", text: F.appointmentMail.text.replace("with Dr. Rivera Dental ", "") }, home);
+  const card = appointmentCard(visit, now, home)!;
+  assert.equal(card.steps[0].events![0].title, "Appointment");
+  assert.match(card.steps[1].task!.title, /^Appointment tomorrow at /);
+  const notice = readDue({ ...F.billMail, subject: "Final notice from Midland Credit" }, home)!;
+  const task = dueCard({ source: F.billMail.id, notice, now, home })!.steps[0].task!;
+  assert.equal(task.title, "Pay a bill");
+  assert.doesNotMatch(task.exact!.title!, /Midland/);
+});
+
+test("a name that ends the subject stops there, and a name stops at the end of its sentence", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Your appointment at Harbor Physio", text: "Buzz Unit Four Upon Arrival. " + F.appointmentMail.text.replace("with Dr. Rivera Dental ", "") }, home);
+  assert.equal(visit.title, "Appointment with Harbor Physio");
+  const [dr] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental", "Dr. Maya Lee") }, home);
+  assert.equal(dr.title, "Appointment with Dr. Maya Lee");
+  const [same] = readItinerary({ ...F.appointmentMail, text: F.appointmentMail.text.replace("Dr. Rivera Dental is confirmed", "Harbor Physio. Key Under The Mat. It is confirmed") }, home);
+  assert.equal(same.title, "Appointment with Harbor Physio");
+});
+
+test("an appointment's default title names a provider only when one was read from the mail, not when the subject merely starts like one", () => {
+  const [visit] = readItinerary({ ...F.appointmentMail, subject: "Appointment with confirmed QXRTVZ", text: F.appointmentMail.text.replace("with Dr. Rivera Dental ", "") }, home);
+  assert.equal(visit.provider, undefined);
+  const card = appointmentCard(visit, now, home)!;
+  assert.equal(card.steps[0].events![0].title, "Appointment");
+  assert.match(card.steps[1].task!.title, /^Appointment tomorrow at /);
+  const [named] = readItinerary(F.appointmentMail, home);
+  assert.equal(appointmentCard(named, now, home)!.steps[0].events![0].title, "Appointment with Dr. Rivera Dental");
 });
