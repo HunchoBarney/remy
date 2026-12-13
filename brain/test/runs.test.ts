@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, editIdentity, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
@@ -503,6 +503,29 @@ test("KAR-537: an exact withdrawn mailbox is evidence for one Stop, not an alias
   assert.deepEqual(blocked(group, separate, next), new Set());
   const display = stopAction({ tool: "mail_send", sending: true, display: "Bea", mailbox: "b42@example.test" });
   assert.deepEqual(blocked(display, group), new Set([display]));
+});
+
+test("KAR-537: a literal mailbox with a domain boundary cannot compete with a requested name", () => {
+  const text = "Stop the email to Bea, not the email to Ada";
+  const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });
+  for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL", "mail_send"]) {
+    const person = stopAction({ tool, sending: true, mailbox: "b42@example.test", recipient: ["bea", "green"] });
+    for (const mailbox of ["bea@from.test", "bea@today.test", "bea@read.test", "bea@other.test"]) {
+      const request = `Email ${mailbox} saying Hi`;
+      const prior = { ...stopAction({ tool, sending: true, request: "Email Cara" }), completed: true,
+        following: followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" }) };
+      const edit = editIdentity({ id: "one", label: "Email", request, started: 1 }, "Make it shorter");
+      const initial = stopAction({ tool, sending: true, mailbox, recipient: stopRecipient(request, { body: "Hi" }) });
+      const edited = stopAction({ tool, sending: true, mailbox, recipient: stopRecipient("Make it shorter", { body: "Hi" }, [], edit) });
+      const next = nextSendAction(prior, undefined, tool, "", undefined, { mailbox }, "Hi");
+      for (const literal of [initial, edited, next]) {
+        assert.equal(literal.mailboxRecipient, undefined);
+        for (const actions of [[literal, person, copy], [copy, person, literal]]) {
+          assert.deepEqual(stopTargets(text, [], actions, undefined, { bound: false })?.declines, new Set([literal, person, copy]));
+        }
+      }
+    }
+  }
 });
 
 test("KAR-537: one requested addressee identifies the same copies before and after a preceding send", () => {
