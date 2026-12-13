@@ -335,6 +335,61 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(travel()).toMatchObject([{ event: event.id, place: event.place, start: event.start }])
   })
 
+  it("does not ask for travel for a restored Mac event on a brain-only push", () => {
+    const event = { id: "mac:ev@123", calendar: "mac:c", title: "Design review", place: "Studio 3", start: Date.now() + 45 * 60_000, end: Date.now() + 75 * 60_000 }
+    const range = { type: "calendar", from: today(), to: today() + 3 * 86_400_000 }
+    const brain = { ...range, part: "brain", calendars: [], events: [] }
+    const mac = { ...range, part: "mac", calendars: [{ id: "mac:c", name: "Work", source: "mac", color: "#507EEC", writable: true, shown: true }], events: [event] }
+    const first = open()
+    first.push(mac)
+    first.push(brain)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const { client, sent, push } = open()
+    const el = document.createElement("div")
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><NextUp /></RemyProvider>))
+    const travel = () => sent.filter((m) => m.type === "travel.get")
+    expect(el.textContent).toContain(event.place)
+    expect(travel()).toEqual([])
+    push(brain)
+    push({ ...mac, from: today() - 86_400_000 })
+    expect(travel()).toEqual([])
+    expect(client.state.stale.calendar).toBeDefined()
+    act(() => vi.advanceTimersByTime(5 * 60_000))
+    expect(travel()).toEqual([])
+    push({ ...mac, events: [{ ...event, place: "Studio 4" }] })
+    expect(client.state.stale.calendar).toBeUndefined()
+    expect(travel()).toMatchObject([{ event: event.id, place: "Studio 4", start: event.start }])
+  })
+
+  it("holds a saved reminder if only the brain has sent tasks", async () => {
+    const first = open()
+    const mac = { type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true }], tasks: [{ id: "mac:m1", list: "mac:l", title: "Check schedule", done: false }] }
+    const brain = { type: "tasks", part: "brain", lists: [], tasks: [] }
+    first.push(mac)
+    first.push(brain)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const { client, push, sent } = open()
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><Tasks /></RemyProvider>))
+    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "All")!.click())
+    const button = () => el.querySelector<HTMLButtonElement>('button[aria-label="Complete “Check schedule”"]')
+    expect(button()).toBeTruthy()
+    push({ type: "connection", state: "online" })
+    push(brain)
+    await act(async () => button()!.click())
+    expect(sent.filter((m) => m.type === "tasks.complete")).toEqual([])
+    push(mac)
+    await act(async () => button()!.click())
+    expect(sent.filter((m) => m.type === "tasks.complete")).toMatchObject([{ task: "mac:m1", done: true }])
+  })
+
   it("holds a press on a saved row until the brain sends the feed, but never a live yes card", () => {
     firstOpen()
     const { client, push } = open()

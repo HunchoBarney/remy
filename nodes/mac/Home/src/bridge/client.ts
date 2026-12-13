@@ -190,6 +190,7 @@ export class RemyClient {
   private unsubscribe = () => {}
   /** When the brain last sent each part, so the next open knows how old what it shows is. */
   private freshAt: Partial<Record<SnapshotPart, number>> = {}
+  private waitingForMac = new Set<"calendar" | "tasks">()
   private saveTimer?: ReturnType<typeof setTimeout>
   private saved: unknown[] = []
   private onFreshFeed: (() => void)[] = []
@@ -244,15 +245,23 @@ export class RemyClient {
   }
 
   private markFresh(message: Inbound) {
+    const parts = freshParts(message, this.state.calendar)
     if ((message.type === "tasks" || message.type === "calendar") && message.part === "mac" && !this.state.macFresh[message.type]) {
       const c = this.state.calendar
       const whole = message.type === "tasks" ? Array.isArray(message.tasks) : Array.isArray(message.events) && c?.from === message.from && c.to === message.to
-      if (whole) this.set({ macFresh: { ...this.state.macFresh, [message.type]: true } })
+      if (whole) {
+        this.set({ macFresh: { ...this.state.macFresh, [message.type]: true } })
+        if (this.waitingForMac.delete(message.type)) parts.push(message.type)
+      }
     }
-    const parts = freshParts(message, this.state.calendar)
     if (!parts.length) return
     const stale = { ...this.state.stale }
     for (const part of parts) {
+      if ((part === "tasks" || part === "calendar") && stale[part] !== undefined && !this.state.macFresh[part] &&
+          (part === "tasks" ? this.taskParts.mac?.tasks.length : this.calParts.mac?.events.length)) {
+        this.waitingForMac.add(part)
+        continue
+      }
       this.freshAt[part] = Date.now()
       delete stale[part]
     }
@@ -292,6 +301,7 @@ export class RemyClient {
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
     this.freshAt = {}
+    this.waitingForMac.clear()
     this.taskParts = {}
     this.calParts = {}
     this.onFreshFeed = []
@@ -595,7 +605,10 @@ export class RemyClient {
     const c = this.state.calendar
     if (!refresh && c && c.from <= from && c.to >= to && !this.state.errors["load-calendar"]) return
     const changed = !c || c.from !== from || c.to !== to
-    if (changed) this.calParts = {}
+    if (changed) {
+      this.calParts = {}
+      this.waitingForMac.delete("calendar")
+    }
     this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: c?.events ?? [], loading: changed || (c?.loading ?? true) } })
     this.cancelReads("load-calendar")
     this.send({ type: "calendar.get", from, to }, "load-calendar")
