@@ -533,6 +533,35 @@ test("KAR-537: a bounded conversation label cannot protect a withdrawn member", 
   assert.equal(selected("Stop the text to Ada, not the text to Bea & Ada"), true);
 });
 
+test("KAR-537: a clipped Mail preview cannot turn an opaque draft address into a known contact", () => {
+  const prior = stopAction({ tool: "mail_send", request: "Email Cara", sending: true });
+  prior.following = "unresolved";
+  const mailbox = "b42@example.test";
+  for (const contact of [mailbox, "Ada", "Bea"]) {
+    const next = nextSendAction(prior, undefined, "mail_send", "", undefined, { mailbox, contact }, "Hi");
+    const text = "Stop the email to Bea, not the email to Ada";
+    assert.equal(!!stopTargets(text, [], [next], next, { bound: false })?.declines.has(next), contact !== "Ada");
+    assert.equal(!!next.unresolvedContinuation, contact === mailbox);
+  }
+});
+
+test("KAR-537: repeated body words do not shorten the requested recipient list", () => {
+  const mailbox = ["ada@example.test", "b42@example.test"];
+  for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL", "mail_send", "messages_send"]) {
+    for (const [names, target, body] of [["Ada and Bea Green", "Bea Green", "Bea"], ["Ada, Bea", "Bea", "Bea"], ["Ada & Bea", "Bea", "Bea"]]) {
+      for (const suffix of [` saying “${body}”`, `: ${body}`, ` ${body}`]) {
+        const message = tool === "messages_send";
+        const noun = message ? "text" : "email";
+        const prior = stopAction({ tool, request: "Email Cara", sending: true });
+        prior.following = followingSend({ request: `Email Cara saying OK and then ${noun} ${names}${suffix} and then remind me to get milk` }, { body: "OK" });
+        const next = nextSendAction(prior, undefined, tool, "", undefined, message ? {} : { mailbox }, body);
+        const text = `Stop the ${noun} to ${target}, not the ${noun} to Ada`;
+        assert.ok(stopTargets(text, [], [next], next, { bound: false })?.declines.has(next), `${tool}: ${names}${suffix}`);
+      }
+    }
+  }
+});
+
 for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]) {
   test(`KAR-537: ${tool} keeps the declared body out of first and continued mailbox evidence`, () => {
     const mailbox = "b42@example.test";

@@ -7988,8 +7988,11 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
   });
 }
 
-for (const route of ["Gmail", "Mail"]) for (const copy of ["cc", "bcc"]) for (const approved of [true, false]) {
-  test(`KAR-537: a body mention preserves an independent ${route} ${copy} (approved: ${approved})`, async (t) => {
+for (const route of ["Gmail", "Mail", "batch", "grouped"]) for (const approved of [true, false]) for (const reversed of [false, true]) {
+  const bulk = route === "batch" || route === "grouped";
+  const copy = bulk ? reversed ? "reversed" : "normal" : reversed ? "bcc" : "cc";
+  const scenario = bulk ? "a shared body preserves the independent" : "a body mention preserves an independent";
+  test(`KAR-537: ${scenario} ${route} ${copy} (approved: ${approved})`, async (t) => {
     const { ws, frame, access, hooks, models, ask, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const model = hooks.model;
@@ -8000,10 +8003,17 @@ for (const route of ["Gmail", "Mail"]) for (const copy of ["cc", "bcc"]) for (co
     await held.preparing;
     hooks.get = async () => {};
     const body = "I saw Bea";
-    hooks.model = async (request) => models() !== 2 ? model(request) : route === "Gmail"
-      ? appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.test", [copy]: ["cara@example.test"], body } })
-      : modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",
+    const ids = ["ada@example.test", "cara@example.test"];
+    if (copy === "reversed") ids.reverse();
+    hooks.model = async (request) => {
+      if (models() !== 2) return model(request);
+      if (bulk) return appsCall({ action: "bulk", tool: "GMAIL_SEND_EMAIL", id_arg: "recipient_email",
+        ...(route === "batch" ? { ids, arguments: { body } } : { groups: ids.map((id) => ({ ids: [id], arguments: { body } })) }),
+        noun: "emails", verb: "sent", plan: "Send 2 emails?" }, 2);
+      if (route === "Gmail") return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.test", [copy]: ["cara@example.test"], body } });
+      return modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",
         arguments: JSON.stringify({ action: "send", draft_id: 7, final: true }) }], 2);
+    };
     const send = ws.send.bind(ws), calls: string[] = [];
     t.mock.method(ws, "send", (raw: string) => {
       send(raw);
@@ -8019,10 +8029,11 @@ for (const route of ["Gmail", "Mail"]) for (const copy of ["cc", "bcc"]) for (co
     await question;
     const second = ws.last("confirm")!;
     assert.notEqual(second.id, first);
-    assert.match(second.prompt, /cara@example.test/);
+    if (bulk) assert.deepEqual(access().pendingAction.arguments.ids, ids);
+    else assert.match(second.prompt, /cara@example.test/);
     const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     hooks.get = async (key) => {
-      if (!approved || (route === "Gmail" ? key !== "composioSessionAll" : key !== "learning" || !access().pendingConfirm?.busy)) return;
+      if (!approved || (route !== "Mail" ? key !== "composioSessionAll" : key !== "learning" || !access().pendingConfirm?.busy)) return;
       ready.resolve();
       await release.promise;
     };
@@ -8042,10 +8053,75 @@ for (const route of ["Gmail", "Mail"]) for (const copy of ["cc", "bcc"]) for (co
         await frame(ws, "confirm.answer", { id: second.id, source: "tap", yes: true, request });
         await drain();
       }
-      assert.deepEqual([...sent, ...calls], [route === "Gmail" ? "ada@example.test" : "mail_send"]);
+      assert.deepEqual([...sent, ...calls], bulk ? ids : [route === "Gmail" ? "ada@example.test" : "mail_send"]);
     } finally {
       held.release();
       release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const route of ["draft", "reply", "existing"]) for (const quoted of [true, false]) for (const target of ["Bea", "Dana", "none"]) {
+  test(`KAR-537: a clipped Mail preview is not the next recipient (${route}, quoted: ${quoted}, ${target})`, async (t) => {
+    const { ws, frame, hooks, models, say, access, holdDispatch, untilReply, sent, drain } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+    const body = "I am nearly done with the presentation for tomorrow and plan to meet you at the office around three in the afternoon to talk about the updated deadlines and responsibilities and then email Dana the notes.";
+    const args = route === "draft" ? { action: "draft", to: "Cara", subject: "Work", body, send: true }
+      : route === "reply" ? { action: "reply", id: 5, body, send: true } : { action: "send", draft_id: 42, final: false };
+    const model = hooks.model;
+    hooks.model = async (request) => {
+      if (models() === 1) return modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail",
+        status: "completed", arguments: JSON.stringify(args) }]);
+      if (models() === 2) return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "b42@example.test", body: "Hi" } }, 2);
+      return model(request);
+    };
+    const send = ws.send.bind(ws), calls: string[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      if (call.args.approval) calls.push(call.args.approval);
+      const result = call.tool === "mail_draft" ? { ok: true, text: "Saved as draft 42; it's open in Mail." }
+        : call.tool === "mail_reply" ? { ok: true, text: "Drafted a reply as draft 42: to Cara." }
+        : call.args.approval ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent_token: "cara", consent_tier: "spoken",
+          consent: `Send the email to Cara <cara@example.test>, “Work”, saying “${body.slice(0, 160)}…”?` };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    await say("ask", `Email Cara saying ${quoted ? `“${body}”` : body} and then email Bea saying Hi and then remind me to get milk`);
+    const first = ws.last("confirm")!;
+    assert.match(first.prompt, /and res…”/);
+    await frame(ws, "request", spokenAnswer("first", first.id));
+    await drain();
+    const second = ws.last("confirm")!;
+    assert.notEqual(second.id, first.id);
+    assert.match(second.prompt, /b42@example.test/);
+    const hold = holdDispatch();
+    const yes = frame(ws, "confirm.answer", { id: second.id, source: "tap", yes: true, request: "approve" });
+    try {
+      await hold.preparing;
+      const unresolved = route === "existing" && !quoted;
+      if (target !== "none") {
+        const stop = untilReply("stop");
+        await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the email to ${target}, not the email to ${target === "Dana" ? "Bea" : "Cara"}`));
+        await stop;
+        if (unresolved) assert.match(ws.last("reply")!.text, /new request/);
+      }
+      assert.deepEqual(sent, []);
+      hold.release();
+      await yes;
+      await drain();
+      for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: second.id, source: "tap", yes: true, request });
+        await drain();
+      }
+      assert.deepEqual(calls, ["cara"]);
+      assert.deepEqual(sent, target === "none" || (target === "Dana" && !unresolved) ? ["b42@example.test"] : []);
+      assert.notEqual(access().pendingConfirm?.id, second.id);
+    } finally {
+      hold.release();
       await frame(ws, "stop");
       await drain();
     }

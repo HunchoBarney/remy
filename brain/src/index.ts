@@ -182,7 +182,7 @@ type RequestContext = {
   voiceConfirmation?: string | null;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
-    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; proposals?: ProposalCheck[];
+    recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; proposals?: ProposalCheck[];
     resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<Run | SendApproval, StopAction | undefined>;
     release?(): void;
   };
@@ -367,7 +367,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const request = previous ? undefined : task.request;
   const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
   const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
-  const body = mail ? mailBody(prompt) : undefined;
+  const body = mail ? job.turn.consentMailBody ?? mailBody(prompt) : undefined;
   const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
   if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, envelope, body);
   if (previous?.following && mail?.mailbox) {
@@ -387,7 +387,7 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
     recipient: stopRecipient(request ?? "", recipient, job.turn.openApps, previous ? undefined : job.editOf),
     ...(envelope ?? mail) });
   if (message?.group || (message && args.group === true && !prompt)) return groupConversation(action, message?.group, args.chat);
-  if (!envelope && args.group !== true && (previous?.following || tool === "messages_send")) {
+  if (!envelope && args.group !== true && previous?.following !== "unresolved" && (previous?.following || tool === "messages_send")) {
     retainRequestedContact(action, previous?.following ?? task, args.text ?? body);
   }
   return action;
@@ -4098,7 +4098,7 @@ export class Home extends DurableObject<Env> {
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
         group: intendedGroup(steeringTask(job)),
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
-        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: mailBody(consent) } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
+        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: job.turn.consentMailBody ?? mailBody(consent) } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
         ...(envelope ?? this.sendDestinations(action)) });
       prepared.set(job, step);
       if (!pinned) options.push(step);
@@ -4145,7 +4145,8 @@ export class Home extends DurableObject<Env> {
       return new Map([...originals].map(([target, step]) => [target, decisions.get(step)]));
     } : undefined;
     const unresolvedChat = !resolve && [...selected.declines].some((step) => step.unresolvedChat);
-    return { send, remotes, jobs, targets, recipients, wholeSend, unresolvedChat, resolve, proposals,
+    const unresolvedContinuation = !resolve && [...selected.declines].some((step) => step.unresolvedContinuation);
+    return { send, remotes, jobs, targets, recipients, wholeSend, unresolvedChat, unresolvedContinuation, resolve, proposals,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
   }
 
@@ -5745,6 +5746,7 @@ export class Home extends DurableObject<Env> {
         else {
           if (actual && withdrawn(actual)) {
             if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
+            if (actual.unresolvedContinuation) withdrawal.unresolvedContinuation = true;
             if (actual.opaqueGroup) withdrawal.wholeSend = true;
           } else excluded.add(target);
         }
@@ -5752,6 +5754,7 @@ export class Home extends DurableObject<Env> {
       if (withdrawal.resolve) for (const [target, actual] of withdrawal.resolve(results)) {
         if (!actual) excluded.add(target);
         else if (actual.unresolvedChat) withdrawal.unresolvedChat = true;
+        else if (actual.unresolvedContinuation) withdrawal.unresolvedContinuation = true;
         else if (actual.opaqueGroup) withdrawal.wholeSend = true;
       }
       if (ingress?.admission?.live() === false || work?.abort.signal.aborted) return stoppedBeforeRun();
@@ -5788,6 +5791,7 @@ export class Home extends DurableObject<Env> {
       const retry = withdrawal.proposals?.some(({ target, proposal }) => proposal.busy === "press"
         && (selected.some((item) => item === target) || [...stopped].some((item) => item === target)));
       const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do."
+        : withdrawal.unresolvedContinuation && !dispatched ? "I held back the next send because I couldn’t verify the recipient. Please name the recipient in a new request."
         : withdrawal.unresolvedChat && !dispatched ? "I held back the message because I couldn’t verify the group. Please name the chat in a new request."
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {
@@ -6562,7 +6566,7 @@ export class Home extends DurableObject<Env> {
       if (action?.tool === REMY_MAC && run.proposing && (envelope || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
-        const body = mailBody(turn.consent);
+        const body = turn.consentMailBody ?? mailBody(turn.consent);
         confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, envelope, body)
           : stopAction({ tool: "mail_send", sending: true, ...envelope, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
@@ -6664,8 +6668,9 @@ export class Home extends DurableObject<Env> {
       if (name === "mail_send") {
         confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
         Object.assign(confirm, mailAddress(reply));
-        const body = mailBody(reply);
-        confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body });
+        const body = turn.consentMailBody ?? mailBody(reply);
+        const clipped = !turn.consentMailBody && !!body && [...body].length >= 160 && reply.endsWith("…”?");
+        confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped);
         if (!confirm.continued && (!confirm.requestedTo || confirm.requestedTo.includes("@"))) confirm.recipient = requestedRecipient({ body }, request);
       }
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,

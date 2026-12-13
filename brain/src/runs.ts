@@ -218,9 +218,9 @@ const stopTerms = (part: string) => termsOf(words(part));
 interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; recipients: string[][]; addressed?: string[] }
 export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
-  opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string;
+  opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; unresolvedContinuation?: boolean;
   mailboxes?: string[]; mailboxRecipient?: string[];
-  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[];
+  nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction }
 
@@ -449,12 +449,20 @@ export function sendMailboxes(args: Record<string, unknown>): (string | undefine
   return [...(primary.length ? primary : [undefined]), ...copies];
 }
 
-export function sendBody(args?: Record<string, unknown>) {
+function messageBody(args?: Record<string, unknown>) {
   const message = args?.message;
   const body = args?.body ?? args?.message_body ?? args?.text
     ?? (message && typeof message === "object" && "body" in message ? message.body : undefined);
   const content = body && typeof body === "object" && "content" in body ? body.content : body;
   return typeof content === "string" ? content : undefined;
+}
+
+export function sendBody(args?: Record<string, unknown>) {
+  if (!Array.isArray(args?.ids) || typeof args.idsArg !== "string") return messageBody(args);
+  const shared = args.args as Record<string, unknown> | undefined;
+  if (!Array.isArray(args.groups) || !args.groups.length) return messageBody(shared);
+  const bodies = new Set(args.groups.map((group) => messageBody({ ...shared, ...group.args })));
+  if (bodies.size === 1) return bodies.values().next().value;
 }
 
 export function stopRecipient(request: string, args?: Record<string, unknown>, openApps?: string[], editOf?: TaskIdentity): string[] {
@@ -473,7 +481,7 @@ function sendTokens(text: string) {
 const separator = (word: string) => word === "," || word === "&";
 const punctuation = (word: string) => !/[\p{L}\p{N}']/u.test(word);
 
-function sendParts(raw: string[], content?: unknown, list = true) {
+function sendParts(raw: string[], content?: unknown, list = true, clipped = false) {
   const boundary = raw.findIndex((word) => punctuation(word) && !(list && separator(word)));
   const clause = raw.slice(0, boundary < 0 ? raw.length : boundary).map((word) => separator(word) ? "and" : word);
   const address = messageAddress(clause);
@@ -481,23 +489,25 @@ function sendParts(raw: string[], content?: unknown, list = true) {
   const body = typeof content === "string" ? tokens(content) : [];
   let start = -1, end = -1;
   if (body.length) {
-    for (let i = address.start + 1; i < raw.length; i++) {
+    const marker = clause.indexOf("saying", address.start + 1);
+    const declared = marker >= 0 && !clause.slice(address.start + 1, marker).some((word) => BREAK.has(word) && !NAME_SEPARATOR.test(word));
+    for (let i = declared ? marker + 1 : address.start + 1; i < raw.length; i++) {
       if (punctuation(raw[i])) continue;
-      if (raw[i] === body[0]) {
+      if (raw[i] === body[0] || (clipped && body.length === 1 && raw[i].startsWith(body[0]))) {
         let j = i, k = 0;
         while (j < raw.length && k < body.length) {
           if (punctuation(raw[j])) { j++; continue; }
-          if (raw[j] !== body[k]) break;
+          if (raw[j] !== body[k] && !(clipped && k === body.length - 1 && raw[j].startsWith(body[k]))) break;
           j++;
           k++;
         }
         if (k === body.length) {
           start = i;
           end = j;
-          if (raw[i - 1] === "saying" || punctuation(raw[i - 1])) break;
+          if (declared || clipped) break;
         }
       }
-      if (start >= 0 && i >= end && raw[i] !== "saying") break;
+      if (start >= 0 && i >= end && (BREAK.has(raw[i]) || VERBS.has(raw[i]))) break;
     }
   }
   let stop = start < 0 ? address.end : Math.min(address.end, start);
@@ -508,13 +518,23 @@ function sendParts(raw: string[], content?: unknown, list = true) {
   return { clause, address, recipient: clause.slice(address.start, stop), start, end };
 }
 
-export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[], args?: Record<string, unknown>): string[] {
+export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[] | "unresolved",
+  args?: Record<string, unknown>, clipped = false): string[] | "unresolved" {
+  if (run === "unresolved") return run;
   const raw = Array.isArray(run) ? run : taskWords(run, "send");
-  const { address, clause, start, end } = sendParts(raw, sendBody(args));
+  const { address, clause, start, end } = sendParts(raw, sendBody(args), true, clipped);
+  let bodyEnd = end;
+  if (clipped) {
+    const opening = raw[start - 1];
+    if (start < 0 || (opening !== "“" && opening !== '"')) return "unresolved";
+    const closing = raw.indexOf(opening === "“" ? "”" : '"', start);
+    if (closing < end) return "unresolved";
+    bodyEnd = closing + 1;
+  }
   if (!address) return [];
   for (let i = address.start + 1; i < raw.length; i++) {
     if (i === start) {
-      i = end - 1;
+      i = bodyEnd - 1;
       while (i + 1 < raw.length && punctuation(raw[i + 1]) && !separator(raw[i + 1])) i++;
       continue;
     }
@@ -525,7 +545,7 @@ export function followingSend(run: Pick<Addressable, "request" | "turn"> | strin
     const target = messageAddress(next);
     if (target) {
       if (start < i || start >= i + 1 + target.start) return next;
-      i = end - 1;
+      i = bodyEnd - 1;
       continue;
     }
     if (!NAME_SEPARATOR.test(word) || VERBS.has(next[0])) break;
@@ -778,6 +798,11 @@ export function stopAction(pending: PendingTask): StopAction {
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
   destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
+  if (previous.following === "unresolved") {
+    const action = stopAction({ tool, sending: true, ...destinations });
+    const named = typeof destinations.contact === "string" && destinations.contact.trim() && !destinations.contact.includes("@");
+    return named ? action : { ...action, unresolvedContinuation: true };
+  }
   const end = prior.findIndex((word) => BREAK.has(word));
   const { address, recipient } = sendParts(previous.following ?? (end > 0 ? prior.slice(end + 1) : []), body);
   if (address && typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool))) {
@@ -847,6 +872,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
       && (index === undefined || !name.recipient.length || [...card.recipients, action.members?.[index].local].some((address) =>
         address?.length === name.recipient.length && name.recipient.every((word, i) => address[i] === word))));
     if ((action.resolvingRecipient || action.unresolvedChat) && requested.some(relevant)) declines.add(action);
+    if (action.unresolvedContinuation && !protectedCard && requested.some(relevant)) declines.add(action);
     if (resolvingChats && (action.resolvingChat || action.unresolvedChat || action.groupTitle) && targets.length) declines.add(action);
     if (resolvingMail && action.mailboxes?.length && !action.completed) declines.add(action);
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));

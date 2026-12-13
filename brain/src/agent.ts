@@ -155,6 +155,7 @@ export class Turn {
   /** A cloud app action the consent question is about; the brain runs it itself once approved. */
   consentAction?: AppAction;
   consentRecipient?: string;
+  consentMailBody?: string;
   /** The app the consent question is about, when it can't be read off the question's start. */
   consentApp?: string;
   /** The question the last turn stopped on, which confirm_pending turns into an approval. */
