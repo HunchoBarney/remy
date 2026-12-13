@@ -7988,8 +7988,8 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
   });
 }
 
-for (const route of ["Gmail", "Mail", "batch", "grouped"]) for (const approved of [true, false]) for (const reversed of [false, true]) {
-  const bulk = route === "batch" || route === "grouped";
+for (const route of ["Gmail", "Mail", "batch", "grouped", "grouped punctuation"]) for (const approved of [true, false]) for (const reversed of [false, true]) {
+  const bulk = route === "batch" || route.startsWith("grouped");
   const copy = bulk ? reversed ? "reversed" : "normal" : reversed ? "bcc" : "cc";
   const scenario = bulk ? "a shared body preserves the independent" : "a body mention preserves an independent";
   test(`KAR-537: ${scenario} ${route} ${copy} (approved: ${approved})`, async (t) => {
@@ -8008,7 +8008,9 @@ for (const route of ["Gmail", "Mail", "batch", "grouped"]) for (const approved o
     hooks.model = async (request) => {
       if (models() !== 2) return model(request);
       if (bulk) return appsCall({ action: "bulk", tool: "GMAIL_SEND_EMAIL", id_arg: "recipient_email",
-        ...(route === "batch" ? { ids, arguments: { body } } : { groups: ids.map((id) => ({ ids: [id], arguments: { body } })) }),
+        ...(route === "batch" ? { ids, arguments: { body } } : { groups: ids.map((id, i) => ({
+          ids: [id], arguments: { body: i && route === "grouped punctuation" ? `${body}.` : body },
+        })) }),
         noun: "emails", verb: "sent", plan: "Send 2 emails?" }, 2);
       if (route === "Gmail") return appsCall({ action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.test", [copy]: ["cara@example.test"], body } });
       return modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",

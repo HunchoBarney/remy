@@ -461,7 +461,10 @@ export function sendBody(args?: Record<string, unknown>) {
   if (!Array.isArray(args?.ids) || typeof args.idsArg !== "string") return messageBody(args);
   const shared = args.args as Record<string, unknown> | undefined;
   if (!Array.isArray(args.groups) || !args.groups.length) return messageBody(shared);
-  const bodies = new Set(args.groups.map((group) => messageBody({ ...shared, ...group.args })));
+  const bodies = new Set(args.groups.map((group) => {
+    const body = messageBody({ ...shared, ...group.args });
+    return body && tokens(body).join(" ");
+  }));
   if (bodies.size === 1) return bodies.values().next().value;
 }
 
