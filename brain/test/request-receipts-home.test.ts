@@ -7936,7 +7936,8 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
   });
 }
 
-for (const [before, after] of [
+const addressInPreview = "Please contact Dana <d93@example.test>, from 9am on Tuesday.";
+for (const [before, after, oldPreview = "Hi", preview = "Hi"] of [
   ["b42@example.test", "Bea @ Acme <b42@example.test>"],
   ["Bea @ Acme <b42@example.test>", "b42@example.test"],
   ["b42@example.test", "b42@example.test <b42@example.test>"],
@@ -7945,11 +7946,15 @@ for (const [before, after] of [
   ["b42@example.test", "blind-copying Bea <b42@example.test>"],
   ["b42@example.test", "Green, from London <b42@example.test>"],
   ["b42@example.test", "Green, “Bea” <b42@example.test>"],
+  ["Green, “Bea” <b42@example.test>", "b42@example.test"],
   ["b42@example.test", "Green, Bea <Sales> <b42@example.test>"],
+  ["b42@example.test", "b42@example.test", addressInPreview],
+  ["b42@example.test", "b42@example.test", "Hi", addressInPreview],
   ["Dana <b42@example.test>", "b42@example.test"],
   ["b42@example.test", "Dana <b42@example.test>"],
 ]) for (const target of ["Bea Green", "Dana"]) for (const match of [true, false]) {
-  test(`KAR-537: Mail renewal updates the display but retains the requested name (${after}, ${target}, match: ${match})`, async (t) => {
+  const change = oldPreview === preview ? after : `preview ${oldPreview} → ${preview}`;
+  test(`KAR-537: Mail renewal updates the display but retains the requested name (${change}, ${target}, match: ${match})`, async (t) => {
     const tool = "GMAIL_REPLY_TO_THREAD";
     const { ws, frame, say, access, hooks, models, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
@@ -7971,7 +7976,7 @@ for (const [before, after] of [
       if (approval) calls.push(approval);
       const result = approval === "fresh" ? { ok: true, text: "Done.", effect: "confirmed" }
         : { ok: false, consent_token: approval ? "fresh" : "initial", consent_tier: "spoken",
-          consent: `Send the email to ${approval ? after : before}, “Work”, saying “Hi”?` };
+          consent: `Send the email to ${approval ? after : before}, “Work”, saying “${approval ? preview : oldPreview}”?` };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
     const request = async (id: string, question: string | undefined, text: string) => {
@@ -8008,7 +8013,9 @@ for (const [before, after] of [
 
 const quotedTo = "b42@example.test, “Dana” <d93@example.test>";
 const namedTo = "b42@example.test, Dana <d93@example.test>";
-for (const [phase, before, after] of [
+const mailWithCopy = "b42@example.test, copying carol@example.test";
+const mailWithSender = `${mailWithCopy}, from Sender <sender@example.test>`;
+for (const [phase, before, after, current] of [
   ["initial", quotedTo],
   ["changed", "b42@example.test", quotedTo],
   ["same", quotedTo, quotedTo],
@@ -8016,6 +8023,11 @@ for (const [phase, before, after] of [
   ["bare then named", "b42@example.test, d93@example.test", namedTo],
   ["same named", namedTo, namedTo],
   ["unrequested pair", "Bea <b42@example.test>, Dana <d93@example.test>"],
+  ["second subject", "b42@example.test", "b42@example.test, “Green”, saying “Dana” <d93@example.test>"],
+  ["added From", mailWithCopy, mailWithSender],
+  ["removed From", mailWithSender, mailWithCopy, "overlap"],
+  ["later possible address", quotedTo, "d93@example.test", "overlap"],
+  ["separate envelope", mailWithSender, "q11@example.test, copying r22@example.test", "disjoint"],
 ]) for (const target of ["Bea Green", "Dana", "none"]) {
   test(`KAR-537: an ambiguous Mail recipient boundary cannot identify a separate copy (${phase}, ${target})`, async (t) => {
     const renew = !!after;
@@ -8057,12 +8069,16 @@ for (const [phase, before, after] of [
       if (renew) assert.notEqual(id, old);
       const card = access().pendingConfirm;
       assert.equal(card.following, "unresolved");
-      assert.ok(!card.stopAction.mailboxes?.includes("b42@example.test"));
+      if (!current) assert.ok(!card.stopAction.mailboxes?.includes("b42@example.test"));
+      assert.equal(card.stopAction.mailboxRecipient, undefined);
       if (renew) assert.equal(card.stopAction.mailRequest?.recipient, undefined);
+      const withheld = target !== "none" && current !== "disjoint";
       if (target !== "none") {
         await request("stop", undefined, `Stop the email to ${target}, not the email to Ada`);
-        assert.match(ws.last("reply")!.text, /new request/);
-        assert.equal(access().pendingConfirm, undefined);
+        if (withheld) {
+          assert.match(ws.last("reply")!.text, /new request/);
+          assert.equal(access().pendingConfirm, undefined);
+        } else assert.equal(access().pendingConfirm?.id, id);
       }
       assert.deepEqual(sent, []);
       const expected = renew ? ["initial"] : [];
@@ -8072,7 +8088,7 @@ for (const [phase, before, after] of [
         await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: key });
         await drain();
       }
-      assert.deepEqual(calls, target === "none" ? [...expected, renew ? "fresh" : "initial"] : expected);
+      assert.deepEqual(calls, withheld ? expected : [...expected, renew ? "fresh" : "initial"]);
       assert.deepEqual(sent, ["ada@example.test"]);
     } finally {
       held.release();
