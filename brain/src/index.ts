@@ -325,12 +325,24 @@ function mailRecipients(prompt?: string) {
   return /^Send the email to (.+?)(?=, (?:from |attaching |“|saying “))/s.exec(prompt ?? "")?.[1];
 }
 
+function mailAddresses(recipients: string) {
+  return [...recipients.matchAll(/(?:^|, )((?:blind-)?copying )?(?:([^@<>]+?) <)?([^<>,\s]+@[^<>,\s]+)>?(?=, |$)/g)];
+}
+
+function mailEnvelopeKey(prompt?: string) {
+  const recipients = mailRecipients(prompt);
+  if (!recipients) return;
+  const addresses = mailAddresses(recipients);
+  if (addresses.map(([part]) => part).join("") !== recipients) return;
+  return jcs(addresses.map(([, role, , address]) => [role ?? "", address]));
+}
+
 function mailEnvelope(prompt?: string) {
   const recipients = mailRecipients(prompt);
   if (!recipients) return;
-  const addresses = [...recipients.matchAll(/(?:^|, )(?:(?:blind-)?copying )?(?:([^@<>]+?) <)?([^<>,\s]+@[^<>,\s]+)>?(?=, |$)/g)];
+  const addresses = mailAddresses(recipients);
   if (addresses.length < 2 && !recipients.includes(", copying ") && !recipients.includes(", blind-copying ")) return;
-  return { mailbox: addresses.map((match) => match[2]), labels: addresses.map((match) => match[1]?.trim()) };
+  return { mailbox: addresses.map((match) => match[3]), labels: addresses.map((match) => match[2]?.trim()) };
 }
 
 function sendPress(tool: string, args: Record<string, unknown>, tier?: NodeResult["consent_tier"], prompt?: unknown) {
@@ -6560,11 +6572,11 @@ export class Home extends DurableObject<Env> {
     const keepConfirm = sameConsent && !unconfirmed && this.pendingConfirm === replay ? replay : undefined;
     const renewingMail = state === "confirm" && replay && !turn.releasedMac && heldMac?.tool === "mail_send"
       && turn.consentAction?.tool === REMY_MAC && turn.consentAction.arguments.tool === "mail_send";
-    const priorRecipients = renewingMail ? mailRecipients(admittedPrompt) : undefined;
+    const priorRecipients = renewingMail ? mailEnvelopeKey(admittedPrompt) : undefined;
     const renewedMail = renewingMail && !unconfirmed && !replay?.withdrawn && !replay?.send?.withdrawn && liveApproval()
       && asked === admittedAction && heldMac?.args && turn.consentAction?.arguments.args
       && jcs(turn.consentAction.arguments.args) === jcs(heldMac.args)
-      && (turn.consent === admittedPrompt || (priorRecipients && priorRecipients === mailRecipients(turn.consent)))
+      && (turn.consent === admittedPrompt || (priorRecipients && priorRecipients === mailEnvelopeKey(turn.consent)))
       ? replay : undefined;
     const confirm: NonNullable<Home["pendingConfirm"]> = keepConfirm ?? { id: crypto.randomUUID(), at: Date.now() };
     const requestedRecipient = (args?: Record<string, unknown>, request = text) => request === text
@@ -6575,7 +6587,10 @@ export class Home extends DurableObject<Env> {
       if (!confirm.continued && this.messageSend(action, turn.consentTier, turn.consent)) confirm.group = intendedGroup(steeringTask(run));
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
       if (renewingMail) {
-        confirm.stopAction = renewedMail?.stopAction ?? stopAction({ tool: "mail_send", sending: true, ...(envelope ?? mailAddress(turn.consent ?? "")) });
+        const prior = renewedMail?.stopAction;
+        confirm.stopAction = { ...stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest,
+          possibleRecipients: prior?.possibleRecipients, ...(envelope ?? mailAddress(turn.consent ?? "")) }),
+          continued: prior?.continued, unresolvedContinuation: prior?.unresolvedContinuation };
       } else if (action?.tool === REMY_MAC && run.proposing && (action.arguments.tool === "mail_send" || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {

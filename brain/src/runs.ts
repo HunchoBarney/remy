@@ -220,6 +220,7 @@ export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; continued?: boolean; unresolvedContinuation?: boolean;
   mailboxes?: string[]; mailboxRecipient?: string[]; possibleRecipients?: string[][];
+  mailRequest?: Pick<PendingTask, "recipient" | "contact">;
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction }
@@ -868,8 +869,9 @@ export function stopAction(pending: PendingTask): StopAction {
     identity.delete("text");
   }
   if (pending.tool === "messages_send") identity.add("text");
+  const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
-    return { words: identity, subjects: identity, label, sending: true, possibleRecipients: pending.possibleRecipients,
+    return { words: identity, subjects: identity, label, sending: true, mailRequest, possibleRecipients: pending.possibleRecipients,
       ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
   }
   if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
@@ -884,7 +886,7 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.recipient?.length) recipients.push(directRecipient(pending.recipient));
   if (!recipients.length) recipients.push(directRecipient(stopRecipient(pending.request ?? "")));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
-  return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending,
+  return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending, mailRequest,
     mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: requestedMailboxName(mailbox, pending), possibleRecipients: pending.possibleRecipients,
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }

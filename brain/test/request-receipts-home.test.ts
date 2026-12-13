@@ -7935,6 +7935,68 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
   });
 }
 
+for (const [before, after] of [
+  ["b42@example.test", "Green, Bea <b42@example.test>"],
+  ["Dana <b42@example.test>", "b42@example.test"],
+  ["b42@example.test", "Dana <b42@example.test>"],
+]) for (const target of ["Bea Green", "Dana"]) for (const match of [true, false]) {
+  test(`KAR-537: Mail renewal updates the display but retains the requested name (${after}, ${target}, match: ${match})`, async (t) => {
+    const tool = "GMAIL_REPLY_TO_THREAD";
+    const { ws, frame, say, access, hooks, models, holdDispatch, untilReply, drain, sent } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
+    const args = { recipient_email: "ada@example.test", thread_id: "t1", message_body: "Hi", cc: [match ? "b42@example.test" : "b42@other.test"] };
+    hooks.model = async () => appsCall({ action: "run", tool, arguments: args });
+    await say("reply", "Reply all to the email from Ada");
+    const held = holdDispatch();
+    await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
+    await held.preparing;
+    hooks.get = async () => {};
+    const send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async () => modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",
+      arguments: JSON.stringify({ action: "send", draft_id: 7, final: true }) }], models());
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approval = call.args.approval;
+      if (approval) calls.push(approval);
+      const result = approval === "fresh" ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent_token: approval ? "fresh" : "initial", consent_tier: "spoken",
+          consent: `Send the email to ${approval ? after : before}, “Work”, saying “Hi”?` };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const request = async (id: string, question: string | undefined, text: string) => {
+      const reply = untilReply(id);
+      await frame(ws, "request", spokenAnswer(id, question, text));
+      await reply;
+    };
+    try {
+      await request("ask", undefined, "Send the email to Bea Green");
+      const old = ws.last("confirm")!.id;
+      await request("renew", old, "Yes");
+      const id = ws.last("confirm")!.id;
+      assert.notEqual(id, old);
+      await frame(ws, "confirm.answer", { id: old, source: "tap", yes: true, request: "stale" });
+      await request("stop", undefined, `Stop the email to ${target}, not the email to Ada`);
+      const withheld = target === "Bea Green" || after.startsWith("Dana ");
+      assert.equal(access().pendingConfirm?.id, withheld ? undefined : id);
+      assert.deepEqual(calls, ["initial"]);
+      assert.deepEqual(sent, []);
+      held.release();
+      for (const key of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: key });
+        await drain();
+      }
+      assert.deepEqual(calls, withheld ? ["initial"] : ["initial", "fresh"]);
+      assert.deepEqual(sent, target === "Bea Green" && match ? [] : ["ada@example.test"]);
+    } finally {
+      held.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 const longMailBody = "I am nearly done with the presentation for tomorrow and plan to meet you at the office around three in the afternoon to talk about the updated deadlines and responsibilities";
 const mailAddressees = [
   ...["Green", "Hi", "Send the email"].map((body) => ["Green, Bea", "Bea Green", "", body, "", `stored ${body}`]),
