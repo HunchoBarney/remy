@@ -5482,6 +5482,147 @@ for (const pipeline of [false, true]) {
   });
 }
 
+for (const route of ["Mail", "Messages", "individual", "ordinary", "withdrawn", "declined", "busy Stop", "superseded", "expired",
+  "uncertain", "unconfirmed", "unknown effect", "renewal", "reused token", "same message", "spoken", "concurrent",
+  "Mail then unknown", "Messages then unknown", "Mail then unsure", "Messages then unsure"]) {
+  test(`KAR-539: only an explicit answer to the distinct second question can send (${route})`, async (t) => {
+    const receipts = route !== "ordinary", group = route !== "individual", mail = !route.startsWith("Messages") && route !== "same message";
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1", ...(receipts ? [PIPELINE] : [])];
+    const { ws, connect, frame, access, hooks, models, drain } = await mailFixture(t, undefined, capabilities);
+    assert.equal(ws.last("features")!.types.includes(CAP), receipts);
+    const chat = group ? "Ada and Bea" : "Ada";
+    const secondPrompt = group ? "Send “Hi” to the group Ada and Bea in Messages?" : "Send “Hi” to Ada, one-on-one, in Messages?";
+    const model = hooks.model;
+    const step = (name: string, args: Record<string, unknown>) => modelReply([{ type: "function_call",
+      id: `step-${models()}`, call_id: `step-${models()}`, name, status: "completed", arguments: JSON.stringify(args) }], models());
+    hooks.model = async (input) => {
+      const request = await input.clone().json() as { input: any[] };
+      const text = JSON.stringify(request.input.findLast((item) => item.role === "user")?.content);
+      if (text.includes("Stop")) return model(input);
+      if (text.includes("Text Zed")) return step("messages", { action: "send", chat: "Zed", text: "Later", final: true });
+      if (models() === 1) return mail ? step("mail", { action: "draft", to: "Cara", body: "Hi", subject: "Lunch", send: true })
+        : step("messages", { action: "send", group: true, chat: route === "same message" ? chat : "Earlier group", text: "Hi", count: 2, final: false });
+      if (models() === 2) return step("messages", { action: "send", group, chat, text: "Hi", final: false });
+      return step("reminders", { action: "add", title: "milk", final: true });
+    };
+    const send = ws.send.bind(ws), calls: string[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const prior = call.tool === "mail_send" || call.args.count === 2;
+      const prompt = prior ? mail ? "Send the email to Cara, saying “Hi”?" : "Send “Hi” to the group Earlier group in Messages?"
+        : call.args.chat === "Zed" ? "Send “Later” to Zed, one-on-one, in Messages?" : secondPrompt;
+      const token = prior || route === "reused token" ? "first" : call.args.chat === "Zed" ? "other" : "second";
+      if (call.args.approval) {
+        assert.equal(call.args.approval, token);
+        assert.equal(call.args.approved, prompt);
+        calls.push(`${call.tool}:${token}`);
+      } else if (call.tool === "add_reminder") calls.push(call.tool);
+      const result = call.tool === "mail_draft" ? { ok: true, text: "Saved as draft 42; it's open in Mail." }
+        : call.tool === "add_reminder" ? { ok: true, text: "Added milk." }
+        : !call.args.approval ? { ok: false, consent: prompt, consent_token: token, consent_tier: "spoken" }
+        : prior && route === "uncertain" ? { ok: false, unsure: true, error: "Uncertain." }
+        : (prior ? route === "unconfirmed" : route.endsWith("then unsure")) ? { ok: true, unsure: true, text: "Uncertain." }
+        : (prior ? route === "unknown effect" : route.endsWith("then unknown")) ? { ok: true, text: "Unknown.", effect: "unknown" }
+        : prior && route === "renewal" ? { ok: false, consent: prompt, consent_token: "renewed", consent_tier: "spoken" }
+        : { ok: true, text: "Sent." };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const request = async (text: string) => {
+      const id = crypto.randomUUID();
+      await frame(ws, "request", { ...spokenAnswer(id, undefined, text), reserve: receipts });
+      await drain();
+      return id;
+    };
+    const tap = (id: string, socket = ws) => frame(socket, "confirm.answer", { id, yes: true, source: "tap", request: crypto.randomUUID() });
+    const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    try {
+      const id = await request(`${mail ? "Email Cara" : "Text Cara and Dina"} saying Hi and then text ${chat} saying Hi and then remind me to get milk`);
+      const checkUnknown = async () => {
+        assert.equal(access().pendingConfirm, undefined);
+        assert.match(ws.last("reply")!.text, /couldn’t confirm|couldn't confirm/i);
+        await frame(ws, "request.status", { request: id });
+        assert.equal(receipt(ws).state, "unknown");
+      };
+      const first = ws.last("confirm")!;
+      assert.equal(!!first.run, receipts);
+      await tap(first.id);
+      await drain();
+      const earlier = [mail ? "mail_send:first" : "messages_send:first"];
+      assert.deepEqual(calls, earlier);
+      if (route === "uncertain" || route === "unconfirmed" || route === "unknown effect") {
+        await checkUnknown();
+        await tap(first.id);
+        await drain();
+        assert.deepEqual(calls, earlier);
+        return;
+      }
+      const second = ws.last("confirm")!;
+      assert.notEqual(second.id, first.id);
+      assert.equal(second.run, first.run);
+      assert.equal(second.prompt, route === "renewal" ? first.prompt : secondPrompt);
+      await tap(first.id);
+      await drain();
+      if (receipts) {
+        const other = await connect("mac-2", { kind: "mac", runs: true, capabilities });
+        await tap(second.id, other);
+        await drain();
+        assert.equal(other.last("call"), undefined);
+      }
+      assert.equal(access().pendingConfirm.id, second.id);
+      assert.deepEqual(calls, earlier);
+      if (route === "withdrawn") await request("Stop the text to Bea, not the text to Ada");
+      if (route === "declined") await frame(ws, "confirm.answer", { id: second.id, yes: false, source: "tap" });
+      if (route === "expired") access().pendingConfirm.at = 0;
+      if (route === "superseded") {
+        await request("Text Zed Later");
+        assert.notEqual(ws.last("confirm")!.id, second.id);
+      }
+      if (route === "busy Stop") {
+        const stopped = Promise.withResolvers<void>(), prior = ws.send.bind(ws);
+        t.mock.method(ws, "send", (raw: string) => {
+          prior(raw);
+          const event = JSON.parse(raw);
+          if (event.type !== "reply") return;
+          if (event.id === second.run) ready.reject(new Error("The explicit second answer never reached dispatch preparation"));
+          else stopped.resolve();
+        });
+        hooks.get = async (key) => {
+          if (key !== "learning" || !access().pendingConfirm?.busy) return;
+          hooks.get = async () => {};
+          ready.resolve();
+          await release.promise;
+        };
+        await tap(second.id);
+        await ready.promise;
+        await frame(ws, "request", { ...spokenAnswer(crypto.randomUUID(), undefined, "Stop the text to Ada"), reserve: true });
+        await stopped.promise;
+        release.resolve();
+        await drain();
+      }
+      if (route === "spoken") await frame(ws, "confirm.answer", { id: second.id, yes: true, source: "spoken", final: true });
+      else if (route === "concurrent") await Promise.all([tap(second.id), tap(second.id)]);
+      else await tap(second.id);
+      await drain();
+      await tap(second.id);
+      await drain();
+      if (route.endsWith("then unknown") || route.endsWith("then unsure")) {
+        assert.deepEqual(calls, [...earlier, "messages_send:second"]);
+        await checkUnknown();
+        return;
+      }
+      if (route === "superseded") assert.equal(access().pendingConfirm.id, ws.last("confirm")!.id);
+      const allowed = ["Mail", "Messages", "individual", "ordinary", "spoken", "concurrent"].includes(route);
+      assert.deepEqual(calls, allowed ? [...earlier, "messages_send:second", "add_reminder"] : earlier);
+    } finally {
+      release.resolve();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
 test("KAR-532: a captured ID cannot bypass a receipt card", async (t) => {
   const { ws, frame, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, PIPELINE]);
   await frame(ws, "request", { id: crypto.randomUUID(), via: "voice", final: true, quiet: true, text: "Email Ada", reserve: true });

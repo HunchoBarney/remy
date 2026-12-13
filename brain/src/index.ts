@@ -394,6 +394,13 @@ function messageAddress(prompt: string, args: Record<string, unknown>) {
   return { who, chat: title?.[1] ?? title?.[2] ?? who, group: title?.[2], text: parts?.[1] ?? fresh?.[2] ?? args.text };
 }
 
+function distinctMessage(previous: { tool: string; args: Record<string, unknown> }, args: Record<string, unknown>) {
+  if (previous.tool !== "messages_send") return previous.tool === "mail_send";
+  const value = (field: unknown) => typeof field === "string" ? field.trim() : "";
+  return value(previous.args.chat) !== value(args.chat) || value(previous.args.text) !== value(args.text)
+    || (previous.args.group === true) !== (args.group === true);
+}
+
 function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, prompt = "") {
   const previous = job.approval?.completed ? job.approval : undefined;
   const task = steeringTask(job);
@@ -5401,7 +5408,10 @@ export class Home extends DurableObject<Env> {
           const legacyUnknown = tool === "messages_send" && /^(Messages didn't say whether|I pressed Return but can't see)/.test(result.error ?? "")
             || tool === "mail_send" && result.error === "Mail didn't send it; the draft is still open."
             || !read && legacyCuaUnknown(tool, args, result.error ?? "");
-          if ((!result.ok || tool === REMY_SHOW_VIEW) && !result.consent && (result.unsure === true || legacyUnknown)) {
+          const receiptSend = going?.approval?.receipt === id && !going.approval.completed && (tool === "mail_send" || tool === "messages_send");
+          const unknownEffect = receiptSend && result.effect !== undefined && result.effect !== "confirmed";
+          const uncertain = (!result.ok || tool === REMY_SHOW_VIEW || receiptSend) && (result.unsure === true || legacyUnknown);
+          if (!result.consent && (unknownEffect || uncertain)) {
             return settle(unanswered(`${tool} didn't confirm its outcome`, result.result_code));
           }
           const { unsure: _ignored, ...answered } = result;
@@ -6763,7 +6773,12 @@ export class Home extends DurableObject<Env> {
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,
         reminded: (!!replay && !turn.releasedMac) || turn.consentTier === "tap", tier: turn.consentTier, consentTiers: attachment.consentTiers, mailScope,
         ...(turn.outlookSource ? { outlookSource: turn.outlookSource.fingerprint } : {}) };
-      confirm.answers = replay?.answers;
+      const released = turn.releasedMac?.result;
+      const nextMessage = resuming && replay && !replay.continued && !replay.withdrawn && approval?.dispatched
+        && released?.ok === true && !released.unsure && !unconfirmed
+        && name === "messages_send" && heldMac && distinctMessage(heldMac, args) && turn.consent !== admittedPrompt
+        && admittedToken && turn.consentToken && turn.consentToken !== admittedToken;
+      if (!nextMessage) confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
