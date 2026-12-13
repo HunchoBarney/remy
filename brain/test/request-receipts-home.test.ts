@@ -9024,8 +9024,9 @@ for (const [names, body, target = "Bea", keep = "Ada"] of [["Ada May and Bea", "
 }
 
 for (const continued of [false, true]) for (const preview of ["Hi", "May", "Bea Green", "Green", "May and Bea Green"]) {
-  for (const withdraw of [true, false]) {
-    test(`KAR-537: an existing draft preview cannot erase a requested addressee (${preview}, continued: ${continued}, withdraw: ${withdraw})`, async (t) => {
+  for (const withdraw of [true, false]) for (const phase of preview === "Hi" ? ["", "waiting", "tap", "voice"] : [""]) {
+    const suffix = phase ? ` with addressed draft (${phase})` : "";
+    test(`KAR-537: an existing draft preview cannot erase a requested addressee (${preview}, continued: ${continued}, withdraw: ${withdraw})${suffix}`, async (t) => {
       const { ws, frame, hooks, models, access, untilReply, say, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
       const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
       hooks.model = async (request) => {
@@ -9043,10 +9044,11 @@ for (const continued of [false, true]) for (const preview of ["Hi", "May", "Bea 
         const approved = call.args.approval || call.tool === "add_reminder";
         if (approved) calls.push(call.tool);
         const result = approved ? { ok: true, text: "Done.", effect: "confirmed" } : { ok: false, consent_token: "draft", consent_tier: "spoken",
-          consent: `Send the email to ada@example.test, copying b42@example.test, “Lunch”, saying “${preview}”?` };
+          consent: `Send the email to ${phase ? "" : "ada@example.test, copying "}b42@example.test, “Lunch”, saying “${preview}”?` };
         queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
       });
-      await say("ask", `${continued ? "Email Cara saying “OK” and then " : ""}Send the email to Ada May and Bea Green and then remind me to get milk`);
+      const target = phase ? "draft to Bea" : "email to Ada May and Bea Green";
+      await say("ask", `${continued ? "Email Cara saying “OK” and then " : ""}Send the ${target} and then remind me to get milk`);
       if (continued) {
         await frame(ws, "request", spokenAnswer("first", ws.last("confirm")!.id));
         await drain();
@@ -9059,12 +9061,14 @@ for (const continued of [false, true]) for (const preview of ["Hi", "May", "Bea 
         ready.resolve();
         await release.promise;
       };
-      const yes = frame(ws, "request", spokenAnswer("approve", card.id, "Yes, send it"));
+      const yes = phase === "waiting" ? undefined : phase === "tap" ? frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true })
+        : frame(ws, "request", spokenAnswer("approve", card.id, "Yes, send it"));
       try {
-        await ready.promise;
+        if (yes) await ready.promise;
         if (withdraw) {
           const reply = untilReply("withdraw");
-          await frame(ws, "request", spokenAnswer("withdraw", undefined, "Stop the email to Bea Green, not the email to Ada"));
+          const stop = phase ? "Stop the email to Bea" : "Stop the email to Bea Green, not the email to Ada";
+          await frame(ws, "request", spokenAnswer("withdraw", undefined, stop));
           await reply;
         }
         assert.deepEqual(calls, []);

@@ -293,7 +293,7 @@ function taskName(run: Addressable, resolveAddress = false) {
     for (let i = raw.indexOf(request[0]) + 1; i < raw.length && !BREAK.has(raw[i]); i++) heading.add(nameStem(raw[i]));
   }
   const target = resolveAddress ? messageAddress(clause) : undefined;
-  const leading = target && (target.source || target.end < clause.length) ? target : undefined;
+  const leading = target && (target.source || target.end < clause.length || COMPOSING.has(target.role)) ? target : undefined;
   if (leading) subject.push(leading.source ?? leading.role);
   const channel = subject.findIndex((word) => CHANNEL.has(word));
   const address = channel >= 0 ? channel : subject.findIndex((word) => MESSAGING.has(word));
@@ -384,6 +384,10 @@ function messageAddress(raw: string[]) {
   if (COMPOSING.has(nameStem(raw[first]))) {
     channel = -1;
     for (let i = first + 1; i < raw.length && !BREAK.has(raw[i]); i++) {
+      if (channel < 0 && nameStem(raw[first]) === "send" && COMPOSING.has(nameStem(raw[i])) && raw[i + 1] === "to"
+        && raw.slice(first + 1, i).every((word) => FILLER.has(word))) {
+        return { role: nameStem(raw[i]), start: i + 2, end: raw.length };
+      }
       if (!MESSAGING.has(nameStem(raw[i]))) continue;
       if (channel < 0) channel = i;
       if (FILLER.has(raw[i - 1])) { channel = i; break; }
@@ -714,6 +718,12 @@ function possibleEdit({ terms, recipient, mailbox }: Reference, task: StopName):
     && recipient.every((word, i) => span.words[i] === word) && terms.every((word) => task.subjects.has(word));
 }
 
+function possibleJob(name: Reference, task: StopName): boolean {
+  if (!task.addressed || !task.subjects.has("send") || [...task.subjects].some((word) => CHANNEL.has(word))) return possibleEdit(name, task);
+  const target = { ...name, terms: name.terms.filter((word) => !CHANNEL.has(word) || !MESSAGING.has(word)) };
+  return !!target.recipient.length && (matches(target, task) || possibleEdit(target, task));
+}
+
 function references(targets: string, exclusions: string[], names: StopName[], competing: boolean) {
   const recipients = names.flatMap((name) => name.recipients).filter((name) => name.length);
   const reference = (part: string): Reference => {
@@ -781,7 +791,7 @@ function sameRecipient(a: Reference, b: Reference) {
 function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
   const [targets, ...exclusions] = stopParts(phrase, STOP_EXCLUSION);
   const target = stopName(targets);
-  const addressed = !!cards.length || (target.some((part) => part.person)
+  const addressed = !!cards.length || !!phrase.match(MAILBOX_TOKEN) || (target.some((part) => part.person)
     && target.some((part) => !part.person && CHANNEL.has(nameStem(part.word))));
   const names = runs.map((run) => stopTask(run, addressed));
   return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], addressed) };
@@ -817,8 +827,8 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   const direct = new Set(names.filter((task) => requested.some((name) => matches(name, task))));
-  const candidates = names.filter((task) => direct.has(task) || requested.some((name) => possibleEdit(name, task)));
-  const addressedJob = requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)));
+  const candidates = names.filter((task) => direct.has(task) || requested.some((name) => possibleJob(name, task)));
+  const addressedJob = requested.some((name) => name.recipient.length && (name.mailbox || name.terms.some((word) => CHANNEL.has(word))));
   const singular = addressedJob && requested.length === 1
     && !stopName(targets).some(({ word, person }) => !person && CHANNEL.has(word) && word !== nameStem(word));
   const specific = exact.length === 1 && !CHANNEL.has(label) ? candidates.find(({ run }) => run === exact[0]) : undefined;
@@ -868,7 +878,7 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
     const found = names.filter((task) => {
       if (!matches(name, task)) return false;
       if (name.recipient.length && task.recipients.length > 1 && requested.some((target) =>
-        target.recipient.length && !sameRecipient(target, name) && (matches(target, task) || possibleEdit(target, task)))) {
+        target.recipient.length && !sameRecipient(target, name) && (matches(target, task) || possibleJob(target, task)))) {
         recognizedMember = true;
         return false;
       }
@@ -1101,7 +1111,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const recipients = new Map<StopAction, Set<number>>();
   const protectedActions = new Set(decisions.filter(({ protectedCard }) => protectedCard).map(({ action }) => action));
   for (const name of requested) {
-    const jobs = selected.filter((task) => matches(name, task) || possibleEdit(name, task));
+    const jobs = selected.filter((task) => matches(name, task) || possibleJob(name, task));
     const withdraw = decisions.filter(({ card, targets, protectedCard }) => !protectedCard && targets.includes(name)
       && (name.recipient.length || jobs.length !== 1 || (!card.recipients[0].length && card.label.length && card.label.every((word) => name.terms.includes(word)))));
     if (name.recipient.length) {
@@ -1115,7 +1125,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     }
     if (!withdraw.length) for (const job of jobs) {
       stopped.add(job.run.id);
-      if (possibleEdit(name, job)) clarifyRecipient = true;
+      if (!matches(name, job)) clarifyRecipient = true;
     }
     for (const { action, index } of withdraw) {
       if (possibleEdit(name, action)) clarifyRecipient = true;

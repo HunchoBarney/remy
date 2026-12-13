@@ -321,6 +321,34 @@ test("KAR-537: literal tokens cannot supply a channel or end the addressee in ei
   }
 });
 
+test("KAR-537: qualified draft selectors preserve mailbox identity in either direction", () => {
+  const make = (to: string) => ({ id: to, request: `Draft an email to ${to} saying Hi and then remind me to get milk`, label: "Email", started: 1 });
+  const mailbox = "bea.smith@example.test", draft = make(mailbox);
+  for (const peer of [make("Ada"), make("bea-smith@example.test")]) {
+    for (const jobs of [[draft, peer], [peer, draft]]) {
+      for (const text of [`Stop the draft to ${mailbox}`, `Stop the draft to ${mailbox}, not the draft to ${peer.id}`]) {
+        assert.deepEqual(control(text, jobs), { kind: "stop", runs: [draft.id] });
+      }
+      assert.deepEqual(control(`Stop the drafts, not the draft to ${mailbox}`, jobs), { kind: "stop", runs: [peer.id] });
+    }
+  }
+});
+
+test("KAR-537: keep the requested draft addressee before and after the send channel is known", () => {
+  for (const to of ["Bea", "Bea Green", "b42@example.test"]) {
+    const request = `Send the draft to ${to} and then remind me to get milk`;
+    const job = { id: "draft", request, label: runLabel(request), started: 1 };
+    const text = `Stop the email to ${to}`;
+    assert.deepEqual(control(text, [job]), { kind: "stop", runs: ["draft"], clarifyRecipient: true });
+    assert.deepEqual(control("Stop the email to Zed", [job]), { kind: "clarify" });
+    const mail = stopAction({ tool: "mail_send", sending: true, request, mailbox: "b42@example.test",
+      recipient: stopRecipient(request, { draft_id: 42 }) });
+    assert.deepEqual(pendingReply(text, [], mail), { kind: "decline" });
+    assert.deepEqual(pendingReply(`Stop the text to ${to}`, [], mail), { kind: "clarify" });
+    assert.deepEqual(pendingReply("Stop the email to Zed", [], mail), { kind: "clarify" });
+  }
+});
+
 test("KAR-537: a reminder after an address cannot become its last member or hide its copy", () => {
   const old = { id: "job", request: "Draft an email to Cara and Dana", label: "Email Cara", started: 1 };
   const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", "b42@example.test"] });

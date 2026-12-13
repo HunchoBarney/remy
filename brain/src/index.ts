@@ -5698,7 +5698,7 @@ export class Home extends DurableObject<Env> {
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = stopped ?? (steer.clarifyExclusion && runs.length === 1
         ? `I stopped the remaining steps for “${steer.clarifyExclusion}”. I couldn’t match the exception. Which task did you want to keep?`
-        : steer.clarifyRecipient ? "I held back the edited task because I couldn’t verify the recipient. Please name the recipient in a new request."
+        : steer.clarifyRecipient ? "I held back the remaining steps because I couldn’t verify the destination. Please name the recipient in a new request."
         : runs.length === 1 && runs[0].afterSend ? runs[0].afterSend
         : runs.length === 1 && runs[0].approval?.preparing ? "I stopped before the next send."
         : runs.length > 1 && runs.length === this.runs.size ? `Stopped all ${runs.length}.` : `Stopped ${listed(runs.map(named))}.`);
@@ -5834,7 +5834,7 @@ export class Home extends DurableObject<Env> {
         && (selected.some((item) => item === target) || [...stopped].some((item) => item === target)));
       const fresh = "Please name the recipient in a new request.";
       const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do." + (withdrawal.unresolvedContinuation ? ` ${fresh}` : "")
-        : withdrawal.clarifyRecipient && !withdrawal.clarifyExclusion && !dispatched ? `I held back the edited task because I couldn’t verify the recipient. ${fresh}`
+        : withdrawal.clarifyRecipient && !withdrawal.clarifyExclusion && !dispatched ? `I held back the remaining steps because I couldn’t verify the destination. ${fresh}`
         : withdrawal.unresolvedContinuation && !dispatched ? `I held back the next send because I couldn’t verify the recipient. ${fresh}`
         : withdrawal.unresolvedChat && !dispatched ? "I held back the message because I couldn’t verify the group. Please name the chat in a new request."
         : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
