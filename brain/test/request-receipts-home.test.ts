@@ -8694,7 +8694,7 @@ const quotedTo = "b42@example.test, “Dana” <d93@example.test>";
 const namedTo = "b42@example.test, Dana <d93@example.test>";
 const mailWithCopy = "b42@example.test, copying carol@example.test";
 const mailWithSender = `${mailWithCopy}, from Sender <sender@example.test>`;
-for (const [phase, before, after, current] of [
+for (const [phase, before, after, current, middle] of [
   ["initial", quotedTo],
   ["changed", "b42@example.test", quotedTo],
   ["same", quotedTo, quotedTo],
@@ -8707,6 +8707,10 @@ for (const [phase, before, after, current] of [
   ["removed From", mailWithSender, mailWithCopy, "overlap"],
   ["later possible address", quotedTo, "d93@example.test", "overlap"],
   ["separate envelope", mailWithSender, "q11@example.test, copying r22@example.test", "disjoint"],
+  ["changed role twice", namedTo, "b42@example.test, blind-copying d93@example.test", "overlap", "b42@example.test, copying d93@example.test"],
+  ["removed copy after From", mailWithSender, "b42@example.test", "overlap", mailWithCopy],
+  ["added copy alone remains", mailWithSender, "q11@example.test", "disjoint", "b42@example.test, copying q11@example.test"],
+  ["second ambiguous boundary", namedTo, "b42@example.test", "overlap", mailWithSender],
 ]) for (const target of ["Bea Green", "Dana", "none"]) {
   test(`KAR-537: an ambiguous Mail recipient boundary cannot identify a separate copy (${phase}, ${target})`, async (t) => {
     const renew = !!after;
@@ -8729,9 +8733,9 @@ for (const [phase, before, after, current] of [
       if (call.type !== "call") return;
       const approval = call.args.approval;
       if (approval) calls.push(approval);
-      const to = approval ? after : before;
+      const to = !approval ? before : approval === "initial" && middle ? middle : after;
       const result = approval === "fresh" || (!renew && approval) ? { ok: true, text: "Sent.", effect: "confirmed" }
-        : { ok: false, consent_token: approval ? "fresh" : "initial", consent_tier: "spoken",
+        : { ok: false, consent_token: !approval ? "initial" : approval === "initial" && middle ? "middle" : "fresh", consent_tier: "spoken",
           consent: `Send the email to ${to}, “Work”, saying “Hi”?` };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
@@ -8744,6 +8748,13 @@ for (const [phase, before, after, current] of [
       await request("ask", undefined, "Send the email to Bea Green");
       const old = ws.last("confirm")!.id;
       if (renew) await request("renew", old, "Yes");
+      if (middle) {
+        const mid = ws.last("confirm")!;
+        assert.notEqual(mid.id, old);
+        assert.ok(mid.prompt.includes(middle));
+        await request("again", mid.id, "Yes");
+        assert.notEqual(ws.last("confirm")!.id, mid.id);
+      }
       const id = ws.last("confirm")!.id;
       if (renew) assert.notEqual(id, old);
       const card = access().pendingConfirm;
@@ -8760,7 +8771,7 @@ for (const [phase, before, after, current] of [
         } else assert.equal(access().pendingConfirm?.id, id);
       }
       assert.deepEqual(sent, []);
-      const expected = renew ? ["initial"] : [];
+      const expected = middle ? ["initial", "middle"] : renew ? ["initial"] : [];
       assert.deepEqual(calls, expected);
       held.release();
       for (const key of ["late", "duplicate"]) {
@@ -9248,7 +9259,7 @@ for (const to of change.includes("destination") ? ["Bea", "Ada"] : ["Bea", "Zed"
   });
 }
 
-for (const [before, after, target, outcome] of [
+for (const [before, after, target, outcome, middle] of [
   ["b42@example.test", "Dana <d93@example.test>", "Dana", "stop"],
   ["b42@example.test", "Dana <d93@example.test>", "d93@example.test", "stop"],
   ["b42@example.test", "Dana <d93@example.test>", "Bea", "keep"],
@@ -9258,8 +9269,11 @@ for (const [before, after, target, outcome] of [
   ["b42@example.test, copying c08@example.test", "b42@example.test, blind-copying c08@example.test", "Zed", "keep"],
   ["b42@example.test, copying c08@example.test", "c08@example.test, copying b42@example.test", "Bea", "clarify"],
   ["b42@example.test, copying c08@example.test", "c08@example.test, copying b42@example.test", "c08@example.test", "stop"],
+  [namedTo, "b42@example.test, blind-copying d93@example.test", "Bea", "clarify", "b42@example.test, copying d93@example.test"],
+  [mailWithSender, "b42@example.test", "Bea", "clarify", mailWithCopy],
+  [mailWithSender, "q11@example.test", "Bea", "keep", "b42@example.test, blind-copying q11@example.test"],
 ] as const) for (const busy of [false, true]) {
-  test(`KAR-537: changed draft envelope ${before} → ${after} (${target}, busy: ${busy})`, async (t) => {
+  test(`KAR-537: changed draft envelope ${before}${middle ? ` via ${middle}` : ""} → ${after} (${target}, busy: ${busy})`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     hooks.model = async (input) => {
@@ -9276,9 +9290,10 @@ for (const [before, after, target, outcome] of [
       if (call.tool === "mail_send") assert.equal(call.args.draft_id, 42);
       const approval = call.args.approval;
       if (approval || call.tool === "add_reminder") calls.push(approval ?? call.tool);
+      const interim = approval === "initial" && middle;
       const result = approval === "fresh" || call.tool === "add_reminder" ? { ok: true, text: "Done.", effect: "confirmed" }
-        : { ok: false, consent_tier: "spoken", consent_token: approval ? "fresh" : "initial",
-          consent: `Send the email to ${approval ? after : before}, “Lunch”, saying “Hi”?` };
+        : { ok: false, consent_tier: "spoken", consent_token: !approval ? "initial" : interim ? "middle" : "fresh",
+          consent: `Send the email to ${interim || (approval ? after : before)}, “Lunch”, saying “Hi”?` };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
     const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -9288,6 +9303,16 @@ for (const [before, after, target, outcome] of [
       const old = ws.last("confirm")!.id;
       await frame(ws, "confirm.answer", { id: old, source: "tap", yes: true });
       await drain();
+      const ids = [old];
+      if (middle) {
+        const mid = ws.last("confirm")!;
+        assert.notEqual(mid.id, old);
+        assert.ok(mid.prompt.includes(middle));
+        ids.push(mid.id);
+        await frame(ws, "confirm.answer", { id: mid.id, source: "tap", yes: true });
+        await drain();
+        assert.notEqual(ws.last("confirm")!.id, mid.id);
+      }
       const card = ws.last("confirm")!;
       assert.notEqual(card.id, old);
       assert.ok(card.prompt.includes(after));
@@ -9304,15 +9329,16 @@ for (const [before, after, target, outcome] of [
       const reply = untilReply("stop");
       await frame(ws, "request", spokenAnswer("stop", undefined, `Stop the draft to ${target}`));
       await reply;
-      assert.deepEqual(calls, ["initial"]);
+      const expected = middle ? ["initial", "middle"] : ["initial"];
+      assert.deepEqual(calls, expected);
       if (outcome === "clarify") assert.match(ws.last("reply")!.text, /new request/);
       release.resolve();
       await drain();
-      for (const id of [old, card.id, card.id]) {
+      for (const id of [...ids, card.id, card.id]) {
         await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: crypto.randomUUID() });
         await drain();
       }
-      assert.deepEqual(calls, outcome === "keep" ? ["initial", "fresh", "add_reminder"] : ["initial"]);
+      assert.deepEqual(calls, outcome === "keep" ? [...expected, "fresh", "add_reminder"] : expected);
     } finally {
       release.resolve();
       await frame(ws, "stop");

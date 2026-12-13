@@ -225,7 +225,7 @@ export interface StopAction extends StopName {
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; continued?: boolean; unresolvedContinuation?: boolean;
   mailboxes?: string[]; mailboxRecipient?: string[]; possibleRecipients?: string[][];
   mailRequest?: Pick<PendingTask, "requestSubject" | "recipient" | "contact" | "editSpan" | "needsName">;
-  mailHold?: { mailboxes: string[]; names: string[][]; needsName?: boolean };
+  mailHold?: { mailboxes: string[]; names: string[][]; needsName?: boolean; ambiguous?: boolean };
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction; mailbox?: string }
@@ -1085,10 +1085,12 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   return { ...action, recipients: [[]], unknownRecipient: true, unresolvedContinuation: previous.completed || !request };
 }
 
-export function changedMailHold(prior: StopAction, addresses: { address: string }[]): StopAction["mailHold"] {
-  const mailboxes = (prior.mailHold?.mailboxes ?? prior.mailboxes)?.filter((mailbox) =>
-    mailbox && addresses.some(({ address }) => address === mailbox));
-  if (!mailboxes?.length) return;
+export function changedMailHold(prior: StopAction, current: Set<string>, possible?: Set<string>, ambiguous = false): StopAction["mailHold"] {
+  const previous = prior.mailHold?.mailboxes ?? (possible ? [...possible] : prior.mailboxes);
+  if (!previous) return;
+  const mailboxes = previous.length ? previous.filter((mailbox) => mailbox && (!current.size || current.has(mailbox))) : [...current];
+  if (!mailboxes.length && current.size) return;
+  if (possible || ambiguous || prior.mailHold?.ambiguous) return { mailboxes, names: [], ambiguous: true };
   if (prior.mailHold) return { ...prior.mailHold, mailboxes };
   const { recipient = [], needsName } = prior.mailRequest ?? {};
   const names = addressedNames(addressHeading(recipient).filter((word) => !word.includes("@")));

@@ -6624,16 +6624,15 @@ export class Home extends DurableObject<Env> {
       if (renewingMail) {
         const prior = renewedMail?.stopAction;
         const original = sameDraft ? replay?.stopAction : undefined;
-        const mailHold = prior ? prior.mailHold : original && currentRecipients?.key ? changedMailHold(original, currentRecipients.addresses) : undefined;
-        const possible = priorRecipients?.possible;
-        const overlap = possible && (!possible.size || currentRecipients?.addresses.some(({ address }) => possible.has(address)));
+        const addresses = currentRecipients?.possible ?? new Set(currentRecipients?.addresses.map(({ address }) => address));
+        const mailHold = prior ? prior.mailHold : original && changedMailHold(original, addresses, priorRecipients?.possible, currentRecipients?.ambiguous);
         const needsName = prior?.mailRequest?.needsName || mailHold?.needsName;
         const current = stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest, needsName,
           requestSubject: prior?.mailRequest?.requestSubject ?? (original?.subjects.has("draft") ? ["draft"] : undefined),
           possibleRecipients: prior?.possibleRecipients, ...(envelope ?? mailAddress(turn.consent ?? "")) });
         const unresolved = needsName ? current.unresolvedContinuation : prior?.unresolvedContinuation;
         confirm.stopAction = { ...current, mailHold, continued: prior?.continued,
-          unresolvedContinuation: envelope?.unresolvedEnvelope || overlap || unresolved };
+          unresolvedContinuation: envelope?.unresolvedEnvelope || mailHold?.ambiguous || unresolved };
       } else if (sameSend && replay?.stopAction && renewingMac) {
         const { tool, args } = renewingMac;
         const message = tool === "messages_send" ? messageAddress(turn.consent ?? "", args) : undefined;
