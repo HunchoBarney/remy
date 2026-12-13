@@ -102,7 +102,7 @@ export function freshParts(message: Inbound, calendar: { from: number; to: numbe
   switch (message.type) {
     case "feed": return Array.isArray(message.items) ? ["feed"] : []
     case "suggestions": return Array.isArray(message.suggestions) ? ["suggestions"] : []
-    case "tasks": return message.part !== "mac" && Array.isArray(message.tasks) ? ["tasks"] : []
+    case "tasks": return message.part !== "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists) ? ["tasks"] : []
     case "calendar": return message.part !== "mac" && Array.isArray(message.events) && (!calendar || (calendar.from === message.from && calendar.to === message.to)) ? ["calendar"] : []
     case "apps": return Array.isArray(message.apps) ? ["apps"] : []
     case "devices": return Array.isArray(message.devices) ? ["devices"] : []

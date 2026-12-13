@@ -9,6 +9,7 @@ import { RemyProvider } from "@/state"
 import { NextUp } from "@/components/next-up"
 import { Fresh, StaleLine, STALE_LINE_DELAY_MS } from "@/components/stale"
 import { Tasks } from "@/views/tasks"
+import { Inbox } from "@/views/inbox"
 import { toast } from "sonner"
 
 vi.mock("sonner", async (importOriginal) => {
@@ -288,6 +289,44 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
 })
 
 describe("stale rows on screen (KAR-525)", () => {
+  it.each(["stale feed", "stale lists", "missing Mac lists", "missing Brain lists", "fresh"])("Inbox Add to to-dos with %s", async (state) => {
+    const first = open()
+    const issue = { id: "linear:EX-1", app: "linear", kind: "due", at: Date.now(), due_at: Date.now() + 3_600_000, url: "https://example.test/current" }
+    const saved = { type: "feed", items: [{ ...issue, title: "Old title" }] }
+    const current = { type: "feed", items: [{ ...issue, title: "New title" }] }
+    const existing = { id: "mac:old", name: "Old list", source: "mac", writable: true }
+    const replacement = { id: "mac:new", name: "New list", source: "mac", writable: true, default: true }
+    const mac = { type: "tasks", part: "mac", lists: [{ ...existing, default: true }], tasks: [] }
+    const brain = { type: "tasks", part: "brain", lists: [], tasks: [] }
+    first.push(saved)
+    first.push(mac)
+    first.push(brain)
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    const { client, sent, push } = open()
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    act(() => root.render(<RemyProvider client={client}><Inbox onChat={() => {}} /></RemyProvider>))
+    push({ type: "connection", state: "online" })
+    if (state !== "stale feed") push(current)
+    if (state !== "stale lists") push({ ...mac, lists: state === "missing Mac lists" ? undefined : [existing, replacement] })
+    push(state === "missing Brain lists" ? { ...brain, lists: undefined } : brain)
+    expect(el.textContent).toContain(state === "stale feed" ? "Old title" : "New title")
+    const button = el.querySelector<HTMLButtonElement>('button[aria-label^="Add to to-dos"]')!
+    expect(button).toBeTruthy()
+    vi.mocked(toast).mockClear()
+    await act(async () => button.click())
+    const creates = sent.filter((m) => m.type === "tasks.create")
+    if (state === "fresh") {
+      expect(creates).toMatchObject([{ task: { title: "New title", list: "mac:new", notes: expect.stringContaining(issue.url) } }])
+    } else {
+      expect(creates).toEqual([])
+      expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Added to /), expect.anything())
+    }
+  })
+
   function mount(client: RemyClient) {
     const pressed: string[] = []
     const el = document.createElement("div")
@@ -398,6 +437,19 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(sent.filter((m) => m.type === "tasks.complete")).toEqual([])
     push(mac)
     await act(async () => button()!.click())
+    expect(sent.filter((m) => m.type === "tasks.complete")).toMatchObject([{ task: "mac:m1", done: true }])
+  })
+
+  it("does not complete a renamed reminder when a press starts on the saved label and ends on the new one", () => {
+    const { el, button, sent, push, mac } = reopenRemindersBrainFirst()
+    const press = (target: Element) => target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
+    const release = (target: Element) => target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+    act(() => { press(button()!) })
+    push({ ...mac, tasks: [{ ...mac.tasks[0], title: "New urgent task" }, mac.tasks[1]] })
+    const renamed = el.querySelector<HTMLButtonElement>('button[aria-label="Complete “New urgent task”"]')!
+    act(() => { release(renamed) })
+    expect(sent.filter((m) => m.type === "tasks.complete")).toEqual([])
+    act(() => { press(renamed); release(renamed) })
     expect(sent.filter((m) => m.type === "tasks.complete")).toMatchObject([{ task: "mac:m1", done: true }])
   })
 

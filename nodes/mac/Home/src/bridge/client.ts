@@ -248,7 +248,7 @@ export class RemyClient {
     const parts = freshParts(message, this.state.calendar)
     if ((message.type === "tasks" || message.type === "calendar") && message.part === "mac" && !this.state.macFresh[message.type]) {
       const c = this.state.calendar
-      const whole = message.type === "tasks" ? Array.isArray(message.tasks) : Array.isArray(message.events) && c?.from === message.from && c.to === message.to
+      const whole = message.type === "tasks" ? Array.isArray(message.tasks) && Array.isArray(message.lists) : Array.isArray(message.events) && c?.from === message.from && c.to === message.to
       if (whole) {
         this.set({ macFresh: { ...this.state.macFresh, [message.type]: true } })
         if (this.waitingForMac.delete(message.type)) parts.push(message.type)
@@ -258,7 +258,7 @@ export class RemyClient {
     const stale = { ...this.state.stale }
     for (const part of parts) {
       if ((part === "tasks" || part === "calendar") && stale[part] !== undefined && !this.state.macFresh[part] &&
-          (part === "tasks" ? this.taskParts.mac?.tasks.length : this.calParts.mac?.events.length)) {
+          (part === "tasks" ? this.taskParts.mac?.tasks.length || this.taskParts.mac?.lists.length : this.calParts.mac?.events.length)) {
         this.waitingForMac.add(part)
         continue
       }

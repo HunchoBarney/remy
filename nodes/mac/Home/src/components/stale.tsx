@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type SyntheticEvent } from "react"
+import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import type { SnapshotPart } from "@/bridge/snapshot"
 import { ago } from "@/lib/format"
@@ -23,19 +23,23 @@ export function useStaleSince(parts: readonly SnapshotPart[]) {
  */
 export function Fresh({ parts, children }: { parts: readonly SnapshotPart[]; children: ReactNode }) {
   const stale = useStaleSince(parts) !== null
-  const hold = (event: SyntheticEvent) => {
+  const heldPointer = useRef(false)
+  const hold = (event: SyntheticEvent, startedStale = false) => {
     const target = event.target as Element
-    if (!stale || target.closest("[data-live], input, textarea, [contenteditable]")) return
+    const blocked = stale && !target.closest("[data-live], input, textarea, [contenteditable]")
+    if (event.type === "pointerdown") heldPointer.current = blocked
+    if (!blocked && !startedStale) return
     event.stopPropagation()
-    if (event.type === "click") event.preventDefault()
-    if (event.type !== "pointerdown") window.dispatchEvent(new Event(HELD))
+    if (event.type === "pointerdown") return
+    event.preventDefault()
+    window.dispatchEvent(new Event(HELD))
   }
   return (
     <div
       className="contents"
       aria-busy={stale || undefined}
       onPointerDownCapture={hold}
-      onClickCapture={hold}
+      onClickCapture={(event) => hold(event, event.detail > 0 && heldPointer.current)}
       onKeyDownCapture={(event) => (event.key === "Enter" || event.key === " ") && hold(event)}
     >
       {children}
