@@ -61,7 +61,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -6623,12 +6623,16 @@ export class Home extends DurableObject<Env> {
       const envelope = action?.tool === REMY_MAC && action.arguments.tool === "mail_send" ? mailEnvelope(turn.consent) : undefined;
       if (renewingMail) {
         const prior = renewedMail?.stopAction;
+        const original = sameDraft ? replay?.stopAction : undefined;
+        const mailHold = prior ? prior.mailHold : original && currentRecipients?.key ? changedMailHold(original, currentRecipients.addresses) : undefined;
         const possible = priorRecipients?.possible;
         const overlap = possible && (!possible.size || currentRecipients?.addresses.some(({ address }) => possible.has(address)));
-        const current = stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest,
+        const needsName = prior?.mailRequest?.needsName || mailHold?.needsName;
+        const current = stopAction({ tool: "mail_send", sending: true, ...prior?.mailRequest, needsName,
+          requestSubject: prior?.mailRequest?.requestSubject ?? (original?.subjects.has("draft") ? ["draft"] : undefined),
           possibleRecipients: prior?.possibleRecipients, ...(envelope ?? mailAddress(turn.consent ?? "")) });
-        const unresolved = prior?.mailRequest?.needsName ? current.unresolvedContinuation : prior?.unresolvedContinuation;
-        confirm.stopAction = { ...current, continued: prior?.continued,
+        const unresolved = needsName ? current.unresolvedContinuation : prior?.unresolvedContinuation;
+        confirm.stopAction = { ...current, mailHold, continued: prior?.continued,
           unresolvedContinuation: envelope?.unresolvedEnvelope || overlap || unresolved };
       } else if (sameSend && replay?.stopAction && renewingMac) {
         const { tool, args } = renewingMac;

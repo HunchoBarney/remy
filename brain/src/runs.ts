@@ -225,6 +225,7 @@ export interface StopAction extends StopName {
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; continued?: boolean; unresolvedContinuation?: boolean;
   mailboxes?: string[]; mailboxRecipient?: string[]; possibleRecipients?: string[][];
   mailRequest?: Pick<PendingTask, "requestSubject" | "recipient" | "contact" | "editSpan" | "needsName">;
+  mailHold?: { mailboxes: string[]; names: string[][]; needsName?: boolean };
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction; mailbox?: string }
@@ -1084,6 +1085,17 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   return { ...action, recipients: [[]], unknownRecipient: true, unresolvedContinuation: previous.completed || !request };
 }
 
+export function changedMailHold(prior: StopAction, addresses: { address: string }[]): StopAction["mailHold"] {
+  const mailboxes = (prior.mailHold?.mailboxes ?? prior.mailboxes)?.filter((mailbox) =>
+    mailbox && addresses.some(({ address }) => address === mailbox));
+  if (!mailboxes?.length) return;
+  if (prior.mailHold) return { ...prior.mailHold, mailboxes };
+  const { recipient = [], needsName } = prior.mailRequest ?? {};
+  const names = addressedNames(addressHeading(recipient).filter((word) => !word.includes("@")));
+  if (!needsName && !names.length) return;
+  return { mailboxes, names, needsName };
+}
+
 function namedMailbox(action: StopAction, name: Reference) {
   if (possibleEdit(name, action)) return;
   const { mailboxes, mailboxRecipient } = action;
@@ -1121,6 +1133,7 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     && identities.some((card) => card.resolvingChat && matches(requested[0], card));
   const resolvingMail = !settled && identities.some((card) => card.resolvingRecipient && card.subjects.has("email")
     && requested.some((name) => name.recipient.length && name.terms.every((word) => card.subjects.has(word))));
+  let clarifyRecipient = false;
   const decisions = cards.map(({ action, card, index }) => {
     const addressed = action.unresolvedContinuation || card.recipients.some((name) => name.length);
     const unknownChannel = card.sending && addressed && ![...card.subjects].some((word) => CHANNEL.has(word));
@@ -1148,6 +1161,12 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     if ((action.resolvingRecipient || action.unresolvedChat) && requested.some(relevant)) declines.add(action);
     if (action.unresolvedContinuation && !protectedCard && requested.some((name) => relevant(name)
       && !(name.mailbox && action.mailboxes && !action.mailboxes.some((mailbox) => mailbox.toLowerCase() === name.mailbox)))) declines.add(action);
+    if (action.mailHold && !protectedCard && requested.some((name) => !name.mailbox && relevant(name)
+      && action.mailHold?.names.some((part) => name.recipient.every((word, i) => part[i] === word))
+      && !cards.some((other) => other.action === action && matches(name, other.card)))) {
+      declines.add(action);
+      clarifyRecipient = true;
+    }
     if (resolvingChats && (action.resolvingChat || action.unresolvedChat || action.groupTitle) && targets.length) declines.add(action);
     if (resolvingMail && action.mailboxes?.length && !action.completed) declines.add(action);
     const unresolvedExclusion = protectedNames.some(unassigned) || (action.unresolvedChat && protectedNames.some(relevant));
@@ -1159,7 +1178,6 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
   const steer = namedStop(phrase, runs, true, involved ? decisions.map(({ card }) => card) : [], resolved);
   const selected = steer?.kind === "stop" ? names.filter(({ run }) => steer.runs.includes(run.id)) : [];
   const stopped = new Set<string>();
-  let clarifyRecipient = false;
   const recipients = new Map<StopAction, Set<number>>();
   const protectedActions = new Set(decisions.filter(({ protectedCard }) => protectedCard).map(({ action }) => action));
   for (const name of requested) {
