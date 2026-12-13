@@ -7870,6 +7870,7 @@ for (const { second, bounded, direct, title } of competingChats) for (const phas
   });
 }
 
+const longMailBody = "I am nearly done with the presentation for tomorrow and plan to meet you at the office around three in the afternoon to talk about the updated deadlines and responsibilities";
 const mailAddressees = [
   ["Bea", "Bea", " saying Hi", "Hi"],
   ["Smith, Bea", "Bea", " saying Hi", "Hi"],
@@ -7883,16 +7884,22 @@ const mailAddressees = [
   ["Green, Bea", "Bea Green", " saying Green", "Green", "“OK”"],
   ["Smith, Bea", "Bea", " I am outside, please hurry", "I am outside, please hurry", "OK"],
   ["Smith, Bea", "Bea", " Ada & Cara", "Ada & Cara", "OK!"],
+  ...[", ", " "].flatMap((sep) => [
+    ["Smith, Bea", "Bea", `${sep}I am outside and then remind me to get milk`, "I am outside Sent from my Mac", "", "signature"],
+    ["Smith, Bea", "Bea", sep + longMailBody, longMailBody.slice(0, 160) + "…", "", "clipped"],
+    ["Smith, Bea", "Bea", `${sep}I am outside`, "", "", "missing"],
+  ]),
 ];
 const mailProposals = [
-  ...mailAddressees.flatMap(([display, name, speech, body, prior]) =>
+  ...mailAddressees.flatMap(([display, name, speech, body, prior, preview]) =>
     ["", "send the email to", "reply to the email from"].filter((step) => step || !prior)
-      .map((continued) => ({ display, name, speech, body, prior, continued, retire: "" }))),
+      .map((continued) => ({ display, name, speech, body, prior, preview, continued, retire: "" }))),
   ...["stop before", "stop after", "replace before", "replace after"].map((retire) =>
-    ({ display: "Smith, Bea", name: "Bea", speech: " saying Hi", body: "Hi", continued: "", prior: "", retire })),
+    ({ display: "Smith, Bea", name: "Bea", speech: " saying Hi", body: "Hi", continued: "", prior: "", preview: "", retire })),
 ];
-for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const { display, name, speech, body, prior, continued, retire } of mailProposals) {
+for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const { display, name, speech, body, prior, preview, continued, retire } of mailProposals) {
   const scenario = retire ? `Mail source lifetime (${retire} result)`
+    : preview ? `a single Mail preview (${continued || "initial"}, ${speech.startsWith(",") ? "comma" : "space"}, ${preview})`
     : prior ? `punctuated send clauses (${prior} then ${continued} ${name}${speech})`
     : body !== "Hi" ? `Mail body boundary (${continued || "initial"} ${name}${speech})`
     : continued ? `a continued Mail recipient (${continued} ${display})` : display === "Bea" ? "a late single mailbox" : "a comma-formatted Mail recipient";
@@ -7954,7 +7961,8 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
       const earlier = continued ? ["cara@example.test"] : [];
       assert.deepEqual(sent, earlier);
       if (retire.endsWith("before")) await retireSource();
-      await frame(ws, "result", { id, ok: false, consent: `Send the email to ${display} <b42@example.test>, saying “${body}”?`, consent_token: "single", consent_tier: "spoken" });
+      const consent = `Send the email to ${display} <b42@example.test>, ${body ? `saying “${body}”` : "“Work”"}?`;
+      await frame(ws, "result", { id, ok: false, consent, consent_token: "single", consent_tier: "spoken" });
       if (retire.endsWith("after")) await retireSource();
       admission.release();
       await Promise.all([stopping, reply]);
@@ -8121,11 +8129,14 @@ for (const route of ["Gmail", "Mail", "batch", "grouped", "grouped punctuation"]
   });
 }
 
-for (const route of ["draft", "reply", "existing"]) for (const quoted of [true, false]) for (const target of ["Bea", "Dana", "none"]) {
-  test(`KAR-537: a clipped Mail preview is not the next recipient (${route}, quoted: ${quoted}, ${target})`, async (t) => {
+const mailQuotations = ["draft", "reply", "existing"].flatMap((route) => [true, false].map((quoted) => ({ route, quoted, marker: " saying " })));
+for (const marker of [": ", " saying, "]) mailQuotations.push({ route: "existing", quoted: true, marker });
+for (const { route, quoted, marker } of mailQuotations) for (const target of ["Bea", "Dana", "none"]) {
+  const scenario = marker === " saying " ? "a clipped Mail preview is not the next recipient" : `a delimited Mail quotation (${marker.trim()})`;
+  test(`KAR-537: ${scenario} (${route}, quoted: ${quoted}, ${target})`, async (t) => {
     const { ws, frame, hooks, models, say, access, holdDispatch, untilReply, sent, drain } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
-    const body = "I am nearly done with the presentation for tomorrow and plan to meet you at the office around three in the afternoon to talk about the updated deadlines and responsibilities and then email Dana the notes.";
+    const body = `${longMailBody} and then email Dana the notes.`;
     const args = route === "draft" ? { action: "draft", to: "Cara", subject: "Work", body, send: true }
       : route === "reply" ? { action: "reply", id: 5, body, send: true } : { action: "send", draft_id: 42, final: false };
     const model = hooks.model;
@@ -8148,7 +8159,7 @@ for (const route of ["draft", "reply", "existing"]) for (const quoted of [true, 
           consent: `Send the email to Cara <cara@example.test>, “Work”, saying “${body.slice(0, 160)}…”?` };
       queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
     });
-    await say("ask", `Email Cara saying ${quoted ? `“${body}”` : body} and then email Bea saying Hi and then remind me to get milk`);
+    await say("ask", `Email Cara${marker}${quoted ? `“${body}”` : body} and then email Bea saying Hi and then remind me to get milk`);
     const first = ws.last("confirm")!;
     assert.match(first.prompt, /and res…”/);
     await frame(ws, "request", spokenAnswer("first", first.id));

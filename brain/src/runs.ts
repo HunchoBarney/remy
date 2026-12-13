@@ -478,7 +478,7 @@ export function stopRecipient(request: string, args?: Record<string, unknown>, o
   if (args && (Array.isArray(args.ids) || sendMailboxes(args).length > 1)) return editOf?.batchRecipient ?? batchRecipient(run, body);
   if (editOf?.recipient?.length) return editOf.recipient;
   if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
-  return sendParts(taskWords(run, "send"), body, false).recipient;
+  return singleSend(taskWords(run, "send"), body).recipient;
 }
 
 function sendTokens(text: string) {
@@ -525,6 +525,10 @@ function sendParts(raw: string[], content?: unknown, list = true) {
   return { clause, address, recipient: clause.slice(address.start, stop), start, end, declared: declared ? marker + 1 : undefined };
 }
 
+function singleSend(raw: string[], body?: string) {
+  return sendParts(raw, body, false);
+}
+
 function afterUnspecifiedBody(raw: string[], start: number): string[] | "unresolved" {
   let next: string[] | undefined, recipient = -1;
   for (let i = start; i < raw.length; i++) {
@@ -554,7 +558,8 @@ export function followingSend(run: Pick<Addressable, "request" | "turn"> | strin
   const { address, clause, start, end, declared } = sendParts(raw, sendBody(args));
   if (!address) return [];
   let bodyStart = start, bodyEnd = end;
-  const opening = declared ?? clause.length;
+  let opening = declared ?? clause.length;
+  while (opening < raw.length && punctuation(raw[opening]) && raw[opening] !== "“" && raw[opening] !== '"') opening++;
   if ((start < 0 || opening < start) && (raw[opening] === "“" || raw[opening] === '"')) {
     bodyStart = opening;
     bodyEnd = raw.indexOf(raw[opening] === "“" ? "”" : '"', opening + 1) + 1;
@@ -820,7 +825,8 @@ export function stopAction(pending: PendingTask): StopAction {
   if (!recipients.length) recipients.push(stopRecipient(pending.request ?? ""));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
   const names = mailbox && pending.recipient?.length ? addressedNames(pending.recipient) : [];
-  const mailboxRecipient = names.length === 1 ? names[0] : !names.length && typeof pending.contact === "string" ? words(pending.contact) : undefined;
+  const mailboxRecipient = names.length === 1 ? names[0] : !names.length && typeof pending.contact === "string"
+    && !pending.contact.includes("@") ? words(pending.contact) : undefined;
   return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending,
     mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: mailbox ? mailboxRecipient : undefined,
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
@@ -830,7 +836,9 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
   const end = prior.findIndex((word) => BREAK.has(word));
   const following = previous.following ?? (!previous.completed && end > 0 ? prior.slice(end + 1) : []);
-  const { address, recipient } = sendParts(following === "unresolved" ? [] : following, body);
+  const single = typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool));
+  const raw = following === "unresolved" ? [] : following;
+  const { address, recipient } = single ? singleSend(raw, body) : sendParts(raw, body);
   const continued = (part: PendingTask) => {
     const action = stopAction({ ...part, tool, sending: true, ...destinations });
     action.continued = previous.completed;
@@ -839,10 +847,7 @@ export function nextSendAction(previous: StopAction, request: string | undefined
     }
     return action;
   };
-  if (address && typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool))) {
-    const names = addressedNames(recipient);
-    return continued({ request: address.role, recipient: names.length === 1 ? names[0] : undefined });
-  }
+  if (address && single) return continued({ request: address.role, recipient });
   const group = address && addressedGroup(address.role, recipient);
   if ((!group || destinations.mailbox) && stopRecipient(prompt).length) return continued({ request: prompt });
   if (address && recipient.length) return continued({ request: address.role, recipient, group });
@@ -858,7 +863,10 @@ export function nextSendAction(previous: StopAction, request: string | undefined
 function namedMailbox(action: StopAction, name: Reference) {
   const { mailboxes, mailboxRecipient } = action;
   if (action.completed || action.resolvingRecipient || mailboxes?.length !== 1 || !/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(mailboxes[0])) return;
-  if (mailboxRecipient?.length === name.recipient.length && name.recipient.every((word, i) => mailboxRecipient[i] === word)) return mailboxes[0];
+  if (!mailboxRecipient || !name.recipient.every((word, i) => mailboxRecipient[i] === word)) return;
+  const address = words(mailboxes[0]);
+  if (name.recipient.length < address.length && address.every((word, i) => mailboxRecipient[i] === word)) return;
+  return mailboxes[0];
 }
 
 interface ActionSelection {

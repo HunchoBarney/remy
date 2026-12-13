@@ -505,6 +505,39 @@ test("KAR-537: an exact withdrawn mailbox is evidence for one Stop, not an alias
   assert.deepEqual(blocked(display, group), new Set([display]));
 });
 
+test("KAR-537: one requested addressee identifies the same copies before and after a preceding send", () => {
+  const tool = "mail_send", mailbox = "b42@example.test";
+  const text = "Stop the email to Bea, not the email to Ada";
+  const copy = (address: string) => stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", address] });
+  const same = copy(mailbox), changed = copy("b42@other.test"), chain = copy("ada@example.test");
+  const other = stopAction({ tool, sending: true, mailbox: "elsewhere@example.test", recipient: ["bea", "smith"] });
+  const otherCopy = copy("elsewhere@example.test");
+  for (const suffix of [" Green", ", I am outside", " I am outside", " saying I am outside"]) {
+    const request = `Email Bea${suffix}`;
+    const prior = { ...stopAction({ tool, request: "Email Cara", sending: true }), completed: true,
+      following: followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" }) };
+    for (const body of [undefined, "I am outside", "I am outside Sent from my Mac", "I am outs…"]) {
+      const initial = stopAction({ tool, sending: true, request, mailbox, recipient: stopRecipient(request, { body }) });
+      const next = nextSendAction(prior, undefined, tool, "", undefined, { mailbox }, body);
+      assert.deepEqual(next.mailboxRecipient, initial.mailboxRecipient);
+      for (const single of [initial, next]) {
+        for (const reverse of [false, true]) {
+          const blocked = (...actions: typeof single[]) => stopTargets(text, [], reverse ? actions.reverse() : actions, undefined, { bound: false })?.declines;
+          assert.deepEqual(blocked(single, same, changed, chain), new Set([single, same]));
+          assert.deepEqual(blocked(single, same, other, otherCopy), new Set([single, other]));
+        }
+      }
+    }
+  }
+  const local = "bea@other.test", localCopy = copy(local);
+  for (const source of [{ contact: local }, { recipient: ["bea", "other", "test"] }, { display: "Bea" }]) {
+    const single = stopAction({ tool, sending: true, mailbox: local, ...source });
+    assert.deepEqual(stopTargets(text, [], [single, localCopy])?.declines, new Set([single, localCopy]));
+    const peer = stopAction({ tool, sending: true, mailbox, recipient: ["bea", "green"] });
+    assert.deepEqual(stopTargets(text, [], [single, peer, same])?.declines, new Set([single, peer, same]));
+  }
+});
+
 test("KAR-537: only a unique whole conversation label can exclude an open group from a broad Stop", () => {
   const group = (title: string) => ({ ...stopAction({ tool: "messages_send", sending: true }), unresolvedChat: title });
   const direct = stopAction({ tool: "messages_send", sending: true, contact: "Sam Woods" });
@@ -646,6 +679,8 @@ for (const tool of ["GMAIL_SEND_EMAIL", "OUTLOOK_SEND_EMAIL"]) {
       ["“OK”", "Bea Green saying Green", "Green"],
       ["OK!", "Bea I am outside, please hurry", "I am outside, please hurry"],
       ["“Hi, Bea”", "Bea Green saying Green", "Green"],
+      ["“OK”", "Bea, I am outside", "I am outside Sent from my Mac"],
+      ["“OK”", "Bea I am outside", "I am outside Sent from my Mac"],
     ]) {
       const prior = stopAction({ tool, request: "Email Cara", sending: true });
       const request = `Email Cara saying ${source} and then email ${phrase} and then remind me to get milk`;
