@@ -219,7 +219,7 @@ interface StopName { words: ReadonlySet<string>; subjects: ReadonlySet<string>; 
 export interface StopAction extends StopName {
   label: string[]; sending: boolean; completed?: boolean; unknownRecipient?: boolean; resolvingRecipient?: boolean; resolvingChat?: boolean;
   opaqueGroup?: boolean; groupTitle?: string; unresolvedChat?: string; continued?: boolean; unresolvedContinuation?: boolean;
-  mailboxes?: string[]; mailboxRecipient?: string[];
+  mailboxes?: string[]; mailboxRecipient?: string[]; possibleRecipients?: string[][];
   nextRecipient?: number; members?: { alias: string[]; local: string[] }[]; unassigned?: string[][]; following?: string[] | "unresolved";
 }
 interface Reference { literal?: ReturnType<typeof stopName>; terms: string[]; recipient: string[]; conversation?: StopAction }
@@ -550,6 +550,16 @@ function singleSend(raw: string[], body?: string) {
   return sendParts(raw, body, false);
 }
 
+export function draftAddressees(run: Pick<Addressable, "request" | "turn"> | StopAction["following"], preview: string | undefined, mailbox: unknown) {
+  if (!preview || !run || run === "unresolved") return;
+  const raw = Array.isArray(run) ? run : taskWords(run, "send");
+  const list = Array.isArray(mailbox);
+  const { start, address, quoted, declared, clause } = sendParts(raw, preview, list);
+  if (!address || start < 0 || start >= address.end || quoted || declared) return;
+  if (list && raw[start - 1] === "," && addressedNames(clause.slice(address.start, start)).length >= mailbox.length) return;
+  return addressedNames(clause.slice(address.start, address.end));
+}
+
 function afterUnspecifiedBody(raw: string[], start: number): string[] | "unresolved" {
   let next: string[] | undefined, recipient = -1;
   for (let i = start; i < raw.length; i++) {
@@ -787,7 +797,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
 interface PendingTask {
   request?: string; label?: string; tool?: string; sending?: boolean;
   recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
-  group?: ReturnType<typeof intendedGroup>;
+  group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][];
 }
 
 function batchNames(destinations: unknown[], labels: PendingTask["labels"], recipient: string[] = []) {
@@ -813,8 +823,8 @@ function batchNames(destinations: unknown[], labels: PendingTask["labels"], reci
   return { recipients, nextRecipient: 0, members, unassigned, mailboxes };
 }
 
-function requestedMailboxName(mailbox: string, { recipient, contact }: PendingTask) {
-  if (!mailbox) return;
+function requestedMailboxName(mailbox: string, { recipient, contact, possibleRecipients }: PendingTask) {
+  if (!mailbox || (possibleRecipients && possibleRecipients.length !== 1)) return;
   if (recipient?.length) {
     if (recipient[0].includes("@")) return;
     const address = words(mailbox);
@@ -837,7 +847,8 @@ export function stopAction(pending: PendingTask): StopAction {
   }
   if (pending.tool === "messages_send") identity.add("text");
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
-    return { words: identity, subjects: identity, label, sending: true, ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
+    return { words: identity, subjects: identity, label, sending: true, possibleRecipients: pending.possibleRecipients,
+      ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
   }
   if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
     const group = pending.group;
@@ -852,12 +863,12 @@ export function stopAction(pending: PendingTask): StopAction {
   if (!recipients.length) recipients.push(directRecipient(stopRecipient(pending.request ?? "")));
   const mailbox = pending.sending && typeof pending.mailbox === "string" ? pending.mailbox.trim() : "";
   return { words: identity, subjects: identity, recipients, label, sending: !!pending.sending,
-    mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: requestedMailboxName(mailbox, pending),
+    mailboxes: mailbox ? [mailbox] : undefined, mailboxRecipient: requestedMailboxName(mailbox, pending), possibleRecipients: pending.possibleRecipients,
     unknownRecipient: pending.sending && !recipients.some((name) => name.length) };
 }
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
-  destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact"> = {}, body?: string): StopAction {
+  destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact" | "possibleRecipients"> = {}, body?: string): StopAction {
   const end = prior.findIndex((word) => BREAK.has(word));
   const following = previous.following ?? (!previous.completed && end > 0 ? prior.slice(end + 1) : []);
   const single = typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool));
@@ -929,7 +940,8 @@ function actionStop(phrase: string, runs: Addressable[], actions: StopAction[], 
     }
     const relevant = (name: Reference) => name.recipient.length && name.terms.every((word) => card.subjects.has(word) || possible(word));
     const unassigned = (name: Reference) => relevant(name)
-      && card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word)));
+      && (card.possibleRecipients?.some((part) => name.recipient.every((word, i) => part[i] === word))
+        || card.unassigned?.some((part) => part.some((_, start) => name.recipient.every((word, i) => part[start + i] === word))));
     const targets = requested.filter((name) => compatible(name)
       || (!name.recipient.length && name.terms.length === 1 && possible(name.terms[0]))
       || (unassigned(name) && !cards.some((other) => other.action === action && matches(name, other.card)))

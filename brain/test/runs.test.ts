@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, editIdentity, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
@@ -744,6 +744,25 @@ test("KAR-537: a clipped Mail preview cannot turn an opaque draft address into a
     const text = "Stop the email to Bea, not the email to Ada";
     assert.equal(!!stopTargets(text, [], [next], next, { bound: false })?.declines.has(next), contact !== "Ada");
     assert.equal(!!next.unresolvedContinuation, contact === mailbox);
+  }
+});
+
+test("KAR-537: a possible draft addressee can withhold the draft but cannot identify other copies", () => {
+  const tool = "mail_send", mailbox = "b42@example.test";
+  const copy = stopAction({ tool: "GMAIL_REPLY_TO_THREAD", sending: true, mailbox: ["ada@example.test", mailbox] });
+  for (const declared of [false, true]) for (const continued of [false, true]) {
+    const request = `Email Bea Green${declared ? " saying Green" : ""}`, body = "Green";
+    const prior = { ...stopAction({ tool, request: "Email Cara", sending: true }), completed: true,
+      following: followingSend({ request: `Email Cara saying OK and then ${request}` }, { body: "OK" }) };
+    const possibleRecipients = draftAddressees(continued ? prior.following : { request }, body, mailbox);
+    const draft = continued ? nextSendAction(prior, undefined, tool, "", undefined, { mailbox, possibleRecipients }, body)
+      : stopAction({ tool, sending: true, mailbox, recipient: stopRecipient(request, { body }), possibleRecipients });
+    for (const actions of [[copy, draft], [draft, copy]]) {
+      const blocked = (name: string) => stopTargets(`Stop the email to ${name}, not the email to Ada`, [], actions, undefined, { bound: false })?.declines;
+      assert.deepEqual(blocked("Bea Green"), new Set(declared ? [draft, copy] : [draft]));
+      assert.deepEqual(blocked("Bea"), new Set([draft, copy]));
+      assert.deepEqual(blocked("Green"), new Set());
+    }
   }
 });
 
