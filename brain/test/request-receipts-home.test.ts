@@ -7027,13 +7027,13 @@ for (const command of ["Cancel the message", "Don't send it", "Stop the email to
   });
 }
 
-for (const recipients of ["Bea", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
+for (const heading of ["Bea", "Bea about lunch", "Ada and Bea", "Bea and Ada"]) for (const draft of [false, true])
 for (const approving of [false, true]) for (const via of ["typed", "voice"]) {
-  const mixed = recipients !== "Bea";
-  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${mixed ? ` to ${recipients}` : ""}`, async (t) => {
+  const mixed = heading.includes(" and ");
+  test(`KAR-537: a separate Mail job and its reminder stop before proposal (draft: ${draft}, approving: ${approving}, ${via})${heading === "Bea" ? "" : ` to ${heading}`}`, async (t) => {
     const { ws, frame, access, hooks, models, holdDispatch, untilReply, drain, sent } =
       await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
-    const request = `${draft ? "Draft an" : "Send the"} email to ${recipients} and then remind me to get milk`;
+    const request = `${draft ? "Draft an" : "Send the"} email to ${heading} and then remind me to get milk`;
     const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const model = hooks.model, send = ws.send.bind(ws), calls: string[] = [];
     hooks.model = async (input) => {

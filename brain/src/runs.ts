@@ -419,7 +419,7 @@ function addressedNames(recipient: string[], exact = false) {
       continue;
     }
     const word = wordOf(token.toLowerCase());
-    if (exact ? word === "then" : VERBS.has(word) || BREAK.has(word) || (!name.length && COMPOSING.has(word))) break;
+    if (BREAK.has(word) || (!exact && (VERBS.has(word) || (!name.length && COMPOSING.has(word))))) break;
     name.push(...words(token));
   }
   if (name.length) names.push(name);
@@ -725,7 +725,7 @@ function moreSpecific(target: Reference, exclusion: Reference): boolean {
 function resolveNames(phrase: string, runs: Addressable[], cards: StopName[]) {
   const [targets, ...exclusions] = phrase.split(STOP_EXCLUSION);
   const target = stopName(targets);
-  const addressed = !!cards.length || (!!exclusions.length && target.some((part) => part.person)
+  const addressed = !!cards.length || (target.some((part) => part.person)
     && target.some((part) => !part.person && CHANNEL.has(nameStem(part.word))));
   const names = runs.map((run) => stopTask(run, addressed));
   return { targets, exclusions, names, ...references(targets, exclusions, [...names, ...cards], addressed) };
@@ -761,6 +761,10 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   const label = words(targets).join(" ");
   const exact = runs.filter((run) => words(run.label).join(" ") === label);
   if (!exclusions.length && !cards.length) {
+    if (requested.some((name) => name.recipient.length && name.terms.some((word) => CHANNEL.has(word)))) {
+      const jobs = names.filter((task) => requested.some((name) => matches(name, task)));
+      return jobs.length ? { kind: "stop", runs: jobs.map(({ run }) => run.id) } : { kind: "clarify" };
+    }
     if (label === "message" || label === "send") {
       if (answering) return;
       const live = runs.filter((run) => sendRoles(run).includes(label));

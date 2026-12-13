@@ -79,6 +79,23 @@ test("KAR-537: recognizing an excluded member does not exempt the indivisible jo
   }
 });
 
+test("KAR-537: a topic ends an ordinary email addressee and a reminder cannot supply one", () => {
+  const card = stopAction({ tool: "mail_send", sending: true, mailbox: "ada@example.test" });
+  const job = (id: string, request: string) => ({ id, request, label: runLabel(request), started: 1 });
+  const other = job("cara", "Draft an email to Cara and remind me to call Dana and Bea");
+  const stop = "Stop the email to Bea";
+  for (const topic of ["about lunch", "with the subject Work"]) {
+    const direct = job("bea", `Draft an email to Bea ${topic} and then remind me to get milk`);
+    for (const jobs of [[direct, other], [other, direct]]) {
+      const result = { kind: "stop", runs: ["bea"] };
+      assert.deepEqual(control(stop, jobs), result);
+      assert.deepEqual(pendingReply(stop, jobs, card), result);
+    }
+  }
+  assert.deepEqual(pendingReply(`${stop}, not the email to Ada`, [job("ada", "Draft an email to Ada and remind me to call Cara and Bea")], card),
+    { kind: "clarify" });
+});
+
 test("KAR-537: a subsequent unnamed Send cannot borrow the previous recipient as an exclusion", () => {
   const request = "On my PC send the email to Ada";
   const first = stopAction({ request, tool: "computer", sending: true });
