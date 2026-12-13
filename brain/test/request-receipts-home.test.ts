@@ -7936,6 +7936,9 @@ for (const copy of ["cc", "bcc"]) for (const match of [true, false]) for (const 
 }
 
 for (const [before, after] of [
+  ["b42@example.test", "Bea @ Acme <b42@example.test>"],
+  ["Bea @ Acme <b42@example.test>", "b42@example.test"],
+  ["b42@example.test", "b42@example.test <b42@example.test>"],
   ["b42@example.test", "Green, Bea <b42@example.test>"],
   ["Dana <b42@example.test>", "b42@example.test"],
   ["b42@example.test", "Dana <b42@example.test>"],
@@ -7989,6 +7992,67 @@ for (const [before, after] of [
       }
       assert.deepEqual(calls, withheld ? ["initial"] : ["initial", "fresh"]);
       assert.deepEqual(sent, target === "Bea Green" && match ? [] : ["ada@example.test"]);
+    } finally {
+      held.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const phase of ["initial", "changed", "same"]) for (const target of ["Bea Green", "Dana", "none"]) {
+  test(`KAR-537: an ambiguous Mail recipient boundary cannot identify a separate copy (${phase}, ${target})`, async (t) => {
+    const tool = "GMAIL_REPLY_TO_THREAD";
+    const { ws, frame, say, access, hooks, models, holdDispatch, untilReply, drain, sent } =
+      await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"], tool);
+    const args = { recipient_email: "ada@example.test", thread_id: "t1", message_body: "Hi", cc: ["b42@example.test"] };
+    hooks.model = async () => appsCall({ action: "run", tool, arguments: args });
+    await say("reply", "Reply all to the email from Ada");
+    const held = holdDispatch();
+    await frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, source: "tap", yes: true });
+    await held.preparing;
+    hooks.get = async () => {};
+    const send = ws.send.bind(ws), calls: string[] = [];
+    hooks.model = async () => modelReply([{ type: "function_call", id: "m", call_id: "m", name: "mail", status: "completed",
+      arguments: JSON.stringify({ action: "send", draft_id: 7, final: true }) }], models());
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const approval = call.args.approval;
+      if (approval) calls.push(approval);
+      const to = phase === "changed" && !approval ? "b42@example.test" : "b42@example.test, “Dana” <d93@example.test>";
+      const result = approval === "fresh" || (phase === "initial" && approval) ? { ok: true, text: "Sent.", effect: "confirmed" }
+        : { ok: false, consent_token: approval ? "fresh" : "initial", consent_tier: "spoken",
+          consent: `Send the email to ${to}, “Work”, saying “Hi”?` };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const request = async (id: string, question: string | undefined, text: string) => {
+      const reply = untilReply(id);
+      await frame(ws, "request", spokenAnswer(id, question, text));
+      await reply;
+    };
+    try {
+      await request("ask", undefined, "Send the email to Bea Green");
+      const old = ws.last("confirm")!.id;
+      if (phase !== "initial") await request("renew", old, "Yes");
+      const id = ws.last("confirm")!.id;
+      if (phase !== "initial") assert.notEqual(id, old);
+      if (target !== "none") {
+        await request("stop", undefined, `Stop the email to ${target}, not the email to Ada`);
+        assert.match(ws.last("reply")!.text, /new request/);
+        assert.equal(access().pendingConfirm, undefined);
+      }
+      assert.deepEqual(sent, []);
+      const expected = phase === "initial" ? [] : ["initial"];
+      assert.deepEqual(calls, expected);
+      held.release();
+      for (const key of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id, source: "tap", yes: true, request: key });
+        await drain();
+      }
+      assert.deepEqual(calls, target === "none" ? [...expected, phase === "initial" ? "initial" : "fresh"] : expected);
+      assert.deepEqual(sent, ["ada@example.test"]);
     } finally {
       held.release();
       await frame(ws, "stop");

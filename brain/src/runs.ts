@@ -820,7 +820,7 @@ export function declines(text: string, running: Addressable[], sending: boolean)
 interface PendingTask {
   request?: string; label?: string; tool?: string; sending?: boolean;
   recipient?: string[]; contact?: unknown; display?: string; mailbox?: unknown; labels?: (string | undefined)[];
-  group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][];
+  group?: ReturnType<typeof intendedGroup>; possibleRecipients?: string[][]; unresolvedEnvelope?: boolean;
 }
 
 function batchNames(destinations: unknown[], labels: PendingTask["labels"], recipient: string[] = []) {
@@ -872,6 +872,7 @@ export function stopAction(pending: PendingTask): StopAction {
   const mailRequest = pending.tool === "mail_send" ? { recipient: pending.recipient, contact: pending.contact } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
     return { words: identity, subjects: identity, label, sending: true, mailRequest, possibleRecipients: pending.possibleRecipients,
+      unresolvedContinuation: pending.unresolvedEnvelope,
       ...batchNames(pending.mailbox, pending.labels, pending.recipient) };
   }
   if (pending.sending && !pending.mailbox && !pending.contact && !pending.display) {
@@ -892,7 +893,7 @@ export function stopAction(pending: PendingTask): StopAction {
 }
 
 export function nextSendAction(previous: StopAction, request: string | undefined, tool: string, prompt: string, prior = previous.recipients[0],
-  destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact" | "possibleRecipients"> = {}, body?: string): StopAction {
+  destinations: Pick<PendingTask, "mailbox" | "labels" | "display" | "contact" | "possibleRecipients" | "unresolvedEnvelope"> = {}, body?: string): StopAction {
   const end = prior.findIndex((word) => BREAK.has(word));
   const following = previous.following ?? (!previous.completed && end > 0 ? prior.slice(end + 1) : []);
   const single = typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool));
