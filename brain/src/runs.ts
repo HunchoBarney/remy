@@ -994,7 +994,7 @@ export function stopAction(pending: PendingTask): StopAction {
   if (pending.tool === "messages_send") identity.add("text");
   const editSpan = pending.editSpan;
   const mailRequest = pending.tool === "mail_send"
-    ? { requestSubject: subject, recipient: pending.recipient, contact: pending.contact, editSpan } : undefined;
+    ? { requestSubject: subject.length ? subject : undefined, recipient: pending.recipient, contact: pending.contact, editSpan } : undefined;
   if (pending.sending && Array.isArray(pending.mailbox) && pending.mailbox.length) {
     return { words: identity, subjects: identity, label, sending: true, mailRequest, editSpan, possibleRecipients: pending.possibleRecipients,
       ...batchNames(pending.mailbox, pending) };
