@@ -349,7 +349,7 @@ function mailAddress(prompt: string) {
   return { display: named?.[1] ?? (to?.includes("@") ? undefined : to), mailbox: named?.[2] ?? (to?.includes("@") ? to : undefined) };
 }
 
-function mailBody(prompt = "") {
+function mailPreview(prompt = "") {
   return /, saying “([\s\S]*?)…?”\?$/.exec(prompt)?.[1];
 }
 
@@ -367,9 +367,8 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const request = previous ? undefined : task.request;
   const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
   const mail = tool === "mail_send" ? mailAddress(prompt) : undefined;
-  const body = mail ? job.turn.consentMailBody ?? mailBody(prompt) : undefined;
-  const possibleRecipients = job.turn.consentMailBody === undefined
-    ? draftAddressees(previous ? previous.following : task, body, envelope?.mailbox) : undefined;
+  const body = mail ? job.turn.consentMailBody : undefined;
+  const possibleRecipients = draftAddressees(previous ? previous.following : task, body, envelope?.mailbox);
   const message = tool === "messages_send" ? messageAddress(prompt, args) : undefined;
   if (previous && envelope) return nextSendAction(previous, undefined, tool, "", undefined, { ...envelope, possibleRecipients }, body);
   if (previous?.following && mail?.mailbox) {
@@ -4099,10 +4098,9 @@ export class Home extends DurableObject<Env> {
       const envelope = mac?.tool === "mail_send" ? mailEnvelope(consent) : undefined;
       const step = stopAction({ tool: mac?.tool ?? connectorTool(action), sending: true, request,
         group: intendedGroup(steeringTask(job)),
-        possibleRecipients: envelope && job.turn.consentMailBody === undefined
-          ? draftAddressees(steeringTask(job), mailBody(consent), envelope.mailbox) : undefined,
+        possibleRecipients: envelope && draftAddressees(steeringTask(job), job.turn.consentMailBody, envelope.mailbox),
         contact: mac?.tool === "messages_send" && mac.args.group !== true ? mac.args.chat : job.turn.consentRecipient,
-        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: job.turn.consentMailBody ?? mailBody(consent) } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
+        recipient: stopRecipient(request, envelope ? { recipient_email: envelope.mailbox, body: job.turn.consentMailBody } : mac?.args ?? action.arguments, job.turn.openApps, job.editOf),
         ...(envelope ?? this.sendDestinations(action)) });
       prepared.set(job, step);
       if (!pinned) options.push(step);
@@ -6571,9 +6569,8 @@ export class Home extends DurableObject<Env> {
       if (action?.tool === REMY_MAC && run.proposing && (envelope || confirm.continued || action.arguments.tool === "messages_send")) {
         confirm.stopAction = run.proposing.identity;
       } else if (envelope) {
-        const body = turn.consentMailBody ?? mailBody(turn.consent);
-        const possibleRecipients = turn.consentMailBody === undefined
-          ? draftAddressees(confirm.continued ? approval?.following : steeringTask(run), body, envelope.mailbox) : undefined;
+        const body = turn.consentMailBody;
+        const possibleRecipients = draftAddressees(confirm.continued ? approval?.following : steeringTask(run), body, envelope.mailbox);
         confirm.stopAction = confirm.continued && approval ? nextSendAction(approval, undefined, "mail_send", "", undefined, { ...envelope, possibleRecipients }, body)
           : stopAction({ tool: "mail_send", sending: true, ...envelope, possibleRecipients, recipient: requestedRecipient({ recipient_email: envelope.mailbox, body }) });
       } else if (confirm.continued && action) confirm.stopAction = continuation(action, turn.consent, turn.consentTier);
@@ -6675,10 +6672,11 @@ export class Home extends DurableObject<Env> {
       if (name === "mail_send") {
         confirm.requestedTo = turn.consentRecipient ?? (turn.releasedMac ? undefined : replay?.requestedTo);
         Object.assign(confirm, mailAddress(reply));
-        const body = turn.consentMailBody ?? mailBody(reply);
-        const clipped = !turn.consentMailBody && !!body && [...body].length >= 160 && reply.endsWith("…”?");
-        confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped);
-        if (!confirm.continued && turn.consentMailBody === undefined) confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox);
+        const body = turn.consentMailBody;
+        const preview = body === undefined ? mailPreview(reply) : undefined;
+        const clipped = !!preview && [...preview].length >= 160 && reply.endsWith("…”?");
+        confirm.following = followingSend(confirm.continued ? approval?.following ?? [] : { request, turn }, { body }, clipped, preview);
+        if (!confirm.continued) confirm.possibleRecipients = draftAddressees({ request, turn }, body, confirm.mailbox);
         if (!confirm.continued && (!confirm.requestedTo || confirm.requestedTo.includes("@"))) confirm.recipient = requestedRecipient({ body }, request);
       }
       confirm.mac = { request, reminder: turn.private ? masked(reminder) : reminder,

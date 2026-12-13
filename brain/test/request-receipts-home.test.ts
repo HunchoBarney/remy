@@ -7872,6 +7872,7 @@ for (const { second, bounded, direct, title } of competingChats) for (const phas
 
 const longMailBody = "I am nearly done with the presentation for tomorrow and plan to meet you at the office around three in the afternoon to talk about the updated deadlines and responsibilities";
 const mailAddressees = [
+  ...["Green", "Hi", "Send the email"].map((body) => ["Green, Bea", "Bea Green", "", body, "", `stored ${body}`]),
   ["Bea", "Bea", " saying Hi", "Hi"],
   ["Smith, Bea", "Bea", " saying Hi", "Hi"],
   ["Green, Bea", "Bea Green", " saying Green", "Green"],
@@ -8242,6 +8243,69 @@ for (const continued of [false, true]) for (const preview of ["Hi", "May", "Bea 
         }
         assert.deepEqual(sent, continued ? ["cara@example.test"] : []);
         assert.deepEqual(calls, withdraw ? [] : ["mail_send", "add_reminder"]);
+      } finally {
+        release.resolve();
+        await frame(ws, "stop");
+        await drain();
+      }
+    });
+  }
+}
+
+for (const firstBody of ["OK", "Send the email", "Then send the email to Ada and Bea", "Work ".repeat(32) + "…"]) {
+  for (const preview of ["Hi", "Bea"]) for (const target of ["Bea", "Dana", "none"]) {
+    test(`KAR-537: stored previews never supply the next draft instruction (${firstBody.slice(0, 16)}, ${preview}, ${target})`, async (t) => {
+      const { ws, frame, hooks, models, access, untilReply, say, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+      const model = hooks.model, send = ws.send.bind(ws), calls: (number | string)[] = [];
+      hooks.model = async (request) => {
+        const n = models();
+        if (n > 2 && calls.length !== 2) return model(request);
+        const args = n <= 2 ? { action: "send", draft_id: n === 1 ? 7 : 42, final: false } : { action: "add", title: "milk", final: true };
+        return modelReply([{ type: "function_call", id: `m${n}`, call_id: `m${n}`, name: n <= 2 ? "mail" : "reminders", status: "completed",
+          arguments: JSON.stringify(args) }], n);
+      };
+      t.mock.method(ws, "send", (raw: string) => {
+        send(raw);
+        const call = JSON.parse(raw);
+        if (call.type !== "call") return;
+        const draft = call.args.draft_id, approved = call.args.approval || call.tool === "add_reminder";
+        if (approved) calls.push(draft ?? call.tool);
+        const consent = draft === 7 ? `Send the email to Cara <cara@example.test>, “Work”, saying “${firstBody}”?`
+          : `Send the email to ada@example.test, copying b42@example.test, “Lunch”, saying “${preview}”?`;
+        const result = approved ? { ok: true, text: "Done.", effect: "confirmed" }
+          : { ok: false, consent_token: `draft-${draft}`, consent_tier: "spoken", consent };
+        queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+      });
+      await say("ask", "Send the email to Cara and then send the email to Ada and Bea and then remind me to get milk");
+      const first = ws.last("confirm")!.id;
+      await frame(ws, "request", spokenAnswer("first", first));
+      await drain();
+      const card = ws.last("confirm")!;
+      assert.notEqual(card.id, first);
+      assert.match(card.prompt, /b42@example.test/);
+      const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      hooks.get = async (key) => {
+        if (key !== "learning" || !access().pendingConfirm?.busy) return;
+        ready.resolve();
+        await release.promise;
+      };
+      const yes = frame(ws, "request", spokenAnswer("approve", card.id));
+      try {
+        await ready.promise;
+        if (target !== "none") {
+          const reply = untilReply("withdraw");
+          await frame(ws, "request", spokenAnswer("withdraw", undefined, `Stop the email to ${target}, not the email to Ada`));
+          await reply;
+        }
+        assert.deepEqual(calls, [7]);
+        release.resolve();
+        await yes;
+        await drain();
+        for (const request of ["late", "duplicate"]) {
+          await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request });
+          await drain();
+        }
+        assert.deepEqual(calls, target === "Bea" ? [7] : [7, 42, "add_reminder"]);
       } finally {
         release.resolve();
         await frame(ws, "stop");

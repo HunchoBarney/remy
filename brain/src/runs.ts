@@ -375,8 +375,8 @@ function messageAddress(raw: string[]) {
   return { role, start, end: raw.length };
 }
 
-function batchRecipient(run: Pick<Addressable, "request" | "turn">, body?: string) {
-  return recipientWords(sendParts(taskWords(run, "send"), body).recipient);
+function batchRecipient(run: Pick<Addressable, "request" | "turn">, body?: string, count?: number) {
+  return recipientWords(sendParts(taskWords(run, "send"), body, true, count).recipient);
 }
 
 export function intendedGroup(run: Pick<Addressable, "request" | "turn" | "editOf">, body?: unknown) {
@@ -479,7 +479,9 @@ export function sendBody(args?: Record<string, unknown>) {
 export function stopRecipient(request: string, args?: Record<string, unknown>, openApps?: string[], editOf?: TaskIdentity): string[] {
   const run = { request, turn: { openApps } };
   const body = sendBody(args);
-  if (args && (Array.isArray(args.ids) || sendMailboxes(args).length > 1)) return editOf?.batchRecipient ?? batchRecipient(run, body);
+  if (args && Array.isArray(args.ids)) return editOf?.batchRecipient ?? batchRecipient(run, body);
+  const count = args ? sendMailboxes(args).length : 0;
+  if (count > 1) return editOf?.batchRecipient ?? batchRecipient(run, body, count);
   if (editOf?.batchRecipient?.[0]?.includes("@")) return [editOf.batchRecipient[0]];
   if (editOf?.recipient?.length) return editOf.recipient;
   if (typeof args?.chat === "string" && args.chat.trim()) return words(args.chat);
@@ -501,7 +503,7 @@ function directRecipient(recipient: string[]) {
   return recipient.flatMap((word) => word.includes("@") ? tokens(word) : word);
 }
 
-function sendParts(raw: string[], content?: unknown, list = true) {
+function sendParts(raw: string[], content?: unknown, list = true, count?: number) {
   const boundary = raw.findIndex((word) => punctuation(word) && !(list && separator(word)));
   const clause = raw.slice(0, boundary < 0 ? raw.length : boundary).map((word) => separator(word) ? "and" : word);
   const address = messageAddress(clause);
@@ -539,6 +541,14 @@ function sendParts(raw: string[], content?: unknown, list = true) {
     }
   }
   let stop = start < 0 ? address.end : Math.min(address.end, start);
+  if (count && !body.length && !declared && !quoted) {
+    for (let i = address.start + 1; i < stop; i++) {
+      if (raw[i] === "," && addressedNames(clause.slice(address.start, i)).length >= count) {
+        stop = i;
+        break;
+      }
+    }
+  }
   if (start >= 0) {
     while (stop > address.start && punctuation(raw[stop - 1])) stop--;
     if (raw[stop - 1] === "saying") stop--;
@@ -550,11 +560,11 @@ function singleSend(raw: string[], body?: string) {
   return sendParts(raw, body, false);
 }
 
-export function draftAddressees(run: Pick<Addressable, "request" | "turn"> | StopAction["following"], preview: string | undefined, mailbox: unknown) {
-  if (!preview || !run || run === "unresolved") return;
+export function draftAddressees(run: Pick<Addressable, "request" | "turn"> | StopAction["following"], suppliedBody: string | undefined, mailbox: unknown) {
+  if (!suppliedBody || !run || run === "unresolved") return;
   const raw = Array.isArray(run) ? run : taskWords(run, "send");
   const list = Array.isArray(mailbox);
-  const { start, address, quoted, declared, clause } = sendParts(raw, preview, list);
+  const { start, address, quoted, declared, clause } = sendParts(raw, suppliedBody, list);
   if (!address || start < 0 || start >= address.end || quoted || declared) return;
   if (list && raw[start - 1] === "," && addressedNames(clause.slice(address.start, start)).length >= mailbox.length) return;
   return addressedNames(clause.slice(address.start, address.end));
@@ -583,13 +593,23 @@ function afterUnspecifiedBody(raw: string[], start: number): string[] | "unresol
 }
 
 export function followingSend(run: Pick<Addressable, "request" | "turn"> | string[] | "unresolved",
-  args?: Record<string, unknown>, clipped = false): string[] | "unresolved" {
+  args?: Record<string, unknown>, clipped = false, preview?: string): string[] | "unresolved" {
   if (run === "unresolved") return run;
   const raw = Array.isArray(run) ? run : taskWords(run, "send");
   const { address, clause, start, end, quoted, declared } = sendParts(raw, sendBody(args));
   if (!address) return [];
-  if (quoted ? !end : clipped) return "unresolved";
-  if (start < 0) return afterUnspecifiedBody(raw, declared ?? address.start + 1);
+  if (quoted && !end) return "unresolved";
+  if (start < 0) {
+    const next = afterUnspecifiedBody(raw, address.start + 1);
+    if (!declared || afterUnspecifiedBody(raw.slice(0, declared), address.start + 1).length) return next;
+    if (clipped) return "unresolved";
+    if (next !== "unresolved" || !preview || clause.length === raw.length) return next;
+    const dictated = raw.slice(declared, clause.length).filter((word) => !punctuation(word));
+    if (dictated.join(" ") !== bodyTokens(preview).join(" ")) return next;
+    const bounded = afterUnspecifiedBody(raw, clause.length + 1);
+    return bounded.length ? bounded : next;
+  }
+  if (!quoted && clipped) return "unresolved";
   for (let i = address.start + 1; i < raw.length; i++) {
     if (i === start) {
       i = end - 1;
@@ -873,7 +893,8 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   const following = previous.following ?? (!previous.completed && end > 0 ? prior.slice(end + 1) : []);
   const single = typeof destinations.mailbox === "string" && (tool === "mail_send" || /^(?:GMAIL|OUTLOOK)_/.test(tool));
   const raw = following === "unresolved" ? [] : following;
-  const { address, recipient } = single ? singleSend(raw, body) : sendParts(raw, body);
+  const { address, recipient } = single ? singleSend(raw, body)
+    : sendParts(raw, body, true, Array.isArray(destinations.mailbox) ? destinations.mailbox.length : undefined);
   const continued = (part: PendingTask) => {
     const action = stopAction({ ...part, tool, sending: true, ...destinations });
     action.continued = previous.completed;
