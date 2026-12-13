@@ -180,7 +180,7 @@ type ClarificationPrompt = ClarificationSelection & {
 type RequestContext = {
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
-  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; proposals?: Map<Run | SendApproval, Promise<StopAction | undefined>>; release?(): void };
+  withdrawal?: { send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[]; recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; proposals?: ProposalCheck[]; release?(): void };
   admission?: { live(): boolean; finish(): void }; started?: boolean;
 };
 function sameClarificationScope(a: ClarificationScope | null, b: ClarificationScope | null): boolean {
@@ -293,7 +293,8 @@ interface ReceiptWork { abort: AbortController; conn?: string; node?: string; cl
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
-interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined> }
+interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
+interface ProposalCheck { target: Run | SendApproval; proposal: MacProposal; wait?: Promise<StopAction | undefined> }
 interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
 
 interface SendApproval extends StopAction {
@@ -323,9 +324,15 @@ function mailEnvelope(prompt?: string) {
   return { mailbox: addresses.map((match) => match[2]), labels: addresses.map((match) => match[1]?.trim()) };
 }
 
-const sendPress = (tool: string, args: Record<string, unknown>, tier?: NodeResult["consent_tier"], prompt?: unknown) =>
-  (screenWrite(tool, args) || tool === "phone_tap" || (tool === "phone_type" && args.submit === true))
-  && !(tier === "tap" && typeof prompt === "string" && / would delete “.+”(?:, the item open in that window)?\. Do you want me to delete it\? Say “yes”, or “not yet”\.$/su.test(prompt));
+function sendPress(tool: string, args: Record<string, unknown>, tier?: NodeResult["consent_tier"], prompt?: unknown) {
+  if (!screenWrite(tool, args) && tool !== "phone_tap" && !(tool === "phone_type" && args.submit === true)) return false;
+  if (typeof prompt !== "string") return true;
+  if (tier === "tap" && / would delete “.+”(?:, the item open in that window)?\. Do you want me to delete it\? Say “yes”, or “not yet”\.$/su.test(prompt)) return false;
+  const press = /^(?:Pressing|Dropping that on) “.*” (.*)$/su.exec(prompt)?.[1];
+  if (!press) return true;
+  return press !== "starts a call. Call now? Say “yes, call”, or “not yet”."
+    && !/^(?:spends money|changes your account|deletes or erases something|gives an app new access to your Mac|restarts or shuts down your Mac, and anything you haven't saved could be lost)\. Do you want me to (?:press|drop) it\? Say “yes”, or “not yet”\.$/u.test(press);
+}
 
 function mailAddress(prompt: string) {
   const to = /^Send the email to ([^,]+),/.exec(prompt)?.[1]?.trim();
@@ -346,6 +353,9 @@ function macSendIdentity(job: Run, tool: string, args: Record<string, unknown>, 
   const task = steeringTask(job);
   const request = previous ? undefined : task.request;
   const envelope = tool === "mail_send" ? mailEnvelope(prompt) : undefined;
+  if (previous && tool === "mail_send" && !prompt && !job.turn.consentRecipient) {
+    return nextSendAction(previous, undefined, tool, "");
+  }
   if (previous && tool !== "mail_send" && (tool !== "messages_send" || args.group === true)) {
     const next = nextSendAction(previous, undefined, tool, tool === "messages_send" ? "" : prompt);
     if (tool !== "messages_send" || next.opaqueGroup) return next;
@@ -384,6 +394,14 @@ function retireAttempt(run: Run, hints: string[], recipient?: string) {
   if (run.sendHints !== hints) return;
   run.sendHints = [];
   run.interrupted = recipient ? { recipient, hints } : undefined;
+}
+
+function retireBusyProposal(job?: Run) {
+  const proposal = job?.proposing;
+  if (!job || !proposal?.busy) return;
+  proposal.retired = true;
+  if (job.approval?.preparing === proposal.identity) job.approval.preparing = undefined;
+  job.proposing = undefined;
 }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
@@ -4031,7 +4049,7 @@ export class Home extends DurableObject<Env> {
     const localFocus = local?.sending || !active.length ? local : !local && active.length === 1 ? active[0] : undefined;
     const focus = pinned ? bound ? remoteFocus : local
       : !choices.length ? localFocus : remoteFocus?.sending || !actions.some((action) => action.sending) ? remoteFocus : undefined;
-    const proposals = new Map<Run | SendApproval, Promise<StopAction | undefined>>();
+    const proposals: ProposalCheck[] = [];
     const answeringSend = waiting?.sending && declines(text, [], true);
     const current = (action: SendApproval) => !pinned && action.preparing ? action.preparing : action;
     const options: StopAction[] = actions.map(current);
@@ -4085,9 +4103,9 @@ export class Home extends DurableObject<Env> {
     const wholeSend = !selected.stopped.size && selected.declines.size === 1 && [...selected.declines].some((step) => step.opaqueGroup && recipients?.has(step));
     if (!all && !pinned) for (const job of running) {
       const proposal = job.proposing;
-      if (!proposal?.resolved || !selected.declines.has(proposal.identity)) continue;
-      if (job.chat && (declines(text, [], true) || namesCurrentChat(text, proposal.identity))) continue;
-      proposals.set(job.approval ?? job, proposal.resolved);
+      if (!proposal || !selected.declines.has(proposal.identity)) continue;
+      const known = job.chat && (declines(text, [], true) || namesCurrentChat(text, proposal.identity));
+      proposals.push({ target: job.approval ?? job, proposal, wait: known ? undefined : proposal.resolved });
     }
     return { send, remotes, jobs, targets, recipients, wholeSend, proposals,
       release: targets.length || jobs.length ? pauseDispatch([...remotes, ...targets, ...jobs]) : undefined };
@@ -5239,11 +5257,16 @@ export class Home extends DurableObject<Env> {
         if (going && proposal) {
           const sending = tool === "messages_send" || tool === "mail_send" || sendPress(tool, args, result.consent_tier, result.consent);
           const actual = sending && (result.consent || result.busy) ? macSendIdentity(going, tool, args, result.consent) : undefined;
+          proposal.retired = !actual && !result.ok && !result.unsure;
+          if (result.busy) proposal.busy = tool === "messages_send" || tool === "mail_send" ? "send" : "press";
           resolveProposal?.(actual);
           if (going.proposing === proposal) {
-            going.proposing = result.consent && actual ? { identity: actual } : undefined;
+            going.proposing = actual && proposal.busy ? {
+              identity: { ...actual, recipients: [[]], unknownRecipient: true, opaqueGroup: false, nextRecipient: undefined },
+              resolved: Promise.resolve(actual), busy: proposal.busy,
+            } : actual ? { identity: actual } : undefined;
             if (going.approval?.preparing === proposal.identity) {
-              going.approval.preparing = actual ?? (result.consent ? stopAction({ tool, sending: false }) : undefined);
+              going.approval.preparing = going.proposing?.identity ?? (result.consent ? stopAction({ tool, sending: false }) : undefined);
             }
           }
         }
@@ -5445,8 +5468,11 @@ export class Home extends DurableObject<Env> {
         let result = await ask(tool, args);
         const busy = result.busy;
         const abort = job?.turn.abort.signal;
-        if (tool === REMY_SHOW_VIEW || !busy || !abort || this.waitsFor(busy.run, id)) return result;
-        if (tool === "click" && this.runs.get(id)?.turn.singleUsePress) return result;
+        if (!busy) return result;
+        if (tool === REMY_SHOW_VIEW || !abort || this.waitsFor(busy.run, id) || (tool === "click" && job?.turn.singleUsePress)) {
+          retireBusyProposal(job);
+          return result;
+        }
         const was = last;
         node.status({ state: "acting", device: attachment.device ?? "mac", app: busy.app, step: `Waiting for the other agent in ${busy.app}` });
         const until = Date.now() + APP_WAIT_MS;
@@ -5466,6 +5492,7 @@ export class Home extends DurableObject<Env> {
           }
         } finally {
           this.waits.delete(id);
+          if (result.busy) retireBusyProposal(job);
         }
         if (abort.aborted) return result;
         if (result.busy && Date.now() >= until) return { ...result, error: `${result.error ?? ""} I waited ${APP_WAIT_MS / 60_000} minutes and it's still busy.`.trim() };
@@ -5646,8 +5673,10 @@ export class Home extends DurableObject<Env> {
     if (withdrawal) {
       const { send, remotes = [], jobs, targets } = withdrawal;
       const excluded = new Set<Run | SendApproval>();
-      for (const [target, proposal] of withdrawal.proposals ?? []) {
-        const actual = await proposal;
+      for (const { target, proposal, wait } of withdrawal.proposals ?? []) {
+        if (proposal.retired) excluded.add(target);
+        if (!wait || proposal.retired) continue;
+        const actual = await wait;
         const decision = actual && stopTargets(text, [], [actual], actual, { bound: false });
         if (actual && decision?.declines.has(actual)) {
           if (actual.opaqueGroup && "recipients" in decision && decision.recipients?.has(actual)) withdrawal.wholeSend = true;
@@ -5685,7 +5714,10 @@ export class Home extends DurableObject<Env> {
         }
       }
       const warning = "That step has already started and may still finish.";
-      const withheld = withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
+      const retry = withdrawal.proposals?.some(({ target, proposal }) => proposal.busy === "press"
+        && (selected.some((item) => item === target) || [...stopped].some((item) => item === target)));
+      const withheld = retry ? "I didn’t retry the action. I couldn’t confirm what it would do."
+        : withdrawal.wholeSend && !dispatched ? "I stopped the whole send before it went out." : undefined;
       if (stopped.size) {
         const prefix = dispatched ? warning + " " : declined ? "I declined the pending action. " : "";
         return void await this.steer(ws, id, text, via, { kind: "stop", runs: [...stopped].map((run) => run.id) }, prefix, withheld);

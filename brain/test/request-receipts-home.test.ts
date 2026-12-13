@@ -7340,3 +7340,157 @@ for (const continued of [false, true]) for (const [route, target, withdrawn] of 
     }
   });
 }
+
+for (const [request, stop] of [
+  ["Send the email to Ada and Bea", "Stop the email to Bea, not the email to Ada"],
+  ["Send the email to Ada and Bea", "Don't send it"],
+  ["Click Allow", "Don't send it"],
+  ["Send the email to Ada and Bea", ""],
+] as const) {
+  test(`KAR-537: busy Mac retry for ${request} with ${stop || "no withdrawal"}`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, hooks, models, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, capabilities);
+    await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: "click", input_schema: { type: "object" }, description: "click" }] });
+    const args = { pid: 1, window_id: 9, element_token: "s00000001:1" };
+    hooks.model = async () => modelReply([{ type: "function_call", id: `step${models()}`, call_id: `step${models()}`, status: "completed",
+      name: models() === 1 ? "click" : "reminders", arguments: JSON.stringify(models() === 1 ? args : { action: "add", title: "milk", final: true }) }], models());
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const first = Promise.withResolvers<string>(), send = ws.send.bind(ws), calls: string[] = [];
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      calls.push(call.args.approval ? "approved" : call.tool);
+      if (calls.length === 1) return first.resolve(call.id);
+      const result = call.args.approval || call.tool === "add_reminder" ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent: "Pressing “Send” sends this to other people. Send it?", consent_token: "step", consent_tier: "spoken" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    await frame(ws, "request", spokenAnswer("ask", undefined, `${request} and then remind me to get milk`));
+    await frame(ws, "result", { id: await first.promise, ok: false, busy: { app: "Safari", run: "holder" } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const admission = stop ? holdAdmission() : undefined;
+    try {
+      const reply = stop && untilReply("stop");
+      const stopping = stop && frame(ws, "request", spokenAnswer("stop", undefined, stop));
+      await admission?.checking;
+      t.mock.timers.tick(1100);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      admission?.release();
+      await Promise.all([stopping, reply]);
+      t.mock.timers.tick(1100);
+      await drain();
+      const card = ws.last("confirm");
+      if (card) for (const request of ["late", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request });
+        await drain();
+      }
+      assert.deepEqual(calls, stop ? ["click"] : ["click", "click", "approved", "add_reminder"]);
+      if (stop) assert.match(ws.sent.find((event) => event.type === "reply" && event.id === "stop")!.text, /didn’t retry/);
+    } finally {
+      admission?.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
+
+for (const group of [false, true]) test(`KAR-537: failed Mac proposal leaves the next reminder alone (group: ${group})`, async (t) => {
+  const { ws, frame, hooks, models, holdAdmission, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
+  const ask = Promise.withResolvers<string>(), next = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const send = ws.send.bind(ws), calls: string[] = [];
+  t.mock.method(ws, "send", (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type !== "call") return;
+    calls.push(call.tool);
+    if (call.tool === "messages_send") return ask.resolve(call.id);
+    queueMicrotask(() => void frame(ws, "result", { id: call.id, ok: true, text: "Added milk." }));
+  });
+  hooks.model = async () => {
+    const first = models() === 1;
+    if (!first) { next.resolve(); await resume.promise; }
+    const args = first ? { action: "send", chat: group ? "Team" : "Bea", group, text: "Hi" } : { action: "add", title: "milk", final: true };
+    return modelReply([{ type: "function_call", id: `step${models()}`, call_id: `step${models()}`, status: "completed",
+      name: first ? "messages" : "reminders", arguments: JSON.stringify(args) }], models());
+  };
+  await frame(ws, "request", spokenAnswer("ask", undefined, `Text ${group ? "Ada and Bea" : "Bea"} saying Hi and then remind me to get milk`));
+  const id = await ask.promise;
+  const admission = holdAdmission();
+  try {
+    const reply = untilReply("stop");
+    const stop = frame(ws, "request", spokenAnswer("stop", undefined, "Stop the text to Bea, not the text to Ada"));
+    await admission.checking;
+    await frame(ws, "result", { id, ok: false, error: "To send a text, say “Text”, the person’s name, “saying”, then the message. I’ll read it back and wait for your yes." });
+    await next.promise;
+    admission.release();
+    await Promise.all([stop, reply]);
+    resume.resolve();
+    await drain();
+    assert.deepEqual(calls, ["messages_send", "add_reminder"]);
+    assert.equal(ws.last("run.stopped"), undefined);
+    assert.equal(ws.last("confirm"), undefined);
+  } finally {
+    admission.release();
+    resume.resolve();
+    await frame(ws, "stop");
+    await drain();
+  }
+});
+
+for (const [label, consequence] of [
+  ["Allow", "gives an app new access to your Mac"], ["Sign Out", "changes your account"], ["Pay Now", "spends money"],
+  ["Restart", "restarts or shuts down your Mac, and anything you haven't saved could be lost"],
+  ["Delete", "deletes or erases something"], ["FaceTime", "starts a call"],
+]) {
+  test(`KAR-537: Don't send it leaves the Mac ${label} question for its own tap`, async (t) => {
+    const capabilities = [VOICE_CONFIRMATION, "consent.tiers.v1"];
+    const { ws, frame, ask, access, hooks, models, holdDispatch, untilReply, drain, sent } = await mailFixture(t, undefined, capabilities);
+    await frame(ws, "hello", { device: "mac", runs: true, capabilities,
+      tools: [{ name: "click", input_schema: { type: "object" }, description: "Click" }] });
+    const id = await ask(), held = holdDispatch();
+    await frame(ws, "confirm.answer", { id, source: "tap", yes: true });
+    await held.preparing;
+    hooks.get = async () => {};
+    const question = label === "FaceTime" ? "Call now? Say “yes, call”, or “not yet”." : "Do you want me to press it? Say “yes”, or “not yet”.";
+    const consent = `Pressing “${label}” ${consequence}. ${question}`;
+    const send = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      send(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const result = call.args.approval ? { ok: true, text: "Done.", effect: "confirmed" }
+        : { ok: false, consent, consent_token: label, consent_tier: label === "FaceTime" ? "spoken" : "tap" };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...result }));
+    });
+    const model = hooks.model;
+    hooks.model = async (request) => models() === 2 ? modelReply([{
+      type: "function_call", id: "step", call_id: "step", name: "click", status: "completed",
+      arguments: JSON.stringify({ pid: 1, window_id: 9, element_token: "s00000001:1" }),
+    }], models()) : model(request);
+    try {
+      const asked = untilReply("press");
+      await frame(ws, "request", spokenAnswer("press", undefined, `Click ${label}`));
+      await asked;
+      const card = ws.last("confirm")!;
+      assert.equal(card.prompt, consent);
+      const reply = untilReply("stop");
+      await frame(ws, "request", spokenAnswer("stop", undefined, "Don't send it"));
+      await reply;
+      assert.equal(access().pendingConfirm?.id, card.id);
+      held.release();
+      await drain();
+      assert.deepEqual(sent, []);
+      for (const request of ["new", "duplicate"]) {
+        await frame(ws, "confirm.answer", { id: card.id, yes: true, source: "tap", request });
+        await drain();
+      }
+      assert.deepEqual(ws.sent.filter((row) => row.type === "call").map((row) => row.args.approval), [undefined, label]);
+    } finally {
+      held.release();
+      await frame(ws, "stop");
+      await drain();
+    }
+  });
+}
