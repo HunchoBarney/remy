@@ -11,7 +11,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
-import { AppBrowser } from "@/components/app-browser"
+import { AppBrowser, type PersonalApp } from "@/components/app-browser"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
 import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
@@ -266,7 +266,7 @@ function Permissions() {
   )
 }
 
-function Apps() {
+function Apps({ personal }: { personal?: PersonalApp }) {
   const client = useClient()
   const { apps, mutes, loaded, connection } = useRemyState()
   const [adding, setAdding] = useState(false)
@@ -274,7 +274,8 @@ function Apps() {
     <>
       <Group title="Connected apps">
         {!loaded.apps && [0, 1].map((i) => <div key={i} className="flex items-center gap-3 px-3.5 py-3"><Skeleton className="size-6 rounded-md" /><Skeleton className="h-3 w-40" /></div>)}
-        {loaded.apps && apps.length === 0 && (connection === "offline" ? (
+        {!adding && personal?.row}
+        {loaded.apps && apps.length === 0 && !personal?.row && (connection === "offline" ? (
           <div className="flex items-start gap-2 px-3.5 py-4 text-[12.5px] text-muted-foreground"><WifiOff className="mt-0.5 size-3.5 shrink-0" /> Your apps show here again when Remy reconnects.</div>
         ) : (
           <div className="px-3.5 py-4">
@@ -296,7 +297,7 @@ function Apps() {
           <Button size="sm" variant="pill" className="rounded-full px-3" onClick={() => setAdding(true)}>Add an app…</Button>
         </div>
       </Group>
-      <AppBrowser open={adding} onOpenChange={setAdding} />
+      <AppBrowser open={adding} onOpenChange={setAdding} personal={personal} />
       {mutes.length > 0 && (
         <Group title="Muted in Needs you">
           {mutes.map((m) => (
@@ -547,7 +548,7 @@ function About() {
   )
 }
 
-export function SettingsView({ go, section }: { go?: (view: View) => void; section?: SettingsSection }) {
+export function SettingsView({ go, section, personal }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp }) {
   const client = useClient()
   const { settings, errors, features } = useRemyState()
   const [current, setCurrent] = useState<SettingsSection>(section ?? "account")
@@ -605,7 +606,7 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
               {current === "plan" && <Plan />}
               {current === "voice" && <Voice />}
               {current === "permissions" && <Permissions />}
-              {current === "apps" && <Apps />}
+              {current === "apps" && <Apps personal={personal} />}
               {current === "devices" && <Devices go={go} />}
               {current === "privacy" && <Privacy go={go} />}
               {current === "general" && <General />}
