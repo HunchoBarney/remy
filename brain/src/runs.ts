@@ -1085,10 +1085,17 @@ export function nextSendAction(previous: StopAction, request: string | undefined
   return { ...action, recipients: [[]], unknownRecipient: true, unresolvedContinuation: previous.completed || !request };
 }
 
+function withdrawalAddress(address: string) {
+  const domain = address.lastIndexOf("@") + 1;
+  return domain ? address.slice(0, domain) + address.slice(domain).toLowerCase() : address;
+}
+
 export function changedMailHold(prior: StopAction, current: Set<string>, possible?: Set<string>, ambiguous = false): StopAction["mailHold"] {
   const previous = prior.mailHold?.mailboxes ?? (possible ? [...possible] : prior.mailboxes);
   if (!previous) return;
-  const mailboxes = previous.length ? previous.filter((mailbox) => mailbox && (!current.size || current.has(mailbox))) : [...current];
+  const candidates = new Set(Array.from(current, withdrawalAddress));
+  const mailboxes = previous.length
+    ? previous.filter((mailbox) => mailbox && (!current.size || candidates.has(withdrawalAddress(mailbox)))) : [...current];
   if (!mailboxes.length && current.size) return;
   if (possible || ambiguous || prior.mailHold?.ambiguous) return { mailboxes, names: [], ambiguous: true };
   if (prior.mailHold) return { ...prior.mailHold, mailboxes };

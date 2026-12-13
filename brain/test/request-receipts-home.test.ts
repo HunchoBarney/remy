@@ -8711,6 +8711,9 @@ for (const [phase, before, after, current, middle] of [
   ["removed copy after From", mailWithSender, "b42@example.test", "overlap", mailWithCopy],
   ["added copy alone remains", mailWithSender, "q11@example.test", "disjoint", "b42@example.test, copying q11@example.test"],
   ["second ambiguous boundary", namedTo, "b42@example.test", "overlap", mailWithSender],
+  ["domain case after From", mailWithSender, "b42@EXAMPLE.test", "overlap", mailWithCopy],
+  ["different domain after From", mailWithSender, "b42@other.test", "disjoint", mailWithCopy],
+  ["domain case only", "b42@example.test", "b42@EXAMPLE.test", "bounded"],
 ]) for (const target of ["Bea Green", "Dana", "none"]) {
   test(`KAR-537: an ambiguous Mail recipient boundary cannot identify a separate copy (${phase}, ${target})`, async (t) => {
     const renew = !!after;
@@ -8762,7 +8765,7 @@ for (const [phase, before, after, current, middle] of [
       if (!current) assert.ok(!card.stopAction.mailboxes?.includes("b42@example.test"));
       assert.equal(card.stopAction.mailboxRecipient, undefined);
       if (renew) assert.equal(card.stopAction.mailRequest?.recipient, undefined);
-      const withheld = target !== "none" && current !== "disjoint";
+      const withheld = current === "bounded" ? target === "Bea Green" : target !== "none" && current !== "disjoint";
       if (target !== "none") {
         await request("stop", undefined, `Stop the email to ${target}, not the email to Ada`);
         if (withheld) {
@@ -9272,6 +9275,15 @@ for (const [before, after, target, outcome, middle] of [
   [namedTo, "b42@example.test, blind-copying d93@example.test", "Bea", "clarify", "b42@example.test, copying d93@example.test"],
   [mailWithSender, "b42@example.test", "Bea", "clarify", mailWithCopy],
   [mailWithSender, "q11@example.test", "Bea", "keep", "b42@example.test, blind-copying q11@example.test"],
+  ["b42@example.test", "b42@EXAMPLE.test", "Bea", "clarify"],
+  ["b42@EXAMPLE.test", "b42@example.test", "Bea", "clarify"],
+  ["b42@example.test", "b42@EXAMPLE.test", "Zed", "keep"],
+  ["b42@example.test", "b42@EXAMPLE.test", "b42@example.test", "stop"],
+  ["b42@example.test", "b42@other.test", "Bea", "keep"],
+  ["b42@example.test", "B42@EXAMPLE.test", "Bea", "keep"],
+  [namedTo, "b42@EXAMPLE.test", "Bea", "clarify", "b42@example.test, copying d93@example.test"],
+  ["b42@EXAMPLE.test, Dana <d93@example.test>", "b42@example.test", "Bea", "clarify", "b42@example.test, copying d93@example.test"],
+  [namedTo, "b42@other.test", "Bea", "keep", "b42@example.test, copying d93@example.test"],
 ] as const) for (const busy of [false, true]) {
   test(`KAR-537: changed draft envelope ${before}${middle ? ` via ${middle}` : ""} → ${after} (${target}, busy: ${busy})`, async (t) => {
     const { ws, frame, hooks, models, access, untilReply, drain } = await mailFixture(t, undefined, [VOICE_CONFIRMATION, "consent.tiers.v1"]);
