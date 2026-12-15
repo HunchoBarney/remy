@@ -9,12 +9,12 @@ UI Automation is COM, and one thread keeps input in order.
 from __future__ import annotations
 
 import ctypes
-import io
 import ntpath
 import os
 import time
 from ctypes import wintypes
 
+from .frames import png_bytes
 from .policy import Element, Focus, WindowInfo
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -90,8 +90,8 @@ def to_physical(x: float, y: float) -> tuple[int, int]:
     return (min(max(round(x * scale), 0), width - 1), min(max(round(y * scale), 0), height - 1))
 
 
-def screenshot_png(redact: list[tuple[float, float, float, float]] = ()) -> bytes:
-    """The primary display at its logical resolution, as PNG, with each redact rect (logical
+def capture_image(redact: list[tuple[float, float, float, float]] = ()):
+    """The primary display at its logical resolution with each redact rect (logical
     left, top, right, bottom) blacked out. Layered windows (Remy's cursor overlay) aren't
     captured, and the consent prompt excludes itself from capture, so the brain never sees either."""
     from PIL import ImageDraw, ImageGrab
@@ -104,9 +104,11 @@ def screenshot_png(redact: list[tuple[float, float, float, float]] = ()) -> byte
     draw = ImageDraw.Draw(image)
     for left, top, right, bottom in redact:
         draw.rectangle((left, top, right, bottom), fill="black")
-    out = io.BytesIO()
-    image.save(out, format="PNG")
-    return out.getvalue()
+    return image
+
+
+def screenshot_png(redact: list[tuple[float, float, float, float]] = ()) -> bytes:
+    return png_bytes(capture_image(redact))
 
 
 # ---------------------------------------------------------------- windows
@@ -629,22 +631,28 @@ def move(x: float, y: float) -> None:
 _BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 
 
-def click(x: float, y: float, button: str = "left", count: int = 1) -> None:
+def click(x: float, y: float, button: str = "left", count: int = 1, stopped=lambda: False) -> None:
     down, up = _BUTTONS.get(button, _BUTTONS["left"])
     move(x, y)
     time.sleep(0.03)
     for _ in range(count):
+        if stopped():
+            return
         _send(_mouse(down), _mouse(up))
         time.sleep(0.05)
 
 
-def drag(points: list[tuple[float, float]]) -> None:
+def drag(points: list[tuple[float, float]], stopped=lambda: False) -> None:
     move(*points[0])
     time.sleep(0.05)
+    if stopped():
+        return
     _send(_mouse(0x2))
     try:
         for point in points[1:]:
             time.sleep(0.05)
+            if stopped():
+                return
             move(*point)
         time.sleep(0.05)
     finally:
@@ -667,15 +675,21 @@ def scroll(x: float, y: float, dx: float, dy: float) -> None:
 KEY_GAP_S = 0.012
 
 
-def press(keys: list[str]) -> None:
+def press(keys: list[str], stopped=lambda: False) -> None:
     """A chord: each key down in order, then up in reverse."""
     codes = [vk for vk, _ in (vk_for(k) for k in keys)]
-    for vk in codes:
-        _send(_key(vk, False))
-        time.sleep(KEY_GAP_S)
-    for vk in reversed(codes):
-        _send(_key(vk, True))
-        time.sleep(KEY_GAP_S)
+    held = []
+    try:
+        for vk in codes:
+            if stopped():
+                return
+            _send(_key(vk, False))
+            held.append(vk)
+            time.sleep(KEY_GAP_S)
+    finally:
+        for vk in reversed(held):
+            _send(_key(vk, True))
+            time.sleep(KEY_GAP_S)
 
 
 def type_text(text: str, stopped=lambda: False) -> None:

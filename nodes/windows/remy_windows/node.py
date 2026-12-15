@@ -43,11 +43,13 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from . import devicekey, devicelink
 from .surface import Surface
 from .token import USER_AGENT, RegistrationError, sha256_hex
-from .tools import TOOLS, Call, Result, ToolBox, failed, strip_reserved
+from .tools import NO_LIVE_VIEW, STALE_FRAME, TOOLS, Call, Result, ToolBox, failed, needs_live_view, strip_reserved
+from .voice import is_correction, is_rejection, is_stop
 
 log = logging.getLogger("remy.node")
 
 PROMPT_TIMEOUT_S = 290
+REVISION_S = 15
 REPLACED_RETRY_S = 300  # after 4000, one more try this much later; then only the tray's Reconnect
 REMOTE_IDLE_S = 30
 REMOTE_WAITING = "Waiting for the next step on this PC."
@@ -153,7 +155,10 @@ class Node:
         self.calls: dict[str, tuple[Call, asyncio.Task]] = {}
         self.approvals: dict[str, asyncio.Future[bool]] = {}
         self.remote_runs: dict[str, str] = {}
-        self._stopped_remote_runs: set[str] = set()
+        self._stopped_runs: set[str] = set()
+        self._voice_runs: set[str] = set()
+        self._last_voice_goal: str | None = None
+        self._revision: tuple[object, str, float] | None = None
         self._remote_idle: dict[str, asyncio.TimerHandle] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self._send_lock = asyncio.Lock()
@@ -358,19 +363,21 @@ class Node:
             self._drop_all()
         return self._retry("offline", "This PC lost its connection to Remy.", delay, 30)
 
-    def _send(self, message: dict[str, Any], guard: Callable[[], bool] | None = None) -> Awaitable[None]:
+    def _send(self, message: dict[str, Any], guard: Callable[[], bool] | None = None) -> Awaitable[bool]:
         ws = self.ws
 
-        async def send() -> None:
+        async def send() -> bool:
             if ws is None:
-                return
+                return False
+            encoded = await asyncio.to_thread(json.dumps, message) if "image" in message else json.dumps(message)
             async with self._send_lock:
                 if self.ws is not ws or (guard is not None and not guard()):
-                    return
+                    return False
                 try:
-                    await ws.send(json.dumps(message))
+                    await ws.send(encoded)
+                    return True
                 except ConnectionClosed:
-                    pass
+                    return False
 
         return send()
 
@@ -378,7 +385,9 @@ class Node:
         had_remote = bool(self.remote_runs)
         for run in list(self.remote_runs):
             self._hide_remote(run)
-        self._stopped_remote_runs.clear()
+        self._stopped_runs.clear()
+        self._voice_runs.clear()
+        self.forget_voice_context()
         for call_id in list(self.calls):
             self._cancel(call_id)
         for confirm_id in list(self.confirms):
@@ -406,10 +415,16 @@ class Node:
                         args=strip_reserved(args) if isinstance(args, dict) else {},
                         run=message.get("run"), label=message.get("label"), slot=message.get("slot"),
                         origin=plain_prompt(origin, DEVICE_NAME_MAX) or "other device" if isinstance(origin, str) else None)
+            if call.id in self.calls:
+                return
+            if not isinstance(call.run_key, str) or call.run_key in self._stopped_runs:
+                refusal = failed("This run was stopped on this PC.", "stopped", "not_applied")
+                asyncio.ensure_future(self._send(refusal.message(call.id)))
+                return
+            if needs_live_view(message):
+                asyncio.ensure_future(self._send(NO_LIVE_VIEW.message(call.id)))
+                return
             if call.origin:
-                if call.run_key in self._stopped_remote_runs:
-                    asyncio.ensure_future(self._send(failed("This run was stopped on this PC.").message(call.id)))
-                    return
                 if idle := self._remote_idle.pop(call.run_key, None):
                     idle.cancel()
                 if call.run_key not in self.remote_runs:
@@ -429,8 +444,10 @@ class Node:
             self._close_confirm(message["id"])
         elif kind == "cancel":
             self._cancel(str(message.get("id")))
-        elif kind == "ended":
-            self._end_run(str(message.get("id")))
+        elif kind in ("ended", "run.stopped") and isinstance(message.get("id"), str):
+            self._end_run(message["id"], stopped=kind == "run.stopped")
+        elif kind == "reply":
+            self._voice_runs.discard(str(message.get("id")))
         elif kind == "status":
             self._remote_status(message)
         elif kind == "features":
@@ -644,13 +661,17 @@ class Node:
             self._settled(entry[0])
         self.surface.close_prompt(call_id)
 
-    def _end_run(self, run: str) -> None:
-        self._stopped_remote_runs.discard(run)
+    def _end_run(self, run: str, *, stopped: bool) -> None:
+        self._stopped_runs.add(run)
+        local = run in self._voice_runs
+        self._voice_runs.discard(run)
         self._hide_remote(run)
         for call_id, (call, _) in list(self.calls.items()):
-            if call.run == run:
+            if call.run_key == run:
                 self._cancel(call_id)
         self.surface.hide_cursor(run)
+        if stopped and local and self.on_brain:
+            self.on_brain({"type": "run.stopped", "id": run})
 
     def _hide_remote(self, run: str) -> None:
         if idle := self._remote_idle.pop(run, None):
@@ -712,12 +733,21 @@ class Node:
             log.warning("tool dispatcher failed (%s)", type(error).__name__)
             result = failed("Windows couldn't verify the action. Inspect the target before trying again.",
                             "desktop_action_failed", "unknown")
-        if self.calls.pop(call.id, None) is None:
+        if call.stopped:
             return
-        self._settled(call)
-        outcome = "ok" if result.ok else ("declined" if result.error == "declined" else "refused/failed")
-        log.info("call %s %s in %d ms", call.tool, outcome, (time.monotonic() - started) * 1000)
-        await self._send(result.message(call.id))
+        try:
+            def current() -> bool:
+                return not call.stopped and (result.image is None or self.toolbox.frame_current(call))
+
+            sent = await self._send(result.message(call.id), guard=current)
+            if not sent and not call.stopped and result.image is not None and not self.toolbox.frame_current(call):
+                result = STALE_FRAME
+                await self._send(result.message(call.id), guard=current)
+            outcome = "ok" if result.ok else ("declined" if result.error == "declined" else "refused/failed")
+            log.info("call %s %s in %d ms", call.tool, outcome, (time.monotonic() - started) * 1000)
+        finally:
+            if not call.stopped and self.calls.pop(call.id, None) is not None:
+                self._settled(call)
 
     async def _ask(self, call: Call, question: str) -> bool | None:
         loop = asyncio.get_running_loop()
@@ -754,12 +784,35 @@ class Node:
             self.asking_calls.discard(call.id)
             self.surface.close_prompt(call.id)
 
+    def forget_voice_context(self) -> None:
+        self._revision = None
+        self._last_voice_goal = None
+
     def request(self, request_id: str, text: str) -> bool:
         """A request the person spoke on this PC (asyncio thread). Its words
         never relax consent. False when there's no brain to send it to."""
         if self.ws is None or self.state != "connected":
             return False
-        asyncio.ensure_future(self._send({"type": "request", "id": request_id, "text": text, "via": "voice"}))
+        if request_id in self._stopped_runs or request_id in self._voice_runs:
+            return False
+        message = {"type": "request", "id": request_id, "text": text, "via": "voice"}
+        if self._revision:
+            connection, previous, at = self._revision
+            if self.ws is connection and time.monotonic() - at < REVISION_S and is_correction(text):
+                message["revises"] = previous
+        self.forget_voice_context()
+        ws = self.ws
+        sole = not self._voice_runs
+        self._voice_runs.add(request_id)
+        sending = self._send(message, guard=lambda: request_id in self._voice_runs)
+
+        async def submit() -> None:
+            if (await sending and self.ws is ws and sole and self._voice_runs == {request_id}
+                    and re.fullmatch(r"(?!rr_)[a-zA-Z0-9_-]{1,128}", request_id)
+                    and not is_stop(text) and not is_rejection(text)):
+                self._last_voice_goal = request_id
+
+        asyncio.create_task(submit())
         return True
 
     # ------------------------------------------------------------ from the tray (any thread)
@@ -768,22 +821,36 @@ class Node:
         """Stop a run, or every run on this PC: tell the brain and stop our calls."""
         if self.loop is None:
             return
+        ws = self.ws
 
         def stop() -> None:
+            if self.ws is not ws:
+                return
             message: dict[str, Any] = {"type": "stop"}
+            self._revision = None
             if run:
                 message["run"] = run
-            asyncio.ensure_future(self._send(message))
-            for remote in [r for r in self.remote_runs if run is None or r == run]:
-                self._stopped_remote_runs.add(remote)
-                self._hide_remote(remote)
-            for call_id, (call, _) in list(self.calls.items()):
-                if run is None or call.run_key == run:
+                if self._last_voice_goal == run and self._voice_runs == {run}:
+                    self._revision = (ws, run, time.monotonic())
+                self._end_run(run, stopped=True)
+            else:
+                active = self._voice_runs | set(self.remote_runs) | {call.run for call, _ in self.calls.values() if call.run}
+                for active_run in active:
+                    self._end_run(active_run, stopped=True)
+                for call_id in list(self.calls):
                     self._cancel(call_id)
-            self.surface.hide_all() if run is None else self.surface.hide_cursor(run)
+                self.surface.hide_all()
+            asyncio.ensure_future(self._send(message))
             log.info("stop sent")
 
-        self.loop.call_soon_threadsafe(stop)
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is self.loop:
+            stop()
+        else:
+            self.loop.call_soon_threadsafe(stop)
 
     def reconnect_now(self) -> None:
         """Connect again at once (the tray's Reconnect, after another copy of this install took over)."""

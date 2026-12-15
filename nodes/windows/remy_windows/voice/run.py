@@ -31,6 +31,8 @@ def attach(node: Any, voice: Any) -> Callable[[], None]:
             voice.progress(request_id)
         elif kind == "ended":
             voice.ended(request_id)
+        elif kind == "run.stopped":
+            voice.stopped(request_id)
         elif kind == "asking":
             voice.asked(message.get("run"))
         elif kind == "offline":
@@ -62,6 +64,8 @@ def start(loop: asyncio.AbstractEventLoop, node: Any, surface: Any, install_toke
 
     def disable(*, drop: bool) -> asyncio.Future | None:
         nonlocal voice, detach, shutdown_failed, closing
+        if forget := getattr(node, "forget_voice_context", None):
+            forget()
         if voice is None:
             return closing
         try:

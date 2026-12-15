@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+from conftest import run
+from test_protocol import session
+from test_voice_recovery import local, talk, until
+
+from remy_windows import node as node_module
+from remy_windows.voice import live, recovery, voice
+from remy_windows.voice.run import attach
+
+
+def say(instance, request, *parts):
+    for part in parts:
+        instance._receive(live.InputTranscript(part))
+    instance._receive(live.Delegation(request))
+
+
+def test_immediate_correction_stops_only_the_old_goal_and_keeps_the_same_conversation(monkeypatch):
+    async def body():
+        async with session("hold") as (brain, node, surface, desktop):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                transport = await talk(v)
+                v._receive(live.InputTranscript("pick the red one"))
+                assert not brain.messages("request") and not desktop.actions
+                v._receive(live.Delegation("del_original"))
+                await brain.until(lambda: brain.messages("request"))
+                desktop.label = "Send"
+                held = await brain.call("computer", {"action": {"type": "click", "x": 1, "y": 2}}, run="del_original")
+                await brain.asking(held)
+                say(v, "del_2", ".", "No, ", "the blue one instead.")
+                v._receive(live.Delegation("del_2"))
+                assert held not in node.calls and held in surface.closed
+                await brain.until(lambda: len(brain.messages("request")) == 2)
+                frames = [m for m in brain.received if m["type"] in ("request", "stop")]
+                assert frames == [
+                    {"type": "request", "id": "del_original", "text": "pick the red one", "via": "voice"},
+                    {"type": "stop", "run": "del_original"},
+                    {"type": "request", "id": "del_2", "text": "No, the blue one instead.",
+                     "via": "voice", "revises": "del_original"},
+                ]
+                await brain.send({"type": "reply", "id": "del_original", "text": "obsolete"})
+                await brain.send({"type": "reply", "id": "del_2", "text": "new answer"})
+                await until(lambda: not v.working)
+                assert v.session.transport is transport and transport.relay.sending
+                assert [m["content"] for m in transport.sent if m.get("delegation_id") == "del_2"] == ["new answer"]
+                assert all(m.get("content") != "obsolete" for m in transport.sent)
+                assert not desktop.actions
+    run(body())
+
+
+@pytest.mark.parametrize("parts", [("Stop!",), ("can", "cel"), ("please ", "stop that."), ("Actually stop.",)])
+def test_delegated_stop_takes_the_local_path_without_a_second_task(monkeypatch, parts):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            transport = await talk(v)
+            say(v, "first", "pick red")
+            say(v, "second", *parts)
+            assert stopped == ["first"] and sent == [("first", "pick red")]
+            assert not transport.relay.sending and not v.working and v.session is None
+    run(body())
+
+
+def test_undelivered_or_ambiguous_speech_cannot_cancel_or_authorize_work(monkeypatch):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "one", "pick yellow")
+            v._receive(live.InputTranscript("stop"))
+            assert not stopped and len(sent) == 1
+            say(v, "two", "watch duration?")
+            say(v, "three", "I meant green")
+            assert not stopped and sent == [("one", "pick yellow"), ("two", "stopwatch duration?"),
+                                            ("three", "I meant green")]
+    run(body())
+
+
+@pytest.mark.parametrize("over_playback", [True, False])
+def test_no_interrupts_one_active_run_without_turning_the_rejection_into_a_new_task(monkeypatch, over_playback):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            transport = await talk(v)
+            say(v, "first", "choose the long one")
+            if over_playback:
+                v._barge("no")
+            else:
+                say(v, "negative", "No.")
+            assert stopped == ["first"] and sent == [("first", "choose the long one")]
+            assert not v.working and v.session.transport is transport and transport.relay.sending
+            say(v, "second", "I meant the short one")
+            assert sent[-1] == ("second", "I meant the short one") and stopped == ["first"]
+    run(body())
+
+
+def test_echo_and_bare_approval_stay_out_of_the_active_turn(monkeypatch):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            transport = await talk(v)
+            say(v, "one", "make a draft")
+            v.engine.playback.last_sound = time.monotonic()
+            v._receive(live.InputTranscript("Actually, publish it"))
+            assert not v.heard and v.counts["dropped"] == 1
+            v.engine.playback.last_sound = 0
+            v.asking = lambda: True
+            say(v, "two", "Yes, ", "send it.")
+            assert not stopped and sent == [("one", "make a draft")]
+            assert transport.sent[-1]["content"] == voice.TAP_NOTE
+            v._barge("stop")
+            assert stopped == ["one"] and not transport.relay.sending
+    run(body())
+
+
+def test_idle_stops_the_relay_and_updates_the_indicator_without_another_provider_event(monkeypatch):
+    async def body():
+        sent, views = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True) as v:
+            v.show = views.append
+            transport = await talk(v)
+            assert views[-1].mic_live
+            v.last_activity -= voice.LISTEN_FOR + 1
+            v._close_if_idle()
+            assert v.gated and not transport.relay.sending and not views[-1].mic_live
+            assert views[-1].state == "idle" and v.wake_worker.listening
+            say(v, "late", "do not act")
+            assert not v.working and not sent
+            v.listen_now()
+            assert views[-1].mic_live
+            say(v, "new", "new request")
+            assert sent == [("new", "new request")]
+    run(body())
+
+
+def test_empty_delegation_rejects_whitespace_and_late_dismissal(monkeypatch):
+    async def body():
+        sent = []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True) as v:
+            await talk(v)
+            v._receive(live.Delegation("empty"))
+            v._receive(live.InputTranscript(" "))
+            v._receive(live.InputTranscript("."))
+            await until(lambda: v.view.issue is recovery.EMPTY)
+            v.listen_now()
+            v._receive(live.Delegation("late"))
+            v._receive(live.InputTranscript("not talking to you"))
+            await until(lambda: v.session is None)
+            assert not sent
+    run(body())
+
+
+@pytest.mark.parametrize("prefix,tail", [
+    ("Actually,", " use gray"), ("I meant", " the other page"), ("I meant ", "the other page"), ("", "No use blue"),
+])
+def test_corrections_straddling_delegation_are_one_request(monkeypatch, prefix, tail):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "first", "use the red one")
+            say(v, "next", prefix)
+            assert len(sent) == 1
+            if prefix:
+                assert stopped == ["first"]
+            v._receive(live.InputTranscript(tail))
+            await until(lambda: len(sent) > 1)
+            v._receive(live.Delegation("next"))
+            assert sent == [("first", "use the red one"), ("next", prefix + tail)]
+            assert stopped == ["first"] and v.working == {"next"}
+    run(body())
+
+
+def test_a_trailing_politeness_fragment_does_not_swallow_a_correction_or_rewrite_dictation(monkeypatch):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "first", "pick red")
+            say(v, "next", " please.", "No, blue instead")
+            say(v, "more", "Type this sentence. ", "Actually, use green.")
+            assert stopped == ["first"]
+            assert sent[1:] == [("next", "No, blue instead"), ("more", "Type this sentence. Actually, use green.")]
+    run(body())
+
+
+def test_remote_stop_retires_only_the_matching_voice_work_and_ignores_a_late_answer(monkeypatch):
+    async def body():
+        async with session() as (brain, node, _, _):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                transport = await talk(v)
+                say(v, "one", "open a window")
+                say(v, "two", "look up the weather")
+                await brain.until(lambda: len(brain.messages("request")) == 2)
+                await brain.send({"type": "run.stopped", "id": "one"})
+                await until(lambda: v.working == {"two"})
+                await brain.send({"type": "reply", "id": "one", "text": "obsolete"})
+                await brain.send({"type": "reply", "id": "two", "text": "cool"})
+                await until(lambda: not v.working)
+                assert [m["content"] for m in transport.sent] == ["cool"]
+    run(body())
+
+
+def test_a_same_socket_revision_uses_the_exact_last_stopped_opaque_id_once():
+    async def body():
+        async with session() as (brain, node, _, _):
+            await brain.until(lambda: node.state == "connected")
+            original = "barge_ffee78507cd208a3"
+            assert node.request(original, "choose the second card")
+            await brain.until(lambda: brain.messages("request", original))
+            node.stop_runs(original)
+            assert node.request("next", "I meant the other card")
+            assert node.request("another", "Actually, use green")
+            await brain.until(lambda: len(brain.messages("request")) == 3)
+            assert [m.get("revises") for m in brain.messages("request")] == [None, original, None]
+    run(body())
+
+
+@pytest.mark.parametrize("reason", ["expired", "disconnect", "unrelated", "already_done", "internal", "global", "off"])
+def test_revision_is_one_shot_and_only_for_a_recent_stopped_local_goal(monkeypatch, reason):
+    async def body():
+        async with session() as (brain, node, _, _):
+            await brain.until(lambda: node.state == "connected")
+            old = "rr_not_a_client_request" if reason == "internal" else "del_a-7"
+            assert node.request(old, "select a card")
+            await brain.until(lambda: brain.messages("request", old))
+            if reason == "already_done":
+                node._handle({"type": "reply", "id": old})
+            node.stop_runs(None if reason == "global" else old)
+            await brain.until(lambda: brain.messages("stop"))
+            if reason == "expired":
+                monkeypatch.setattr(node_module, "REVISION_S", 0)
+            if reason == "disconnect":
+                await brain.close(1011)
+                await brain.until(lambda: node.state == "offline")
+                node.reconnect_now()
+                await brain.wait_connected(connects=2)
+                await brain.until(lambda: node.state == "connected")
+            if reason == "unrelated":
+                assert node.request("independent", "tell me the weather")
+                await brain.until(lambda: brain.messages("request", "independent"))
+            if reason == "off":
+                node.forget_voice_context()
+            assert node.request("del_next", "I meant the third one")
+            await brain.until(lambda: brain.messages("request", "del_next"))
+            assert not any("revises" in message for message in brain.messages("request"))
+    run(body())
+
+
+def test_stop_before_queued_request_sends_nothing_to_revise():
+    async def body():
+        async with session() as (brain, node, _, _):
+            await brain.until(lambda: node.state == "connected")
+            async with node._send_lock:
+                assert node.request("unsent", "pick red")
+                await asyncio.sleep(0)
+                node.stop_runs("unsent")
+                assert node.request("new", "Actually, blue")
+            await brain.until(lambda: brain.messages("request"))
+            assert brain.messages("request") == [
+                {"id": "new", "type": "request", "via": "voice", "text": "Actually, blue"}]
+    run(body())

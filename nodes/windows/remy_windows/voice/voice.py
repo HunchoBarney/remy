@@ -14,7 +14,7 @@ What the mic hears while Remy's voice plays, and for 300 ms after, never
 reaches Live or the wake word: they get silence for it, so Remy's own voice
 (or anything said over it) can't become a request. A barge-in in that window
 is heard here by a grammar that knows only "stop", "cancel" and "no": it cuts
-Remy off and sends exactly "stop" or "no", so it can never name a command.
+Remy off and can only stop work or pass on a refusal, never name a command.
 
 Logs hold event names, ids, counts and timings, never what anyone said.
 """
@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import live, model, recovery
+from . import correction_prefix, is_correction, is_rejection, is_stop, live, model, recovery
 from .audio import EARCONS, RATE, AudioCloseError, AudioEngine, CaptureError, microphone_blocked
 from .relay import InputRelay
 from .wake import SAMPLE_RATE, Confirmed, Hit, Recognizer, Unconfirmed, WakePhraseSpotter
@@ -539,20 +539,25 @@ class Voice:
 
     def _receive(self, event: live.LiveEvent) -> None:
         now = time.monotonic()
+        if isinstance(event, (live.InputTranscript, live.Delegation)) and self.session and not self.relay.sending:
+            return
         if isinstance(event, live.InputTranscript):
             if self.engine.playback.sounding:
                 self.counts["dropped"] += 1
                 return
             flight = self.in_flight
-            if flight and now - flight["at"] < TRAILING:
-                if not flight["submitted"]:
-                    flight["text"] += event.text
-                    if self._turn_issue is not recovery.OFFLINE:
-                        if self._resend:
-                            self._resend.cancel()
-                        delay = min(0.15, max(0.0, TRAILING - (now - flight["at"])))
-                        self._resend = self.loop.call_later(delay, self._send_flight, flight)
-            else:
+            punctuation = not event.text.strip(" \t\n\r.,!?")
+            if (flight and not flight["submitted"] and now - flight["at"] < TRAILING
+                    and (self._turn_issue is not recovery.OFFLINE or punctuation)):
+                if punctuation and not flight["text"].strip():
+                    return
+                flight["text"] += event.text
+                if self._turn_issue is not recovery.OFFLINE:
+                    self._wait_for_words(flight, now)
+            elif self.heard or not punctuation:
+                if (self._submitted and self.heard.strip(" \t\r\n.!?,").casefold() in ("please", "thanks", "thank you")
+                        and (is_correction(event.text) or correction_prefix(event.text) or is_stop(event.text))):
+                    self.heard = ""
                 self.heard += event.text
                 self.ambient = True
                 if dismisses(self.heard):
@@ -589,34 +594,63 @@ class Voice:
         self._last_spoken_answer = None
         self._last_answer_event = None
         self.working.add(delegation)
-        text = self.heard.strip()
+        text = self.heard
         self.heard = ""
         if self.woke_at:
             log.info("live_delegated after=%.3fs", now - self.woke_at)
         self.in_flight = {"id": delegation, "text": text, "at": now, "submitted": False}
-        if text:
+        if text.strip() and not correction_prefix(text):
             self._send_flight(self.in_flight)
+        else:
+            self._wait_for_words(self.in_flight, now)
+
+    def _interrupt_single(self) -> bool:
+        if len(self._submitted) != 1 or self._pending:
+            return False
+        previous = next(iter(self._submitted))
+        self.stopped(previous)
+        self.stop_run(previous)
+        self.engine.playback.flush()
+        return True
+
+    def _wait_for_words(self, flight: dict[str, Any], now: float) -> None:
+        if self._resend:
+            self._resend.cancel()
+        text = flight["text"].strip()
+        remaining = max(0.0, TRAILING - (now - flight["at"]))
+        prefix = correction_prefix(text)
+        if prefix or is_correction(text):
+            if self._interrupt_single():
+                flight["interrupted"] = True
+        if is_stop(text) and text.endswith((".", "!", "?")):
+            self._send_flight(flight)
             return
-
-        def nothing() -> None:
-            flight = self.in_flight
-            if flight and flight["id"] == delegation and not flight["text"].strip():
-                self.reply(delegation, "I didn't catch that.")
-                self._issue(recovery.EMPTY)
-                self._render()
-
-        self._resend = self.loop.call_later(TRAILING, nothing)
+        delay = remaining if not text or prefix else min(0.15, remaining)
+        self._resend = self.loop.call_later(delay, self._send_flight, flight)
 
     def _send_flight(self, flight: dict[str, Any], *, retry: bool = False) -> None:
         text = flight["text"].strip()
-        if flight is not self.in_flight or flight["submitted"] or not text:
+        if flight is not self.in_flight or flight["submitted"]:
             return
         if self._turn_issue is recovery.OFFLINE and not retry:
+            return
+        if not text or correction_prefix(text):
+            self.reply(flight["id"], "What did you want instead?" if text else "I didn't catch that.")
+            self._issue(recovery.EMPTY)
+            self._render()
+            return
+        if dismisses(text) or (is_stop(text) and (flight.get("interrupted") or len(self._submitted | self._pending) == 1)):
+            self.stop_turn()
+            return
+        if is_rejection(text) and self._interrupt_single():
+            self.reply(flight["id"], "The person stopped the previous request. Don't assume what finished.", quiet=True)
             return
         if self.asking() and is_bare_yes(text):
             log.info("spoken_yes_not_used id=%s", flight["id"])
             self.reply(flight["id"], TAP_NOTE)
             return
+        if is_correction(text):
+            self._interrupt_single()
         log.info("request id=%s chars=%d", flight["id"], len(text))
         if self.request(flight["id"], text):
             flight["submitted"] = True
@@ -726,6 +760,8 @@ class Voice:
             self._turn_issue = None
         self._active()
         self.session.send(live.append(live.THINKING, BARGED_NOTE, None))
+        if word == "no" and self._interrupt_single():
+            return
         request_id = "barge_" + uuid.uuid4().hex[:16]
         log.info("request id=%s chars=%d", request_id, len(word))
         sent = self.request(request_id, word)
@@ -747,6 +783,20 @@ class Voice:
             if not self._pending:
                 self._issue(recovery.LOST)
             self._render()
+
+    def stopped(self, run: str) -> None:
+        if run not in self.working and run not in self._pending:
+            return
+        self.working.discard(run)
+        self._submitted.discard(run)
+        self._pending.discard(run)
+        if self.in_flight and self.in_flight["id"] == run:
+            self.in_flight = None
+            self._cancel_waits()
+            self.engine.playback.flush()
+        if not self._pending and self._turn_issue in (recovery.STUCK, recovery.DROP_PENDING):
+            self._turn_issue = None
+        self._render()
 
     def asked(self, run: str | None) -> None:
         """The PC opened its own consent question for a call of `run`."""
@@ -872,6 +922,7 @@ class Voice:
             self.gated = True
             self.relay.stop()
             self.wake_worker.listen(True)
+            self._render()
 
     def _interrupt(self, issue: recovery.VoiceIssue | None) -> None:
         self._pending.update(self._submitted)
