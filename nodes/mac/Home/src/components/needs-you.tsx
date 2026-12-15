@@ -490,6 +490,7 @@ export function ConnectApps({ compact, onBrowse, email }: { compact?: boolean; o
         )}
         {onBrowse && <Button size="sm" variant="ghost" className="h-8 rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>}
       </div>
+      {email && errors["load-apps"] && <div data-live><InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} /></div>}
       {left.map((slug) => <InlineError key={slug} message={errors[`connect-${slug}`]} onDismiss={() => client.clearError(`connect-${slug}`)} />)}
     </section>
   )

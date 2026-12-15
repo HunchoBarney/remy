@@ -135,7 +135,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.remoteConfirmations.disconnected()
                 self?.resumeOffers.disconnected()
             }
-            if up, self?.onboarding.step == .email || self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
+            if up, let onboarding = self?.onboarding, onboarding.step == .email || onboarding.step == .apps {
+                onboarding.apps.refresh(email: onboarding.step == .email)
+            }
             if up { self?.onboarding.watch.connected() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up, let place = self?.place.cached { self?.reportPlace(place) }

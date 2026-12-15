@@ -11,13 +11,18 @@ struct OnboardingEmailTests {
     }
 
     /// The model on its email step, with a brain that records what it's sent.
-    private func atEmail(_ defaults: UserDefaults) -> (Onboarding, Box) {
+    private func atEmail(_ defaults: UserDefaults, checked: Bool = true) -> (Onboarding, Box) {
         let model = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: defaults)
         let box = Box()
         model.apps.send = { message, _ in box.sent.append(message) }
         model.apps.open = { _ in }
         model.steps = Onboarding.plan(account: .signedIn, missing: [.microphone], resuming: false)
         model.index = 1
+        model.apps.refresh(email: true)
+        if checked, let id = box.sent.last?["id"] as? String {
+            model.apps.fromBrain(["type": "apps", "id": id, "apps": []])
+            box.sent.removeAll()
+        }
         return (model, box)
     }
 
@@ -130,6 +135,40 @@ struct OnboardingEmailTests {
         tried.refresh()
         #expect(tried.step == .email)
         #expect(tried.emailPhase == .connected(nil))
+    }
+
+    @Test func gmailNeedsAFreshSuccessfulLookupAndAnotherPress() throws {
+        let (model, box) = atEmail(defaults(), checked: false)
+        let old = try #require(box.sent.last?["id"] as? String)
+        model.connectEmail()
+        #expect(!model.emailTried)
+        model.disconnected()
+        model.apps.refresh(email: true)
+        let current = try #require(box.sent.last?["id"] as? String)
+        model.apps.fromBrain(["type": "apps", "id": old, "apps": []])
+        model.connectEmail()
+        #expect(!model.emailTried)
+        model.apps.fromBrain(["type": "error", "id": current, "error": "Unavailable"])
+        #expect(EmailCopy.isError(model.emailPhase))
+        model.connectEmail()
+        #expect(box.sent.compactMap { $0["type"] as? String } == ["apps.list", "apps.list", "apps.list"])
+        let retry = try #require(box.sent.last?["id"] as? String)
+        model.apps.fromBrain(["type": "apps", "id": retry, "apps": []])
+        #expect(box.sent.count == 3)
+        model.connectEmail()
+        #expect(box.sent.count == 4)
+        #expect(box.sent.last?["type"] as? String == "apps.connect")
+    }
+
+    @Test func anEarlyPressDoesNotStartSignInOrPreventSkippingLinkedGmail() throws {
+        let (model, box) = atEmail(defaults(), checked: false)
+        model.connectEmail()
+        let id = try #require(box.sent.last?["id"] as? String)
+        model.apps.fromBrain(["type": "apps", "id": id, "apps": [["slug": "gmail", "status": "connected"]]])
+        model.connectEmail()
+        model.refresh()
+        #expect(model.step == .watch)
+        #expect(box.sent.count == 1)
     }
 
     @Test func aRefusedSignInSaysSoAndOffersTryAgain() {
@@ -409,7 +448,7 @@ struct OnboardingEmailTests {
     }
 
     @Test func aRetryRefusalBeforeTheAppsListStaysVisibleWhenGmailStatusArrives() throws {
-        let (model, box) = atEmail(defaults())
+        let (model, box) = atEmail(defaults(), checked: false)
         let scans = ScanProgress()
         var retry: [String: Any]?
         scans.send = { retry = $0 }
@@ -454,6 +493,7 @@ struct OnboardingEmailTests {
         scans.fromBrain(frame("done", scan: "new"))
         #expect(model.scanRefusal == nil)
         _ = model.fromBrain(["type": "error", "id": second, "error": "Late refusal"])
+        model.connectEmailAgain()
         #expect(model.emailPhase == .connected(scans.latest))
     }
 

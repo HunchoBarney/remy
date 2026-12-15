@@ -120,6 +120,7 @@ struct EmailStage: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
             } else {
                 ProviderPicker(phase: phase) { model.connectEmail() }
+                    .disabled(model.apps.catalog == .loading)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
             }
         }

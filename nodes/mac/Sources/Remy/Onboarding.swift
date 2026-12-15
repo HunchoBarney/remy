@@ -801,7 +801,9 @@ final class Onboarding {
         let scan = emailScan
         switch apps.state("gmail") {
         case .opening, .signingIn: return .signingIn
-        case .idle where scan == nil: return emailTried ? apps.note.map(EmailPhase.failed) ?? .choose : .choose
+        case .idle where scan == nil:
+            if apps.catalog == .failed { return .failed("Remy couldn't check whether Gmail is connected. Try again.") }
+            return emailTried ? apps.note.map(EmailPhase.failed) ?? .choose : .choose
         case .idle, .connected: return scanRefusal.map { .refused(scan, $0) } ?? .connected(scan)
         }
     }
@@ -816,6 +818,7 @@ final class Onboarding {
     }
 
     func connectEmailAgain() {
+        guard step == .email, scanRefusal != nil else { return }
         scans?.retireRetry()
         emailTried = true
         apps.reconnect("gmail")
@@ -824,6 +827,9 @@ final class Onboarding {
     /// Gmail's sign-in, through the same apps bridge as the apps step. Its
     /// read-only scan starts on the brain once the sign-in lands.
     func connectEmail() {
+        guard step == .email, apps.state("gmail") == .idle, emailScan == nil else { return }
+        if apps.catalog == .failed { return apps.refresh(email: true) }
+        guard apps.catalog == .loaded else { return }
         emailTried = true
         apps.connect("gmail")
     }
@@ -896,7 +902,7 @@ final class Onboarding {
     private func entered() {
         if recoveryMessage == nil { defaults.set(step.key, forKey: Self.stepKey) }
         if [.email, .watch, .apps, .devices, .hello].contains(step) { begin() }
-        if step == .email || step == .apps { apps.refresh() }
+        if step == .email || step == .apps { apps.refresh(email: step == .email) }
         if step == .devices { devices.start() }
         refresh()
     }

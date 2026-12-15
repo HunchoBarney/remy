@@ -298,6 +298,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.cancelReads("load-apps")
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -359,7 +360,7 @@ export class RemyClient {
 
   loadApps() {
     this.cancelReads("load-apps")
-    this.send({ type: "apps.list" }, "load-apps")
+    this.send({ type: "apps.list", id: "apps-load-" + nextId() }, "load-apps")
   }
 
   refreshTasks() {
@@ -734,6 +735,7 @@ export class RemyClient {
     }
     const id = "id" in message ? message.id : undefined
     const target = id ? this.pending.get(id) : undefined
+    if (message.type === "apps" && id?.startsWith("apps-load-") && target !== "load-apps") return
     this.apply(message)
     this.markFresh(message)
     if (id && !this.pending.has(id)) this.release(target)
@@ -774,7 +776,8 @@ export class RemyClient {
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        const stale = this.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: this.freshAt.apps }
+        this.set({ connection, stale, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()

@@ -566,6 +566,40 @@ describe("stale rows on screen (KAR-525)", () => {
     }
   })
 
+  it("requires a new successful app lookup after reconnect before Home can start Gmail", () => {
+    const { client, push, sent } = open()
+    const listID = () => sent.filter((m) => m.type === "apps.list").at(-1)!.id
+    push({ type: "connection", state: "online" })
+    push({ type: "settings", settings: { hotkey: "", apps: [], connect_email: true } })
+    push({ type: "apps", id: listID(), apps: [] })
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    act(() => root.render(<TooltipProvider><RemyProvider client={client}><Home go={() => {}} /></RemyProvider></TooltipProvider>))
+    const connect = () => act(() => el.querySelector<HTMLButtonElement>('section[aria-label="Connect your email"] button')!.click())
+    const requests = () => sent.filter((m) => m.type === "apps.connect")
+    act(() => client.loadApps())
+    const old = listID()
+    push({ type: "connection", state: "connecting" })
+    connect()
+    push({ type: "connection", state: "online" })
+    connect()
+    push({ type: "apps", id: old, apps: [] })
+    connect()
+    expect(requests()).toEqual([])
+    push({ type: "error", id: listID(), error: "Could not check your apps" })
+    connect()
+    expect(requests()).toEqual([])
+    const failed = listID()
+    act(() => el.querySelector<HTMLButtonElement>('section[aria-label="Connect your email"] [role="alert"] button')!.click())
+    expect(listID()).not.toBe(failed)
+    push({ type: "apps", id: listID(), apps: [] })
+    expect(requests()).toEqual([])
+    connect()
+    expect(requests()).toMatchObject([{ slug: "gmail" }])
+  })
+
   function reopenRemindersBrainFirst(view: "Home" | "Tasks" = "Tasks") {
     const first = open()
     const mac = {

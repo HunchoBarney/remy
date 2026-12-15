@@ -89,10 +89,9 @@ final class AppConnections {
         note = nil
     }
 
-    /// Asks for the first page of the catalog again, for the current search.
-    func refresh() {
+    func refresh(email: Bool = false) {
         resetCatalog()
-        load(cursor: nil)
+        load(cursor: nil, email: email)
     }
 
     /// The next page, once the grid scrolls to its end.
@@ -132,6 +131,13 @@ final class AppConnections {
         let id = message["id"] as? String
         switch message["type"] as? String {
         case "apps":
+            if let id, id.hasPrefix("\(Self.prefix)-email-") {
+                guard id == asked else { return true }
+                guard message["apps"] is [[String: Any]] else { loadFailed(id); return true }
+                asked = nil
+                loadWait?.cancel()
+                catalog = .loaded
+            }
             for app in message["apps"] as? [[String: Any]] ?? [] {
                 guard let slug = app["slug"] as? String else { continue }
                 status(slug, app["status"] as? String)
@@ -207,14 +213,17 @@ final class AppConnections {
         catalog = .loading
     }
 
-    private func load(cursor: String?) {
+    private func load(cursor: String?, email: Bool = false) {
         count += 1
-        let id = "\(Self.prefix)-catalog-\(count)"
+        let id = "\(Self.prefix)-\(email ? "email" : "catalog")-\(count)"
         asked = id
         askedFirst = cursor == nil
-        var message: [String: Any] = ["type": "apps.catalog", "id": id, "ready": true, "limit": Self.page]
-        if !query.isEmpty { message["query"] = query }
-        if let cursor { message["cursor"] = cursor }
+        var message: [String: Any] = ["type": "apps.list", "id": id]
+        if !email {
+            message = ["type": "apps.catalog", "id": id, "ready": true, "limit": Self.page]
+            if !query.isEmpty { message["query"] = query }
+            if let cursor { message["cursor"] = cursor }
+        }
         loadWait?.cancel()
         loadWait = Task { [weak self] in
             try? await Task.sleep(for: self?.loadPatience ?? .seconds(12))
