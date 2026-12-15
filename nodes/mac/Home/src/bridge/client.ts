@@ -762,6 +762,14 @@ export class RemyClient {
     const target = id ? this.pending.get(id) : undefined
     if (id?.startsWith("apps-load-") && target !== "load-apps") return
     if (id?.startsWith("apps-connect-") && !this.appSignIns.has(id)) return
+    if (message.type === "apps" && id && target !== "load-apps") {
+      if (this.pending.delete(id)) {
+        this.release(target)
+        this.recheckApps()
+      }
+      if (this.state.scan) this.scanStatus()
+      return
+    }
     if (message.type === "apps" && Array.isArray(message.apps)) {
       this.cancelReads("load-apps")
       for (const app of message.apps) if (app.status === "connected") this.cancelSignIns(app.slug)

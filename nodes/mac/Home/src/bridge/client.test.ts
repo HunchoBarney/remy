@@ -18,6 +18,28 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("settles a Settings disconnect without treating its old app list as current", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const lookup = () => outbound.filter((m) => m.type === "apps.list").at(-1)!.id
+    const gmail = { slug: "gmail", name: "Gmail", status: "connected" }
+    const slack = { slug: "slack", name: "Slack", status: "connected" }
+    push({ type: "apps", id: lookup(), apps: [slack] })
+    const disconnect = client.send({ type: "apps.disconnect", slug: "slack" }, "settings")
+    push({ type: "apps", apps: [gmail] })
+    const previous = lookup()
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    expect(client.state.stale.apps).toBeDefined()
+    expect(lookup()).not.toBe(previous)
+    push({ type: "apps", id: lookup(), apps: [gmail] })
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    expect(client.state.stale.apps).toBeUndefined()
+    vi.advanceTimersByTime(16_000)
+    expect(client.state.errors.settings).toBeUndefined()
+  })
+
   it("does not replace a Gmail link push with a superseded app list or a partial push", () => {
     const { client, push, outbound } = harness()
     push({ type: "connection", state: "online" })
