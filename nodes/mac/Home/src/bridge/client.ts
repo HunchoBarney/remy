@@ -151,6 +151,13 @@ const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", 
 const ANSWER_MS = 15_000
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
 
+function homeChanged(previous: Settings | null, next: Settings) {
+  if (!previous) return false
+  if (previous.epoch && previous.epoch !== next.epoch) return true
+  if (previous.account_key) return previous.account_key !== next.account_key
+  return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
+}
+
 function billingUrl(action: BillingAction, url: string): boolean {
   try {
     const target = new URL(url)
@@ -193,7 +200,7 @@ export class RemyClient {
   private waitingForMac = new Set<"calendar" | "tasks">()
   private saveTimer?: ReturnType<typeof setTimeout>
   private saved: unknown[] = []
-  private onFreshFeed: (() => void)[] = []
+  private onFreshFeed: ((fresh: boolean) => void)[] = []
   private feedWrites = new Set<string>()
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
@@ -269,7 +276,7 @@ export class RemyClient {
       delete stale[part]
     }
     if (Object.keys(stale).length !== Object.keys(this.state.stale).length) this.set({ stale })
-    if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run())
+    if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run(true))
   }
 
   /**
@@ -309,6 +316,26 @@ export class RemyClient {
     this.calParts = {}
     this.onFreshFeed = []
     this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
+  }
+
+  private resetFeed() {
+    const previous = this.feedWrites
+    this.feedWrites = new Set()
+    for (const id of previous) {
+      this.pending.delete(id)
+      this.writes.get(id)?.()
+    }
+    for (const [id, target] of this.pending) {
+      if (target === "load-feed" || target.startsWith(FEED_DETAIL_PREFIX)) this.pending.delete(id)
+    }
+    this.feedDetailPreviews.clear()
+    this.onFreshFeed.splice(0).forEach((run) => run(false))
+    this.sending.clear()
+    this.sentReplies.clear()
+    this.unsureReplies.clear()
+    delete this.freshAt.feed
+    const { feed: _old, ...stale } = this.state.stale
+    this.set({ feed: [], partial: [], replyEdits: {}, unavailableFeedDetails: {}, stale, loaded: { ...this.state.loaded, feed: false } })
   }
 
   start() {
@@ -400,13 +427,15 @@ export class RemyClient {
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
     if (this.state.writing[target]) return Promise.resolve(undefined)
     if (message.type === "feed.draft" && !message.explicit && this.state.stale.feed !== undefined) {
-      return new Promise((resolve) => this.onFreshFeed.push(() => {
+      return new Promise((resolve) => this.onFreshFeed.push((fresh) => {
+        if (!fresh) return resolve(undefined)
         const items = message.items.filter((item) => this.state.feed.some((f) => f.id === item))
         resolve(items.length ? this.write({ ...message, items }, target, reply, timeout) : undefined)
       }))
     }
     if (this.heldForStale(message)) return Promise.resolve(undefined)
     const id = "write-" + nextId()
+    const feedWrites = this.feedWrites
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         if (response?.type === "run" && response.state === "failed" && message.type === "request") {
@@ -417,9 +446,13 @@ export class RemyClient {
         if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
         clearTimeout(timer)
         this.writes.delete(id)
-        this.feedWrites.delete(id)
+        if (reply === "feed" && feedWrites !== this.feedWrites) {
+          this.release(target)
+          return resolve(undefined)
+        }
         if (response?.type === "error") this.reviewRequests.delete(id)
         const timedOutSend = !response && message.type === "feed.send"
+        if (!timedOutSend) this.feedWrites.delete(id)
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
           ? SEND_UNCONFIRMED
@@ -469,8 +502,10 @@ export class RemyClient {
       this.fail(target, "A reply is already being sent.")
       return
     }
+    const feedWrites = this.feedWrites
     for (const reply of replies) this.sending.add(reply.item)
     const result = await this.write({ type: "feed.send", replies }, target, "feed", 60_000 * replies.length + 15_000)
+    if (feedWrites !== this.feedWrites) return
     for (const reply of replies) this.sending.delete(reply.item)
     if (!result) return
     const sent = new Set(result.sent ?? [])
@@ -528,7 +563,8 @@ export class RemyClient {
         }, ANSWER_MS)
       }
     }
-    if ((target || this.writes.has(id)) && (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.draft" || message.type === "feed.unmute")) {
+    if ((target || this.writes.has(id)) &&
+        (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.draft" || message.type === "feed.unmute")) {
       this.feedWrites.add(id)
     }
     this.bridge.send({ ...message, id } as Outbound)
@@ -740,18 +776,12 @@ export class RemyClient {
     }
     const id = "id" in message ? message.id : undefined
     const target = id ? this.pending.get(id) : undefined
-    const previous = this.state.settings
-    if (message.type === "snapshot.clear" || (message.type === "settings" && previous && (
-      previous.epoch !== message.settings.epoch ||
-      (previous.account_key && previous.account_key !== message.settings.account_key) ||
-      (previous.account?.home && previous.account.home !== message.settings.account?.home)
-    ))) {
-      this.cancelReads("load-feed")
-      this.feedWrites.clear()
+    if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
+      this.resetFeed()
     }
-    if (message.type === "feed" && id && target !== "load-feed" && !this.feedWrites.delete(id)) {
-      if (!message.sent && !message.failed && !this.writes.has(id)) return
-      message = { type: "feed", id, sent: message.sent, failed: message.failed }
+    if (message.type === "feed" && id && target !== "load-feed") {
+      if (!this.feedWrites.delete(id)) return
+      if (!target && !this.writes.has(id)) message = { type: "feed", id, sent: message.sent, failed: message.failed }
     }
     this.apply(message)
     this.markFresh(message)

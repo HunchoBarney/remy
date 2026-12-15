@@ -109,3 +109,67 @@ it("reconciles a late send receipt without rolling back a newer queue", async ()
   push({ type: "feed", id, items: [], sent: [reply.id] })
   expect(client.state.feed).toEqual([review])
 })
+
+it.each(["pending", "timed out", "confirmed"])("isolates a %s send when both Homes have the same mention", async (status) => {
+  const { client, push, sent } = open()
+  const mention = { ...reply, app: "slack", id: "slack:channel:123" }
+  push({ type: "feed", items: [mention] })
+  client.setReplyDraft(mention.id, "First draft")
+  const sending = client.sendReplies([{ item: mention.id, text: "First draft" }], "send")
+  const id = sent.at(-1)!.id
+  if (status === "timed out") vi.advanceTimersByTime(75_000)
+  if (status === "confirmed") push({ type: "feed", id, sent: [mention.id] })
+  push({ type: "snapshot.clear" })
+  push({ type: "feed", items: [mention] })
+  expect(client.state.feed).toEqual([mention])
+  expect(client.state.replyEdits).toEqual({})
+  client.setReplyDraft(mention.id, "Second draft")
+  push({ type: "feed", id, sent: [mention.id] })
+  await sending
+  expect(client.state.feed).toEqual([mention])
+  expect(client.state.replyEdits[mention.id]).toBe("Second draft")
+  push({ type: "feed", items: [mention] })
+  expect(client.state.feed).toEqual([mention])
+})
+
+it("keeps the current read when only the Home display label changes", () => {
+  const { client, push, read } = open()
+  const rename = (name: string) => push({ type: "settings", settings: {
+    epoch: "first", account_key: "a", hotkey: "", apps: [], account: { name, home: `${name}'s home`, mac: "Mac" },
+  } })
+  rename("First")
+  const id = read()
+  rename("Renamed")
+  push({ type: "feed", id, items: [review] })
+  expect(client.state.feed).toEqual([review])
+})
+
+it("retires outstanding detail reads even when both Homes show the same item", () => {
+  const { client, push, sent } = open()
+  push({ type: "feed", items: [reply] })
+  client.loadFeedDetail(reply.id)
+  const old = sent.at(-1)!.id
+  push({ type: "snapshot.clear" })
+  push({ type: "feed", items: [reply] })
+  client.loadFeedDetail(reply.id)
+  const current = sent.at(-1)!.id
+  expect(current).not.toBe(old)
+  push({ type: "feed.detail", id: old, item: { ...reply, snippet: "Previous" } })
+  expect(client.state.feed).toEqual([reply])
+  push({ type: "feed.detail", id: current, item: { ...reply, snippet: "Current" } })
+  expect(client.state.feed[0]?.snippet).toBe("Current")
+})
+
+it("settles queued drafts on account change without requesting them for a matching new row", async () => {
+  const first = open()
+  first.push({ type: "feed", items: [reply] })
+  vi.advanceTimersByTime(1_000)
+  first.client.dispose()
+  const { client, push, sent } = open()
+  push(settings("first", "a"))
+  const queued = client.write({ type: "feed.draft", items: [reply.id] }, "auto-drafts", "feed")
+  push(settings("second", "b"))
+  push({ type: "feed", items: [reply] })
+  expect(sent.some((m) => m.type === "feed.draft")).toBe(false)
+  expect(await queued).toBeUndefined()
+})
