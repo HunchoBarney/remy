@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
@@ -12,12 +12,9 @@ import { StatusLine, StatusMark } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
-import { CalendarView } from "@/views/calendar"
 import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
 import { Chat } from "@/views/chat"
-import { Memory } from "@/views/memory"
-import { DevicesView } from "@/views/devices"
 import { Activity } from "@/views/activity"
 import { type SettingsSection, SettingsView } from "@/views/settings"
 import { FeedbackDialog } from "@/components/feedback"
@@ -29,6 +26,16 @@ import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
 import { openDetail } from "@/lib/detail"
+
+/** Views first paint never needs load on their own, then once the page is idle, so opening one never waits. */
+const later = {
+  calendar: () => import("@/views/calendar").then((m) => ({ default: m.CalendarView })),
+  devices: () => import("@/views/devices").then((m) => ({ default: m.DevicesView })),
+  memory: () => import("@/views/memory").then((m) => ({ default: m.Memory })),
+}
+const CalendarView = lazy(later.calendar)
+const DevicesView = lazy(later.devices)
+const Memory = lazy(later.memory)
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "devices" | "memory" | "activity" | "settings"
 
@@ -184,6 +191,16 @@ export function Shell({ native }: { native: boolean }) {
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
 
+  useEffect(() => {
+    const load = () => Object.values(later).forEach((view) => void view())
+    if (window.requestIdleCallback) {
+      const idle = window.requestIdleCallback(load, { timeout: 3000 })
+      return () => window.cancelIdleCallback(idle)
+    }
+    const timer = setTimeout(load, 2000)
+    return () => clearTimeout(timer)
+  }, [])
+
   useLayoutEffect(() => {
     if (!native) return
     const navigate = (event: Event) => {
@@ -267,12 +284,12 @@ export function Shell({ native }: { native: boolean }) {
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
-              {view === "calendar" && <CalendarView />}
+              {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
               {view === "chat" && <Chat />}
-              {view === "devices" && <DevicesView />}
-              {view === "memory" && <Memory />}
+              {view === "devices" && <Suspense><DevicesView /></Suspense>}
+              {view === "memory" && <Suspense><Memory /></Suspense>}
               {view === "activity" && <Activity />}
               {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
             </div>

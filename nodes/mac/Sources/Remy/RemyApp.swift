@@ -444,6 +444,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func markSignInProblem(_ status: Account.Status) {
         guard let message = status.signInMessage else { return }
         signInProblem = status
+        onboarding.forgetAccount()
+        home.forgetSavedHome()
         recoveryItem.isHidden = false
         show(.error(message))
     }

@@ -84,6 +84,13 @@ final class WatchPicks {
     @ObservationIgnored private var sent: String?
     @ObservationIgnored private var count = 0
 
+    func reset() {
+        sent = nil
+        unsaved = false
+        off.removeAll()
+        touched.removeAll()
+    }
+
     func isOn(_ topic: WatchTopic) -> Bool { !off.contains(topic) }
 
     func set(_ topic: WatchTopic, on: Bool) {

@@ -79,6 +79,16 @@ final class AppConnections {
         return apps.filter { !shown.contains($0.slug) }
     }
 
+    func reset() {
+        query = ""
+        resetCatalog()
+        for wait in waits.values { wait.cancel() }
+        waits.removeAll()
+        pending.removeAll()
+        states.removeAll()
+        note = nil
+    }
+
     /// Asks for the first page of the catalog again, for the current search.
     func refresh() {
         resetCatalog()

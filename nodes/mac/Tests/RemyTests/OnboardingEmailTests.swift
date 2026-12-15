@@ -303,6 +303,37 @@ struct OnboardingEmailTests {
         #expect(sent.count == 2)
     }
 
+    @Test func changingAccountsDiscardsPendingPicksAndThePreviousMailState() throws {
+        let store = defaults()
+        let (model, _) = atEmail(store)
+        model.skipEmail()
+        let scans = ScanProgress()
+        model.scans = scans
+        scans.fromBrain(frame("done", foundBy: ["bill": 1]))
+        model.apps.fromBrain(["type": "apps", "apps": [["slug": "gmail", "status": "connected"]]])
+        store.set(true, forKey: Onboarding.emailConnectedKey)
+        var writes: [[String: Any]] = []
+        model.watch.send = { message, _ in writes.append(message) }
+        model.watch.set(.bills, on: false)
+        model.watch.save()
+        let oldID = try #require(writes.first?["id"] as? String)
+        #expect(model.watch.unsaved)
+
+        model.forgetAccount()
+        model.watch.connected()
+        #expect(writes.count == 1)
+        #expect(model.emailScan == nil)
+        #expect(model.apps.state("gmail") == .idle)
+        #expect(!store.bool(forKey: Onboarding.emailConnectedKey))
+        #expect(!store.bool(forKey: Onboarding.connectEmailKey))
+        #expect(model.watch.isOn(.bills))
+        model.watch.set(.trips, on: false)
+        model.watch.save()
+        _ = model.watch.fromBrain(["type": "suggestions.settings", "id": oldID])
+        #expect(model.watch.unsaved)
+        #expect(writes.last?["mute"] as? [String] == ["gmail.travel", "gmail.event"])
+    }
+
     @Test func aRefusedTryAgainSaysWhyAndOffersToConnectGmailAgain() throws {
         let (model, box) = atEmail(defaults())
         let scans = ScanProgress()

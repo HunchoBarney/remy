@@ -548,7 +548,6 @@ export class MockBrain implements Bridge {
 
   private devices: Device[] = homeDevices()
   private states: Record<string, DeviceState> = homeStates()
-  /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
   /** First run skipped email: no mail app, so Home leads with Connect your email; connecting Gmail takes it away. */
   emailSkipped() {
     const d = this.data
@@ -563,6 +562,7 @@ export class MockBrain implements Bridge {
     this.emit({ type: "feed", items: this.feedItems() }, 0)
   }
 
+  /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
   worstDevices() {
     const now = clock()
     this.devices = [
@@ -731,7 +731,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "connection", state: "online" }, 220)
         this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
-        this.emit({ type: "settings", settings: d.settings }, 60)
+        this.later(() => this.emit({ type: "settings", settings: d.settings }, 0), 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
         this.emit({ type: "activity", items: d.activity }, 90)
         this.emit({ type: "quick", items: d.quick }, 120)
@@ -739,7 +739,7 @@ export class MockBrain implements Bridge {
         d.runs.forEach((run) => this.emit({ type: "run", ...run }, 260))
         this.playScan()
         d.confirms.forEach((confirm) => {
-          this.emit({ type: "confirm", ...confirm }, 280)
+          this.later(() => { if (d.confirms.includes(confirm)) this.emit({ type: "confirm", ...confirm }, 0) }, 280)
           this.later(() => this.clearConfirm(confirm.id, "expired"), confirm.expires_at - clock())
         })
         if (d.runs.some((r) => r.id === "run-desk")) this.tickDesk(0)
@@ -781,7 +781,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 220)
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
-        return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
+        return this.later(() => this.emit({ type: "apps", id: message.id, apps: d.apps }, 0), 300)
       case "apps.catalog": {
         const { apps: all, names } = await loadCatalog()
         const q = message.query?.toLowerCase() ?? ""
@@ -1103,7 +1103,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
       case "feed.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
+        return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)

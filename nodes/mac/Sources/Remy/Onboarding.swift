@@ -687,6 +687,16 @@ final class Onboarding {
         return true
     }
 
+    func forgetAccount() {
+        watch.reset()
+        scans?.reset()
+        apps.reset()
+        emailTried = false
+        scanRefusal = nil
+        defaults.removeObject(forKey: Self.emailConnectedKey)
+        defaults.removeObject(forKey: Self.connectEmailKey)
+    }
+
     func suspend() {
         start = nil
         let wasQuitting = quitting

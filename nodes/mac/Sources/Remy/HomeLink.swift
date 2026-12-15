@@ -111,20 +111,68 @@ final class HomeLink {
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
-    init(brain: BrainLink, forward: Forward? = nil, eventKit: HomeEventKit? = nil) {
+    init(brain: BrainLink, forward: Forward? = nil, defaults: UserDefaults = .standard, eventKit: HomeEventKit? = nil) {
         self.brain = brain
         self.forward = forward ?? brain.forward
-        self.eventKit = eventKit ?? HomeEventKit()
+        self.defaults = defaults
+        self.eventKit = eventKit ?? HomeEventKit(defaults: defaults)
         window.onMessage = { [weak self] message in self?.receive(message) }
+        window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
+    }
+
+    // MARK: the saved Home
+
+    private static let savedHomeKeyName = "RemySavedHomeKey"
+    private static let savedHomeAccountName = "RemySavedHomeAccount"
+    private static let savedHomeSignInName = "RemySavedHomeSignIn"
+    private let defaults: UserDefaults
+
+    /// This Mac's own sign-in, read from its Keychain when a page loads. Tests replace it.
+    var localSignIn: @MainActor () -> String? = { Services.storedInstallToken }
+
+    /// The key the page saves its Home under and must match to show it, bound to
+    /// the sign-in this Mac holds locally: none without one or while held by a
+    /// sign-in problem, and another sign-in never gets the old key back.
+    func savedHomeKey() -> String? {
+        guard held?() != true, let token = localSignIn() else { return nil }
+        let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
+            defaults.removeObject(forKey: Self.savedHomeKeyName)
+            defaults.removeObject(forKey: Self.savedHomeAccountName)
+            defaults.set(signIn, forKey: Self.savedHomeSignInName)
+        }
+        if let key = defaults.string(forKey: Self.savedHomeKeyName) { return key }
+        let key = UUID().uuidString
+        defaults.set(key, forKey: Self.savedHomeKeyName)
+        return key
+    }
+
+    /// Makes every saved Home unusable, durably and before anything else, then
+    /// clears the open page and purges the stored copy.
+    func forgetSavedHome() {
+        defaults.removeObject(forKey: Self.savedHomeKeyName)
+        defaults.removeObject(forKey: Self.savedHomeAccountName)
+        defaults.removeObject(forKey: Self.savedHomeSignInName)
+        window.forgetSavedHome()
+    }
+
+    /// The brain says which account this Mac is signed in to: a saved Home from
+    /// another account is forgotten before it could show.
+    func savedHome(account: String) {
+        if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
+        defaults.set(account, forKey: Self.savedHomeAccountName)
     }
 
     #if DEBUG
     /// The harnesses' Home, on stand-in data only: held, so it looks up no
-    /// account, and it reads nothing of this Mac's Calendar, Reminders or
-    /// location. Its brain link is never started.
-    static func staged() -> HomeLink {
-        let home = HomeLink(brain: BrainLink(tools: NodeTools()), eventKit: HomeEventKit(access: false))
+    /// account, and it never reads this Mac's sign-in or its saved Home.
+    static func staged(brain: BrainLink? = nil) -> HomeLink {
+        let defaults = UserDefaults(suiteName: "RemyHomeHarness-\(UUID().uuidString)")!
+        let home = HomeLink(brain: brain ?? BrainLink(tools: NodeTools()), defaults: defaults,
+                            eventKit: HomeEventKit(defaults: defaults, access: false))
         home.held = { true }
+        home.localSignIn = { nil }
+        home.window.forgetStoredPage = {}
         home.travelTime = TravelTime(locate: { nil }, route: { _, _, _ in nil })
         return home
     }
@@ -516,7 +564,9 @@ final class HomeLink {
         let session = homeSession
         Task {
             guard let account = await accountDetails(), session == homeSession, held?() != true else { return }
-            let key = (account["id"] as? String).map(Self.accountKey)
+            let id = account["id"] as? String
+            if let id { savedHome(account: id) }
+            let key = id.map(Self.accountKey)
             guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn || key != accountKey else { return }
             signedIn = named
             accountKey = key
@@ -526,11 +576,12 @@ final class HomeLink {
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
+        forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
         accountKey = nil
-        UserDefaults.standard.removeObject(forKey: Self.undoKey)
-        UserDefaults.standard.removeObject(forKey: Self.receiptKey)
+        defaults.removeObject(forKey: Self.undoKey)
+        defaults.removeObject(forKey: Self.receiptKey)
         signedIn = nil
         sessionChat = []
         made = []
@@ -618,7 +669,7 @@ final class HomeLink {
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
         ]
-        if UserDefaults.standard.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
+        if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
         if var native = native?() {
@@ -738,32 +789,32 @@ final class HomeLink {
     static let receiptKey = "home.cardReceipts"
 
     private func receipt(_ key: String) -> [String: Any]? {
-        let kept = (UserDefaults.standard.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
+        let kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
         guard let entry = kept[key], Date().timeIntervalSince1970 - ((entry["at"] as? Double) ?? 0) < Self.undoWindow else { return nil }
         return entry["made"] as? [String: Any]
     }
 
     private func keepReceipt(_ key: String, _ made: [String: Any]) {
-        var kept = (UserDefaults.standard.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
+        var kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
         kept[key] = ["made": made, "at": now]
-        UserDefaults.standard.set(kept, forKey: Self.receiptKey)
+        defaults.set(kept, forKey: Self.receiptKey)
     }
 
     private func keepUndo(_ activity: String, kind: String, item: String, print: String) {
-        var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
+        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
         kept[activity] = ["kind": kind, "item": item, "print": print, "at": now]
-        UserDefaults.standard.set(kept, forKey: Self.undoKey)
+        defaults.set(kept, forKey: Self.undoKey)
     }
 
     /// Home's Undo for things this Mac added: each activity's own event or
     /// reminder is removed once, within the day; anything else is refused.
     @discardableResult
     private func undo(_ id: String?, _ activities: [String]) -> [String] {
-        var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
+        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         var undone: [String] = [], failed: [String] = []
         var what: Set<String> = []
@@ -783,7 +834,7 @@ final class HomeLink {
                 failed.append(activity)
             }
         }
-        UserDefaults.standard.set(kept, forKey: Self.undoKey)
+        defaults.set(kept, forKey: Self.undoKey)
         if let id { window.send(["type": "undone", "id": id, "undone": undone, "failed": failed]) }
         if what.contains("event") { sendCalendar(id: nil) }
         if what.contains("task") { Task { await sendTasks(id: nil) } }

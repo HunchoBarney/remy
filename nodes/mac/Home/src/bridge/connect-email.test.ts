@@ -44,6 +44,14 @@ it("the preview's skipped email shows the card, and connecting Gmail from it tak
   expect(needsEmail(last("settings")!.settings, last("apps")!.apps)).toBe(false)
 })
 
+it("keeps Skip visible if the prototype opens email before its first apps list arrives", async () => {
+  const { brain, send, last } = fixture()
+  await send({ type: "apps.list", id: "opening" }, 10)
+  brain.emailSkipped()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(needsEmail(last("settings")!.settings, last("apps")!.apps)).toBe(true)
+})
+
 it("mutes and unmutes rule ids in one suggestions.settings change, as first run's picker sends it", async () => {
   const { send, last } = fixture()
   await send({ type: "suggestions.settings", id: "pick", mute: ["gmail.delivery", "calendar.rsvp"], kinds: { brief: false } })
