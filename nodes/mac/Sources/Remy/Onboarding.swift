@@ -567,7 +567,7 @@ final class Onboarding {
     var scans: ScanProgress?
     /// What to keep an eye on, written to the brain's suggestion settings as the step is left.
     let watch = WatchPicks()
-    /// The person pressed Connect on the email step, so a sign-in that lets go says so, and Gmail connecting doesn't skip the step.
+    /// The person pressed Connect or Try again, so a late Gmail status doesn't skip the step.
     var emailTried = false
     /// Why the brain refused Try again on Gmail's scan, until the person acts.
     var scanRefusal: String?
@@ -796,10 +796,9 @@ final class Onboarding {
     var emailPhase: EmailPhase {
         let scan = emailScan
         switch apps.state("gmail") {
-        case .connected: return scanRefusal.map { .refused(scan, $0) } ?? .connected(scan)
         case .opening, .signingIn: return .signingIn
-        case .idle where scan != nil: return .connected(scan)
-        case .idle: return emailTried ? apps.note.map(EmailPhase.failed) ?? .choose : .choose
+        case .idle where scan == nil: return emailTried ? apps.note.map(EmailPhase.failed) ?? .choose : .choose
+        case .idle, .connected: return scanRefusal.map { .refused(scan, $0) } ?? .connected(scan)
         }
     }
 
@@ -833,6 +832,7 @@ final class Onboarding {
     }
 
     func retryScan() {
+        emailTried = true
         scanRefusal = nil
         scans?.retry()
     }

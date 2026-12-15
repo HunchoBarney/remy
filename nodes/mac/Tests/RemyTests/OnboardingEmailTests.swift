@@ -380,6 +380,31 @@ struct OnboardingEmailTests {
         #expect(model.emailPhase == .signingIn)
     }
 
+    @Test func aRetryRefusalBeforeTheAppsListStaysVisibleWhenGmailStatusArrives() throws {
+        let (model, box) = atEmail(defaults())
+        let scans = ScanProgress()
+        var retry: [String: Any]?
+        scans.send = { retry = $0 }
+        model.scans = scans
+        scans.fromBrain(frame("failed", read: 0, found: 0, retry: true, id: "scan-status-1"))
+        #expect(model.apps.state("gmail") == .idle)
+        #expect(EmailCopy.retries(model.emailPhase))
+        model.retryScan()
+        let id = try #require(retry?["id"] as? String)
+        let reason = "Reconnect the app from this device to try again."
+        _ = model.fromBrain(["type": "error", "id": id, "error": reason])
+        #expect(EmailCopy.line(model.emailPhase) == reason)
+        #expect(!EmailCopy.retries(model.emailPhase))
+
+        model.apps.fromBrain(["type": "apps", "apps": [["slug": "gmail", "status": "connected"]]])
+        model.refresh()
+        #expect(model.step == .email)
+        #expect(EmailCopy.line(model.emailPhase) == reason)
+        model.connectEmailAgain()
+        #expect(box.sent.last?["type"] as? String == "apps.connect")
+        #expect(model.emailPhase == .signingIn)
+    }
+
     @Test func theFilmsHomeIsDrawnOffEveryDisplay() {
         let screens = [CGRect(x: 0, y: 0, width: 3024, height: 1964), CGRect(x: -2560, y: 200, width: 2560, height: 1440),
                        CGRect(x: 3024, y: -1080, width: 1920, height: 1080)]
