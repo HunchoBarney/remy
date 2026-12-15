@@ -205,6 +205,7 @@ export class RemyClient {
   private saved: unknown[] = []
   private onFreshFeed: ((fresh: boolean) => void)[] = []
   private feedWrites = new Set<string>()
+  private refreshFeedOnSignIn = false
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
 
@@ -325,6 +326,7 @@ export class RemyClient {
   }
 
   private resetFeed() {
+    this.refreshFeedOnSignIn = true
     const previous = this.feedWrites
     this.feedWrites = new Set()
     for (const id of previous) {
@@ -808,6 +810,10 @@ export class RemyClient {
     }
     this.apply(message)
     this.markFresh(message)
+    if (this.refreshFeedOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
+      this.refreshFeedOnSignIn = false
+      this.refreshFeed()
+    }
     if (id && !this.pending.has(id)) this.release(target)
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
   }
