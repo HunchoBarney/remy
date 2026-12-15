@@ -285,6 +285,23 @@ struct OnboardingEmailTests {
         #expect(sent.count == 2)
     }
 
+    @Test func aConnectionDoesNotSubmitAnOpenPickerOrLetAnOldAnswerClearANewerEdit() throws {
+        let picks = WatchPicks()
+        var sent: [[String: Any]] = []
+        picks.send = { message, _ in sent.append(message) }
+        picks.set(.trips, on: false)
+        picks.connected()
+        #expect(sent.isEmpty)
+        picks.save()
+        let firstID = try #require(sent.last?["id"] as? String)
+        picks.set(.bills, on: false)
+        picks.fromBrain(["type": "suggestions.settings", "id": firstID])
+        #expect(picks.unsaved)
+        picks.save()
+        #expect(sent.count == 2)
+        #expect(sent.last?["mute"] as? [String] == ["gmail.travel", "gmail.event", "gmail.bill", "gmail.renewal"])
+    }
+
     @Test func aWriteTheOldSocketTookButNeverAnsweredGoesAgainOnReconnect() {
         let picks = WatchPicks()
         var sent: [[String: Any]] = []

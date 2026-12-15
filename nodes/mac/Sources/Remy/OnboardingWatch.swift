@@ -78,15 +78,14 @@ final class WatchPicks {
 
     private(set) var off: Set<WatchTopic> = []
     @ObservationIgnored private(set) var touched: Set<WatchTopic> = []
-    /// Changes not yet written, kept until the brain takes them.
-    @ObservationIgnored private(set) var unsaved = false
+    private enum Write: Equatable { case saved, editing, sending(String), retry }
+    @ObservationIgnored private var write = Write.saved
+    var unsaved: Bool { write != .saved }
     @ObservationIgnored var send: (_ message: [String: Any], _ failed: @escaping () -> Void) -> Void = { _, failed in failed() }
-    @ObservationIgnored private var sent: String?
     @ObservationIgnored private var count = 0
 
     func reset() {
-        sent = nil
-        unsaved = false
+        write = .saved
         off.removeAll()
         touched.removeAll()
     }
@@ -96,7 +95,7 @@ final class WatchPicks {
     func set(_ topic: WatchTopic, on: Bool) {
         if on { off.remove(topic) } else { off.insert(topic) }
         touched.insert(topic)
-        unsaved = true
+        write = .editing
     }
 
     /// The settings change for the picks, or nil when nothing changed.
@@ -117,13 +116,16 @@ final class WatchPicks {
         count += 1
         let id = "\(Self.prefix)-\(count)"
         guard unsaved, let message = Self.message(id: id, off: off, touched: touched) else { return }
-        sent = id
+        write = .sending(id)
         send(message) { [weak self] in self?.failed(id) }
     }
 
-    /// A new connection: anything not yet taken goes again, even a write the old socket may have dropped.
+    /// Retry submitted picks on a new connection. Drafts still wait for the person to leave the picker.
     func connected() {
-        if unsaved { save() }
+        switch write {
+        case .sending, .retry: save()
+        case .saved, .editing: break
+        }
     }
 
     /// The brain's answer. Returns true when it answers the picks alone; the settings themselves go on to Home.
@@ -131,9 +133,8 @@ final class WatchPicks {
     func fromBrain(_ message: [String: Any]) -> Bool {
         guard let id = message["id"] as? String, id.hasPrefix(Self.prefix) else { return false }
         switch message["type"] as? String {
-        case "suggestions.settings" where id == sent:
-            sent = nil
-            unsaved = false
+        case "suggestions.settings" where write == .sending(id):
+            write = .saved
             return false
         case "error":
             failed(id)
@@ -144,8 +145,7 @@ final class WatchPicks {
     }
 
     private func failed(_ id: String) {
-        guard sent == id else { return }
-        sent = nil
+        if write == .sending(id) { write = .retry }
     }
 }
 
