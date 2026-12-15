@@ -47,6 +47,9 @@ final class VoiceTimingLog: @unchecked Sendable {
     }
 
     func write(_ timeline: [String: Any]) {
+        #if DEBUG
+        if CommandLine.arguments.contains("--desktop-replay") { return }
+        #endif
         var line = timeline
         line["at"] = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds])
         guard JSONSerialization.isValidJSONObject(line), var data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }

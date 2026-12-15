@@ -15,6 +15,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let pausedKey = "remy.paused"
 
     static func main() {
+        if CommandLine.arguments.contains("--desktop-replay") {
+            #if DEBUG
+            DesktopReplay.run()
+            #else
+            exit(64)
+            #endif
+        }
         #if DEBUG
         if Services.isEvalBundle || CommandLine.arguments.contains("--eval") { EvalHarness.run(CommandLine.arguments) }
         #endif
@@ -89,6 +96,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let approvalDivider = NSMenuItem.separator()
     private let wake = ListenForWake()
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
+    private lazy var desktopItem = menuItem("Start Live Screen Session", #selector(toggleDesktop))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
     /// Signed out from Home's Settings: sign-in stays required, across relaunches, until this Mac signs in again.
@@ -157,6 +165,19 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.brain.forward(message, failed: failed)
         }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
+        brain.onDesktopChanged = { [weak self] active in
+            guard let self else { return }
+            self.statusItem?.length = active ? NSStatusItem.variableLength : NSStatusItem.squareLength
+            self.statusItem?.button?.imagePosition = active ? .imageLeading : .imageOnly
+            self.statusItem?.button?.title = active ? " Live" : ""
+            self.statusItem?.button?.setAccessibilityLabel(active ? "Remy, watching the front window" : "Remy")
+            if active { self.voice.screenSessionStarted() }
+            else {
+                self.cancelLocalWork("Screen session ended. Check any step in progress.")
+                self.voice.sleep()
+            }
+            self.refreshMenuStatus()
+        }
         brain.onRunEnded = { [weak self] id in
             guard let self else { return }
             self.voice.cancelTurnTiming(id)
@@ -198,6 +219,31 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         voice.captureConfirmation = { [weak self] in self?.brain.captureConfirmation(began: $0) }
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
+        voice.desktopActive = { [weak self] in self?.brain.desktop?.authorized == true }
+        voice.onBargeIn = { [weak self] in self?.localSpeech.stop() }
+        voice.onSpeechDuringAction = { [weak self] in self?.brain.holdDesktopInput() }
+        voice.onStop = { [weak self] in
+            self?.brain.stopSingleDesktopRun()
+            self?.tools.stopScrolling()
+        }
+        voice.onEndDesktop = { [weak self] in self?.brain.desktop?.stop() }
+        voice.onInterrupt = { [weak self] id in
+            guard let self else { return false }
+            if self.brain.interruptVoice(id) { return true }
+            guard self.brain.desktop != nil else { return false }
+            guard let task = self.laneTasks.removeValue(forKey: id) else { return false }
+            task.cancel()
+            if self.texting.contains(id) { self.messages.stop() }
+            self.tools.stopScrolling()
+            self.home.replied(id: id, text: "Stopped. Check any step already in progress.", state: "done", onMac: true)
+            return true
+        }
+        voice.onEarlyFocus = { [weak self] id, name in
+            guard let self, let watch = self.brain.desktop, watch.authorized, !self.paused, !self.held,
+                  self.buddyConfirmation.current == nil, self.laneTasks.isEmpty, await DesktopSpeech.focus(name),
+                  !Task.isCancelled, self.brain.desktop === watch, watch.authorized else { return }
+            self.brain.focusedDuringSpeech(id, app: name)
+        }
         voice.canRestoreMinimizedWindow = { [weak self] in self?.restorableWindow != nil }
         voice.runOnMac = { [weak self] id, text in await self?.runOnMac(id: id, text: text) ?? .retryInLive }
         voice.takesOnMac = { [weak self] text in
@@ -219,8 +265,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.onboarding.confirmedWake()
             self?.handsFreeTouches.confirmedWake()
         }
-        voice.onLiveListening = { [weak self] live in self?.handsFreeTouches.live(live) }
-        voice.onDisarmed = { [weak self] in self?.handsFreeTouches.stop() }
+        voice.onLiveListening = { [weak self] live in
+            self?.handsFreeTouches.live(live)
+            if !live { self?.brain.desktop?.stop() }
+        }
+        voice.onDisarmed = { [weak self] in
+            self?.handsFreeTouches.stop()
+            self?.brain.desktop?.stop()
+        }
         voice.onLevel = { [weak self] level in
             guard let self else { return }
             self.buddy.level = self.buddy.state == .listening ? level : 0
@@ -618,6 +670,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         refreshPauseMenu()
         menu.addItem(listenItem)
+        menu.addItem(desktopItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
         let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
@@ -661,6 +714,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        brain.desktop?.stop()
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
         handsFreeTouches.terminate()
     }
@@ -782,6 +836,20 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// the wake listener; Home, ⌃⌥Space and typed requests still reach Remy.
     @objc private func toggleListen() { setListening(!wake.on) }
 
+    @objc private func toggleDesktop() {
+        if let desktop = brain.desktop { desktop.stop() }
+        else if !startDesktop() { show(.error("Finish any open question. Live Screen needs a connection, Screen Recording and Accessibility.")) }
+        else if wake.on, voice.armed { _ = voice.listenNow() }
+    }
+
+    private func startDesktop() -> Bool {
+        guard started, !held, !paused, brain.connected, brain.offersDesktop,
+              CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return false }
+        if let desktop = brain.desktop { return desktop.authorized }
+        guard laneTasks.isEmpty, !tools.scrolling, buddyConfirmation.current == nil, LocalConsent.shared.openTokens.isEmpty else { return false }
+        return brain.beginDesktop(NodeTools.makeWindowWatch())
+    }
+
     private func setListening(_ on: Bool) {
         guard on != wake.on else { return }
         wake.on = on
@@ -820,8 +888,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func stopRun() {
         localSpeech.stop()
         guard !paused else { return }
-        messages.stop()
-        voice.cancelTurnTiming()
+        cancelLocalWork("You stopped this request.")
+        brain.desktop?.stop()
         voice.sleep()
         brain.stopRun()
         tools.stopScrolling()
@@ -875,6 +943,20 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.requested(id: id, text: text)
         guard !held else {
             home.replied(id: id, text: signOutIntent.pending ? Self.signingOutMessage : "Sign in to Remy to ask.", state: "error", onMac: true)
+            return
+        }
+        if let enable = DesktopSpeech.sessionCommand(text) {
+            let trusted: Bool
+            if case .final(let quiet, _)? = speech { trusted = quiet && aside.isEmpty }
+            else { trusted = true }
+            let ok = !enable || (trusted && startDesktop())
+            let answer = !enable ? "Screen session ended."
+                : ok ? "I’m watching the front window for this conversation, for up to three minutes. Say “stop watching my screen” to end it."
+                : "Use Start Live Screen Session in my menu. It needs a connection, Screen Recording and Accessibility."
+            if receipt { home.ok(id) }
+            if !home.isTyped(id) { voice.reply(to: id, text: answer) }
+            home.replied(id: id, text: answer, state: ok ? "done" : "error", onMac: true)
+            if !enable { brain.desktop?.stop() }
             return
         }
         handsFreeTouches.request(id)
@@ -1061,6 +1143,14 @@ extension RemyApp: NSMenuItemValidation {
                 : state == .unavailable ? "Unavailable for this copy of Remy" : nil
             return state != .unavailable
         case #selector(toggleCrashReports): item.state = UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey) ? .on : .off
+        case #selector(toggleDesktop):
+            let active = brain.desktop != nil
+            let withVoice = wake.on && voice.armed
+            item.title = active ? "End Live Screen Session" : withVoice ? "Start Live Screen & Voice Session" : "Start Live Screen Session"
+            item.subtitle = active ? "Watching the front window. Stop to end screen tasks."
+                : withVoice ? "Listens now and shares the front window for screen tasks (3 min max)."
+                : "Mic off. Shares the front window for typed screen tasks (3 min max)."
+            return active || (started && !paused && !held && brain.connected && brain.offersDesktop)
         case #selector(checkForUpdates): return updates.canCheckForUpdates
         case #selector(approveBuddyFromMenu(_:)), #selector(declineBuddyFromMenu(_:)), #selector(stopBuddyFromMenu(_:)):
             return !paused && !held && brain.connected && buddyConfirmation.current != nil

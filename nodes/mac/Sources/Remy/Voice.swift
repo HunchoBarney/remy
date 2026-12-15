@@ -55,6 +55,14 @@ final class Voice {
     var onState: ((RemyState) -> Void)?
     var onConfirmedWake: (() -> Void)?
     var onLiveListening: ((Bool) -> Void)?
+    var desktopActive: () -> Bool = { false }
+    var onBargeIn: (() -> Void)?
+    var onSpeechDuringAction: (() -> Void)?
+    var onStop: (() -> Void)?
+    var onEndDesktop: (() -> Void)?
+    var onInterrupt: ((String) -> Bool)?
+    var onEarlyFocus: ((String, String) async -> Void)?
+    var quietRoom: (TimeInterval) -> Bool = { RoomAudio.shared.wasQuiet(since: $0) }
     var onDisarmed: (() -> Void)?
     var onLevel: ((Double) -> Void)?
     /// True while something on the Mac still needs the person's voice, like a
@@ -135,6 +143,8 @@ final class Voice {
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
     private var requests = VoiceRequestQueue()
+    private var desktopSpeech = DesktopSpeech()
+    private var preparing: (id: String, task: Task<Void, Never>)?
     private var watchdog: Task<Void, Never>?
     private var meter: Task<Void, Never>?
     private var wakeCheck: Task<Void, Never>?
@@ -224,7 +234,8 @@ final class Voice {
         meter = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
+                self.updatePlayback()
                 self.onLevel?(self.session == nil ? 0 : self.level.withLock { $0 })
             }
         }
@@ -291,6 +302,7 @@ final class Voice {
         microphone.stop()
         record(turns.end())
         let closing = session
+        closing?.play(false)
         session = nil
         Task { _ = await closing?.close() }
     }
@@ -363,9 +375,9 @@ final class Voice {
     /// `brain`: the brain's model calls for it, kept in the turn's row.
     func reply(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = []) {
         record(turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime, quiet: quiet))
-        let delegated = working.remove(id) != nil
+        guard working.remove(id) != nil else { return }
         lastActivity = ProcessInfo.processInfo.systemUptime
-        session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
+        session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: id))
     }
 
     /// A conversation is open or a request is being heard: Remy mustn't talk over it with something else.
@@ -415,6 +427,11 @@ final class Voice {
 
     func cancelRequest(_ id: String) {
         cancelTurnTiming(id)
+        working.remove(id)
+        if preparing?.id == id {
+            preparing?.task.cancel()
+            preparing = nil
+        }
         if requests.cancel(id) { openAtDelegation.removeValue(forKey: id) }
     }
 
@@ -424,6 +441,9 @@ final class Voice {
     }
 
     private func resetRequests() {
+        preparing?.task.cancel()
+        preparing = nil
+        desktopSpeech = DesktopSpeech()
         for row in turns.cancelUnsent() { record(row) }
         requests.reset()
     }
@@ -528,7 +548,7 @@ final class Voice {
         resetRequests()
         lastActivity = ProcessInfo.processInfo.systemUptime
         onState?(.listening)
-        if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
+        if !desktopActive(), hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
         openLive()
     }
 
@@ -648,11 +668,11 @@ final class Voice {
         }
     }
 
-    private func makeSession() -> LiveSession {
+    private func makeSession(transport: LiveTransport? = nil, service: LiveSessionCreating? = nil) -> LiveSession {
         retireClarification(notify: true)
         clarificationVoice.reset()
         questionSession = UUID()
-        let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
+        let session = LiveSession(transport: transport ?? WebRTCLiveTransport(), broker: service ?? broker,
                                   config: LiveSessionConfig(instructions: Self.instructions, idleTimeoutS: 5))
         self.session = session
         requests = VoiceRequestQueue()
@@ -703,14 +723,67 @@ final class Voice {
     private func startListening() {
         microphone.relay.startSending()
         onLiveListening?(true)
+        if desktopActive() { screenSessionStarted() }
         turns.listening(at: ProcessInfo.processInfo.systemUptime)
         if let wokeAt { Self.log.notice("live_started after=\(self.since(wokeAt), privacy: .public)s") }
+    }
+
+    func screenSessionStarted() {
+        guard sessionReady, !gated, !awaitingConfirm else { return }
+        session?.send(LiveAppend(kind: .instructions, content: "The person started a live screen session. For an unambiguous first request to bring an app forward, delegate as they continue speaking. Do not delegate the same step twice. Confirmations are separate, never inferred from a partial request. Delegate corrections and stop immediately.", delegationID: nil))
+    }
+
+    private func updatePlayback() {
+        guard let session, sessionReady, !gated, !awaitingConfirm, !pauseHold.holding, desktopActive() else { return }
+        let changed = desktopSpeech.playback(microphone.relay.timeline, now: ProcessInfo.processInfo.systemUptime)
+        if desktopSpeech.muted { onSpeechDuringAction?() }
+        guard let play = changed else { return }
+        session.play(play)
+        if !play {
+            questionSpeaker.stop()
+            onBargeIn?()
+        }
+    }
+
+    private func prepareFirstStep() {
+        guard desktopActive(), sessionReady, !gated, !awaitingConfirm, !pauseHold.holding,
+              let request = requests.preview, let onEarlyFocus, working.isEmpty, preparing == nil,
+              let captureStart, DesktopSpeech.opening(request.split.request) != nil,
+              let app = desktopSpeech.prepare(request, quiet: quietRoom(captureStart) && !Self.overlaps(request.heard, speech),
+                                              questions: !LocalConsent.shared.openTokens.isEmpty || clarificationVoice.prompt != nil) else { return }
+        preparing = (request.id, Task { [weak self] in
+            guard let self, !Task.isCancelled, self.requests.preview?.id == request.id, self.desktopActive() else { return }
+            await onEarlyFocus(request.id, app)
+        })
+    }
+
+    private func interruptIfNeeded(_ delta: LiveTranscriptDelta) {
+        guard sessionReady, !awaitingConfirm, !gated, !pauseHold.holding else { return }
+        let addressed = Addressed.request(heard, offsetMs: delta.endMs, liveSpoke: spoke)
+        let words = addressed.request
+        if desktopActive(), DesktopSpeech.sessionCommand(words) == false {
+            onEndDesktop?()
+            return
+        }
+        guard DesktopSpeech.stop(words) || DesktopSpeech.correction(words) else { return }
+        if DesktopSpeech.stop(words), desktopActive() {
+            if let pending = requests.preview {
+                cancelRequest(pending.id)
+                session?.send(LiveAppend(kind: .thinking, content: "Stopped before dispatch.", delegationID: pending.id))
+            }
+            if working.isEmpty { onStop?() }
+        }
+        guard LocalConsent.shared.openTokens.isEmpty || DesktopSpeech.stop(words) else { return }
+        guard working.count == 1, let id = working.first, onInterrupt?(id) == true else { return }
+        cancelRequest(id)
+        session?.send(LiveAppend(kind: .thinking, content: "The person interrupted this request. A step in progress may still finish. Do not resume it or announce success.", delegationID: id))
     }
 
     private func receive(_ event: LiveSessionEvent) {
         let now = ProcessInfo.processInfo.systemUptime
         switch event {
         case .inputTranscript(let delta):
+            guard !gated, !awaitingConfirm, !pauseHold.holding else { return }
             record(turns.heard(delta, at: now))
             openWhenHeard[delta.startMs] = LocalConsent.shared.openTokens
             if firstInputOffsetMs == nil { firstInputOffsetMs = delta.startMs }
@@ -719,8 +792,10 @@ final class Voice {
                 confirmationWhenHeard[delta.startMs] = captureConfirmation?(began)
             }
             arrivedWhenHeard[delta.startMs] = now
-            if !requests.consume(delta) {
+            if !requests.consume(delta, interruptible: desktopActive() || working.count == 1) {
                 heard.append(delta)
+                interruptIfNeeded(delta)
+                guard session != nil else { return }
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
                     Self.log.notice("live_dismissed")
@@ -728,6 +803,7 @@ final class Voice {
                     return
                 }
             }
+            prepareFirstStep()
             onState?(.listening)
         case .outputTranscript(let delta):
             turns.spoke(delta, at: now)
@@ -740,7 +816,7 @@ final class Voice {
                 self.wokeAt = nil
             }
         case .delegation(let delegation):
-            guard let session else { return }
+            guard let session, !gated, !awaitingConfirm, !pauseHold.holding else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
                 lastActivity = now
@@ -748,13 +824,18 @@ final class Voice {
                 spoke.removeAll { $0 <= delegation.offsetMs }
                 Self.log.notice("live_delegation_continued")
                 turns.continued()
+                prepareFirstStep()
                 session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
                                         delegationID: delegation.id))
                 return
             }
             let readyAt = ContinuousClock.now + .milliseconds(Int(Self.trailing * 1000))
-            guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
-                                               spokenThrough: spoke, readyAt: readyAt)) else { return }
+            var request = VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
+                                       spokenThrough: spoke, readyAt: readyAt)
+            request.screenCommand = desktopActive() && working.isEmpty && !requests.waiting && LocalConsent.shared.openTokens.isEmpty
+                && clarificationVoice.prompt == nil && captureStart.map(quietRoom) == true && !Self.overlaps(mine, speech)
+            guard requests.append(request) else { return }
+            let firstCheck = request.firstCheck
             lastActivity = now
             let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
@@ -768,8 +849,9 @@ final class Voice {
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
+            prepareFirstStep()
             Task { [weak self, weak session] in
-                do { try await Task.sleep(until: readyAt, clock: .continuous) } catch { return }
+                do { try await Task.sleep(until: firstCheck, clock: .continuous) } catch { return }
                 guard let self, let session, self.session === session else { return }
                 self.finishRequest(delegation.id)
             }
@@ -795,7 +877,8 @@ final class Voice {
             openWhenHeard = openWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             confirmationWhenHeard = confirmationWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             arrivedWhenHeard = arrivedWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
-            let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
+            if preparing?.id == request.id { preparing = nil }
+            let quiet = captureStart.map(quietRoom) == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
             guard !text.isEmpty else {
                 reply(to: request.id, text: "I didn't catch that. Say it again?")
@@ -860,6 +943,7 @@ final class Voice {
     }
 
     private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {
+        session?.play(false)
         retireClarification(notify: true)
         questionSpeaker.stop()
         record(turns.end())
@@ -921,6 +1005,33 @@ final class Voice {
         RequestLog.shared.write("turn", turn)
         if let timeline = turn["timeline"] as? [String: Any] { VoiceTimingLog.shared.write(timeline) }
     }
+
+    #if DEBUG
+    func replaySession(_ fixture: LiveTransport & LiveSessionCreating) async throws {
+        let session = makeSession(transport: fixture, service: fixture)
+        let now = ProcessInfo.processInfo.systemUptime
+        microphone.relay.beginInput(at: now - 10)
+        microphone.relay.capture(since: now)
+        captureStart = now
+        try await session.start(timeout: .seconds(2))
+        sessionReady = true
+        startListening()
+        meter = Task { [weak self, weak session] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                guard let self, let session, self.session === session else { return }
+                self.updatePlayback()
+            }
+        }
+    }
+
+    func replayAudio(_ level: Float, milliseconds: Int) {
+        let count = Int(microphone.relay.sampleRate / 1000) * milliseconds
+        _ = [Float](repeating: level, count: count).withUnsafeBufferPointer {
+            microphone.relay.write($0, endingAt: ProcessInfo.processInfo.systemUptime)
+        }
+    }
+    #endif
 
     /// Voice timing (KAR-506): the request's frame left for the brain, one of its tool calls ran here, the brain's marks.
     func timeSent(_ id: String) { turns.sent(id, at: ProcessInfo.processInfo.systemUptime) }

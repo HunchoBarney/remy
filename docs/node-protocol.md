@@ -48,6 +48,17 @@ A device that is signed in to a home adds another device to it. The device being
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
+## Live window and interruption
+
+`desktop.live.v1` in `hello.capabilities` is echoed in `features.types` only for a Mac with `screen: true` and `runs: true`. This advertises support, not a grant. Only a locally started, unexpired session marks a local typed or final voice request `live_desktop: true`. An optional `early_app` names the running app the Mac already verified in front during that delegation. A local grant never follows a `from` call or a reconnect. The model cannot supply transport fields through tool arguments.
+
+- For a window read the brain sends `computer` with `action: {type: "screenshot"}`, `live_desktop: true` and optionally `known_ticket` and `wait_for_change`. The latter waits up to 800 ms for a different view instead of sleeping a fixed interval.
+- An observation carries `frame: {ticket, sequence, pid, window_id, width, height, age_ms}` and an inline PNG in `image`. A new ticket may instead name the exact preceding ticket as `frame.unchanged`. Tickets are UUIDs local to a single run. Sequence increases on each presentation; age at the Mac is at most 600 ms. Reusing bytes never reuses input authority.
+- The next visual input sends `frame_ticket` for that view. Before acting the Mac checks control permission, the active window and bounds, the image digest, coordinates, app lock, and the usual local safety/consent rules. A changed target yields `ok: false, result_code: "stale_view"` without input, with a new view when available. The rest of a multi-input batch is withheld for a fresh decision. The controller stops after repeated stale targeting.
+- After an input an observed frame can name its source in `frame.after`. Reporting a successful live visual change requires a later, changed image from that window and a separate goal check; a late load can be observed again, not clicked again. Images are not stored in conversation history or written to a screen-session log. `cancel {id}` cuts off pending work. A sent effect may still finish: an uncertain result or Windows `completion: "unknown"` on a write must not trigger another write or a success claim.
+
+Independently of screen access, a Mac or Windows voice request can send `revises` equal to the **previous request's `id`**, not a call id or a receipt run (`rr_…`). The brain uses it only for a recently stopped local voice goal from the same registered install and socket, once, within 20 seconds. The old goal and reported step names are context, not proof or permission. If an action may have run, inspect again before making a change. Private, approval, location and cross-device work are excluded. Clients without these fields keep the ordinary request, stop and approval protocol.
+
 ## Connection scan and Home briefing (KAR-432)
 
 A client advertises `scan.progress` in its hello before it can receive a `scan` frame. The Brain advertises `scan.connect` when it serves Gmail and Google Calendar connection scans. Clients that don't advertise progress still get the existing `suggestions` frames.

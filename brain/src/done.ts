@@ -5,6 +5,7 @@ import type { NodeLink, NodeResult, Turn } from "./agent.ts";
 import { transient } from "./keys.ts";
 import { untrusted } from "./untrusted.ts";
 import { openItemNote } from "./open-item.ts";
+import { NO_CONFIRMED_CHANGE, NO_VISUAL_PROOF, sameWindow, type View, visualChange } from "./live-desktop.ts";
 
 /**
  * "Done" is a checked state, not a prompt line. Generic Mac writes require target-bound proof;
@@ -75,8 +76,19 @@ interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
   scope?: Scope;
+  visual?: View;
   outcome?: "ambiguous" | "unproven" | "not-started";
   beforeConsent?: MacWrite;
+}
+
+function observeEffect(write: MacWrite, view?: View) {
+  const before = write.visual;
+  write.looked = undefined;
+  write.outcome = "unproven";
+  if (!before || !view || !sameWindow(before, view) || view.after !== before.ticket || view.sequence <= before.sequence
+    || view.image === before.image) return;
+  write.outcome = "ambiguous";
+  write.looked = { image: view.image };
 }
 
 const tokenParts = (token: unknown) => typeof token === "string" ? /^(s[0-9a-f]{8}):([0-9]+)$/.exec(token) : null;
@@ -217,7 +229,7 @@ export class MacScreenProof {
     this.recovery = { scope: write.scope, remaining: [], consumed: new Set() };
   }
 
-  begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | NodeResult | undefined {
+  begin(node: NodeLink, tool: string, args: Record<string, unknown>, before?: View): ((result?: NodeResult, after?: View) => void) | NodeResult | undefined {
     const recovery = this.recovery;
     if (recovery !== undefined) {
       this.recovery = null;
@@ -229,8 +241,9 @@ export class MacScreenProof {
       }
     }
     if ((node.kind ?? "mac") !== "mac") return;
-    const writing = screenWrite(tool, args);
-    if (!writing && tool !== "get_window_state") return;
+    const writing = screenWrite(tool, args) || (before !== undefined && tool === "computer" && (args.action as { type?: string })?.type === "scroll");
+    const refresh = this.write?.visual && tool === "computer" && (args.action as { type?: string })?.type === "screenshot";
+    if (!writing && !refresh && tool !== "get_window_state") return;
     const snapshots = this.snapshots.get(node) ?? { latest: 0, scopes: new Map<string, Snapshot>(), outlines: [] as Outline[] };
     this.snapshots.set(node, snapshots);
     const exclusive = this.inFlight++ === 0;
@@ -248,7 +261,8 @@ export class MacScreenProof {
     const bound = token && snapshots.scopes.get(token[1]);
     const tokenScope = bound && bound.rows.has(Number(token[2])) ? bound : undefined;
     if (writing && token) snapshots.latest = Math.max(snapshots.latest, Number.parseInt(token[1].slice(1), 16));
-    const scope = !target || target.scope === "desktop" || target.target !== undefined || target.window !== undefined
+    const scope = tool === "computer" && before ? { pid: before.pid, window_id: before.window_id }
+      : !target || target.scope === "desktop" || target.target !== undefined || target.window !== undefined
       || target.app !== undefined || target.bundle_id !== undefined ? undefined
       : batchScoped ? windowScope(args)
       : windowScope(target) ?? (tokenScope && (target.pid === undefined || target.pid === tokenScope.pid)
@@ -260,14 +274,23 @@ export class MacScreenProof {
       || (previous.outcome === "ambiguous" && (previous.node !== node || !write?.scope || !sameScope(previous.scope, write.scope))));
     if (write) this.write = write;
     else if (prior) prior.observed = undefined;
-    return (result) => {
+    return (result, after) => {
       this.inFlight--;
       const isolated = exclusive && this.sequence === sequence;
+      if (refresh && prior?.visual) {
+        observeEffect(prior, isolated && result?.ok && !result.error && !result.unsure && !result.consent && !result.busy ? after : undefined);
+        return;
+      }
       const text = result?.text ?? "";
       const hint = snapshotHint.exec(text);
       const raw = text.slice(hint?.[0].length ?? 0);
       if (write) {
         write.settled = true;
+        if (tool === "computer" && before && isolated && result?.ok === false && result.result_code === "stale_view"
+          && !result.unsure && !result.busy && !result.consent && !result.effect) {
+          this.write = previous;
+          return;
+        }
         if (tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target") {
           this.recovery = null;
           if (!previous && isolated && !result.unsure && !result.consent && !result.busy && !result.effect && !result.text) {
@@ -290,6 +313,10 @@ export class MacScreenProof {
           && tool !== "type_text" && (tool !== "set_value" || (isolated && exactNativeValue(write, result)))
           && (tool !== "run_steps" || (batchScoped && /^run_steps: 1\/1 steps ok\n1\. click ok(?:: |\n|$)/.test(raw)));
         write.outcome = mayInspect ? "ambiguous" : "unproven";
+        if (tool === "computer" && before) {
+          if (isolated && mayInspect && !result?.error && !result?.busy) write.visual = before;
+          observeEffect(write, after);
+        }
         if (recovery && isolated && mayInspect && !result.error && !result.busy) {
           const [pressed, ...remaining] = recovery.remaining;
           if (pressed.identifier) recovery.consumed.add(pressed.identifier);
@@ -344,9 +371,21 @@ export async function macWriteReply(turn: Turn, reply: string, check: Check): Pr
   const write = proof.write;
   if (proof.incomplete) return MAC_UNCONFIRMED;
   if (!write || turn.uncertain) return reply;
+  if (write.visual && turn.desktop && (!write.looked || turn.desktop.aged)) {
+    turn.desktop.waitForChange = !write.looked;
+    await turn.call("computer", { action: { type: "screenshot" } }, "Checking the result in the original window");
+    if (proof.write !== write || !write.looked) return MAC_UNCONFIRMED;
+  }
   if (write.outcome !== "ambiguous" || !write.scope) return MAC_UNCONFIRMED;
-  const verdict = await check(write);
-  return verdict?.achieved && write.observed && proof.write === write && !proof.incomplete ? reply : MAC_UNCONFIRMED;
+  let verdict = await check(write);
+  if (verdict && !verdict.achieved && write.visual && turn.desktop && proof.write === write && !turn.abort.signal.aborted) {
+    const previous = write.looked?.image;
+    turn.desktop.waitForChange = true;
+    await turn.call("computer", { action: { type: "screenshot" } }, "Waiting for the window to finish changing");
+    if (write.looked?.image && write.looked.image !== previous && proof.write === write) verdict = await check(write);
+  }
+  return verdict?.achieved && (write.observed || write.looked?.image) && proof.write === write && !proof.incomplete
+    && !turn.abort.signal.aborted ? reply : MAC_UNCONFIRMED;
 }
 
 export interface Verdict {
@@ -386,6 +425,8 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
   turn.batchCheck = check;
   let result = await run(input);
   if (turn.uncertain) return String(result.finalOutput ?? "");
+  if (turn.requireObservation && claimsDone(String(result.finalOutput ?? ""))) return NO_CONFIRMED_CHANGE;
+  if (turn.desktop?.needsAction) return NO_VISUAL_PROOF;
   if (turn.openItem) {
     const item = turn.openItem;
     for (let retried = false; ; retried = true) {
@@ -418,6 +459,8 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
   for (let retried = false; ; retried = true) {
     const reply = String(result.finalOutput ?? "");
     if (turn.macProof.write) return macWriteReply(turn, reply, check);
+    if (turn.desktop && visualChange(turn.request) && claimsDone(reply)
+      && turn.steps.every((step) => !step.ok || ["computer", "list_windows", "get_window_state", "list_apps", "open_app"].includes(step.tool))) return NO_CONFIRMED_CHANGE;
     const write = turn.unverified;
     if (!write || turn.finalText !== undefined || !claimsDone(reply)) return reply;
     const verdict = await check(write);
@@ -486,6 +529,11 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     try {
       const mac = turn.screenProof.write;
       if (write === mac && mac.scope) {
+        if (mac.looked?.image) {
+          const observed = mac.looked;
+          const verdict = await judge(observed, mac.node.device, true, mac.visual?.image);
+          return mac === turn.screenProof.write && mac.looked === observed && !turn.screenProof.incomplete ? verdict : undefined;
+        }
         if (!mac.observed && !turn.screenFailed && mac.node.tools.some((tool) => tool.name === "get_window_state")) {
           const { pid, window_id } = mac.scope;
           await turn.call("get_window_state", { pid, window_id, include_screenshot: false }, "Checking it worked", mac.node);
@@ -526,13 +574,16 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     return judge(looked);
   }
 
-  async function judge(looked: { text?: string; image?: string }, device = turn.node.device, strict = false): Promise<Verdict | undefined> {
+  async function judge(looked: { text?: string; image?: string }, device = turn.node.device, strict = false, before?: string): Promise<Verdict | undefined> {
     const item = turn.openItem;
     const requested = item ? `Open the exact item ${untrusted("item name", item.label)}${item.app ? ` in ${untrusted("reported open app", item.app)}` : ""}.` : goal;
     const windows = item?.windows ? `\n\nWindow list for identifying the app:\n${untrusted(turn.node.device, item.windows.slice(0, 4000))}` : "";
-    if (strict && (!looked.text || looked.text.length > 12_000)) return undefined;
+    if (strict && !looked.image && (!looked.text || looked.text.length > 12_000)) return undefined;
     const content: any[] = [{ type: "input_text", text: `The person asked: ${requested}${windows}\n\nThe window now:\n${untrusted(device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
-    if (looked.image) content.push({ type: "input_image", image_url: `data:image/png;base64,${looked.image}`, detail: "low" });
+    if (before) content.push({ type: "input_text", text: "Before the last input:" },
+      { type: "input_image", image_url: `data:image/png;base64,${before}`, detail: "auto" },
+      { type: "input_text", text: "After the input, in the same window. Judge the outcome here, not in the earlier image:" });
+    if (looked.image) content.push({ type: "input_image", image_url: `data:image/png;base64,${looked.image}`, detail: strict ? "auto" : "low" });
     const response = await client.responses.create({
       model, reasoning: { effort: "low" }, max_output_tokens: 800, store: false,
       instructions: item ? CHECK + " For an item to count as open, the active content or selection must show that exact item in the requested app, if specified. App focus, an unselected sidebar entry, or a click report alone never counts." : strict ? SCREEN_CHECK : CHECK, input: [{ role: "user", content }],
@@ -544,6 +595,7 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     try {
       const verdict = JSON.parse(response.output_text || "{}");
       if (typeof verdict.achieved !== "boolean") return undefined;
+      if (before && (response.status !== "completed" || typeof verdict.evidence !== "string" || !verdict.evidence.trim())) return undefined;
       return { achieved: verdict.achieved, evidence: String(verdict.evidence ?? "").slice(0, 200) };
     } catch {
       return undefined;

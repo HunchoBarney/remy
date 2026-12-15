@@ -1,0 +1,316 @@
+import CryptoKit
+import Foundation
+import ImageIO
+
+struct ObservedWindow: Equatable, Sendable {
+    let pid: Int32
+    let windowID: Int
+    let frame: CGRect
+}
+
+struct WindowImage: Sendable {
+    let window: ObservedWindow
+    let png: String
+    let width: Int
+    let height: Int
+    let digest: SHA256.Digest
+    let captured: ContinuousClock.Instant
+    var captureID: String?
+
+    init?(window: ObservedWindow, png: String, captured: ContinuousClock.Instant, captureID: String? = nil) {
+        guard png.utf8.count <= 6_000_000, png.hasPrefix("iVBORw0KGgo"),
+              let data = Data(base64Encoded: png),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = size[kCGImagePropertyPixelWidth] as? Int, let h = size[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, max(w, h) <= 1280, window.frame.width > 0, window.frame.height > 0,
+              abs(Double(w) * window.frame.height - Double(h) * window.frame.width) <= max(window.frame.width, window.frame.height) * 2 else { return nil }
+        self.window = window
+        self.png = png
+        self.width = w
+        self.height = h
+        self.digest = SHA256.hash(data: data)
+        self.captured = captured
+        self.captureID = captureID
+    }
+
+    func matches(_ other: WindowImage) -> Bool {
+        window == other.window && digest == other.digest
+    }
+
+    static func captured(_ result: CuaToolResult, window: ObservedWindow, preview: Bool, at start: ContinuousClock.Instant) -> WindowImage? {
+        let metadata = result.structured
+        let id = metadata["capture_id"]?.string
+        guard metadata["screenshot_frame_valid"]?.bool == true, preview || id?.isEmpty == false,
+              let bounds = metadata["window_bounds"], bounds["x"]?.double == window.frame.minX,
+              bounds["y"]?.double == window.frame.minY, bounds["width"]?.double == window.frame.width,
+              bounds["height"]?.double == window.frame.height,
+              let png = result.content.first(where: { $0["type"]?.string == "image" })?["data"]?.string,
+              let image = WindowImage(window: window, png: png, captured: start, captureID: id),
+              metadata["screenshot_width"]?.integer == image.width,
+              metadata["screenshot_height"]?.integer == image.height else { return nil }
+        return image
+    }
+
+    func fresh(at now: ContinuousClock.Instant) -> Bool {
+        captured <= now && now - captured <= .milliseconds(600)
+    }
+
+    func contains(_ action: JSONValue) -> Bool {
+        func valid(_ x: Double?, _ y: Double?) -> Bool {
+            guard let x, let y else { return false }
+            return (0..<Double(width)).contains(x) && (0..<Double(height)).contains(y)
+        }
+        switch action["type"]?.string {
+        case "click", "double_click", "move", "scroll":
+            return valid(action["x"]?.double, action["y"]?.double)
+        case "drag":
+            guard let points = action["path"]?.array, points.count >= 2 else { return false }
+            return points.allSatisfy { point in
+                if let pair = point.array, pair.count == 2 { return valid(pair[0].double, pair[1].double) }
+                return valid(point["x"]?.double, point["y"]?.double)
+            }
+        case "type", "keypress": return true
+        default: return false
+        }
+    }
+}
+
+@MainActor
+final class LiveWindow {
+    static let capability = "desktop.live.v1"
+    typealias Capture = @MainActor (ObservedWindow) async throws -> WindowImage?
+
+    private let permitted: @MainActor () -> Bool
+    private let current: @MainActor () -> ObservedWindow?
+    private let capture: Capture
+    private let expires: ContinuousClock.Instant
+    private var cycle: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
+    private var sampling: Task<WindowImage?, Never>?
+    private(set) var latest: WindowImage?
+    private(set) var active = true
+    private(set) var samples = 0
+    private(set) var changes = 0
+    private(set) var failures = 0
+    private var inputHold: ContinuousClock.Instant?
+    var revoked: (() -> Void)?
+    var release: (() -> Void)?
+
+    init(permitted: @escaping @MainActor () -> Bool, current: @escaping @MainActor () -> ObservedWindow?,
+         lifetime: Duration = .seconds(180), capture: @escaping Capture) {
+        self.permitted = permitted
+        self.current = current
+        self.expires = .now + min(.seconds(180), lifetime)
+        self.capture = capture
+    }
+
+    func start() {
+        guard active, cycle == nil else { return }
+        expiry = Task { [weak self, expires] in
+            do { try await Task.sleep(until: expires, clock: .continuous) } catch { return }
+            self?.stop()
+        }
+        cycle = Task { [weak self] in
+            var quiet = 0
+            while !Task.isCancelled, let self, self.active {
+                let changes = self.changes
+                let image = await self.sample()
+                quiet = self.changes == changes ? min(5, quiet + 1) : 0
+                let interval = image == nil ? 400 : quiet < 3 ? 100 : 280
+                do { try await Task.sleep(for: .milliseconds(interval)) } catch { return }
+            }
+        }
+    }
+
+    func stop() {
+        guard active else { return }
+        active = false
+        cycle?.cancel()
+        cycle = nil
+        expiry?.cancel()
+        expiry = nil
+        sampling?.cancel()
+        sampling = nil
+        latest = nil
+        inputHold = nil
+        release?()
+        release = nil
+        let callback = revoked
+        revoked = nil
+        callback?()
+    }
+
+    func holdInput() { inputHold = .now + .milliseconds(1200) }
+    func releaseInput() { inputHold = nil }
+    var acceptingInput: Bool { authorized && inputHold.map { .now >= $0 } != false }
+
+    func mayAct() async -> Bool {
+        while let until = inputHold, .now < until {
+            guard authorized else { return false }
+            do { try await Task.sleep(for: .milliseconds(15)) } catch { return false }
+        }
+        return authorized
+    }
+
+    var authorized: Bool {
+        guard active, !Task.isCancelled else { return false }
+        guard .now < expires, permitted() else {
+            stop()
+            return false
+        }
+        return true
+    }
+
+    func stillShowing(_ image: WindowImage) -> Bool {
+        authorized && current() == image.window && image.fresh(at: .now)
+            && (latest.map { $0.captured <= image.captured || $0.matches(image) } ?? true)
+    }
+
+    private func sample() async -> WindowImage? {
+        guard authorized, let window = current() else {
+            latest = nil
+            return nil
+        }
+        if let sampling {
+            let image = await sampling.value
+            guard let image, stillShowing(image) else { return nil }
+            return image
+        }
+        let read = Task { [weak self] () -> WindowImage? in
+            guard let self, self.authorized, self.current() == window else { return nil }
+            let image = try? await self.capture(window)
+            self.samples += 1
+            guard let image, self.authorized, image.window == window, image.fresh(at: .now), self.current() == window else {
+                self.failures += 1
+                self.latest = nil
+                return nil
+            }
+            if self.latest?.matches(image) != true { self.changes += 1 }
+            self.latest = image
+            return image
+        }
+        sampling = read
+        let image = await read.value
+        sampling = nil
+        return image
+    }
+
+    func observe(after: ContinuousClock.Instant? = nil, differentFrom previous: WindowImage? = nil,
+                 within wait: Duration = .zero) async -> WindowImage? {
+        let deadline = ContinuousClock.now + wait
+        var staleRead = false
+        if let latest, stillShowing(latest), ContinuousClock.now - latest.captured <= .milliseconds(180),
+           after.map({ latest.captured > $0 }) ?? true, previous?.matches(latest) != true { return latest }
+        repeat {
+            guard authorized else { return nil }
+            if let image = await sample(), stillShowing(image) {
+                if let after, image.captured <= after {
+                    if staleRead && .now >= deadline {
+                        if let latest, latest.captured <= after { self.latest = nil }
+                        return nil
+                    }
+                    staleRead = true
+                    await Task.yield()
+                    continue
+                }
+                if previous?.matches(image) != true || .now >= deadline { return image }
+            } else if .now >= deadline {
+                return nil
+            }
+            do { try await Task.sleep(for: .milliseconds(32)) } catch { return nil }
+        } while !Task.isCancelled
+        return nil
+    }
+}
+
+@MainActor
+final class WindowControl {
+    private struct Presentation {
+        let ticket: String
+        let image: WindowImage
+    }
+
+    private let watch: LiveWindow
+    private var presented: Presentation?
+    private var effect: (before: Presentation, at: ContinuousClock.Instant)?
+    private var sequence = 0
+    private var revoked = false
+    private var inFlight = false
+
+    init(watch: LiveWindow) { self.watch = watch }
+
+    func invalidate() {
+        revoked = true
+        presented = nil
+        effect = nil
+    }
+
+    private var live: Bool { !revoked && watch.authorized }
+
+    func perform(_ args: [String: JSONValue], bind: LiveWindow.Capture,
+                 act: @MainActor (JSONValue, WindowImage) async throws -> NodeResult) async throws -> NodeResult {
+        guard !inFlight, live, let action = args["action"] else { return .failed("This screen session isn't available.") }
+        inFlight = true
+        defer { inFlight = false }
+        if action["type"]?.string == "screenshot" {
+            let known = presented.flatMap { $0.ticket == args["known_ticket"]?.string ? $0 : nil }
+            let wait = args["wait_for_change"]?.bool == true
+            let view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil,
+                                           within: wait ? .milliseconds(800) : .zero)
+            guard let view, live, watch.stillShowing(view) else {
+                presented = nil
+                return .failed("No recent view of the active window is available.")
+            }
+            if let prior = effect, prior.before.image.window != view.window || .now - prior.at > .seconds(5) { effect = nil }
+            return present(view, reusing: known, after: effect?.before.ticket)
+        }
+        guard let before = presented, before.ticket == args["frame_ticket"]?.string, before.image.contains(action) else {
+            return .failed("Look again before using this window.")
+        }
+        presented = nil
+        effect = nil
+        guard await watch.mayAct(), live else { return .failed("This request was stopped.") }
+        let bound = try await bind(before.image.window)
+        guard live else { return .failed("This request was stopped.") }
+        guard let bound, bound.matches(before.image), watch.stillShowing(bound), watch.acceptingInput else {
+            return await staleView()
+        }
+        var result = try await act(action, bound)
+        if !result.ok, result.resultCode == "stale_view", !result.unsure, result.effect == nil { return await staleView() }
+        guard live, result.ok, !result.unsure, result.consent == nil, result.busy == nil else { return result }
+        let settled = ContinuousClock.now
+        effect = (before, settled)
+        let post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
+        if let post, live, watch.stillShowing(post), post.window == bound.window {
+            result = present(post, reusing: before, after: before.ticket, result: result)
+        } else if post?.window != nil {
+            effect = nil
+        }
+        return result
+    }
+
+    private func staleView() async -> NodeResult {
+        let result = NodeResult(ok: false, error: "The window changed. No input was sent.", resultCode: "stale_view")
+        guard live, let fresh = await watch.observe(after: .now), live, watch.stillShowing(fresh) else { return result }
+        return present(fresh, reusing: nil, result: result)
+    }
+
+    private func present(_ image: WindowImage, reusing known: Presentation?, after: String? = nil, result: NodeResult = NodeResult()) -> NodeResult {
+        sequence += 1
+        let ticket = UUID().uuidString.lowercased()
+        presented = Presentation(ticket: ticket, image: image)
+        var wire: [String: JSONValue] = [
+            "ticket": .string(ticket), "sequence": .number(Double(sequence)),
+            "pid": .number(Double(image.window.pid)), "window_id": .number(Double(image.window.windowID)),
+            "width": .number(Double(image.width)), "height": .number(Double(image.height)),
+            "age_ms": .number(Double((ContinuousClock.now - image.captured).milliseconds)),
+        ]
+        if let after { wire["after"] = .string(after) }
+        var result = result
+        if let known, image.matches(known.image) { wire["unchanged"] = .string(known.ticket) }
+        else { result.image = image.png }
+        result.frame = wire
+        return result
+    }
+}

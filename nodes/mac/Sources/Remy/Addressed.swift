@@ -126,6 +126,8 @@ struct VoiceRequest {
     var tailAt: ContinuousClock.Instant?
     /// Live delegated a request of its own after this one: this one is over.
     var superseded = false
+    var screenCommand = false
+    var firstCheck: ContinuousClock.Instant { screenCommand ? readyAt - .milliseconds(Addressed.settleMs) : readyAt }
     /// Every fragment the request's words came from, continuation included.
     var heard: [LiveTranscriptDelta] { fragments + continuation }
     /// The words of the later delegations that go on from it.
@@ -176,10 +178,14 @@ struct VoiceRequest {
 
     /// Whether the person finished. `quiet`: how long the microphone feeding Live has heard no speech; nil when unknown.
     func finished(at now: ContinuousClock.Instant, quiet: Duration?) -> Bool {
+        let navigation = screenCommand && !superseded && continued.isEmpty && tailAt == nil
+            && split.aside.isEmpty && DesktopSpeech.navigation(split.request)
+        if navigation, let quiet, quiet >= .milliseconds(350), now >= firstCheck,
+           heardAt.map({ now - $0 >= .milliseconds(Addressed.settleMs) }) ?? true { return true }
         guard now >= readyAt else { return false }
         if superseded { return true }
         let quiet = quiet ?? .seconds(3600)
-        let dictation = isDictation
+        let dictation = !navigation && isDictation
         if !dictation && continued.isEmpty && tailAt == nil {
             return quiet >= EndOfSpeech.commandPause || now - readyAt >= EndOfSpeech.transcriptLag
         }
@@ -215,9 +221,14 @@ final class VoiceRequestQueue {
     private var cancelled: Set<String> = []
     private var admitted: Set<String> = []
     private var closedThrough: Int?
+    private var lastSpokenThrough: Int?
 
     /// A request is still waiting for the person to finish.
     var waiting: Bool { !pending.isEmpty }
+    var preview: VoiceRequest? {
+        guard pending.count == 1, let request = pending.first, !cancelled.contains(request.id), !request.superseded else { return nil }
+        return request
+    }
 
     @discardableResult
     func append(_ request: VoiceRequest) -> Bool {
@@ -229,9 +240,15 @@ final class VoiceRequestQueue {
 
     /// A transcript fragment: its request's (true), or (false) not yet anyone's, which stays room speech until Live
     /// delegates it. Words after a waiting request's delegation keep that request waiting a little for that delegation.
-    func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now) -> Bool {
-        if let closedThrough, Addressed.belongs(delta, to: closedThrough) { return true }
+    func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now, interruptible: Bool = false) -> Bool {
+        if let closedThrough, Addressed.belongs(delta, to: closedThrough) {
+            guard interruptible, pending.isEmpty, let lastSpokenThrough, delta.startMs >= lastSpokenThrough,
+                  DesktopSpeech.correction(delta.text) || DesktopSpeech.stop(delta.text) else { return true }
+            self.closedThrough = lastSpokenThrough - Addressed.settleMs
+        }
         if let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
+            if interruptible, pending.count == 1, delta.startMs >= pending[index].offsetMs,
+               DesktopSpeech.stop(delta.text), !pending[index].isDictation { return false }
             if !cancelled.contains(pending[index].id) {
                 pending[index].fragments.append(delta)
                 pending[index].heardAt = now
@@ -277,6 +294,7 @@ final class VoiceRequestQueue {
         pending.removeAll()
         cancelled.removeAll()
         closedThrough = nil
+        lastSpokenThrough = nil
     }
 
     /// Sends request `id` once the person finished (`VoiceRequest.finished`). Returns when to ask again while it waits.
@@ -286,10 +304,11 @@ final class VoiceRequestQueue {
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return nil }
         let stopped = cancelled.contains(id)
         guard (stopped && now >= pending[index].readyAt) || pending[index].finished(at: now, quiet: quiet) else {
-            return max(now + EndOfSpeech.recheck, pending[index].readyAt)
+            return max(now + EndOfSpeech.recheck, pending[index].firstCheck)
         }
         let request = pending.remove(at: index)
         closedThrough = max(closedThrough ?? request.offsetMs, request.continued.map(\.offsetMs).max() ?? request.offsetMs)
+        lastSpokenThrough = max(lastSpokenThrough ?? 0, closedThrough ?? 0, request.heard.map(\.endMs).max() ?? 0)
         if cancelled.remove(id) == nil {
             for each in [request] + request.resolved.apart {
                 let split = each.split

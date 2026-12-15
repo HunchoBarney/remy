@@ -30,6 +30,7 @@ struct NodeResult: Sendable {
     var typingMethod: String?
     var typingVerification: String?
     var resultCode: String?
+    var frame: [String: JSONValue]?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
     static func unsure(_ error: String) -> NodeResult { NodeResult(ok: false, error: error, unsure: true) }
@@ -38,6 +39,7 @@ struct NodeResult: Sendable {
         var out: [String: Any] = ["ok": ok]
         if let text { out["text"] = text }
         if let image { out["image"] = image }
+        if let frame { out["frame"] = JSONValue.object(frame).foundation }
         if let consent { out["consent"] = consent }
         if let consentToken { out["consent_token"] = consentToken }
         if let consentTier { out["consent_tier"] = consentTier }
@@ -71,6 +73,9 @@ final class NodeTools {
     let run: AgentRun?
     /// The run is over: a call still in flight can't open a new session or claim a window for it.
     private var finished = false
+    private(set) var windowControl: WindowControl?
+    private var liveWindow: LiveWindow?
+    private var boundImage: WindowImage?
 
     /// The questions this Mac asked and the yes it saw; tests pass their own.
     let consent: LocalConsent
@@ -220,7 +225,8 @@ final class NodeTools {
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         if tool == "messages_send" || messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
-        let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
+        let looking = tool == "computer" && args["action"]?["type"]?.string == "screenshot" && args["live_desktop"]?.bool == true
+        let usesClipboard = !looking && (Self.clipboardTools.contains(tool) || Phone.names.contains(tool))
         if usesClipboard {
             guard await InputTurns.shared.take(live: { [weak self] in self?.finished == false }) else {
                 return finished ? .failed("This request was stopped or ended.")
@@ -228,6 +234,7 @@ final class NodeTools {
             }
         }
         defer { if usesClipboard { InputTurns.shared.end() } }
+        if !looking, let liveWindow, !(await liveWindow.mayAct()) { return .failed("This screen session ended.") }
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
         approvedDelete = nil
         approvedPress = nil
@@ -255,11 +262,34 @@ final class NodeTools {
         args.removeValue(forKey: "private")
         args.removeValue(forKey: "approved")
         let approval = args.removeValue(forKey: "approval")?.string
+        let live = args.removeValue(forKey: "live_desktop")?.bool == true
+        if tool != "computer" {
+            args.removeValue(forKey: "frame_ticket")
+            args.removeValue(forKey: "known_ticket")
+            args.removeValue(forKey: "wait_for_change")
+        }
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
-        if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
+        if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) {
+            if !live || args["action"]?["type"]?.string != "screenshot" { await showAgentCursor(agent) }
+        }
         do {
             switch tool {
+            case "computer" where live:
+                guard let control = windowControl else { return .failed("This screen session ended.") }
+                return try await control.perform(args, bind: { [self] target in
+                    try claim(target.pid)
+                    return try await captureWindow(target, preview: false)
+                }, act: { [self] action, image in
+                    let target = image.window
+                    guard !finished, !Task.isCancelled, liveWindow?.stillShowing(image) == true else { throw RunEnded() }
+                    shot = Shot(pid: target.pid, windowID: target.windowID, frame: target.frame, width: Double(image.width))
+                    workingPID = target.pid
+                    boundImage = image
+                    defer { boundImage = nil }
+                    if messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
+                    return try await computer(action, approval: approval)
+                })
             case "computer": return try await computer(args["action"] ?? .null, approval: approval)
             case "open_app":
                 let name = args["name"]?.string ?? ""
@@ -778,7 +808,7 @@ final class NodeTools {
 
     static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer. Ask to show Remy Home, Settings, Chat or Activity instead."
 
-    private static func namesRemy(_ name: String?) -> Bool {
+    static func namesRemy(_ name: String?) -> Bool {
         guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
         return ["remy", "remy home", "remy settings", "remy chat", "remy activity", Bundle.main.bundleIdentifier?.lowercased()].compactMap { $0 }.contains(name)
     }
@@ -894,6 +924,65 @@ final class NodeTools {
         return windows.first { $0.pid == pid } ?? windows.first
     }
 
+    func observe(_ watch: LiveWindow) {
+        guard !finished, liveWindow !== watch else { return }
+        liveWindow = watch
+        windowControl = WindowControl(watch: watch)
+    }
+
+    static func makeWindowWatch() -> LiveWindow {
+        let camera = NodeTools(run: AgentRun(id: UUID().uuidString, label: "Watch \(UUID().uuidString.prefix(8))", slot: 0))
+        let watch = LiveWindow(permitted: { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
+                               current: { camera.activeWindow() },
+                               capture: { target in try await camera.captureWindow(target, preview: true) })
+        watch.release = {
+            camera.invalidate()
+            Task { await camera.finishRun() }
+        }
+        return watch
+    }
+
+    private func activeWindow() -> ObservedWindow? {
+        guard !finished, CGPreflightScreenCaptureAccess(), AXIsProcessTrusted(), !MissionControl.isOpen,
+              let front = Self.taskWindow(preferring: nil), let owner = NSWorkspace.shared.frontmostApplication,
+              owner.processIdentifier == front.pid, owner.activationPolicy == .regular, let bundle = owner.bundleIdentifier,
+              !Self.passwordManagers.contains(bundle), Self.mayObserveFocus(front.pid) else { return nil }
+        return ObservedWindow(pid: front.pid, windowID: front.windowID, frame: front.frame)
+    }
+
+    static func mayObserveFocus(_ pid: Int32) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.045)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+        if status == .noValue { return true }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        let field = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(field, 0.045)
+        var fields: CFArray?
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute as String]
+        guard AXUIElementCopyMultipleAttributeValues(field, attributes as CFArray, [], &fields) == .success,
+              let values = fields as? [Any], values.count == attributes.count, let role = values[0] as? String else { return false }
+        let label = values.dropFirst(2).compactMap { $0 as? String }.joined(separator: " ")
+        return !DriveCandidates.isSecure(role: role + " " + (values[1] as? String ?? ""), label: label)
+    }
+
+    private func captureWindow(_ window: ObservedWindow, preview: Bool) async throws -> WindowImage? {
+        let driver = try await cua()
+        guard !finished, !Task.isCancelled, activeWindow() == window else { return nil }
+        let captured = ContinuousClock.now
+        let result = try await driver.callResult("get_window_state", arguments: [
+            "pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
+            "include_screenshot": .bool(true), "include_accessibility_tree": .bool(false),
+            "display_only": .bool(preview), "max_image_dimension": .number(Double(Self.screenshotEdge)),
+            "session": .string(session),
+        ], timeout: 1.2, retryRead: false)
+        guard !finished, !Task.isCancelled, activeWindow() == window else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            WindowImage.captured(result, window: window, preview: preview, at: captured)
+        }.value
+    }
+
     private func computer(_ action: JSONValue, approval: String?) async throws -> NodeResult {
         let kind = action["type"]?.string ?? ""
         let x = action["x"]?.double ?? 0, y = action["y"]?.double ?? 0
@@ -903,22 +992,21 @@ final class NodeTools {
             }
             guard let front = Self.taskWindow(preferring: workingPID) else { return .failed("No window is open on screen.") }
             if Self.isPasswordManager([front.pid]) { return .failed(Self.passwordManagerRefusal) }
+            if focusedIsSecure(in: front.pid) { return .failed("I won't take a picture of a password field.") }
             try claim(front.pid)
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("remy-window-\(UUID().uuidString).png")
-            defer { try? FileManager.default.removeItem(at: file) }
-            _ = try await cua().callResult("get_window_state", arguments: [
+            let result = try await cua().callResult("get_window_state", arguments: [
                 "pid": .number(Double(front.pid)), "window_id": .number(Double(front.windowID)),
                 "include_accessibility_tree": .bool(false), "max_image_dimension": .number(Double(Self.screenshotEdge)),
-                "screenshot_out_file": .string(file.path), "session": .string(session)])
-            let png = try Data(contentsOf: file)
-            guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0 else {
+                "include_screenshot": .bool(true), "session": .string(session)])
+            guard !finished, !Task.isCancelled, CGPreflightScreenCaptureAccess(),
+                  let current = Self.taskWindow(preferring: workingPID), current == front, !focusedIsSecure(in: front.pid),
+                  let png = result.content.first(where: { $0["type"]?.string == "image" })?["data"]?.string,
+                  let width = result.structured["screenshot_width"]?.integer, width > 0 else {
                 return .failed("cua-driver returned no screenshot.")
             }
             shot = Shot(pid: front.pid, windowID: front.windowID, frame: front.frame, width: Double(width))
             workingPID = front.pid
-            return NodeResult(image: png.base64EncodedString())
+            return NodeResult(image: png)
         }
         if kind == "wait" {
             try await Task.sleep(for: .seconds(1))
@@ -933,6 +1021,11 @@ final class NodeTools {
             }
         }
         guard let shot else { return .failed("Take a screenshot first: actions go to the window it shows.") }
+        guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted(), !Self.isPasswordManager([shot.pid]),
+              let current = Self.taskWindow(preferring: workingPID), current.pid == shot.pid,
+              current.windowID == shot.windowID, current.frame == shot.frame else {
+            return .failed("The window or its permissions changed; look again before acting.")
+        }
         let window: [String: JSONValue] = [
             "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID)), "session": .string(session)]
         switch kind {
@@ -943,6 +1036,7 @@ final class NodeTools {
             if let stop = await check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
                                 label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }, pressed: hit) { return stop }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
+            if let id = boundImage?.captureID { args["capture_id"] = .string(id) }
             if kind == "double_click" { args["count"] = .number(2) }
             if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
             return try await cuaCall("click", args)
@@ -951,6 +1045,10 @@ final class NodeTools {
             if focusedIsSecure(in: shot.pid) { return .failed("Refused: I never type passwords.") }
             if let stop = await check("type_text", ["text": .string(text), "window_id": .number(Double(shot.windowID))], label: focusedLabel(in: shot.pid),
                                 pid: shot.pid, approval: approval) { return stop }
+            if boundImage != nil {
+                guard !text.isEmpty else { return .failed("No text to type.") }
+                return try await cuaCall("type_text", window.merging(["text": .string(text), "delay_ms": .number(8)]) { $1 })
+            }
             for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index > 0 { _ = try await cuaCall("press_key", window.merging(["key": .string("return")]) { $1 }) }
                 if !line.isEmpty { _ = try await cuaCall("type_text", window.merging(["text": .string(String(line))]) { $1 }) }
@@ -968,7 +1066,7 @@ final class NodeTools {
         case "scroll":
             let dy = action["scroll_y"]?.double ?? 0, dx = action["scroll_x"]?.double ?? 0
             let direction = abs(dy) >= abs(dx) ? (dy > 0 ? "down" : "up") : (dx > 0 ? "right" : "left")
-            let notches = max(1, min(25, Int((max(abs(dx), abs(dy)) / 100).rounded(.up))))
+            let notches = max(1, Int(min(25, (max(abs(dx), abs(dy)) / 100).rounded(.up))))
             return try await cuaCall("scroll", window.merging([
                 "x": .number(x), "y": .number(y), "direction": .string(direction), "amount": .number(Double(notches))]) { $1 })
         case "move":
@@ -1169,7 +1267,7 @@ final class NodeTools {
     /// (our call timed out) keeps them until its `actingBound` after it was sent, when cua-driver has stopped acting.
     func finishRun() async {
         guard let run else { return }
-        finished = true
+        invalidate()
         if going > 0 {
             let grace = Task { [weak self] in
                 try? await Task.sleep(for: Self.stepGrace)
@@ -1189,7 +1287,12 @@ final class NodeTools {
         self.connection = nil
     }
 
-    func invalidate() { finished = true }
+    func invalidate() {
+        finished = true
+        windowControl?.invalidate()
+        liveWindow = nil
+        boundImage = nil
+    }
 
     /// Calls of this run still going, and the stop waiting for them to end.
     private(set) var going = 0
@@ -1463,9 +1566,29 @@ final class NodeTools {
         let connection = try await cua()
         try Task.checkCancellation()
         if finished { throw RunEnded() }
-        let result = try await connection.callResult(tool, arguments: args)
+        if let boundImage {
+            guard let liveWindow, liveWindow.acceptingInput, liveWindow.stillShowing(boundImage) else {
+                return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
+            }
+        }
+        let result = try await boundedCall(connection, tool, args)
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         return NodeResult(text: String(text.prefix(4000)), effect: result.structured["effect"]?.string)
+    }
+
+    private func boundedCall(_ driver: CuaConnection, _ tool: String, _ args: [String: JSONValue]) async throws -> CuaToolResult {
+        try Task.checkCancellation()
+        if finished { throw RunEnded() }
+        let ends = (Self.actingBound(tool, args) ?? (boundImage != nil ? Self.stepGrace : nil)).map { ContinuousClock.now + $0 }
+        if let ends { batchEnds = max(batchEnds ?? ends, ends) }
+        do {
+            let result = try await driver.callResult(tool, arguments: args)
+            if batchEnds == ends { batchEnds = nil }
+            return result
+        } catch let error as DriverConnectionError {
+            if batchEnds == ends, error != .timedOut, error != .closed { batchEnds = nil }
+            throw error
+        }
     }
 
     // MARK: accessibility reads for the consent check
@@ -2252,13 +2375,9 @@ final class NodeTools {
     private func callDriver(_ tool: String, _ args: [String: JSONValue]) async throws -> NodeResult {
         let result: CuaToolResult
         let driver = try await cua()
-        let ends = Self.actingBound(tool, args).map { ContinuousClock.now + $0 }
-        if let ends { batchEnds = max(batchEnds ?? ends, ends) }
         do {
-            result = try await driver.callResult(tool, arguments: args)
-            if batchEnds == ends { batchEnds = nil }
+            result = try await boundedCall(driver, tool, args)
         } catch let error as DriverConnectionError {
-            if batchEnds == ends, error != .timedOut, error != .closed { batchEnds = nil }
             guard tool == "type_text", case .toolRefused("type_text", "background_unavailable", _) = error else { throw error }
             let typed = try await typeAtField(args, capture: { request in
                 guard CGPreflightScreenCaptureAccess() else { return nil }
@@ -2583,7 +2702,9 @@ final class NodeTools {
         cursorShown = (session, id, shown)
         await connection.setAgentCursorEnabled(shown, session: session)
         guard shown, run != nil else { return }
-        _ = try? await connection.callResult("set_agent_cursor_motion", arguments: ["session": .string(session), "idle_hide_ms": .number(0)], timeout: 5)
+        var motion: [String: JSONValue] = ["session": .string(session), "idle_hide_ms": .number(0)]
+        if liveWindow != nil { motion["glide_duration_ms"] = .number(120) }
+        _ = try? await connection.callResult("set_agent_cursor_motion", arguments: motion, timeout: 5)
     }
 
     // MARK: apps and links

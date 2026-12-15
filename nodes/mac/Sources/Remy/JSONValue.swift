@@ -62,15 +62,18 @@ public struct MCPFrames {
     public let limit: Int
     public init(limit: Int = 16 * 1024 * 1024) { self.limit = limit }
     public mutating func append(_ data: Data) throws -> [JSONValue] {
+        let offset = buffer.count
         buffer.append(data)
         var messages: [JSONValue] = []
-        while let end = buffer.firstIndex(of: 10) {
+        var cursor = buffer.startIndex + offset
+        while let end = buffer[cursor...].firstIndex(of: 10) {
             guard end <= limit else { throw DriverConnectionError.malformed }
             let line = buffer.prefix(upTo: end)
             guard !line.isEmpty, let value = try? JSONDecoder().decode(JSONValue.self, from: line),
                   value["jsonrpc"] == .string("2.0") else { throw DriverConnectionError.malformed }
             messages.append(value)
             buffer.removeSubrange(...end)
+            cursor = buffer.startIndex
         }
         guard buffer.count <= limit else { throw DriverConnectionError.malformed }
         return messages
