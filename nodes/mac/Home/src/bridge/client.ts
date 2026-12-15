@@ -25,6 +25,7 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  updates: string[]
   unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
   place: Place | null
@@ -90,6 +91,7 @@ const initial: RemyState = {
   deviceStates: {},
   deviceCode: null,
   feed: [],
+  updates: [],
   unavailableFeedDetails: {},
   partial: [],
   place: null,
@@ -164,6 +166,10 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private updatesBlocked = false
+  private updateInventory?: string
+  private priorUpdateRequests = new Set<string>()
+  private gmailUnlink?: string
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -298,6 +304,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.holdMailUpdates()
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -307,7 +314,7 @@ export class RemyClient {
     this.taskParts = {}
     this.calParts = {}
     this.onFreshFeed = []
-    this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
+    this.set({ feed: [], updates: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
   }
 
   start() {
@@ -375,6 +382,18 @@ export class RemyClient {
 
   private cancelReads(...targets: string[]) {
     for (const [id, target] of this.pending) if (targets.includes(target)) this.pending.delete(id)
+  }
+
+  private holdMailUpdates() {
+    this.updatesBlocked = true
+    this.updateInventory = undefined
+    this.priorUpdateRequests = new Set([...this.pending.keys(), ...this.writes.keys()])
+  }
+
+  private retireGmailUnlink(id: string) {
+    if (id !== this.gmailUnlink) return
+    this.gmailUnlink = undefined
+    if (this.state.connection === "online") this.loadApps()
   }
 
   dispose() {
@@ -506,6 +525,11 @@ export class RemyClient {
   send(message: Write, target?: string) {
     const id = message.id ?? nextId()
     if (this.heldForStale(message)) return id
+    if (message.type === "account.sign_out" || (message.type === "apps.disconnect" && message.slug === "gmail")) {
+      if (message.type === "apps.disconnect") this.gmailUnlink = id
+      this.holdMailUpdates()
+      this.set({ updates: [] })
+    }
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
@@ -514,6 +538,7 @@ export class RemyClient {
       this.set({ errors })
       if (target !== "composer") {
         setTimeout(() => {
+          this.retireGmailUnlink(id)
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
@@ -774,7 +799,7 @@ export class RemyClient {
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        this.set({ connection, updates: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()
@@ -934,8 +959,13 @@ export class RemyClient {
         const { catalog: _cleared, ...errors } = s.errors
         return this.set({ errors, catalog: { ...s.catalog, apps: [...s.catalog.apps, ...list(message.apps, [])], total: message.total, next: message.next, categories: message.categories ?? s.catalog.categories, loading: false } })
       }
-      case "settings":
-        return this.set({ settings: message.settings })
+      case "settings": {
+        const settings = message.settings
+        const changed = s.settings && (s.settings.epoch !== settings.epoch || (s.settings.account_key && s.settings.account_key !== settings.account_key)
+          || (s.settings.account?.home && s.settings.account.home !== settings.account?.home))
+        if (changed) this.holdMailUpdates()
+        return this.set({ settings, ...(changed ? { updates: [] } : {}) })
+      }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
       case "tv.pairing": {
@@ -977,11 +1007,24 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         for (const id of list(message.turns, [])) this.deletedTurns.add(id)
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
-      case "apps":
+      case "apps": {
+        const current = message.id && this.pending.get(message.id) === "load-apps" && !this.priorUpdateRequests.has(message.id)
+        const recovering = this.updatesBlocked
         if (message.id) this.pending.delete(message.id)
-        this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+        if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
+        if (Array.isArray(message.apps)) {
+          if (!message.apps.some((a) => a.slug === "gmail" && a.status === "connected")) this.holdMailUpdates()
+          else if (current && !this.gmailUnlink) {
+            this.updateInventory = message.id
+            this.updatesBlocked = false
+          } else if (!message.id && this.updatesBlocked && !this.gmailUnlink && s.connection === "online"
+            && ![...this.pending].some(([id, target]) => target === "load-apps" && !this.priorUpdateRequests.has(id))) this.loadApps()
+        }
+        this.set({ apps: list(message.apps, s.apps), ...(this.updatesBlocked ? { updates: [] } : {}), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+        if (recovering && !this.updatesBlocked) this.refreshFeed()
         if (s.scan) this.scanStatus()
         return
+      }
       case "device.state":
         return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
       case "devices":
@@ -996,7 +1039,21 @@ export class RemyClient {
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
-        if (message.id) this.pending.delete(message.id)
+        if (message.updates_reset) {
+          this.holdMailUpdates()
+          return this.set({ updates: [] })
+        }
+        const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
+          : message.updates_for === this.updateInventory || !message.updates
+        const allowed = current && !this.updatesBlocked && s.connection === "online"
+        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed)
+        const updates = allowed && !receiptOnly ? list(message.updates, []) : s.updates
+        if (!message.items && message.updates) {
+          if (!allowed) return
+          const retired = new Set(message.no_reply)
+          const feed = retired.size ? s.feed.filter((item) => item.app !== "gmail" || item.kind !== "reply" || !retired.has(item.id)) : s.feed
+          return this.set({ updates, feed })
+        }
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
           this.sentReplies.add(id)
@@ -1017,6 +1074,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
+          updates,
           unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),
@@ -1044,6 +1102,7 @@ export class RemyClient {
         return
       }
       case "error": {
+        if (message.id) this.retireGmailUnlink(message.id)
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return

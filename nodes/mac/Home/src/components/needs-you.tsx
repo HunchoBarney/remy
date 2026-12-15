@@ -2,7 +2,7 @@ import { type MouseEvent, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
-import { ChevronRight, CloudOff, Paperclip } from "lucide-react"
+import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -326,7 +326,30 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
-export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
+type NeedsYouProps = { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }
+
+export function NeedsYou(props: NeedsYouProps) {
+  const { updates } = useRemyState()
+  return (
+    <>
+      <ActionQueue {...props} />
+      {updates.length > 0 && (
+        <Section title="Updates">
+          <ul className="space-y-1 px-3">
+            {updates.map((summary) => (
+              <li key={summary} className="flex items-start gap-2 py-1 text-body">
+                <Mail aria-label="Gmail" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 wrap-anywhere">{summary}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+    </>
+  )
+}
+
+function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: NeedsYouProps) {
   const client = useClient()
   const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
