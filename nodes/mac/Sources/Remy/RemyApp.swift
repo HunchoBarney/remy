@@ -130,6 +130,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.refreshMenuStatus()
             self?.home.connected(up)
             if !up {
+                self?.onboarding.disconnected()
                 self?.deviceJoins.disconnected()
                 self?.remoteConfirmations.disconnected()
                 self?.resumeOffers.disconnected()

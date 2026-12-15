@@ -85,6 +85,34 @@ struct OnboardingEmailTests {
         #expect(store.string(forKey: Onboarding.stepKey) == "watch")
     }
 
+    @Test(arguments: ["skip", "close", "disconnect"])
+    func leavingEmailRetiresTheBrowserAttempt(_ exit: String) throws {
+        let (model, box) = atEmail(defaults())
+        var opened: [URL] = []
+        model.apps.open = { opened.append($0) }
+        model.connectEmail()
+        let old = try #require(box.sent.last?["id"] as? String)
+        #expect(model.apps.state("gmail") == .opening)
+        switch exit {
+        case "skip": model.skipEmail()
+        case "close": model.closed()
+        default: model.disconnected()
+        }
+        #expect(model.apps.state("gmail") == .idle)
+        #expect(model.apps.fromBrain(["type": "apps.connect", "id": old, "url": "https://example.com/late"]))
+        #expect(opened.isEmpty)
+        #expect(model.apps.note == nil)
+    }
+
+    @Test func continuingAfterGmailConnectsKeepsTheCompletedGrant() {
+        let (model, _) = atEmail(defaults())
+        model.connectEmail()
+        model.apps.fromBrain(["type": "apps", "apps": [["slug": "gmail", "status": "connected"]]])
+        model.advance()
+        #expect(model.step == .watch)
+        #expect(model.apps.state("gmail") == .connected)
+    }
+
     @Test func aGmailAlreadyConnectedSkipsTheStepButOneJustConnectedStays() {
         let store = defaults()
         let (model, _) = atEmail(store)

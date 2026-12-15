@@ -687,6 +687,10 @@ final class Onboarding {
         return true
     }
 
+    func disconnected() {
+        apps.reset()
+    }
+
     func forgetAccount() {
         watch.reset()
         scans?.reset()
@@ -900,6 +904,7 @@ final class Onboarding {
 
     /// Leaving the devices step stops its code renewal and any TV search; leaving the picker writes its picks.
     private func left() {
+        if step == .email { apps.cancelConnect("gmail") }
         if step == .watch { watch.save() }
         guard step == .devices else { return }
         devices.stop()
@@ -979,7 +984,7 @@ final class Onboarding {
         refresh()
     }
 
-    private func closed() {
+    func closed() {
         poll?.cancel()
         advancing?.cancel()
         advancing = nil

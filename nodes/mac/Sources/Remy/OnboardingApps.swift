@@ -103,14 +103,21 @@ final class AppConnections {
 
     func connect(_ slug: String) {
         guard state(slug) == .idle, !(app(slug)?.ready ?? false) else { return }
-        let id = "\(Self.prefix)-\(slug)-\(UUID().uuidString.prefix(8))"
-        pending[id] = slug
+        let id = "\(Self.prefix)-\(slug)-\(UUID().uuidString)"
+        pending[slug] = id
         states[slug] = .opening
         note = nil
         wait(slug, patience)
         send(["type": "apps.connect", "id": id, "slug": slug]) { [weak self] in
-            self?.fail(slug, "Remy can't reach its home. Try again.")
+            guard let self, self.pending[slug] == id, self.state(slug) == .opening else { return }
+            self.fail(slug, "Remy can't reach its home. Try again.")
         }
+    }
+
+    func cancelConnect(_ slug: String) {
+        pending.removeValue(forKey: slug)
+        waits.removeValue(forKey: slug)?.cancel()
+        if state(slug) == .opening || state(slug) == .signingIn { states[slug] = .idle }
     }
 
     /// Signs in again to an app that's connected: a fresh sign-in from this Mac, for when the brain wants it from here.
@@ -143,7 +150,7 @@ final class AppConnections {
             next = message["next"] as? String
             catalog = .loaded
         case "apps.connect":
-            guard let id, let slug = pending.removeValue(forKey: id) else { break }
+            guard let id, let slug = pending.first(where: { $0.value == id })?.key else { break }
             guard state(slug) == .opening else { return true }
             if let link = message["url"] as? String, let url = URL(string: link), ["https", "http"].contains(url.scheme?.lowercased()) {
                 states[slug] = .signingIn
@@ -174,7 +181,7 @@ final class AppConnections {
 
     private func status(_ slug: String, _ status: String?) {
         if status == "connected" {
-            waits.removeValue(forKey: slug)?.cancel()
+            cancelConnect(slug)
             states[slug] = .connected
         } else if states[slug] == .connected {
             states[slug] = .idle
@@ -236,8 +243,7 @@ final class AppConnections {
 
     private func fail(_ slug: String, _ why: String) {
         guard state(slug) != .connected else { return }
-        waits.removeValue(forKey: slug)?.cancel()
-        states[slug] = .idle
+        cancelConnect(slug)
         note = why
     }
 
