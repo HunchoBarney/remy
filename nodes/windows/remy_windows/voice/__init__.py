@@ -4,13 +4,22 @@ request to the brain over the node's own socket. See README "Voice"."""
 
 import re
 
-_CORRECTION = re.compile(r"(?:no(?:pe)?|not that|wrong|actually|i meant|instead|correction|wait(?=[,!]))"
-                         r"(?=$|[,.!:?\s])[,.:!?]?\s*", re.I)
+_CUES = ("nope", "no", "not that", "wrong", "actually", "i meant", "instead", "correction")
+_LEADS = ("hey remy", "remy", "please", "no", "actually", "wait")
+_CORRECTION = re.compile(rf"(?:{'|'.join(_CUES)}|wait(?=[,!]))(?=$|[,.!:?\s])[,.:!?]?\s*", re.I)
+_STOP = re.compile(rf"(?:(?:{'|'.join(_LEADS)})[, ]+)*(?:stop|cancel)"
+                   r"(?:[, ]+(?:it|that|this|now|please|right now))?[.!?\s]*", re.I)
+_STARTS = _CUES + tuple(f"{lead} {verb}".strip() for lead in ("", *_LEADS) for verb in ("stop", "cancel"))
 
 
 def is_stop(text: str) -> bool:
-    return bool(re.fullmatch(r"(?:(?:hey remy|remy|please|no|actually|wait)[, ]+)*(?:stop|cancel)"
-                             r"(?:[, ]+(?:it|that|this|now|please|right now))?[.!?\s]*", text.strip(), re.I))
+    return bool(_STOP.fullmatch(text.strip()))
+
+
+def partial_interrupt(text: str) -> bool:
+    fragment = " ".join(text.casefold().replace(",", " ").split())
+    return fragment in ("no", "nope") or bool(fragment) and any(
+        cue.startswith(fragment) and cue != fragment for cue in _STARTS)
 
 
 def is_rejection(text: str) -> bool:

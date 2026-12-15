@@ -110,7 +110,7 @@ class FakeDesktop:
     def click(self, x, y, button="left", count=1, stopped=lambda: False):
         self.actions.append(("click", x, y, button, count))
 
-    def scroll(self, x, y, dx, dy):
+    def scroll(self, x, y, dx, dy, stopped=lambda: False):
         self.actions.append(("scroll", x, y, dx, dy))
 
     def drag(self, points, stopped=lambda: False):

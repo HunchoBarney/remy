@@ -139,7 +139,7 @@ def invalid(error: str) -> Result:
 
 
 def needs_live_view(fields: Any) -> bool:
-    return isinstance(fields, dict) and (bool(fields.get("live_desktop")) or "frame_ticket" in fields
+    return isinstance(fields, dict) and (fields.get("live_desktop", False) is not False or "frame_ticket" in fields
                                          or "known_ticket" in fields or "wait_for_change" in fields)
 
 
@@ -455,7 +455,7 @@ class ToolBox:
                 await self.on_desktop(self._final(call, lambda: d.move(x, y), same_point))
                 return Result(ok=True, text=f"Moved to ({x:.0f}, {y:.0f}).")
             if kind == "scroll":
-                await self.on_desktop(self._final(call, lambda: d.scroll(x, y, dx, dy), same_point))
+                await self.on_desktop(self._final(call, lambda: d.scroll(x, y, dx, dy, call.is_stopped), same_point))
                 return Result(ok=True, text=f"Scrolled at ({x:.0f}, {y:.0f}).")
             count = 2 if kind == "double_click" else 1
             await self.on_desktop(self._final(call, lambda: d.click(x, y, button, count, call.is_stopped), same_point))

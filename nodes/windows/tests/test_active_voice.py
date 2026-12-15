@@ -190,6 +190,55 @@ def test_a_trailing_politeness_fragment_does_not_swallow_a_correction_or_rewrite
     run(body())
 
 
+@pytest.mark.parametrize("prefix,tail", [("St", "op"), ("please c", "ancel"), ("", "stop"), ("", "cancel it")])
+def test_delegation_during_an_unfinished_stop_does_not_dispatch_a_fragment(monkeypatch, prefix, tail):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            transport = await talk(v)
+            say(v, "first", "select red")
+            say(v, "next", prefix)
+            assert not stopped and sent == [("first", "select red")]
+            v._receive(live.InputTranscript(tail))
+            assert v._resend.when() - v.loop.time() < 0.05
+            await until(lambda: stopped)
+            assert stopped == ["first"] and sent == [("first", "select red")]
+            assert not transport.relay.sending
+    run(body())
+
+
+@pytest.mark.parametrize("prefix,tail", [("I mea", "nt blue"), ("Act", "ually green"), ("No", ", blue"),
+                                         ("Nope", ", green")])
+def test_a_delegation_inside_a_cue_keeps_the_whole_correction(monkeypatch, prefix, tail):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "first", "select red")
+            say(v, "next", prefix)
+            assert not stopped and sent == [("first", "select red")]
+            if prefix in ("No", "Nope"):
+                await until(lambda: stopped)
+            v._receive(live.InputTranscript(tail))
+            await until(lambda: len(sent) == 2)
+            assert sent[-1] == ("next", prefix + tail) and stopped == ["first"]
+    run(body())
+
+
+@pytest.mark.parametrize("prefix,tail", [("No", "w tell me the time"), ("St", "art a timer")])
+def test_neighboring_tokens_are_not_an_interruption(monkeypatch, prefix, tail):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "first", "select red")
+            say(v, "next", prefix)
+            v._receive(live.InputTranscript(tail))
+            await until(lambda: len(sent) == 2)
+            assert sent[-1] == ("next", prefix + tail) and not stopped
+    run(body())
+
+
 def test_remote_stop_retires_only_the_matching_voice_work_and_ignores_a_late_answer(monkeypatch):
     async def body():
         async with session() as (brain, node, _, _):

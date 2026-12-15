@@ -632,6 +632,8 @@ _BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 
 
 def click(x: float, y: float, button: str = "left", count: int = 1, stopped=lambda: False) -> None:
+    if stopped():
+        return
     down, up = _BUTTONS.get(button, _BUTTONS["left"])
     move(x, y)
     time.sleep(0.03)
@@ -643,6 +645,8 @@ def click(x: float, y: float, button: str = "left", count: int = 1, stopped=lamb
 
 
 def drag(points: list[tuple[float, float]], stopped=lambda: False) -> None:
+    if stopped():
+        return
     move(*points[0])
     time.sleep(0.05)
     if stopped():
@@ -659,12 +663,14 @@ def drag(points: list[tuple[float, float]], stopped=lambda: False) -> None:
         _send(_mouse(0x4))
 
 
-def scroll(x: float, y: float, dx: float, dy: float) -> None:
+def scroll(x: float, y: float, dx: float, dy: float, stopped=lambda: False) -> None:
+    if stopped():
+        return
     move(x, y)
-    if dy:
+    if dy and not stopped():
         notches = max(1, min(25, round(abs(dy) / 100) or 1))
         _send(_mouse(0x800, -120 * notches if dy > 0 else 120 * notches))
-    if dx:
+    if dx and not stopped():
         notches = max(1, min(25, round(abs(dx) / 100) or 1))
         _send(_mouse(0x1000, 120 * notches if dx > 0 else -120 * notches))
 

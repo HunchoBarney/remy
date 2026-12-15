@@ -115,6 +115,21 @@ def test_stopped_input_releases_held_buttons_and_keys_but_never_continues(monkey
     assert sent == [(desktop.VK["ctrl"], False), (desktop.VK["ctrl"], True)]
 
 
+def test_stop_before_a_move_or_between_wheel_events(monkeypatch):
+    from remy_windows import desktop
+
+    moved, sent = [], []
+    monkeypatch.setattr(desktop, "move", lambda *point: moved.append(point))
+    monkeypatch.setattr(desktop, "_send", lambda *items: sent.extend(items))
+    monkeypatch.setattr(desktop, "_mouse", lambda *fields: fields)
+    desktop.click(3, 4, stopped=lambda: True)
+    desktop.drag([(3, 4), (5, 6)], stopped=lambda: True)
+    desktop.scroll(3, 4, 1, 1, stopped=lambda: True)
+    assert not moved and not sent
+    desktop.scroll(3, 4, 1, 1, stopped=lambda: bool(sent))
+    assert moved == [(3, 4)] and sent == [(0x800, -120)]
+
+
 def test_unknown_effect_uses_the_brain_contract_and_never_claims_success(monkeypatch):
     async def body():
         async with session() as (brain, node, _, desktop):
@@ -142,6 +157,15 @@ def test_unnegotiated_live_requests_cannot_fall_back_to_normal_control(monkeypat
         result = run(box.run(Call("c", "computer", args), None))
         assert not result.ok and result.code == "stale_view" and result.completion == "not_applied"
     assert not desktop.actions
+
+
+def test_empty_live_grants_do_not_become_regular_capture_requests(monkeypatch):
+    desktop = FakeDesktop()
+    box = make_toolbox(desktop=desktop)
+    monkeypatch.setattr(desktop, "capture_image", lambda *_: pytest.fail("unsolicited capture"))
+    for grant in (None, "", {}):
+        result = run(box.run(Call("c", "computer", {**SHOT, "live_desktop": grant}), None))
+        assert not result.ok and result.code == "stale_view" and result.completion == "not_applied"
 
 
 def test_the_wire_never_offers_or_silently_downgrades_ticketed_work():

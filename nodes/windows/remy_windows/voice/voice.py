@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import correction_prefix, is_correction, is_rejection, is_stop, live, model, recovery
+from . import correction_prefix, is_correction, is_rejection, is_stop, live, model, partial_interrupt, recovery
 from .audio import EARCONS, RATE, AudioCloseError, AudioEngine, CaptureError, microphone_blocked
 from .relay import InputRelay
 from .wake import SAMPLE_RATE, Confirmed, Hit, Recognizer, Unconfirmed, WakePhraseSpotter
@@ -599,7 +599,7 @@ class Voice:
         if self.woke_at:
             log.info("live_delegated after=%.3fs", now - self.woke_at)
         self.in_flight = {"id": delegation, "text": text, "at": now, "submitted": False}
-        if text.strip() and not correction_prefix(text):
+        if text.strip() and not correction_prefix(text) and not (self._submitted and partial_interrupt(text)):
             self._send_flight(self.in_flight)
         else:
             self._wait_for_words(self.in_flight, now)
@@ -622,11 +622,24 @@ class Voice:
         if prefix or is_correction(text):
             if self._interrupt_single():
                 flight["interrupted"] = True
-        if is_stop(text) and text.endswith((".", "!", "?")):
-            self._send_flight(flight)
+        if is_stop(text) or is_rejection(text):
+            if text.endswith((".", "!", "?")):
+                self._send_flight(flight)
+            else:
+                self._resend = self.loop.call_later(min(0.025, remaining), self._settle_interrupt, flight)
             return
-        delay = remaining if not text or prefix else min(0.15, remaining)
+        delay = remaining if not text or prefix or partial_interrupt(text) else min(0.15, remaining)
         self._resend = self.loop.call_later(delay, self._send_flight, flight)
+
+    def _settle_interrupt(self, flight: dict[str, Any]) -> None:
+        if flight is not self.in_flight or flight["submitted"]:
+            return
+        if is_rejection(flight["text"]) and self._interrupt_single():
+            flight["interrupted"] = True
+            remaining = max(0.0, TRAILING - (time.monotonic() - flight["at"]))
+            self._resend = self.loop.call_later(min(0.15, remaining), self._send_flight, flight)
+            return
+        self._send_flight(flight)
 
     def _send_flight(self, flight: dict[str, Any], *, retry: bool = False) -> None:
         text = flight["text"].strip()
@@ -634,7 +647,7 @@ class Voice:
             return
         if self._turn_issue is recovery.OFFLINE and not retry:
             return
-        if not text or correction_prefix(text):
+        if not text or correction_prefix(text) or (self._submitted and partial_interrupt(text) and not is_rejection(text)):
             self.reply(flight["id"], "What did you want instead?" if text else "I didn't catch that.")
             self._issue(recovery.EMPTY)
             self._render()
@@ -642,7 +655,7 @@ class Voice:
         if dismisses(text) or (is_stop(text) and (flight.get("interrupted") or len(self._submitted | self._pending) == 1)):
             self.stop_turn()
             return
-        if is_rejection(text) and self._interrupt_single():
+        if is_rejection(text) and (flight.get("interrupted") or self._interrupt_single()):
             self.reply(flight["id"], "The person stopped the previous request. Don't assume what finished.", quiet=True)
             return
         if self.asking() and is_bare_yes(text):
