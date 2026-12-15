@@ -95,7 +95,7 @@ const found = metadataOnly ? mail.candidates(widened, MAIL_NOW) : [
   ...mail.candidates(legacy, MAIL_NOW, {}, { timeZone: timezone }),
 ];
 
-const updates = mail.updates(legacy, MAIL_NOW, timezone);
+const { updates, no_reply } = mail.updates(legacy, MAIL_NOW, timezone);
 for (const test of MAIL_CASES) {
   const id = `${app}:${key}:${test.id}`;
   const oldItem = items.find((item) => item.id === id);
@@ -115,7 +115,8 @@ for (const test of MAIL_CASES) {
   const expected = test.actions.filter((action) => action !== "travel_checklist");
   const beforeScore = Number(same(before, expected)) + Number(beforeReply === test.reply);
   const needsSummary = test.id === "informational" && app === "gmail" && !metadataOnly;
-  const summary = needsSummary && updates.length === 1 && (live ? !!updates[0].trim() : updates[0] === test.model.summary);
+  const summary = needsSummary && no_reply.length === 1 && no_reply[0] === id && updates.length === 1
+    && (live ? !!updates[0].trim() : updates[0] === test.model.summary);
   const offered = same(after, expected) && (!needsSummary || (summary && !suggestion))
     && (test.id !== "bill" || metadataOnly || card?.type === "bill");
   const afterScore = Number(offered) + Number(afterReply === test.reply && (app !== "gmail" || replyExpected === test.reply));

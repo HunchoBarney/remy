@@ -167,6 +167,8 @@ export class RemyClient {
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
   private updatesBlocked = false
+  private updateInventory?: string
+  private priorUpdateRequests = new Set<string>()
   private gmailUnlink?: string
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
@@ -384,7 +386,8 @@ export class RemyClient {
 
   private holdMailUpdates() {
     this.updatesBlocked = true
-    this.cancelReads("load-feed", "load-apps")
+    this.updateInventory = undefined
+    this.priorUpdateRequests = new Set([...this.pending.keys(), ...this.writes.keys()])
   }
 
   dispose() {
@@ -529,6 +532,7 @@ export class RemyClient {
       this.set({ errors })
       if (target !== "composer") {
         setTimeout(() => {
+          if (id === this.gmailUnlink) this.gmailUnlink = undefined
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
@@ -951,7 +955,8 @@ export class RemyClient {
       }
       case "settings": {
         const settings = message.settings
-        const changed = s.settings && (s.settings.epoch !== settings.epoch || s.settings.account_key !== settings.account_key || s.settings.account?.home !== settings.account?.home)
+        const changed = s.settings && (s.settings.epoch !== settings.epoch || (s.settings.account_key && s.settings.account_key !== settings.account_key)
+          || (s.settings.account?.home && s.settings.account.home !== settings.account?.home))
         if (changed) this.holdMailUpdates()
         return this.set({ settings, ...(changed ? { updates: [] } : {}) })
       }
@@ -997,11 +1002,16 @@ export class RemyClient {
         for (const id of list(message.turns, [])) this.deletedTurns.add(id)
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps": {
-        const current = !message.id || this.pending.delete(message.id) || message.id === this.gmailUnlink
+        const current = message.id && this.pending.get(message.id) === "load-apps" && !this.priorUpdateRequests.has(message.id)
+        if (message.id) this.pending.delete(message.id)
         if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
         if (Array.isArray(message.apps)) {
           if (!message.apps.some((a) => a.slug === "gmail" && a.status === "connected")) this.holdMailUpdates()
-          else if (current && !this.gmailUnlink) this.updatesBlocked = false
+          else if (current && !this.gmailUnlink) {
+            this.updateInventory = message.id
+            this.updatesBlocked = false
+          } else if (!message.id && this.updatesBlocked && !this.gmailUnlink && s.connection === "online"
+            && ![...this.pending].some(([id, target]) => target === "load-apps" && !this.priorUpdateRequests.has(id))) this.loadApps()
         }
         this.set({ apps: list(message.apps, s.apps), ...(this.updatesBlocked ? { updates: [] } : {}), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
         if (s.scan) this.scanStatus()
@@ -1021,9 +1031,20 @@ export class RemyClient {
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
-        const current = !message.id || this.pending.delete(message.id)
-        const updates = current && !this.updatesBlocked && s.connection === "online" ? list(message.updates, []) : []
-        if (!message.items && message.updates) return this.set({ updates })
+        if (message.updates_reset) {
+          this.holdMailUpdates()
+          return this.set({ updates: [] })
+        }
+        const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
+          : message.updates_for === this.updateInventory || !message.updates
+        const allowed = current && !this.updatesBlocked && s.connection === "online"
+        const updates = allowed ? list(message.updates, []) : s.updates
+        if (!message.items && message.updates) {
+          if (!allowed) return
+          const retired = new Set(message.no_reply)
+          const feed = retired.size ? s.feed.filter((item) => item.app !== "gmail" || item.kind !== "reply" || !retired.has(item.id)) : s.feed
+          return this.set({ updates, feed })
+        }
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
           this.sentReplies.add(id)

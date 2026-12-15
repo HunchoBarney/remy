@@ -283,8 +283,9 @@ export class MailActions {
     return { found, covered };
   }
 
-  updates(items: IncomingMail[], now: number, timeZone: string): string[] {
+  updates(items: IncomingMail[], now: number, timeZone: string) {
     const summaries = new Set<string>();
+    const noReply = new Set<string>();
     for (const item of items) {
       if ((item.app ?? "gmail") !== "gmail" || item.kind !== "person" || !item.canReply
         || !item.labels?.includes("INBOX") || !item.labels.includes("UNREAD") || item.labels.includes("CATEGORY_PROMOTIONS")) continue;
@@ -292,8 +293,9 @@ export class MailActions {
       if (verdict?.intent !== "informational" || verdict.reply_expected || !verdict.summary.trim()) continue;
       if (this.candidates([item], now, {}, { timeZone, localOnly: true }).length) continue;
       summaries.add(verdict.summary);
+      noReply.add(item.id);
     }
-    return [...summaries];
+    return { updates: [...summaries], no_reply: [...noReply] };
   }
 
   candidates(items: IncomingMail[], now: number, profile: TravelProfile = {},

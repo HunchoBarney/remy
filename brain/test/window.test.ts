@@ -3925,10 +3925,15 @@ for (const path of ["reconnect", "scheduled", "partial"] as const) test(`KAR-376
     async () => [{ intent: "informational", actions: [], reply_expected: false, summary }]);
   ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture", mailActions: true });
   legacy.ws.serializeAttachment({ home: "owner", suggestions: true });
+  const pending = await inside.feedNow("owner", "UTC", undefined, false, true);
+  assert.equal(pending.items.length, 1);
+  assert.equal(pending.items[0].reply_expected, null);
+  inventories = 0;
   const refresh = () => path === "scheduled" ? inside.suggest() : inside.refreshMail("owner", "UTC", ws);
   await refresh();
   const frame = sent.findLast((m) => m.type === "feed");
   assert.deepEqual(frame?.updates, [summary]);
+  assert.deepEqual(frame?.no_reply, [pending.items[0].id]);
   assert.deepEqual(frame?.items ?? [], []);
   assert.equal(JSON.stringify(frame).includes("Synthetic private body"), false);
   assert.equal(sent.some((m) => m.type === "offer.alert" || m.type === "suggestion" || m.suggestions?.length), false);
@@ -3954,6 +3959,40 @@ for (const path of ["reconnect", "scheduled", "partial"] as const) test(`KAR-376
   assert.equal(inventories, 1);
   assert.equal((await inside.feedNow("owner", "UTC", undefined, false, true)).updates?.length ?? 0, 0);
   if (path === "partial") await assert.rejects(inside.feedNow("owner", "UTC", undefined, true, true), /Couldn't check Google Calendar/);
+});
+
+test("KAR-376: Gmail unlink resets every capable window and a prior refresh cannot publish after reconnection", async () => {
+  const { instance, ws, say, sent, connect } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  const second = connect();
+  second.ws.serializeAttachment({ home: "owner", suggestions: true, mailActions: true, updateInventory: "second" });
+  const legacy = connect();
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, suggestions: true, install: "fixture" });
+  let connected = true;
+  inside.apps = async () => ({
+    list: async () => connected ? [{ slug: "gmail", name: "Gmail", status: "connected" }] : [],
+    disconnect: async () => { connected = false; },
+  });
+  await say({ type: "apps.list", id: "original" });
+  assert.equal((ws.deserializeAttachment() as any).updateInventory, "original");
+  const before = inside.updateGeneration;
+  const run = async () => ({ messages: [] });
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  await say({ type: "apps.disconnect", id: "unlink", slug: "gmail" });
+  assert.equal(connected, false);
+  for (const window of [{ ws, sent }, second]) {
+    assert.ok(window.sent.some((m) => m.type === "feed" && m.updates_reset));
+    assert.equal((window.ws.deserializeAttachment() as any).updateInventory, undefined);
+  }
+  assert.equal(legacy.sent.some((m) => m.updates_reset), false);
+  connected = true;
+  await say({ type: "apps.list", id: "current" });
+  sent.length = 0;
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, before);
+  assert.deepEqual(sent, []);
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, inside.updateGeneration);
+  assert.equal(sent[0]?.updates_for, "current");
 });
 
 test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {

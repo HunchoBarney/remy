@@ -10,9 +10,11 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { NeedsYou } from "./needs-you"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => <span>{value}</span> }))
 const summary = "The west entrance closes Thursday for painting; use the east entrance."
 const update: Inbound = { type: "feed", items: [], updates: [summary] }
-const connected: Inbound = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }
+const connected = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] } satisfies Inbound
 let unmount: () => void
 afterEach(() => { unmount(); vi.useRealTimers(); localStorage.clear() })
 
@@ -22,6 +24,11 @@ function mount(full = false) {
   const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (f) => { receive = f; return () => {} } })
   client.start()
   const push = (m: Inbound) => act(() => receive(m))
+  const confirmGmail = () => {
+    const request = sent.filter((m) => m.type === "apps.list").at(-1)!
+    push({ ...connected, id: request.id })
+    return request.id
+  }
   const el = document.createElement("div")
   document.body.append(el)
   const root = createRoot(el)
@@ -30,7 +37,7 @@ function mount(full = false) {
   push({ type: "connection", state: "online" })
   push(connected)
   act(() => root.render(<RemyProvider client={client}><TooltipProvider><NeedsYou full={full} cards={!full} /></TooltipProvider></RemyProvider>))
-  return { client, push, el, sent }
+  return { client, push, el, sent, confirmGmail }
 }
 
 it.each([true, false])("renders one read-only update outside triage and drafts (Inbox: %s)", (full) => {
@@ -44,26 +51,23 @@ it.each([true, false])("renders one read-only update outside triage and drafts (
   expect(sent.some((m) => m.type === "feed.draft" || m.type === "feed.send")).toBe(false)
 })
 
-it("drops updates on a legacy or empty feed, disconnect or account change", () => {
-  const { push, el } = mount()
-  for (const next of [
+it.each([
     { type: "feed", items: [] },
     { type: "feed", items: [], updates: [] },
     { type: "feed" },
     { type: "settings", settings: { account_key: "two", epoch: "first", apps: [], hotkey: "" } },
     { type: "settings", settings: { epoch: "next", apps: [], hotkey: "" } },
     { type: "connection", state: "offline" },
-  ] satisfies Inbound[]) {
-    push(connected)
-    push(update)
-    expect(el.textContent).toContain(summary)
-    push(next)
-    expect(el.textContent).not.toContain(summary)
-  }
+  ] satisfies Inbound[])("drops updates on a legacy or empty feed, disconnect or account change: $type", (next) => {
+  const { push, el } = mount()
+  push(update)
+  expect(el.textContent).toContain(summary)
+  push(next)
+  expect(el.textContent).not.toContain(summary)
 })
 
 it.each([true, false])("keeps Gmail updates cleared across unlink (late feed first: %s)", (first) => {
-  const { client, push, el, sent } = mount()
+  const { client, push, el, sent, confirmGmail } = mount()
   const old = sent.find((m) => m.type === "feed.get")!
   push(update)
   expect(el.textContent).toContain(summary)
@@ -78,8 +82,12 @@ it.each([true, false])("keeps Gmail updates cleared across unlink (late feed fir
   expect(el.textContent).not.toContain(summary)
   push(connected)
   push({ ...update, id: old.id })
-  expect(el.textContent).not.toContain(summary)
   push(update)
+  expect(el.textContent).not.toContain(summary)
+  const inventory = confirmGmail()
+  push(update)
+  expect(el.textContent).not.toContain(summary)
+  push({ ...update, updates_for: inventory })
   expect(el.textContent).toContain(summary)
   push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "needs_auth" }] })
   expect(el.textContent).not.toContain(summary)
@@ -99,6 +107,57 @@ it("replaces just the read-only summaries without refreshing pending actions", (
   expect(client.state.feed).toBe(actions)
 })
 
+it("retires only the classified Gmail reply when the FYI arrives", async () => {
+  const { client, push, el } = mount(true)
+  const item = { title: "Entrance", id: "gmail:closure", kind: "reply", app: "gmail", at: Date.now(), reply_expected: null } as const
+  push({ type: "feed", items: [item, { ...item, title: "Other question", id: "gmail:meeting" }] })
+  expect(el.textContent).toContain("Entrance")
+  push({ type: "feed", updates: [summary], no_reply: [item.id] })
+  expect(el.textContent).toContain(summary)
+  await vi.waitFor(async () => {
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(el.querySelectorAll("[data-item]")).toHaveLength(1)
+  }, { interval: 10, timeout: 3000 })
+  expect(el.textContent).not.toContain("Entrance")
+  expect(client.state.feed.map((m) => m.id)).toEqual(["gmail:meeting"])
+})
+
+it("accepts a current write's updates but never replaces newer updates with a stale response", async () => {
+  const { client, push, sent, el, confirmGmail } = mount(true)
+  const action = { type: "feed.act", item: "github:review", action: "snooze" } as const
+  push(update)
+  let done!: Promise<unknown>
+  act(() => { done = client.write(action, "review", "feed") })
+  const first = sent.filter((m) => m.type === "feed.act").at(-1)!
+  push({ ...update, id: first.id })
+  await done
+  expect(el.textContent).toContain(summary)
+  act(() => { done = client.write(action, "review", "feed") })
+  const late = sent.filter((m) => m.type === "feed.act").at(-1)!
+  push({ type: "apps", apps: [] })
+  push(connected)
+  const inventory = confirmGmail()
+  push({ type: "feed", updates: ["Current account only"], updates_for: inventory })
+  push({ ...update, id: late.id })
+  await done
+  expect(el.textContent).toContain("Current account only")
+  expect(el.textContent).not.toContain(summary)
+})
+
+it("allows fresh updates after a timed-out unlink only once Gmail is confirmed connected", () => {
+  vi.useFakeTimers()
+  const { client, push, el, confirmGmail } = mount()
+  act(() => client.send({ type: "apps.disconnect", slug: "gmail" }, "settings"))
+  act(() => vi.advanceTimersByTime(16000))
+  push(update)
+  expect(el.textContent).not.toContain(summary)
+  push({ type: "connection", state: "offline" })
+  push({ type: "connection", state: "online" })
+  const inventory = confirmGmail()
+  push({ ...update, updates_for: inventory })
+  expect(el.textContent).toContain(summary)
+})
+
 it("rejects late updates during sign-out and after the account changes", () => {
   const { push, el, client } = mount()
   push(update)
@@ -108,6 +167,23 @@ it("rejects late updates during sign-out and after the account changes", () => {
   expect(el.textContent).not.toContain(summary)
   push({ type: "settings", settings: { account_key: "two", epoch: "second", apps: [], hotkey: "" } })
   push(update)
+  expect(el.textContent).not.toContain(summary)
+})
+
+it("ignores obsolete pushes on a second window even after Gmail reconnects", () => {
+  const { push, el, confirmGmail } = mount()
+  const original = confirmGmail()
+  push({ ...update, updates_for: original })
+  expect(el.textContent).toContain(summary)
+  push({ type: "feed", updates_reset: true })
+  push(connected)
+  push({ ...update, updates_for: original })
+  expect(el.textContent).not.toContain(summary)
+  const current = confirmGmail()
+  expect(current).not.toBe(original)
+  push({ type: "feed", updates: ["Current account only"], updates_for: current })
+  push({ type: "feed", updates: [summary], updates_for: original })
+  expect(el.textContent).toContain("Current account only")
   expect(el.textContent).not.toContain(summary)
 })
 

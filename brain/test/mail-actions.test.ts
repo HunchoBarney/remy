@@ -18,12 +18,12 @@ test("KAR-376: only a current, verified unread personal FYI becomes a single rea
   const summary = "The west entrance closes Thursday.";
   const invite = { ...notice, id: "gmail:invite", subject: "Studio invitation", text: "You’re invited Friday, Dec 11, 2026. Please RSVP by Dec 8, 2026." };
   await mail.check([notice, invite], now, async (batch) => batch.map(() => ({ intent: "informational", actions: [], reply_expected: false, summary })));
-  assert.deepEqual(mail.updates([notice, notice], now, "UTC"), [summary]);
+  assert.deepEqual(mail.updates([notice, notice], now, "UTC"), { updates: [summary], no_reply: [notice.id] });
   for (const change of [
     { canReply: false }, { at: now - 1 }, { kind: "newsletter" }, { kind: "promotion" }, { app: "outlook" },
     { labels: ["INBOX"] }, { labels: ["UNREAD"] }, { labels: ["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"] }, invite,
   ] satisfies Partial<IncomingMail>[]) {
-    assert.deepEqual(mail.updates([{ ...notice, ...change }], now, "UTC"), []);
+    assert.deepEqual(mail.updates([{ ...notice, ...change }], now, "UTC"), { updates: [], no_reply: [] });
   }
 });
 
