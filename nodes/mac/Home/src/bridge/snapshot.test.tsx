@@ -131,9 +131,9 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
 
   it("replaces each part in place as the brain sends it, and drops what has gone", () => {
     firstOpen()
-    const { client, push } = open()
+    const { client, push, sent } = open()
     push({ type: "connection", state: "online" })
-    push({ type: "feed", id: "x", items: [item("a", "Lunch Friday?"), item("c", "New one")] })
+    push({ type: "feed", id: sent.find((m) => m.type === "feed.get")!.id, items: [item("a", "Lunch Friday?"), item("c", "New one")] })
     expect(client.state.feed.map((f) => f.id)).toEqual(["a", "c"])
     expect(client.state.stale.feed).toBeUndefined()
     expect(client.state.stale.tasks).toBeDefined()
