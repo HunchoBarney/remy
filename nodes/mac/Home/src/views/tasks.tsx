@@ -15,6 +15,7 @@ import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
+import { Fresh, StaleLine } from "@/components/stale"
 
 const DAY = 86_400_000
 const startOf = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime() }
@@ -94,7 +95,7 @@ export const openTasksOn = (filter: TaskFilter) => { nextFilter = filter }
 
 export function Tasks() {
   const client = useClient()
-  const { tasks: data, errors, sent } = useRemyState()
+  const { tasks: data, errors, sent, stale, macFresh } = useRemyState()
   const [filter, setFilter] = useState<TaskFilter>(() => {
     const first = nextFilter ?? "today"
     nextFilter = undefined
@@ -112,6 +113,7 @@ export function Tasks() {
   const byId = new Map(lists.map((l) => [l.id, l]))
   const writable = lists.filter((l) => l.writable)
   const target = writable.find((l) => l.id === listId) ?? writable.find((l) => l.default) ?? writable[0]
+  const confirmed = stale.tasks === undefined || (macFresh.tasks && target?.source === "mac") ? target : undefined
   const parsed = useMemo(() => (text.trim() ? chrono.parse(text, new Date(now), { forwardDate: true })[0] : undefined), [text, now])
   const sources = [...new Set(lists.map((l) => l.source))]
   const open = (data?.tasks ?? []).filter((t) => !source || byId.get(t.list)?.source === source)
@@ -137,15 +139,15 @@ export function Tasks() {
 
   const add = () => {
     const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
-    if (taskDrafts.get(client)?.adding || !title || !target) return
+    if (taskDrafts.get(client)?.adding || !title || !confirmed) return
     const due = parsed?.start.date().getTime()
-    updateDraft({ adding: { previousReceipt: receipt, due, source: target.source } })
-    client.send({ type: "tasks.create", task: { list: target.id, title, due, due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
+    updateDraft({ adding: { previousReceipt: receipt, due, source: confirmed.source } })
+    client.send({ type: "tasks.create", task: { list: confirmed.id, title, due, due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
   }
   return (
     <div className="mx-auto w-full max-w-[720px] px-8 pt-2 pb-10">
       <div className="rounded-2xl border bg-card p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
-        <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); add() }}>
+        <form className="flex items-center gap-2" onKeyDown={(event) => { if (event.key === "Enter" && event.repeat) event.preventDefault() }} onSubmit={(event) => { event.preventDefault(); add() }}>
           <Plus className="ml-1.5 size-4 shrink-0 text-muted-foreground" />
           <input value={text} onChange={(e) => updateDraft({ text: e.target.value })} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {writable.length > 1 && (
@@ -153,7 +155,7 @@ export function Tasks() {
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
             </select>
           )}
-          <Button type="submit" size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={Boolean(adding) || !text.trim() || !target}>{adding ? "Adding…" : "Add"}</Button>
+          <Button key={confirmed?.id} type="submit" size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={Boolean(adding) || !text.trim() || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
         </form>
         <AnimatePresence initial={false}>
           {parsed && (
@@ -179,7 +181,7 @@ export function Tasks() {
         </ToggleGroup>
       </div>
 
-      <div className="mt-4">
+      <Fresh parts={["tasks"]}><div className="mt-4">
         {!data ? (
           <div className="space-y-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-11 rounded-lg" />)}</div>
         ) : groups.length === 0 ? (
@@ -191,7 +193,7 @@ export function Tasks() {
               <motion.ul layout>
                 <AnimatePresence initial={false}>
                   {ts.map((t) => (
-                    <motion.li key={t.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
+                    <motion.li key={t.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && byId.get(t.list)?.source === "mac") || undefined}>
                       <Row task={t} list={byId.get(t.list)} />
                     </motion.li>
                   ))}
@@ -200,7 +202,8 @@ export function Tasks() {
             </section>
           ))
         )}
-      </div>
+      </div></Fresh>
+      <StaleLine parts={["tasks"]} />
     </div>
   )
 }

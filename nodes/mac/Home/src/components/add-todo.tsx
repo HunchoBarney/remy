@@ -39,7 +39,7 @@ export const alreadyToDo = (item: FeedItem, tasks: Task[] | undefined) =>
 /** look: "icon" for hover rows, "short" for a card that already has three buttons, "full" otherwise. */
 export function AddToDo({ item, look = "full", className }: { item: FeedItem; look?: "icon" | "short" | "full"; className?: string }) {
   const client = useClient()
-  const { tasks, errors } = useRemyState()
+  const { tasks, errors, stale } = useRemyState()
   const [added, setAdded] = useState(false)
   const target = `todo-${item.id}`
   const failed = errors[target]
@@ -51,11 +51,12 @@ export function AddToDo({ item, look = "full", className }: { item: FeedItem; lo
   }, [failed, client, target])
   const list = toDoList(tasks?.lists)
   const has = added || alreadyToDo(item, tasks?.tasks)
+  const waiting = stale.feed !== undefined || stale.tasks !== undefined
   if (!list && !has) return null
   const todo = toDoFor(item)
   const due = taskDeadline(todo.due, todo.due_all_day, clock())?.context ?? ""
   const add = () => {
-    if (!list || has) return
+    if (!list || has || waiting) return
     setAdded(true)
     client.send({ type: "tasks.create", task: { list: list.id, ...todo } }, target)
     toast(`Added to ${list.name}`, { description: `${todo.title}, ${due}` })
@@ -63,13 +64,13 @@ export function AddToDo({ item, look = "full", className }: { item: FeedItem; lo
   const label = has ? "In your to-dos" : `Add to to-dos, ${due}`
   if (look === "icon") {
     return (
-      <Button size="icon-xs" variant="ghost" aria-label={label} title={label} disabled={has} onClick={add} className={cn("rounded-full text-muted-foreground", className)}>
+      <Button key={waiting ? "saved" : "live"} size="icon-xs" variant="ghost" aria-label={label} title={label} aria-disabled={waiting || undefined} disabled={has} onClick={add} className={cn("rounded-full text-muted-foreground", className)}>
         {has ? <Check /> : <ListPlus />}
       </Button>
     )
   }
   return (
-    <Button size="xs" variant="ghost" aria-label={label} disabled={has} onClick={add} className={cn("rounded-full px-2 text-muted-foreground disabled:opacity-100", className)}>
+    <Button key={waiting ? "saved" : "live"} size="xs" variant="ghost" aria-label={label} aria-disabled={waiting || undefined} disabled={has} onClick={add} className={cn("rounded-full px-2 text-muted-foreground disabled:opacity-100", className)}>
       {has ? <><Check /> {look === "short" ? "To-do" : "In to-dos"}</> : <><ListPlus /> {look === "short" ? "To-do" : "Add to to-dos"}</>}
     </Button>
   )

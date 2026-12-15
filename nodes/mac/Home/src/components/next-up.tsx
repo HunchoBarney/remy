@@ -49,8 +49,8 @@ export const drivable = (place?: string) => {
 /** When to leave for the event, from the Mac's drive time; a calendar's own leave-by stands in until it answers. */
 export function useLeave(e: CalEvent | undefined, now: number) {
   const client = useClient()
-  const { travel } = useRemyState()
-  const ask = e && !e.all_day && drivable(e.place) && e.start > now && e.start - now < TRAVEL_AHEAD ? e : undefined
+  const { travel, stale } = useRemyState()
+  const ask = stale.calendar === undefined && e && !e.all_day && drivable(e.place) && e.start > now && e.start - now < TRAVEL_AHEAD ? e : undefined
   useEffect(() => {
     if (!ask) return
     client.loadTravel(ask)
