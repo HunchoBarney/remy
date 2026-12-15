@@ -3895,7 +3895,7 @@ test("KAR-432: read flight confirmations enter the scoped mail intake without be
     [["question", false, "fixture"], ["flight", false, "fixture"]]);
 });
 
-test("KAR-376: a lone FYI refreshes the capable feed without a suggestion, reply or alert", async () => {
+for (const path of ["reconnect", "scheduled", "partial"] as const) test(`KAR-376: a lone FYI refreshes and clears without a suggestion, reply or alert (${path})`, async () => {
   const { instance, sql, ws, sent, connect } = home();
   const legacy = connect();
   const inside = instance as any;
@@ -3906,30 +3906,54 @@ test("KAR-376: a lone FYI refreshes the capable feed without a suggestion, reply
     subject: "FYI: West entrance closed Thursday", messageText: "Synthetic private body", messageTimestamp: new Date(now - 1000).toISOString(),
     payload: { headers: [{ name: "From", value: "Avery <avery@example.test>" }] },
   };
+  let unread = true;
   const run = async (tool: string, args: Record<string, unknown>) => {
     assert.equal(tool, "GMAIL_FETCH_EMAILS");
     const query = String(args.query);
-    return { messages: query.includes("is:unread") || query.startsWith("after:") ? [message] : [] };
+    return { messages: unread && (query.includes("is:unread") || query.startsWith("after:")) ? [message] : [] };
   };
   const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
-  inside.cloudReads = async () => ({ feedApps: ["gmail"], run, gmail });
+  let inventories = 0;
+  inside.cloudReads = async () => {
+    inventories++;
+    return { apps: ["gmail"], feedApps: ["gmail"], run, gmail, calendarUnavailable: path === "partial" };
+  };
+  inside.suggestions.configure({ kinds: { brief: false } });
+  inside.suggestions.mute("gmail.cleanup");
   inside.promiseReader = () => undefined;
   inside.checkMail = async (_home: string, at: number) => inside.mail.check(inside.feed.newMail(gmail, true), at,
     async () => [{ intent: "informational", actions: [], reply_expected: false, summary }]);
   ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture", mailActions: true });
   legacy.ws.serializeAttachment({ home: "owner", suggestions: true });
-  await inside.refreshMail("owner", "UTC", ws);
+  const refresh = () => path === "scheduled" ? inside.suggest() : inside.refreshMail("owner", "UTC", ws);
+  await refresh();
   const frame = sent.findLast((m) => m.type === "feed");
   assert.deepEqual(frame?.updates, [summary]);
-  assert.deepEqual(frame?.items, []);
+  assert.deepEqual(frame?.items ?? [], []);
   assert.equal(JSON.stringify(frame).includes("Synthetic private body"), false);
   assert.equal(sent.some((m) => m.type === "offer.alert" || m.type === "suggestion" || m.suggestions?.length), false);
   assert.equal(legacy.sent.some((m) => m.updates), false);
+  const initialReads = inventories;
   assert.equal((await inside.feedNow("owner", "UTC")).updates, undefined);
   assert.equal((await inside.feedNow("owner", "UTC", ["reply"], false, true)).updates, undefined);
   assert.deepEqual(sql.exec("SELECT * FROM feed_drafts").toArray(), []);
-  inside.feed.hide(`gmail:${accountKey("fixture")}:notice`);
+  if (path === "partial") {
+    const current = await inside.feedNow("owner", "UTC", undefined, true, true);
+    assert.deepEqual(current.updates, [summary]);
+    assert.deepEqual(current.partial, ["googlecalendar"]);
+  }
+  unread = false;
+  sent.length = 0;
+  await inside.feed.invalidateGmailAfterRead();
+  inventories = 0;
+  await refresh();
+  const cleared = sent.findLast((m) => m.type === "feed");
+  assert.ok(cleared);
+  assert.deepEqual(cleared.updates ?? [], []);
+  assert.equal(initialReads, 1);
+  assert.equal(inventories, 1);
   assert.equal((await inside.feedNow("owner", "UTC", undefined, false, true)).updates?.length ?? 0, 0);
+  if (path === "partial") await assert.rejects(inside.feedNow("owner", "UTC", undefined, true, true), /Couldn't check Google Calendar/);
 });
 
 test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {

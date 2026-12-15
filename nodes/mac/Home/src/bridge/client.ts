@@ -166,6 +166,8 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private updatesBlocked = false
+  private gmailUnlink?: string
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -300,6 +302,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.holdMailUpdates()
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -377,6 +380,11 @@ export class RemyClient {
 
   private cancelReads(...targets: string[]) {
     for (const [id, target] of this.pending) if (targets.includes(target)) this.pending.delete(id)
+  }
+
+  private holdMailUpdates() {
+    this.updatesBlocked = true
+    this.cancelReads("load-feed", "load-apps")
   }
 
   dispose() {
@@ -506,9 +514,13 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
-    if (message.type === "account.sign_out" || (message.type === "apps.disconnect" && message.slug === "gmail")) this.set({ updates: [] })
     const id = message.id ?? nextId()
     if (this.heldForStale(message)) return id
+    if (message.type === "account.sign_out" || (message.type === "apps.disconnect" && message.slug === "gmail")) {
+      if (message.type === "apps.disconnect") this.gmailUnlink = id
+      this.holdMailUpdates()
+      this.set({ updates: [] })
+    }
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
@@ -940,6 +952,7 @@ export class RemyClient {
       case "settings": {
         const settings = message.settings
         const changed = s.settings && (s.settings.epoch !== settings.epoch || s.settings.account_key !== settings.account_key || s.settings.account?.home !== settings.account?.home)
+        if (changed) this.holdMailUpdates()
         return this.set({ settings, ...(changed ? { updates: [] } : {}) })
       }
       case "tv.found":
@@ -983,11 +996,17 @@ export class RemyClient {
         if (message.id) this.pending.delete(message.id)
         for (const id of list(message.turns, [])) this.deletedTurns.add(id)
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
-      case "apps":
-        if (message.id) this.pending.delete(message.id)
-        this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+      case "apps": {
+        const current = !message.id || this.pending.delete(message.id) || message.id === this.gmailUnlink
+        if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
+        if (Array.isArray(message.apps)) {
+          if (!message.apps.some((a) => a.slug === "gmail" && a.status === "connected")) this.holdMailUpdates()
+          else if (current && !this.gmailUnlink) this.updatesBlocked = false
+        }
+        this.set({ apps: list(message.apps, s.apps), ...(this.updatesBlocked ? { updates: [] } : {}), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
         if (s.scan) this.scanStatus()
         return
+      }
       case "device.state":
         return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
       case "devices":
@@ -1002,7 +1021,9 @@ export class RemyClient {
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
-        if (message.id) this.pending.delete(message.id)
+        const current = !message.id || this.pending.delete(message.id)
+        const updates = current && !this.updatesBlocked && s.connection === "online" ? list(message.updates, []) : []
+        if (!message.items && message.updates) return this.set({ updates })
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
           this.sentReplies.add(id)
@@ -1023,7 +1044,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
-          updates: s.connection === "online" && Array.isArray(message.items) ? list(message.updates, []) : [],
+          updates,
           unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),
@@ -1051,6 +1072,7 @@ export class RemyClient {
         return
       }
       case "error": {
+        if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return

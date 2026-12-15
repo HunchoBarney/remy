@@ -2243,10 +2243,7 @@ export class Home extends DurableObject<Env> {
         this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       }
     }
-    if (sockets.some((socket) => attached(socket).mailActions) && (freshMail || (feed && this.hasMailUpdate(feed.items)))) {
-      const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
-      for (const socket of sockets) if (attached(socket).mailActions) socket.send(JSON.stringify({ type: "feed", ...snapshot }));
-    }
+    if (feed || freshMail) await this.pushMailFeed(sockets, home, timeZone, gmail, feed?.partial ?? [], freshMail);
   }
 
   /** New offers from any check: a `suggestion` frame to each of `sockets`, and `offer.alert` to each Mac that advertises it for an important one, sharing one spoken cap a day. */
@@ -2277,8 +2274,18 @@ export class Home extends DurableObject<Env> {
     return settings.on && settings.kinds.offer && !settings.muted.some((muted) => muted.id === MAIL_RULE.id);
   }
 
-  private hasMailUpdate(items: FeedItem[]): boolean {
-    return items.some((item) => item.app === "gmail" && item.kind === "reply" && this.mail.get(item.id, item.at, true)?.intent === "informational");
+  private mailUpdates(gmail: MailSource[], timeZone: string, partial: string[]): string[] {
+    return gmail.length && !partial.includes("gmail") && this.mailEnabled()
+      ? this.mail.updates(this.feed.newMail(gmail, true), Date.now(), timeZone) : [];
+  }
+
+  private async pushMailFeed(sockets: WebSocket[], home: string | undefined, timeZone: string, gmail: MailSource[], partial: string[], fresh: boolean) {
+    const targets = sockets.filter((socket) => attached(socket).mailActions);
+    if (!targets.length) return;
+    const snapshot = fresh ? await this.feedNow(home, timeZone, undefined, false, true)
+      : { updates: this.mailUpdates(gmail, timeZone, partial) };
+    const frame = JSON.stringify({ type: "feed", ...snapshot });
+    for (const socket of targets) this.pushToSocket(socket, frame);
   }
 
   private async checkMail(home: string | undefined, now: number, timeZone: string, sources: readonly MailSource[],
@@ -2343,10 +2350,7 @@ export class Home extends DurableObject<Env> {
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
       await this.deliverFresh(fresh, current, now, timeZone, []);
       for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
-      if (!localOnly && sockets.some((socket) => attached(socket).mailActions) && (fresh.length || this.hasMailUpdate(items))) {
-        const snapshot = await this.feedNow(home, timeZone, undefined, false, true);
-        for (const socket of sockets) if (attached(socket).mailActions) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot }));
-      }
+      if (!localOnly) await this.pushMailFeed(sockets, home, timeZone, gmail, partial, fresh.length > 0);
     })().catch((error) => {
       console.warn(JSON.stringify({ event: "mail_refresh_failed", ...feedFailure(error) }));
     }).finally(async () => {
@@ -4588,12 +4592,11 @@ export class Home extends DurableObject<Env> {
       failed.push("googlecalendar");
     }
     const shown = mailActions ? items.map((item) => this.withMailReply(item)).filter((item) => item.reply_expected !== false) : items;
-    if (reportFailure && !shown.length && failed.length) {
+    const updates = mailActions && !kinds?.length ? this.mailUpdates(gmail, timeZone, partial) : [];
+    if (reportFailure && !shown.length && !updates.length && failed.length) {
       const names = failed.map((app) => APP_NAMES[app] ?? CALENDAR_APPS[app]?.name ?? app).join(", ");
       throw new Refusal(`Couldn't check ${names}. Try again.`);
     }
-    const updates = mailActions && gmail.length && !kinds?.length && !partial.includes("gmail") && this.mailEnabled()
-      ? this.mail.updates(this.feed.newMail(gmail, true), Date.now(), timeZone) : [];
     return { items: shown, at: Date.now(), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}) };
   }
 
