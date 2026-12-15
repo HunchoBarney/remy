@@ -44,6 +44,13 @@ final class ScanProgress {
     }
 
     private(set) var latest: Scan?
+    private struct Retry {
+        let request: String
+        let scan: String
+        var refusal: String?
+    }
+    private var retried: Retry?
+    var retryRefusal: String? { retried?.refusal }
     /// Sends to the brain; the default drops the message, for tests and the harness.
     @ObservationIgnored var send: (_ message: [String: Any]) -> Void = { _ in }
     /// The count-only line for on-device speech, once per scan, from a pushed terminal frame only.
@@ -55,6 +62,9 @@ final class ScanProgress {
     func fromBrain(_ message: JSONValue) -> Bool {
         guard let frame = message.object, let scan = Scan(frame) else { return false }
         if let latest, latest.id != scan.id, latest.startedAt > scan.startedAt { return true }
+        if let retried, retried.scan != scan.id || !scan.retry || frame["id"]?.string == retried.request {
+            retireRetry()
+        }
         latest = scan
         let pushed = frame["id"] == nil
         if pushed, scan.state != .running, !spoken.contains(scan.id), let speak = frame["speak"]?.object,
@@ -73,11 +83,23 @@ final class ScanProgress {
     /// Runs a partial or failed scan again; the brain refuses one that isn't the latest or isn't retryable.
     func retry() {
         guard let latest, latest.retry else { return }
-        send(["type": "scan.retry", "id": "scan-retry-" + UUID().uuidString, "scan": latest.id])
+        let request = "scan-retry-" + UUID().uuidString
+        retried = Retry(request: request, scan: latest.id)
+        send(["type": "scan.retry", "id": request, "scan": latest.id])
+    }
+
+    func refuseRetry(_ request: String, reason: String) {
+        guard retried?.request == request, retried?.refusal == nil else { return }
+        retried?.refusal = reason
+    }
+
+    func retireRetry() {
+        retried = nil
     }
 
     /// Sign-out or a different account: nothing from the old scan carries over.
     func reset() {
+        retireRetry()
         latest = nil
         spoken = []
     }

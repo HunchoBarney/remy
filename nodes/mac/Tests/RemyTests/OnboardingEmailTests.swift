@@ -433,6 +433,53 @@ struct OnboardingEmailTests {
         #expect(model.emailPhase == .signingIn)
     }
 
+    @Test func aRetryRefusalBelongsOnlyToItsRequestAndScan() throws {
+        let (model, _) = atEmail(defaults())
+        let scans = ScanProgress()
+        var requests: [[String: Any]] = []
+        scans.send = { requests.append($0) }
+        model.scans = scans
+        scans.fromBrain(frame("partial", retry: true))
+        model.retryScan()
+        let first = try #require(requests.last?["id"] as? String)
+        model.retryScan()
+        let second = try #require(requests.last?["id"] as? String)
+        #expect(first != second)
+        _ = model.fromBrain(["type": "error", "id": first, "error": "Old refusal"])
+        #expect(model.scanRefusal == nil)
+        _ = model.fromBrain(["type": "error", "id": second, "error": "Reconnect Gmail."])
+        scans.fromBrain(frame("partial", retry: true, id: "scan-status-2"))
+        #expect(model.scanRefusal == "Reconnect Gmail.")
+
+        scans.fromBrain(frame("done", scan: "new"))
+        #expect(model.scanRefusal == nil)
+        _ = model.fromBrain(["type": "error", "id": second, "error": "Late refusal"])
+        #expect(model.emailPhase == .connected(scans.latest))
+    }
+
+    @Test(arguments: ["new scan", "disconnect", "account change", "close"])
+    func aPendingRetryCannotRefuseAfterItsScanOrSessionEnds(_ end: String) throws {
+        let (model, _) = atEmail(defaults())
+        let scans = ScanProgress()
+        var request: [String: Any]?
+        scans.send = { request = $0 }
+        model.scans = scans
+        scans.fromBrain(frame("failed", retry: true))
+        model.retryScan()
+        let id = try #require(request?["id"] as? String)
+        switch end {
+        case "new scan": scans.fromBrain(frame("partial", scan: "new", retry: true))
+        case "disconnect": model.disconnected()
+        case "account change":
+            model.forgetAccount()
+            scans.fromBrain(frame("failed", retry: true))
+        default: model.closed()
+        }
+        _ = model.fromBrain(["type": "error", "id": id, "error": "Old refusal"])
+        #expect(model.scanRefusal == nil)
+        #expect(EmailCopy.retries(model.emailPhase))
+    }
+
     @Test func theFilmsHomeIsDrawnOffEveryDisplay() {
         let screens = [CGRect(x: 0, y: 0, width: 3024, height: 1964), CGRect(x: -2560, y: 200, width: 2560, height: 1440),
                        CGRect(x: 3024, y: -1080, width: 1920, height: 1080)]

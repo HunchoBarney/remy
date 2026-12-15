@@ -570,7 +570,7 @@ final class Onboarding {
     /// The person pressed Connect or Try again, so a late Gmail status doesn't skip the step.
     var emailTried = false
     /// Why the brain refused Try again on Gmail's scan, until the person acts.
-    var scanRefusal: String?
+    var scanRefusal: String? { scans?.retryRefusal }
 
     @ObservationIgnored private let check: (Permission) -> Bool
     /// A check that sees a grant this process can't yet, for Screen Recording; nil in tests.
@@ -689,6 +689,7 @@ final class Onboarding {
 
     func disconnected() {
         apps.reset()
+        scans?.retireRetry()
     }
 
     func forgetAccount() {
@@ -696,7 +697,6 @@ final class Onboarding {
         scans?.reset()
         apps.reset()
         emailTried = false
-        scanRefusal = nil
         defaults.removeObject(forKey: Self.emailConnectedKey)
         defaults.removeObject(forKey: Self.connectEmailKey)
     }
@@ -809,14 +809,14 @@ final class Onboarding {
     /// The brain's refusal of Try again, when this connection didn't start the scan (a reconnect since): the step says
     /// so and offers to connect Gmail again, which starts a new read from here.
     func fromBrain(_ message: [String: Any]) -> Bool {
-        guard message["type"] as? String == "error", (message["id"] as? String)?.hasPrefix("scan-retry-") == true,
+        guard message["type"] as? String == "error", let id = message["id"] as? String,
               step == .email else { return false }
-        scanRefusal = message["error"] as? String ?? "Remy couldn't try again. Connect Gmail again to read your mail."
+        scans?.refuseRetry(id, reason: message["error"] as? String ?? "Remy couldn't try again. Connect Gmail again to read your mail.")
         return false
     }
 
     func connectEmailAgain() {
-        scanRefusal = nil
+        scans?.retireRetry()
         emailTried = true
         apps.reconnect("gmail")
     }
@@ -837,7 +837,6 @@ final class Onboarding {
 
     func retryScan() {
         emailTried = true
-        scanRefusal = nil
         scans?.retry()
     }
 
@@ -904,7 +903,10 @@ final class Onboarding {
 
     /// Leaving the devices step stops its code renewal and any TV search; leaving the picker writes its picks.
     private func left() {
-        if step == .email { apps.cancelConnect("gmail") }
+        if step == .email {
+            apps.cancelConnect("gmail")
+            scans?.retireRetry()
+        }
         if step == .watch { watch.save() }
         guard step == .devices else { return }
         devices.stop()
