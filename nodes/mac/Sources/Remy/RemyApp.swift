@@ -130,11 +130,15 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.refreshMenuStatus()
             self?.home.connected(up)
             if !up {
+                self?.onboarding.disconnected()
                 self?.deviceJoins.disconnected()
                 self?.remoteConfirmations.disconnected()
                 self?.resumeOffers.disconnected()
             }
-            if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
+            if up, let onboarding = self?.onboarding, onboarding.step == .email || onboarding.step == .apps {
+                onboarding.apps.refresh(email: onboarding.step == .email)
+            }
+            if up { self?.onboarding.watch.connected() }
             if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
             if up, let place = self?.place.cached { self?.reportPlace(place) }
             if up { self?.relinkIfNeeded() }
@@ -144,7 +148,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
-                || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+                || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) || self.onboarding.watch.fromBrain(object) || self.onboarding.fromBrain(object) { return }
             if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
@@ -393,6 +397,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func wireOnboarding() {
         onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        onboarding.watch.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        onboarding.scans = brain.scan
+        ScanSpeech.attach(localSpeech, to: brain.scan) { [weak self] in self.map { !$0.paused && !$0.held && !$0.voice.conversing } ?? false }
         recoveryOnboarding.onInstallRejected = { [weak self] in self?.requireSignIn($0) }
         onboarding.onInstallRejected = recoveryOnboarding.onInstallRejected
     }
@@ -440,6 +447,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func markSignInProblem(_ status: Account.Status) {
         guard let message = status.signInMessage else { return }
         signInProblem = status
+        onboarding.forgetAccount()
         home.forgetSavedHome()
         recoveryItem.isHidden = false
         show(.error(message))

@@ -18,6 +18,82 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("settles a Settings disconnect without treating its old app list as current", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const lookup = () => outbound.filter((m) => m.type === "apps.list").at(-1)!.id
+    const gmail = { slug: "gmail", name: "Gmail", status: "connected" }
+    const slack = { slug: "slack", name: "Slack", status: "connected" }
+    push({ type: "apps", id: lookup(), apps: [slack] })
+    const disconnect = client.send({ type: "apps.disconnect", slug: "slack" }, "settings")
+    push({ type: "apps", apps: [gmail] })
+    const previous = lookup()
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    expect(client.state.stale.apps).toBeDefined()
+    expect(lookup()).not.toBe(previous)
+    push({ type: "apps", id: lookup(), apps: [gmail] })
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    expect(client.state.stale.apps).toBeUndefined()
+    vi.advanceTimersByTime(16_000)
+    expect(client.state.errors.settings).toBeUndefined()
+  })
+
+  it("does not replace a Gmail link push with a superseded app list or a partial push", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "settings", settings: { epoch: "one", connect_email: true, hotkey: "", apps: [] } })
+    const lookup = () => outbound.filter((m) => m.type === "apps.list").at(-1)!.id
+    const old = lookup()
+    const gmail = { slug: "gmail", name: "Gmail", status: "connected" }
+    const slack = { slug: "slack", name: "Slack", status: "connected" }
+    push({ type: "apps", apps: [gmail] })
+    push({ type: "apps", id: old, apps: [slack] })
+    expect(client.state.apps).toEqual([gmail])
+    push({ type: "apps", apps: [slack] })
+    expect(lookup()).not.toBe(old)
+    expect(client.state.stale.apps).toBeDefined()
+    push({ type: "apps", id: lookup(), apps: [slack] })
+    expect(client.state.stale.apps).toBeUndefined()
+    expect(client.state.apps).toEqual([slack])
+  })
+
+  it.each(["timeout", "replacement", "disconnect", "page", "clear", "epoch", "account", "connected"])(
+    "ignores a late app sign-in URL after %s", (reason) => {
+      const { client, push, outbound } = harness()
+      const settings = { account_key: "one", epoch: "a", hotkey: "", apps: [] }
+      push({ type: "settings", settings })
+      push({ type: "connection", state: "online" })
+      const signIn = () => client.send({ type: "apps.connect", slug: "gmail" }, "connect-gmail")
+      const old = signIn()
+      switch (reason) {
+        case "timeout": vi.advanceTimersByTime(16_000); break
+        case "replacement": signIn(); break
+        case "disconnect": push({ type: "connection", state: "connecting" }); push({ type: "connection", state: "online" }); break
+        case "page": client.dispose(); client.start(); break
+        case "clear": push({ type: "snapshot.clear" }); break
+        case "epoch": push({ type: "settings", settings: { ...settings, epoch: "b" } }); break
+        case "account": push({ type: "settings", settings: { ...settings, account_key: "two" } }); break
+        case "connected": push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }); break
+      }
+      push({ type: "apps.connect", id: old, url: "https://example.com/late" })
+      expect(outbound.filter((m) => m.type === "open")).toEqual([])
+      expect(client.state.link).toBeFalsy()
+    },
+  )
+
+  it("opens each current app sign-in once, independently of other apps", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const signIn = (slug: string) => client.send({ type: "apps.connect", slug }, "settings")
+    const old = signIn("gmail")
+    const other = signIn("slack")
+    const current = signIn("gmail")
+    for (const id of [old, other, current, current]) push({ type: "apps.connect", id, url: "https://example.com/" + id })
+    expect(outbound.filter((m) => m.type === "open").map((m) => m.target)).toEqual([other, current].map((id) => "https://example.com/" + id))
+  })
+
   it("sends only the chosen mail action and blocks a second choice until the matching response", async () => {
     const { client, push, outbound } = harness()
     const suggestion = { id: "invite", kind: "offer", title: "Open house", at: 1, mail_actions: [{ kind: "rsvp", label: "RSVP" }, { kind: "calendar", label: "Add to Calendar" }] }
