@@ -105,6 +105,38 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         webView.evaluateJavaScript("window.remy?.receive(\(json))")
     }
 
+    /// Wipes what the page keeps between opens: the saved Home and the last
+    /// forecast. Tests replace it.
+    var forgetStoredPage: @MainActor () -> Void = {
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeLocalStorage], modifiedSince: .distantPast) {}
+    }
+
+    /// The signed-in home's key for the page's saved Home, read each time the
+    /// page loads; the page shows a saved Home only when it was saved under
+    /// this key. nil (signed out, or a sign-in problem) shows none.
+    var savedHomeKey: @MainActor () -> String? = { nil }
+
+    /// The saved Home's key as the page sees it from its first line of script.
+    static func savedHomeKeyScript(_ key: String?) -> WKUserScript {
+        let value = key.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+        return WKUserScript(source: "window.remyHomeKey = \(value);", injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
+    private func installSavedHomeKey(_ controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        controller.addUserScript(Self.savedHomeKeyScript(savedHomeKey()))
+    }
+
+    /// Signed out, another account or a home no longer valid: the caller has
+    /// already dropped the key, so a page loaded from here on shows nothing
+    /// saved; then the open page lets go of it and the stored copy is purged.
+    func forgetSavedHome() {
+        if let controller = webView?.configuration.userContentController { installSavedHomeKey(controller) }
+        send(["type": "snapshot.clear"])
+        forgetStoredPage()
+    }
+
     /// Moves the window from the page's title areas, with the mouse-down the
     /// page just saw.
     func drag() {
@@ -116,6 +148,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
         config.userContentController.add(self, name: "remy")
+        installSavedHomeKey(config.userContentController)
         let webView = HomeWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")

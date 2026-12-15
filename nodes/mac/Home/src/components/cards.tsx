@@ -33,10 +33,10 @@ export function Section({ title, action, children, className }: { title: string;
 }
 
 /** The count a list keeps folded, and the way to see it: nothing is hidden without saying how much. */
-export function ShowMore({ hidden, open, onToggle, className }: { hidden: number; open: boolean; onToggle: () => void; className?: string }) {
+export function ShowMore({ hidden, open, onToggle, className, allowWhileStale }: { hidden: number; open: boolean; onToggle: () => void; className?: string; allowWhileStale?: boolean }) {
   if (hidden <= 0) return null
   return (
-    <Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground", className)} aria-expanded={open} onClick={onToggle}>
+    <Button data-live={allowWhileStale || undefined} size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground", className)} aria-expanded={open} onClick={onToggle}>
       {open ? "Show fewer" : `Show ${hidden} more`}
     </Button>
   )
@@ -70,7 +70,7 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const beam = awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
     <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={beam ? undefined : "beam-rest"}>
-      <div className="rounded-[14px] border bg-card p-3">
+      <div data-live className="rounded-[14px] border bg-card p-3">
         <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />
           <span className="font-medium text-foreground/90">Needs your yes</span>

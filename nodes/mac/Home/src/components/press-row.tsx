@@ -1,9 +1,11 @@
 import { type CSSProperties, type KeyboardEvent, type ReactNode } from "react"
+import { useIsPresent } from "motion/react"
 import { morphId, openDetail, type Detail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
 
 /** A row that opens something: the whole row is the target, and its own buttons stop the press from reaching it. A row that opens a detail is marked so the card can grow out of it. */
 export function PressRow({ onPress, detail, label, className, style, children }: { onPress?: () => void; detail?: NonNullable<Detail>; label: string; className?: string; style?: CSSProperties; children: ReactNode }) {
+  const present = useIsPresent()
   const morph = detail && morphId(detail)
   const press = () => (detail ? openDetail(detail) : onPress?.())
   const key = (e: KeyboardEvent) => {
@@ -20,6 +22,8 @@ export function PressRow({ onPress, detail, label, className, style, children }:
       onClick={press}
       onKeyDown={key}
       style={{ borderRadius: 10, ...style }}
+      inert={!present}
+      onClickCapture={present ? undefined : (event) => event.stopPropagation()}
       className={cn(
         "group relative flex w-full items-start gap-3 px-3 py-2 text-left outline-none transition-colors duration-150 ease-out hover:bg-muted/70 active:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50",
         className

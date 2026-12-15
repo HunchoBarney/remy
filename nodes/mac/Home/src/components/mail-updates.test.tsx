@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, expect, it } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { SNAPSHOT_KEY } from "@/bridge/snapshot"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -12,7 +13,7 @@ import { NeedsYou } from "./needs-you"
 const summary = "The west entrance closes Thursday for painting; use the east entrance."
 const update: Inbound = { type: "feed", items: [], updates: [summary] }
 let unmount: () => void
-afterEach(() => unmount())
+afterEach(() => { unmount(); vi.useRealTimers(); localStorage.clear() })
 
 function mount(full = false) {
   const sent: Outbound[] = []
@@ -59,4 +60,18 @@ it("drops updates on a legacy or empty feed, disconnect, sign-out or account cha
     push(next)
     expect(el.textContent).not.toContain(summary)
   }
+})
+
+it("never snapshots the live summary and clears it when Home is forgotten", () => {
+  vi.useFakeTimers()
+  const { push, client, el } = mount()
+  push(update)
+  act(() => vi.advanceTimersByTime(600))
+  const stored = localStorage.getItem(SNAPSHOT_KEY)!
+  expect(JSON.parse(stored).feed.items).toEqual([])
+  expect(stored).not.toContain(summary)
+  expect(el.textContent).toContain(summary)
+  push({ type: "snapshot.clear" })
+  expect(client.state.updates).toEqual([])
+  expect(el.textContent).not.toContain(summary)
 })
