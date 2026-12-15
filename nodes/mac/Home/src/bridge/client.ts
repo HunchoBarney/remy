@@ -140,6 +140,7 @@ let seq = 0
 
 /** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
+const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join("-")
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 
 const CONNECT_MS = 5_000
@@ -164,6 +165,7 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private appSignIns = new Map<string, string>()
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -298,6 +300,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.cancelSignIns()
     this.cancelReads("load-apps")
     this.key = null
     clearSnapshot()
@@ -312,6 +315,7 @@ export class RemyClient {
   }
 
   start() {
+    this.cancelSignIns()
     this.unsubscribe()
     this.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.awaitingHello = true
@@ -358,9 +362,22 @@ export class RemyClient {
     this.send({ type: "memory.list", id: "memory-load-" + nextId() }, "load-memory")
   }
 
+  private cancelSignIns(slug?: string) {
+    for (const [id, app] of this.appSignIns) {
+      if (slug !== undefined && slug !== app) continue
+      this.appSignIns.delete(id)
+      this.pending.delete(id)
+    }
+  }
+
+  private recheckApps() {
+    if (this.freshAt.apps !== undefined) this.set({ stale: { ...this.state.stale, apps: this.freshAt.apps } })
+    if (this.state.connection === "online") this.loadApps()
+  }
+
   loadApps() {
     this.cancelReads("load-apps")
-    this.send({ type: "apps.list", id: "apps-load-" + nextId() }, "load-apps")
+    this.send({ type: "apps.list", id: "apps-load-" + appRequestId() }, "load-apps")
   }
 
   refreshTasks() {
@@ -379,6 +396,7 @@ export class RemyClient {
   }
 
   dispose() {
+    this.cancelSignIns()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -505,8 +523,14 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
-    const id = message.id ?? nextId()
+    const id = message.id ?? (message.type === "apps.connect" ? "apps-connect-" + appRequestId() : nextId())
     if (this.heldForStale(message)) return id
+    if (message.type === "apps.connect") {
+      if (this.state.connection !== "online") return id
+      this.cancelSignIns(message.slug)
+      this.appSignIns.set(id, message.slug)
+      target ??= "connect-" + message.slug
+    }
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
@@ -516,6 +540,7 @@ export class RemyClient {
       if (target !== "composer") {
         setTimeout(() => {
           this.billingPending.delete(id)
+          this.appSignIns.delete(id)
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
           this.release(target)
@@ -735,7 +760,15 @@ export class RemyClient {
     }
     const id = "id" in message ? message.id : undefined
     const target = id ? this.pending.get(id) : undefined
-    if (message.type === "apps" && id?.startsWith("apps-load-") && target !== "load-apps") return
+    if (id?.startsWith("apps-load-") && target !== "load-apps") return
+    if (id?.startsWith("apps-connect-") && !this.appSignIns.has(id)) return
+    if (message.type === "apps" && Array.isArray(message.apps)) {
+      this.cancelReads("load-apps")
+      for (const app of message.apps) if (app.status === "connected") this.cancelSignIns(app.slug)
+      const linked = message.apps.some((app) => app.slug === "gmail" && app.status === "connected")
+      const wasLinked = this.state.apps.some((app) => app.slug === "gmail" && app.status === "connected")
+      if (!id && !linked && (message.apps.length > 0 || wasLinked)) return this.recheckApps()
+    }
     this.apply(message)
     this.markFresh(message)
     if (id && !this.pending.has(id)) this.release(target)
@@ -773,6 +806,7 @@ export class RemyClient {
           this.pending.delete(id)
         }
         this.billingPending.clear()
+        this.cancelSignIns()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
@@ -938,6 +972,10 @@ export class RemyClient {
         return this.set({ errors, catalog: { ...s.catalog, apps: [...s.catalog.apps, ...list(message.apps, [])], total: message.total, next: message.next, categories: message.categories ?? s.catalog.categories, loading: false } })
       }
       case "settings":
+        if (s.settings && (s.settings.epoch !== message.settings.epoch || (s.settings.account_key && s.settings.account_key !== message.settings.account_key))) {
+          this.cancelSignIns()
+          this.recheckApps()
+        }
         return this.set({ settings: message.settings })
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
@@ -995,7 +1033,7 @@ export class RemyClient {
         if (message.id !== this.linking) return
         return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
       case "apps.connect":
-        this.pending.delete(message.id)
+        if (!this.appSignIns.delete(message.id) || !this.pending.delete(message.id)) return
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
@@ -1054,6 +1092,7 @@ export class RemyClient {
         const detailPreview = this.feedDetailPreviews.get(message.id)
         this.pending.delete(message.id)
         this.billingPending.delete(message.id)
+        this.appSignIns.delete(message.id)
         this.feedDetailPreviews.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")
