@@ -52,9 +52,29 @@ it.each([
   push({ type: "feed", id: old, items: [review] })
   expect(client.state.feed).toEqual([])
   expect(client.state.loaded.feed).toBe(false)
-  client.refreshFeed()
+  if (boundary.type === "snapshot.clear") {
+    expect(read()).toBe(old)
+    push(settings("first", "a"))
+  }
   expect(read()).not.toBe(old)
   push({ type: "feed", id: read(), items: [review] })
+  expect(client.state.feed).toEqual([review])
+})
+
+it("waits through sign-out and refreshes exactly once on a signed-in Home without reconnecting", () => {
+  const { client, push, read, sent } = open()
+  push(settings("first", ""))
+  const old = read()
+  push({ type: "snapshot.clear" })
+  push(settings("second", ""))
+  expect(read()).toBe(old)
+  push(settings("second", "b"))
+  const current = read()
+  expect(current).not.toBe(old)
+  push({ type: "feed", id: current, items: [review] })
+  push({ type: "feed", id: old, items: [] })
+  push(settings("second", "b"))
+  expect(sent.filter((m) => m.type === "feed.get")).toHaveLength(2)
   expect(client.state.feed).toEqual([review])
 })
 
