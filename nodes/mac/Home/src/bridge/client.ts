@@ -370,13 +370,10 @@ export class RemyClient {
     }
   }
 
-  private recheckApps() {
-    if (this.freshAt.apps !== undefined) this.set({ stale: { ...this.state.stale, apps: this.freshAt.apps } })
-    if (this.state.connection === "online") this.loadApps()
-  }
-
   loadApps() {
     this.cancelReads("load-apps")
+    if (this.freshAt.apps !== undefined) this.set({ stale: { ...this.state.stale, apps: this.freshAt.apps } })
+    if (this.state.connection !== "online") return
     this.send({ type: "apps.list", id: "apps-load-" + appRequestId() }, "load-apps")
   }
 
@@ -765,17 +762,19 @@ export class RemyClient {
     if (message.type === "apps" && id && target !== "load-apps") {
       if (this.pending.delete(id)) {
         this.release(target)
-        this.recheckApps()
+        this.loadApps()
       }
       if (this.state.scan) this.scanStatus()
       return
     }
     if (message.type === "apps" && Array.isArray(message.apps)) {
-      this.cancelReads("load-apps")
       for (const app of message.apps) if (app.status === "connected") this.cancelSignIns(app.slug)
       const linked = message.apps.some((app) => app.slug === "gmail" && app.status === "connected")
-      const wasLinked = this.state.apps.some((app) => app.slug === "gmail" && app.status === "connected")
-      if (!id && !linked && (message.apps.length > 0 || wasLinked)) return this.recheckApps()
+      if (!id && !linked) {
+        if (![...this.pending.values()].includes("load-apps")) this.loadApps()
+        return
+      }
+      this.cancelReads("load-apps")
     }
     this.apply(message)
     this.markFresh(message)
@@ -982,7 +981,7 @@ export class RemyClient {
       case "settings":
         if (s.settings && (s.settings.epoch !== message.settings.epoch || (s.settings.account_key && s.settings.account_key !== message.settings.account_key))) {
           this.cancelSignIns()
-          this.recheckApps()
+          this.loadApps()
         }
         return this.set({ settings: message.settings })
       case "tv.found":

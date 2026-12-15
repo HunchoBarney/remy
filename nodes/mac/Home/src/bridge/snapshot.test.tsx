@@ -534,7 +534,8 @@ describe("stale rows on screen (KAR-525)", () => {
 
   it.each([true, false])("waits for fresh apps before starting Gmail sign-in after Skip (connected: %s)", (connected) => {
     const first = open()
-    first.push({ type: "apps", apps: [] })
+    first.push({ type: "connection", state: "online" })
+    first.push({ type: "apps", id: first.sent.find((m) => m.type === "apps.list")!.id, apps: [] })
     vi.advanceTimersByTime(1000)
     first.client.dispose()
 
@@ -556,7 +557,12 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(requests()).toEqual([])
     expect(el.querySelector("[data-stale]")?.textContent).toContain("refreshing")
 
-    push({ type: "apps", apps: connected ? [{ slug: "gmail", name: "Gmail", status: "connected" }] : [] })
+    const lookup = sent.find((m) => m.type === "apps.list")!.id
+    push({ type: "apps", apps: [] })
+    connect()
+    expect(requests()).toEqual([])
+    expect(client.state.stale.apps).toBeDefined()
+    push({ type: "apps", id: lookup, apps: connected ? [{ slug: "gmail", name: "Gmail", status: "connected" }] : [] })
     expect(requests()).toEqual([])
     if (connected) {
       expect(email()).toBeNull()
