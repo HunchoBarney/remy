@@ -390,6 +390,12 @@ export class RemyClient {
     this.priorUpdateRequests = new Set([...this.pending.keys(), ...this.writes.keys()])
   }
 
+  private retireGmailUnlink(id: string) {
+    if (id !== this.gmailUnlink) return
+    this.gmailUnlink = undefined
+    if (this.state.connection === "online") this.loadApps()
+  }
+
   dispose() {
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
@@ -532,7 +538,7 @@ export class RemyClient {
       this.set({ errors })
       if (target !== "composer") {
         setTimeout(() => {
-          if (id === this.gmailUnlink) this.gmailUnlink = undefined
+          this.retireGmailUnlink(id)
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
@@ -1003,6 +1009,7 @@ export class RemyClient {
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps": {
         const current = message.id && this.pending.get(message.id) === "load-apps" && !this.priorUpdateRequests.has(message.id)
+        const recovering = this.updatesBlocked
         if (message.id) this.pending.delete(message.id)
         if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
         if (Array.isArray(message.apps)) {
@@ -1014,6 +1021,7 @@ export class RemyClient {
             && ![...this.pending].some(([id, target]) => target === "load-apps" && !this.priorUpdateRequests.has(id))) this.loadApps()
         }
         this.set({ apps: list(message.apps, s.apps), ...(this.updatesBlocked ? { updates: [] } : {}), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+        if (recovering && !this.updatesBlocked) this.refreshFeed()
         if (s.scan) this.scanStatus()
         return
       }
@@ -1038,7 +1046,8 @@ export class RemyClient {
         const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
           : message.updates_for === this.updateInventory || !message.updates
         const allowed = current && !this.updatesBlocked && s.connection === "online"
-        const updates = allowed ? list(message.updates, []) : s.updates
+        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed)
+        const updates = allowed && !receiptOnly ? list(message.updates, []) : s.updates
         if (!message.items && message.updates) {
           if (!allowed) return
           const retired = new Set(message.no_reply)
@@ -1093,7 +1102,7 @@ export class RemyClient {
         return
       }
       case "error": {
-        if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
+        if (message.id) this.retireGmailUnlink(message.id)
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return

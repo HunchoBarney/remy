@@ -1242,6 +1242,8 @@ export class Home extends DurableObject<Env> {
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private updateGeneration = 0;
   private gmailUnlinks = 0;
+  private gmailInventoryRead = 0;
+  private gmailInventory?: { read: number; keys: Set<string> };
   private readonly outlookLinks = new OutlookLinks(this.ctx.storage.sql);
   private readonly outlookLinkRequests = new Set<Promise<unknown>>();
   private outlookRevocation?: Promise<void>;
@@ -2189,7 +2191,7 @@ export class Home extends DurableObject<Env> {
 
   /** One proactive check: the rules over the feed, and the morning brief once its time has come. New suggestions go to the connected node. */
   private async suggest(): Promise<void> {
-    const generation = this.updateGeneration;
+    const audience = this.updateAudience();
     const settings = this.suggestions.settings();
     if (!settings.on) return;
     const now = Date.now();
@@ -2246,7 +2248,7 @@ export class Home extends DurableObject<Env> {
         this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
       }
     }
-    if (feed || freshMail) await this.pushMailFeed(sockets, home, timeZone, gmail, feed?.partial ?? [], freshMail, generation);
+    if (feed || freshMail) await this.pushMailFeed(sockets, home, timeZone, gmail, feed?.partial ?? [], freshMail, audience);
   }
 
   /** New offers from any check: a `suggestion` frame to each of `sockets`, and `offer.alert` to each Mac that advertises it for an important one, sharing one spoken cap a day. */
@@ -2282,13 +2284,19 @@ export class Home extends DurableObject<Env> {
       ? this.mail.updates(this.feed.newMail(gmail, true), Date.now(), timeZone) : { updates: [] };
   }
 
-  private async pushMailFeed(sockets: WebSocket[], home: string | undefined, timeZone: string, gmail: MailSource[], partial: string[], fresh: boolean, generation: number) {
-    const targets = sockets.filter((socket) => attached(socket).mailActions);
-    if (!targets.length || this.gmailUnlinks || generation !== this.updateGeneration) return;
+  private updateAudience() {
+    const generation = this.updateGeneration;
+    const inventories = new Map(this.ctx.getWebSockets().map((ws) => [ws, attached(ws).updateInventory]));
+    return (ws: WebSocket) => !this.gmailUnlinks && generation === this.updateGeneration && inventories.has(ws)
+      && inventories.get(ws) === attached(ws).updateInventory && attached(ws).mailActions === true;
+  }
+
+  private async pushMailFeed(sockets: WebSocket[], home: string | undefined, timeZone: string, gmail: MailSource[], partial: string[], fresh: boolean, current: (ws: WebSocket) => boolean) {
+    if (!sockets.some(current) || gmail.some((source) => source.allowed?.() === false)) return;
     const snapshot = fresh ? await this.feedNow(home, timeZone, undefined, false, true)
       : this.mailUpdates(gmail, timeZone, partial);
-    if (generation !== this.updateGeneration) return;
-    for (const socket of targets) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot, updates_for: attached(socket).updateInventory }));
+    if (gmail.some((source) => source.allowed?.() === false)) return;
+    for (const socket of sockets) if (current(socket)) this.pushToSocket(socket, JSON.stringify({ type: "feed", ...snapshot, updates_for: attached(socket).updateInventory }));
   }
 
   private async checkMail(home: string | undefined, now: number, timeZone: string, sources: readonly MailSource[],
@@ -2329,9 +2337,9 @@ export class Home extends DurableObject<Env> {
   private refreshingMail?: Promise<void>;
 
   private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false, localOnly = false): Promise<void> {
-    const generation = this.updateGeneration;
     if (afterSignIn && this.refreshingMail) await this.refreshingMail;
     if (!attached(ws).install || !attached(ws).mailActions || !this.mailEnabled() || this.refreshingMail) return;
+    const audience = this.updateAudience();
     let hasMail: boolean | undefined;
     this.refreshingMail = (async () => {
       if (afterSignIn) await this.feed.invalidateGmailAfterRead();
@@ -2354,7 +2362,7 @@ export class Home extends DurableObject<Env> {
       const sockets = this.ctx.getWebSockets().filter((socket) => attached(socket).home === home && attached(socket).suggestions);
       await this.deliverFresh(fresh, current, now, timeZone, []);
       for (const socket of sockets) this.pushToSocket(socket, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(socket) }));
-      if (!localOnly) await this.pushMailFeed(sockets, home, timeZone, gmail, partial, fresh.length > 0, generation);
+      if (!localOnly) await this.pushMailFeed(sockets, home, timeZone, gmail, partial, fresh.length > 0, audience);
     })().catch((error) => {
       console.warn(JSON.stringify({ event: "mail_refresh_failed", ...feedFailure(error) }));
     }).finally(async () => {
@@ -3995,6 +4003,8 @@ export class Home extends DurableObject<Env> {
     preferredCalendar?: string, requireSelectedCalendar = false): Promise<{
     apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
   }> {
+    const read = ++this.gmailInventoryRead;
+    const generation = this.updateGeneration;
     const client = await this.apps(home, true, canDispatch);
     if (!client) return { apps: [], feedApps: [], gmail: [] };
     const [active, outlook] = await Promise.all([client.activeAccounts(signal, requireSelectedCalendar),
@@ -4007,6 +4017,16 @@ export class Home extends DurableObject<Env> {
       run: (tool: string, args: Record<string, unknown>, deadline?: AbortSignal) =>
         client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, { app, id }),
     })));
+    const keys = new Set(gmail.map((source) => source.key));
+    const previous = this.gmailInventory?.keys;
+    const revision = previous && keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys;
+    if (generation === this.updateGeneration && !this.gmailUnlinks && read > (this.gmailInventory?.read ?? 0)) {
+      for (const old of this.gmailInventory?.keys ?? []) if (!keys.has(old)) this.feed.invalidateGmail(old);
+      this.gmailInventory = { read, keys: revision };
+    }
+    for (const source of gmail) {
+      source.allowed = () => !this.gmailUnlinks && generation === this.updateGeneration && this.gmailInventory?.keys === revision;
+    }
     const defaultId = checkCalendar && calendars.length
       ? await client.connectedAccount("googlecalendar", signal).catch(() => undefined) : undefined;
     const selected = calendars.find(({ id }) => id === defaultId);

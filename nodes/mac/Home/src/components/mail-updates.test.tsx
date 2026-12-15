@@ -158,6 +158,38 @@ it("allows fresh updates after a timed-out unlink only once Gmail is confirmed c
   expect(el.textContent).toContain(summary)
 })
 
+it("does not treat a send receipt without feed items as an empty summary replacement", async () => {
+  const { client, push, sent, el } = mount()
+  push(update)
+  let done!: Promise<unknown>
+  act(() => { done = client.write({ type: "feed.send", replies: [{ item: "gmail:other", text: "Synthetic" }] }, "send", "feed") })
+  const request = sent.filter((m) => m.type === "feed.send").at(-1)!
+  push({ type: "feed", id: request.id, sent: ["gmail:other"] })
+  expect(await done).toMatchObject({ sent: ["gmail:other"] })
+  expect(el.textContent).toContain(summary)
+})
+
+it.each(["timeout", "error"] as const)("rechecks Gmail if inventory raced unlink %s, regardless of feed order", (end) => {
+  vi.useFakeTimers()
+  const { client, push, sent, el, confirmGmail } = mount()
+  let id = ""
+  act(() => { id = client.send({ type: "apps.disconnect", slug: "gmail" }, "settings") })
+  push({ type: "connection", state: "offline" })
+  push({ type: "connection", state: "online" })
+  const early = confirmGmail()
+  const feedId = () => sent.filter((m) => m.type === "feed.get").at(-1)!.id
+  const held = feedId()
+  push({ ...update, id: held })
+  expect(el.textContent).not.toContain(summary)
+  if (end === "timeout") act(() => vi.advanceTimersByTime(16000))
+  else push({ type: "error", id, error: "Failed to unlink" })
+  const current = confirmGmail()
+  expect(current).not.toBe(early)
+  expect(feedId()).not.toBe(held)
+  push({ ...update, id: feedId() })
+  expect(el.textContent).toContain(summary)
+})
+
 it("rejects late updates during sign-out and after the account changes", () => {
   const { push, el, client } = mount()
   push(update)
