@@ -299,7 +299,7 @@ export function Home({ go }: { go: (view: View) => void }) {
         <AnswerPeek go={go} />
         <Starters go={go} />
         <div className="mt-5 -mx-3 space-y-4">
-          {d.needsEmail && <Fresh parts={["apps"]}><div className="px-3"><ConnectApps email /></div></Fresh>}
+          {d.needsEmail && <div className="px-3"><Fresh parts={["apps"]}><ConnectApps email /></Fresh></div>}
           <ScanStatus />
           <Working live={d.live} />
           <Fresh parts={["feed", "apps"]}>{d.needsConnect ? (!d.needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>) : <NeedsYou cards limit={5} onSeeAll={() => go("inbox")} />}</Fresh>

@@ -551,6 +551,7 @@ describe("stale rows on screen (KAR-525)", () => {
     const connect = () => act(() => email()!.querySelector("button")!.click())
     const requests = () => sent.filter((m) => m.type === "apps.connect")
     expect(el.textContent).not.toContain("Connect your apps")
+    expect(email()!.closest(".space-y-4 > :not(.contents)"), "the card needs a layout box for Home's spacing").not.toBeNull()
     connect()
     expect(requests()).toEqual([])
     expect(el.querySelector("[data-stale]")?.textContent).toContain("refreshing")
