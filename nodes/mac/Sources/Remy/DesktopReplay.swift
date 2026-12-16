@@ -167,6 +167,9 @@ enum DesktopReplay {
                 if let field = event["field"]?.string, !field.isEmpty {
                     focus.field = field as NSString
                     focus.characters = event["characters"]?.integer
+                    if let values = event["caret"]?.array?.compactMap(\.double), values.count == 4 {
+                        focus.caret = CGRect(x: frame.minX + values[0], y: frame.minY + values[1], width: values[2], height: values[3])
+                    }
                     if let range = event["selection"]?.array {
                         guard range.count == 2, let location = range[0].integer, let length = range[1].integer else { return false }
                         focus.selection = NSRange(location: location, length: length)

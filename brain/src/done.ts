@@ -409,7 +409,7 @@ export async function macWriteReply(turn: Turn, reply: string, check: Check): Pr
     if (await turn.desktop.verify(turn, write.visual.source, true)
       && write.looked?.image && write.looked.image !== previous && proof.write === write) verdict = await check(write, false, proposal);
   }
-  if (verdict?.achieved && write.visual && turn.desktop?.aged && proof.write === write && !turn.abort.signal.aborted) {
+  if (verdict?.achieved && write.visual && turn.desktop && proof.write === write && !turn.abort.signal.aborted) {
     const checked = write.looked?.image;
     if (!checked || !await turn.desktop.verify(turn, write.visual.source, false) || write.looked?.image !== checked) return MAC_UNCONFIRMED;
   }

@@ -71,6 +71,7 @@ for (const mode of ["saved", "wrong value", "unrelated goal", "focus alone", "af
     const ws = await lab.connect();
     await ws.receive(hello);
     let sequence = 0;
+    let shown = empty;
     const actions: string[] = [];
     const context = randomUUID();
     const scopes: unknown[] = [];
@@ -86,8 +87,9 @@ for (const mode of ["saved", "wrong value", "unrelated goal", "focus alone", "af
       const current = ++sequence;
       if (act === "screenshot" && current > 1) scopes.push(packet.args.window_context);
       const pid = current === 1 || mode === "same window" ? 41 : mode === "after switch" && current > 2 ? 67 : 52;
-      const image = current === 1 ? source : act === "type" ? edited : act === "keypress" ? (mode === "wrong value" ? empty : saved) : empty;
-      const view = { ...frame(current, pid), after: packet.args.frame_ticket };
+      const image = current === 1 ? source : act === "type" ? edited : act === "keypress" ? (mode === "wrong value" ? empty : saved) : shown;
+      if (current > 1) shown = image;
+      const view = { ...frame(current, pid), after: packet.args.frame_ticket ?? packet.args.verify_after };
       queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, frame: view, image }));
     };
     const goal = mode === "unrelated goal" ? "Check this window, then switch to Parcel and type 3418 into the field and save it."
@@ -113,6 +115,59 @@ for (const mode of ["saved", "wrong value", "unrelated goal", "focus alone", "af
     }
     assert.equal(JSON.stringify(Array.from(lab.stored)).includes("iVBOR"), false);
     assert.equal(JSON.stringify(lab.bodies).includes(context), false);
+  });
+}
+
+for (const mode of ["derived value", "starting deictic", "two legs", "generated text", "literal value", "unnamed source"] as const) {
+  test(`source evidence follows the task's data flow, not a verb list: ${mode}`, async () => {
+    const views: string[][] = [];
+    let choices = 0;
+    const legs = mode === "two legs" ? ["Meter", "Ledger"] : ["Ledger"];
+    const script = [...(mode === "derived value" ? [computer({ type: "screenshot" })] : []),
+      ...legs.flatMap(name => [focus(name), computer({ type: "screenshot" })]),
+      computer({ type: "type", text: mode === "literal value" ? "3418" : mode === "generated text" ? "Rain on tin roofs" : "69" }),
+      computer({ type: "keypress", keys: ["CMD", "S"] })];
+    const lab = laboratory(body => {
+      if (judge(body)) {
+        views.push(body.input[0].content.filter((part: any) => part.type === "input_image").map((part: any) => part.image_url.split(",")[1]));
+        return verdict(true);
+      }
+      return script[choices++] ?? say("Saved.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    let sequence = 0, app = "start", shown = empty;
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      if (packet.tool === "open_app") {
+        app = packet.args.name;
+        queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, text: "Focused.", window_context: randomUUID() }));
+        return;
+      }
+      const act = packet.args.action.type;
+      const pid = app === "start" ? 41 : app === "Meter" ? 47 : 52;
+      const image = app === "start" ? (mode === "two legs" ? empty : source) : app === "Meter" ? source
+        : act === "type" ? edited : act === "keypress" ? saved : shown;
+      if (app === "Ledger") shown = image;
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, image,
+        frame: { ...frame(++sequence, pid), after: packet.args.frame_ticket ?? packet.args.verify_after } }));
+    };
+    const goal = {
+      "derived value": "Check the intake register in Meter. Find the latest approved count for Pine. In Ledger correct only that bin's Units cell and save the spreadsheet.",
+      "starting deictic": "Check the intake register in this window. In Ledger correct only the Pine Units cell from it and save the spreadsheet.",
+      "two legs": "Edit this Ledger document from the register in Meter. Replace only the Pine count with the approved one and save it.",
+      "generated text": "Open Ledger and write a short haiku about rain in the selected field of the document, then save it.",
+      "literal value": "In Ledger type 3418 into the selected field of the document and save it.",
+      "unnamed source": "In Ledger correct the selected field of the document and save it.",
+    }[mode];
+    await ws.request("task", goal, { apps: ["Meter", "Ledger"], live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, "done");
+    assert.equal(views.length, 1);
+    const sourced = ["derived value", "starting deictic", "two legs"].includes(mode);
+    assert.equal(views[0][0] === source, sourced);
+    assert.deepEqual(views[0].slice(-2), [edited, saved]);
+    assert.equal(views[0].includes(source), sourced);
   });
 }
 
@@ -183,6 +238,7 @@ test("named running apps prefetch their own scope and keep the data visible only
   await ws.receive(hello);
   let app = "";
   let seq = 0;
+  let shown = empty;
   const packets: any[] = [];
   const scopes: Record<string, string> = { Meter: randomUUID(), Ledger: randomUUID() };
   ws.outgoing = packet => {
@@ -193,9 +249,10 @@ test("named running apps prefetch their own scope and keep the data visible only
       queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, window_context: scopes[app] }));
       return;
     }
-    assert.equal(packet.args.window_context, scopes[app]);
-    const image = app === "Meter" ? source : ({ screenshot: empty, double_click: starting, type: edited, keypress: saved } as Record<string, string>)[packet.args.action.type];
-    const view = { ...frame(++seq, app === "Meter" ? 41 : 52), after: packet.args.frame_ticket };
+    assert.equal(packet.args.window_context, packet.args.verify_after ? undefined : scopes[app]);
+    const image = app === "Meter" ? source : ({ screenshot: shown, double_click: starting, type: edited, keypress: saved } as Record<string, string>)[packet.args.action.type];
+    if (app !== "Meter") shown = image;
+    const view = { ...frame(++seq, app === "Meter" ? 41 : 52), after: packet.args.frame_ticket ?? packet.args.verify_after };
     queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, image, frame: view }));
   };
   await ws.request("entry", goal, { apps: ["Meter", "Ledger"], live_desktop: true });
@@ -203,7 +260,8 @@ test("named running apps prefetch their own scope and keep the data visible only
   assert.equal(ws.last("reply")?.state, "done");
   assert.deepEqual(choices, [[], [source], [source, empty], [source, starting], [starting, edited], [edited, saved]]);
   assert.deepEqual(packets.map(packet => packet.args.action?.type ?? packet.args.name),
-    ["Meter", "screenshot", "Ledger", "screenshot", "double_click", "type", "keypress"]);
+    ["Meter", "screenshot", "Ledger", "screenshot", "double_click", "type", "keypress", "screenshot"]);
+  assert.equal(packets.at(-1).args.verify_after, packets.at(-2).args.frame_ticket);
   assert.doesNotMatch(JSON.stringify(Array.from(lab.stored)), /iVBOR/);
 });
 
@@ -247,6 +305,7 @@ for (const variant of ["progress", "no progress", "unchanged", "move", "global c
       if (kind === "screenshot") {
         reads++;
         answer.image = prior;
+        if (packet.args.verify_after) Object.assign(next, { after: packet.args.verify_after });
       } else {
         assert.equal(packet.args.frame_ticket, lastTicket);
         attempted.push(kind);
@@ -288,6 +347,7 @@ for (const mode of ["correct", "wrong report", "wrong data", "unsaved", "wrong w
     let checks = 0;
     let active = 12;
     let seq = 0;
+    let shown = empty;
     const lab = laboratory(body => {
       if (judge(body)) {
         checks++;
@@ -317,10 +377,11 @@ for (const mode of ["correct", "wrong report", "wrong data", "unsaved", "wrong w
       }
       const act = packet.args.action.type;
       const pid = mode === "wrong window" && act === "keypress" ? 88 : active;
-      const image = active === 12 ? (act === "screenshot" ? source : sourceTab) : act === "screenshot" ? empty
+      const image = active === 12 ? (act === "screenshot" ? source : sourceTab) : act === "screenshot" ? shown
         : act === "type" ? edited : mode === "correct" || mode === "wrong report" ? saved : wrong;
+      if (active !== 12) shown = image;
       queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, image,
-        frame: { ...frame(++seq, pid), after: packet.args.frame_ticket } }));
+        frame: { ...frame(++seq, pid), after: packet.args.frame_ticket ?? packet.args.verify_after } }));
     };
     await ws.request("edit", goal, { live_desktop: true });
     await lab.drain();

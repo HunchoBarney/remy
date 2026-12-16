@@ -96,6 +96,21 @@ const numericalCheck = "For numeric work, match each value to its row, column an
 const label = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const names = (task: string, app: string) => !!label(app) && ` ${label(task)} `.includes(` ${label(app)} `);
 
+function namedDestination(request: string, app: string): boolean {
+  const target = label(app);
+  if (!target || target.length > 80 || /"[^"]*"|“[^”]*”|‘[^’]*’/.test(request)) return false;
+  return ` ${label(request)} `.replace(new RegExp(` from (?:the |this |my )?${target} `, "g"), " ").includes(` ${target} `);
+}
+
+/** The request names where the data comes from: the app the source view was opened in, or, for the starting window, another running app. */
+function namedSource(request: string, destination: string, opened: string | undefined, running: string[]): boolean {
+  const said = ` ${label(request)} `;
+  const other = (name: string) => !!label(name) && label(name) !== label(destination)
+    && (names(request, name) || label(name).split(" ").some(word => word.length >= 4 && said.includes(` ${word} `)));
+  if (opened !== undefined) return other(opened);
+  return running.some(other) || / (?:this|the current|the open) (?:[\p{L}\p{N}]+ ){0,2}(?:window|tab|page|document|spreadsheet|sheet|workbook|file|screen) /u.test(said);
+}
+
 function requestedTransfer(request: string, app: string): boolean {
   const said = request.replace(/"[^"]*"|“[^”]*”|‘[^’]*’/g, "");
   if (!visualChange(said) || !(/\b(?:copy|transfer|extract|transcribe|carry)\b/i.test(said)
@@ -124,10 +139,11 @@ export class DesktopTurn {
   private verification?: string;
   private readonly tickets = new Set<string>();
   private sequence = 0;
-  private transfer?: { source: Evidence; context: string; navigated: boolean; destination?: Evidence; acted?: boolean; entered?: boolean };
+  private transfer?: { source: Evidence; context: string; navigated: boolean; requested: boolean; asked: string; derived?: boolean; destination?: Evidence; acted?: boolean; entered?: boolean };
   requiresReference = false;
   private focused?: View;
   private activation?: string;
+  private openedApp?: string;
   private edited = false;
   private observedAt = 0;
   private stale = 0;
@@ -148,7 +164,7 @@ export class DesktopTurn {
   }
 
   arguments(read: boolean) {
-    const context = this.verification ? undefined : this.transfer?.context ?? this.activation
+    const context = this.verification ? undefined : (this.transfer?.requested ? this.transfer.context : undefined) ?? this.activation
       ?? (read && !this.sequence && this.request.followup ? this.request.context : undefined);
     return { live_desktop: true, ...(context && { window_context: context }), ...(read
       ? { ...(this.view && { known_ticket: this.view.ticket }), ...(this.waitForChange && { wait_for_change: true }),
@@ -157,16 +173,20 @@ export class DesktopTurn {
   }
 
   opened(request: string, app: unknown, context?: string, proof?: MacScreenProof, running: string[] = []) {
-    const source = this.transfer ? undefined : this.view;
-    this.view = this.staged = this.focused = this.transfer = this.activation = undefined;
+    const source = this.transfer && (this.transfer.requested || this.transfer.acted) ? undefined : this.view;
+    const sourceApp = this.openedApp;
+    this.view = this.staged = this.focused = this.transfer = this.activation = this.openedApp = undefined;
     this.waitForChange = false;
     if (typeof app !== "string") return;
+    this.openedApp = app;
     if (validReceiptID(context) && running.some(name => label(name) === label(app)) && names(request, app) && visualChange(request)) this.activation = context;
-    if (!source || !requestedTransfer(request, app)) return;
-    this.requiresReference = true;
+    if (!source) return;
+    const requested = requestedTransfer(request, app);
+    if (requested) this.requiresReference = true;
+    else if (!visualChange(request) || !namedDestination(request, app) || !namedSource(request, app, sourceApp, running)) return;
     if (!validReceiptID(context) || this.edited || this.needsAction) return;
     if (source.after && (!/\b(?:tab|sheet|page|section|panel|scroll)\b/i.test(request) || !proof?.checkpointNavigation(source))) return;
-    this.transfer = { source: evidence(source), navigated: !!source.after, context };
+    this.transfer = { source: evidence(source), navigated: !!source.after, requested, asked: request, context };
   }
 
   async inspectOpened(turn: Turn) {
@@ -188,13 +208,13 @@ export class DesktopTurn {
   }
 
   get sourceForEntry(): string | undefined {
-    if (!this.view || !this.transfer?.destination || this.transfer.entered || !sameWindow(this.view, this.transfer.destination)) return;
+    if (!this.view || !this.transfer?.requested || !this.transfer.destination || this.transfer.entered || !sameWindow(this.view, this.transfer.destination)) return;
     return this.transfer.source.image;
   }
 
   referenceFor(destination: View): TransferEvidence | undefined {
     const transfer = this.transfer;
-    if (transfer?.destination && sameWindow(transfer.destination, destination)) {
+    if (transfer?.destination && (transfer.requested || transfer.derived) && sameWindow(transfer.destination, destination)) {
       return { source: transfer.source.image, original: transfer.destination.image, navigated: transfer.navigated };
     }
   }
@@ -212,7 +232,7 @@ export class DesktopTurn {
     }
   }
 
-  accept(result: NodeResult, read: boolean, before?: View, action?: string): View | undefined {
+  accept(result: NodeResult, read: boolean, before?: View, action?: string, text?: string): View | undefined {
     if (read && !result.busy && !result.consent && !result.unsure) this.failedReads++;
     const stale = !read && !result.ok && !result.unsure && !result.consent && !result.busy
       && result.result_code === "stale_view" && !result.effect;
@@ -252,7 +272,10 @@ export class DesktopTurn {
       else {
         if (!destination || resized) this.transfer.destination = evidence(this.view);
         if (!read && !stale) this.transfer.acted = true;
-        if (!stale && action === "type") this.transfer.entered = true;
+        if (!stale && action === "type") {
+          this.transfer.entered = true;
+          if (text && !` ${label(this.transfer.asked)} `.includes(` ${label(text)} `)) this.transfer.derived = true;
+        }
       }
     }
     this.observedAt = Date.now() - frame.age_ms;

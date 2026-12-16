@@ -981,7 +981,18 @@ final class NodeTools {
         guard !DriveCandidates.isSecure(role: role + " " + (values[1] as? String ?? ""), label: label) else { return nil }
         let count = (values[7] as? NSNumber)?.intValue
         let selection = typingRange(values[6] as CFTypeRef)
-        return WindowFocus(field: field, selection: selection, characters: count)
+        return WindowFocus(field: field, selection: selection, characters: count, caret: selection.flatMap { $0.length == 0 ? caretBounds(field, at: $0.location) : nil })
+    }
+
+    private static func caretBounds(_ field: AXUIElement, at location: Int) -> CGRect? {
+        var range = CFRange(location: location, length: 0)
+        var raw: CFTypeRef?
+        guard let parameter = AXValueCreate(.cfRange, &range),
+              AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &raw) == .success,
+              let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.null
+        guard AXValueGetValue(raw as! AXValue, .cgRect, &rect), !rect.isNull, rect.height > 0, rect.width >= 0, rect.width <= 8 else { return nil }
+        return rect
     }
 
     private func captureWindow(_ window: ObservedWindow, preview: Bool) async throws -> WindowImage? {

@@ -13,6 +13,7 @@ struct WindowFocus {
     var field: CFTypeRef?
     var selection: NSRange?
     var characters: Int?
+    var caret: CGRect?
 
     var editable: Bool {
         guard field != nil, let selection, selection.location >= 0, selection.location != NSNotFound,
@@ -20,8 +21,10 @@ struct WindowFocus {
         return selection.length <= (characters ?? Int.max) - selection.location
     }
 
+    var anchored: Bool { characters != nil && editable }
+
     func matches(_ other: WindowFocus) -> Bool {
-        guard selection == other.selection, characters == other.characters else { return false }
+        guard selection == other.selection, characters == other.characters, caret == other.caret else { return false }
         if let field, let next = other.field { return CFEqual(field, next) }
         return field == nil && other.field == nil
     }
@@ -30,7 +33,7 @@ struct WindowFocus {
 struct WindowStamp: Equatable, Sendable {
     let window: UUID
     let focus: UUID
-    let editable: Bool
+    let anchored: Bool
 }
 
 struct WindowImage: Sendable {
@@ -42,6 +45,7 @@ struct WindowImage: Sendable {
     let captured: ContinuousClock.Instant
     var captureID: String?
     var stamp: WindowStamp?
+    var caret: CGRect?
 
     init?(window: ObservedWindow, png: String, captured: ContinuousClock.Instant, captureID: String? = nil) {
         guard png.utf8.count <= 6_000_000, png.hasPrefix("iVBORw0KGgo"),
@@ -62,6 +66,36 @@ struct WindowImage: Sendable {
 
     func matches(_ other: WindowImage) -> Bool {
         window == other.window && digest == other.digest
+    }
+
+    /// Whether every pixel that differs from `other` lies inside this frame's native caret box: the same window, focus
+    /// stamp and caret, so only the blinking insertion point can account for it.
+    func caretExplains(_ other: WindowImage) -> Bool {
+        guard window == other.window, let stamp, stamp.anchored, stamp == other.stamp, let caret, caret == other.caret,
+              width == other.width, height == other.height else { return false }
+        if digest == other.digest { return true }
+        guard let a = rgba(), let b = other.rgba() else { return false }
+        let box = caret.insetBy(dx: -2, dy: -2).intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !box.isNull, box.width * box.height <= 4_096 else { return false }
+        for y in 0..<height {
+            for x in 0..<width where a[y * width + x] != b[y * width + x] {
+                guard box.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) else { return false }
+            }
+        }
+        return true
+    }
+
+    private func rgba() -> [UInt32]? {
+        guard let data = Data(base64Encoded: png), let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == width, image.height == height else { return nil }
+        var pixels = [UInt32](repeating: 0, count: width * height)
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return drawn ? pixels : nil
     }
 
     static func captured(_ result: CuaToolResult, window: ObservedWindow, preview: Bool, at start: ContinuousClock.Instant) -> WindowImage? {
@@ -117,7 +151,7 @@ final class LiveWindow {
     private var identity = UUID()
     private var focus = UUID()
     private var stamp: WindowStamp {
-        WindowStamp(window: epoch, focus: focus, editable: front?.focus.editable == true)
+        WindowStamp(window: epoch, focus: focus, anchored: front?.focus.anchored == true)
     }
     private(set) var epoch = UUID()
     private var cycle: Task<Void, Never>?
@@ -229,6 +263,17 @@ final class LiveWindow {
             && (latest.map { $0.captured <= image.captured || $0.matches(image) } ?? true)
     }
 
+    /// The focused field's collapsed insertion point in the image's pixels, when the focus is fully anchored.
+    func caretBox(in image: WindowImage) -> CGRect? {
+        guard let focus = front?.focus, focus.anchored, focus.selection?.length == 0, let caret = focus.caret,
+              front?.window == image.window, caret.width >= 0, caret.height > 0 else { return nil }
+        let frame = image.window.frame
+        let sx = Double(image.width) / frame.width, sy = Double(image.height) / frame.height
+        let box = CGRect(x: (caret.minX - frame.minX) * sx, y: (caret.minY - frame.minY) * sy,
+                         width: max(1, caret.width * sx), height: caret.height * sy).integral
+        return box.intersects(CGRect(x: 0, y: 0, width: image.width, height: image.height)) ? box : nil
+    }
+
     func currentTarget(_ image: WindowImage) -> Bool {
         authorized && foreground() == image.window && image.stamp == stamp && image.fresh(at: now())
     }
@@ -255,6 +300,7 @@ final class LiveWindow {
                 return nil
             }
             image.stamp = stamp
+            image.caret = self.caretBox(in: image)
             if self.latest?.matches(image) != true { self.changes += 1 }
             self.latest = image
             return image
@@ -374,7 +420,8 @@ final class WindowControl {
         let settled = watch.now()
         effect = (before, settled, epoch)
         guard await watch.mayAct(), live else { return .unsure("A step was already sent. Check whether it went through.") }
-        let post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
+        var post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
+        if let first = post, Self.settles(action) { post = await settle(first) }
         if let post, live, watch.stillShowing(post), post.window == bound.window, epoch == watch.epoch {
             result = present(post, reusing: before, after: before.ticket, result: result)
         } else if post?.window != nil {
@@ -387,7 +434,9 @@ final class WindowControl {
         guard var first = try await bind(source.window), live else { return nil }
         first.stamp = source.stamp
         if first.matches(source) { return first }
-        guard Self.textEdit(action), let stamp = source.stamp, stamp.editable, waitedFor != stamp,
+        first.caret = watch.caretBox(in: first)
+        if watch.currentTarget(first), first.caretExplains(source) { return first }
+        guard Self.textEdit(action), let stamp = source.stamp, stamp.anchored, waitedFor != stamp,
               watch.currentTarget(first), watch.acceptingInput else { return nil }
         waitedFor = stamp
         let deadline = watch.now() + .milliseconds(600)
@@ -399,13 +448,34 @@ final class WindowControl {
                   let preview = await watch.observe(after: after), preview.stamp == source.stamp,
                   live, watch.acceptingInput, watch.now() < deadline else { return nil }
             after = preview.captured
-            if preview.matches(source) {
-                guard var bound = try await bind(source.window), bound.matches(source), watch.now() <= deadline else { return nil }
+            if preview.matches(source) || preview.caretExplains(source) {
+                guard var bound = try await bind(source.window), watch.now() <= deadline else { return nil }
                 bound.stamp = source.stamp
+                bound.caret = watch.caretBox(in: bound)
+                guard bound.matches(source) || bound.caretExplains(source) else { return nil }
                 return bound
             }
         }
         return nil
+    }
+
+    /// An input's own consequences (a toolbar reflecting a new selection, a modified marker, a save) can land just after
+    /// its first changed frame. The frame presented for the next decision is the one that stops changing: the next
+    /// sample, at least 90 ms later, matches it, or about 450 ms pass.
+    private func settle(_ first: WindowImage) async -> WindowImage {
+        var current = first
+        let until = watch.now() + .milliseconds(450)
+        while live, watch.now() < until {
+            do { try await Task.sleep(for: min(.milliseconds(90), until - watch.now())) } catch { break }
+            guard live, let next = await watch.observe(after: current.captured), next.window == current.window else { break }
+            if next.matches(current) || next.caretExplains(current) { break }
+            current = next
+        }
+        return current
+    }
+
+    private static func settles(_ action: JSONValue) -> Bool {
+        ["click", "double_click", "type", "keypress", "drag"].contains(action["type"]?.string ?? "")
     }
 
     private static func textEdit(_ action: JSONValue) -> Bool {
@@ -438,7 +508,7 @@ final class WindowControl {
         ]
         if let after { wire["after"] = .string(after) }
         var result = result
-        if let known, image.matches(known.image) { wire["unchanged"] = .string(known.ticket) }
+        if let known, image.matches(known.image) || image.caretExplains(known.image) { wire["unchanged"] = .string(known.ticket) }
         else { result.image = image.png }
         result.frame = wire
         return result

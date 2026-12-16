@@ -271,13 +271,14 @@ struct LiveDesktopTests {
         #expect(scene.input == 1)
     }
 
-    @Test(arguments: ["restored", "moved", "selection", "length", "other field", "no range", "no focus",
+    @Test(arguments: ["restored", "moved", "selection", "length", "other field", "no range", "no count", "no focus",
                       "different window", "away and back", "range changed and back", "sensitive", "persistent", "nontext"])
     func aBlinkCanSettleOnlyAtTheSameTextTarget(_ state: String) async throws {
         let scene = Scene()
         let focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 0), characters: 10)
         if state != "no focus" { scene.focus = focus }
         if state == "no range" { scene.focus.selection = nil }
+        if state == "no count" { scene.focus.characters = nil }
         let watch = scene.watch()
         let control = WindowControl(watch: watch)
         let initial = try await scene.perform(control)
@@ -329,17 +330,87 @@ struct LiveDesktopTests {
             #expect(result.frame?["after"] == nil)
             #expect(binds <= 1)
             #expect(scene.input == 0)
-            if ["nontext", "no range", "no focus"].contains(state) { #expect(scene.reads == 3) }
+            if ["nontext", "no range", "no count", "no focus"].contains(state) { #expect(scene.reads == 3) }
         }
         let replay = try await scene.perform(control, ticket: ticket)
         #expect(!replay.ok)
         #expect(scene.input == (state == "restored" ? 1 : 0))
     }
 
+    @Test(arguments: ["type", "click", "double_click", "save"].flatMap { action in
+        ["caret", "outside", "no caret", "range", "no count", "moved caret", "other change"].map { (action, $0) } })
+    func onlyTheAttestedCaretCanExplainADifferentBind(_ action: String, _ state: String) async throws {
+        let scene = Scene()
+        let caret = CGRect(x: Self.target.frame.minX + (state == "outside" ? 10 : 35), y: Self.target.frame.minY + 4, width: 2, height: 25)
+        scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: state == "range" ? 2 : 0),
+                                  characters: state == "no count" ? nil : 10, caret: state == "no caret" ? nil : caret)
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"]?.string)
+        scene.picture = state == "other change" ? Self.red : Self.caret
+        if state == "moved caret" { scene.focus.caret = caret.offsetBy(dx: 1, dy: 0) }
+        let kind: JSONValue = switch action {
+        case "type": .object(["type": .string("type"), "text": .string("seven")])
+        case "save": .object(["type": .string("keypress"), "keys": .array([.string("cmd"), .string("s")])])
+        default: .object(["type": .string(action), "x": .number(12), "y": .number(6)])
+        }
+        var binds = 0
+        let result = try await control.perform(["action": kind, "frame_ticket": .string(ticket)], bind: { window in
+            binds += 1
+            return try await scene.read(window)
+        }, act: { _, image in
+            #expect(watch.stillShowing(image))
+            scene.input += 1
+            return NodeResult(text: "Done.")
+        })
+        if state == "caret" {
+            #expect(result.ok)
+            #expect(binds == 1)
+            #expect(scene.input == 1)
+        } else {
+            #expect(!result.ok)
+            #expect(result.resultCode == "stale_view")
+            #expect(scene.input == 0)
+        }
+    }
+
+    @Test(arguments: ["caret", "content"])
+    func aCaretBlinkIsNotAChangeForAKnownView(_ state: String) async throws {
+        let scene = Scene()
+        scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 0), characters: 10,
+                                  caret: CGRect(x: Self.target.frame.minX + 35, y: Self.target.frame.minY + 4, width: 2, height: 25))
+        let control = WindowControl(watch: scene.watch())
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"]?.string)
+        scene.picture = state == "caret" ? Self.caret : Self.red
+        scene.now += .milliseconds(300)
+        let again = try await scene.perform(control, known: ticket)
+        #expect((again.frame?["unchanged"] == .string(ticket)) == (state == "caret"))
+        #expect((again.image == nil) == (state == "caret"))
+    }
+
+    @Test func anInputPresentsTheFrameItsOwnConsequencesSettleOn() async throws {
+        let scene = Scene()
+        let control = WindowControl(watch: scene.watch())
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"]?.string)
+        let reads = scene.reads
+        scene.renderAt = reads + 3
+        let pressed = try await scene.perform(control, ticket: ticket) { scene.picture = Self.caret }
+        #expect(pressed.ok)
+        #expect(pressed.image == Self.red)
+        #expect(pressed.frame?["after"] == .string(ticket))
+        let next = try #require(pressed.frame?["ticket"]?.string)
+        let again = try await scene.perform(control, ticket: next)
+        #expect(again.ok)
+        #expect(scene.input == 2)
+    }
+
     @Test(arguments: ["stale", "different", "denied", "held", "expired", "cancelled", "revoked", "range", "lost", "late", "newer preview"])
     func theSecondBindingIsStillAnOrdinaryFreshOneUseBind(_ state: String) async throws {
         let scene = Scene()
-        scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 0, length: 3))
+        scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 0, length: 3), characters: 10)
         let watch = scene.watch()
         let control = WindowControl(watch: watch)
         let initial = try await scene.perform(control)

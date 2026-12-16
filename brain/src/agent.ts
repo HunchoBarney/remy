@@ -367,7 +367,7 @@ export class Turn {
     } finally {
       this.openItemCalls--;
     }
-    const view = !this.abort.signal.aborted ? desktop?.accept(result, reading, before, action) : undefined;
+    const view = !this.abort.signal.aborted ? desktop?.accept(result, reading, before, action, (args.action as { text?: unknown } | undefined)?.text as string | undefined) : undefined;
     if (desktop && reading) {
       if (result.ok && view) result = { ...result, image: view.image };
       else if (result.ok) result = { ok: false, error: "The window observation expired. Look again." };

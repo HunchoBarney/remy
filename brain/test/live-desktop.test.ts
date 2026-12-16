@@ -115,13 +115,14 @@ for (const phrase of ["Open Fixture and select", "Open Fixture and click", "Open
     ws.outgoing = packet => {
       if (packet.type !== "call") return;
       calls.push(packet);
-      const current = { ...frame(calls.length), after: packet.args.frame_ticket };
+      const current = { ...frame(calls.length), after: packet.args.frame_ticket ?? packet.args.verify_after };
       queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, frame: current, image: calls.length === 1 ? blue : green }));
     };
     await ws.request("open", `${phrase} the blue tile.`, { apps: ["Fixture"], early_app: "Fixture", live_desktop: true });
     await lab.drain();
-    assert.deepEqual(calls.map(c => [c.tool, c.args.action?.type, c.args.live_desktop]), [["computer", "screenshot", true], ["computer", "click", true]]);
+    assert.deepEqual(calls.map(c => [c.tool, c.args.action?.type, c.args.live_desktop]), [["computer", "screenshot", true], ["computer", "click", true], ["computer", "screenshot", true]]);
     assert.ok(calls[1].args.frame_ticket);
+    assert.equal(calls[2].args.verify_after, calls[1].args.frame_ticket);
     assert.match(JSON.stringify(lab.bodies[0].input), /already brought this running app forward/);
     assert.doesNotMatch(JSON.stringify(lab.bodies[0].input), /outstanding goal is to open this exact/);
     assert.equal(lab.bodies.filter(isJudge).length, 1);
@@ -194,11 +195,13 @@ for (const mode of ["good", "batch", "stale", "wrong", "unchanged", "other-windo
     await ws.receive(hello);
     const calls: any[] = [];
     let previous: string | undefined;
+    let shown = blue;
     ws.outgoing = (packet) => {
       if (packet.type !== "call") return;
       calls.push(packet);
       const action = packet.args.action;
-      const result: any = { type: "result", id: packet.id, ok: true, image: blue, frame: frame(calls.length) };
+      const result: any = { type: "result", id: packet.id, ok: true, image: shown, frame: frame(calls.length) };
+      if (packet.args.verify_after) result.frame.after = packet.args.verify_after;
       if (action?.type === "click") {
         if (mode === "stopped") return void ws.receive({ type: "stop", run: "run" });
         if (mode === "consent") return void ws.receive({ type: "result", id: packet.id, ok: false, consent: "Allow this change?", consent_token: "fixture" });
@@ -210,7 +213,7 @@ for (const mode of ["good", "batch", "stale", "wrong", "unchanged", "other-windo
           if (mode === "unchanged") {
             delete result.image;
             result.frame.unchanged = previous;
-          }
+          } else shown = result.image;
         }
       }
       previous = result.frame.ticket;
@@ -249,7 +252,8 @@ for (const mode of ["good", "batch", "stale", "wrong", "unchanged", "other-windo
     assert.equal(judges, passed || mode === "wrong" ? 1 : 0);
     if (mode === "wrong" || mode === "other-window") assert.equal(calls.filter((c) => c.args.wait_for_change).length, 0);
     if (passed) {
-      assert.equal(calls.length, mode === "stale" ? 3 : 2);
+      assert.equal(calls.length, mode === "stale" ? 4 : 3);
+      assert.equal(calls.at(-1).args.verify_after, calls.at(-2).args.frame_ticket);
       assert.ok(JSON.stringify(lab.bodies.at(-1)?.input).includes(green));
     }
   });
@@ -294,7 +298,9 @@ for (const timing of ["no input", "first look unchanged", "loading", "reverted",
     assert.equal(calls.filter((c) => c.args.action.type === "click").length, timing === "no input" ? 0 : 1);
     if (good) {
       assert.equal(judges.length, timing === "loading" ? 2 : 1);
-      assert.equal(calls.at(-1).args.wait_for_change, true);
+      assert.equal(calls.at(-2).args.wait_for_change, true);
+      assert.equal(calls.at(-2).args.verify_after, first.ticket);
+      assert.equal(calls.at(-1).args.wait_for_change, undefined);
       assert.equal(calls.at(-1).args.verify_after, first.ticket);
       assert.ok(judges[0].text.format.schema.required.includes("settling"));
       const evidence = JSON.stringify(judges.at(-1)?.input);
@@ -330,6 +336,39 @@ for (const detail of ["stable", "reverted", "replaced", "different window"] as c
     assert.deepEqual(calls.map(c => c.args.action.type), ["screenshot", "click", "screenshot"]);
     assert.equal(calls[2].args.verify_after, first.ticket);
     assert.equal(calls[2].args.wait_for_change, undefined);
+    assert.equal(lab.bodies.filter(isJudge).length, 1);
+  });
+}
+
+for (const detail of ["stable", "reverted", "replaced", "different window", "unavailable"] as const) {
+  test(`an instant checker still re-reads the window before a done reply: ${detail}`, async () => {
+    const lab = laboratory((body) => isJudge(body) ? verdict(true) : lab.bodies.length === 1 ? computer(click) : say("Selected."));
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const first = frame(1);
+    const calls: any[] = [];
+    let clicked: any;
+    ws.outgoing = c => {
+      if (c.type !== "call") return;
+      calls.push(c);
+      let result: any;
+      if (calls.length === 1) result = { ok: true, frame: first, image: blue };
+      else if (calls.length === 2) result = { ok: true, frame: clicked = { ...frame(2), after: first.ticket }, image: green };
+      else if (detail === "unavailable") result = { ok: false, error: "The original window observation is no longer available." };
+      else if (detail === "stable") result = { ok: true, frame: { ...frame(calls.length), after: first.ticket, unchanged: clicked.ticket } };
+      else {
+        const current = { ...frame(calls.length), after: first.ticket };
+        if (detail === "different window") current.window_id++;
+        result = { ok: true, frame: current, image: detail === "reverted" ? blue : red };
+      }
+      queueMicrotask(() => void ws.receive({ type: "result", id: c.id, ...result }));
+    };
+    await ws.request("instant", goal, { live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, detail === "stable" ? "done" : "error");
+    assert.deepEqual(calls.map(c => c.args.action.type), ["screenshot", "click", "screenshot"]);
+    assert.equal(calls[2].args.verify_after, first.ticket);
+    assert.equal(calls[2].args.known_ticket, clicked.ticket);
     assert.equal(lab.bodies.filter(isJudge).length, 1);
   });
 }
@@ -396,7 +435,8 @@ test("a controller repeating an unobserved press gets a fresh look but never a s
   };
   await ws.request("press", goal, { live_desktop: true });
   await lab.drain();
-  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot"]);
+  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot", "screenshot"]);
+  assert.equal(calls[3].args.verify_after, first.ticket);
   assert.equal(calls[2].args.wait_for_change, true);
   assert.match(JSON.stringify(lab.bodies[2].input), /repeat was withheld/);
   assert.equal(ws.last("reply")?.state, "done");
@@ -416,12 +456,13 @@ test("a wait between inputs cannot bypass a new decision or send duplicate scree
     if (packet.type !== "call") return;
     calls.push(packet);
     const answer = calls.length === 1 ? { frame: first, image: blue } : calls.length === 2 ? { frame: changed, image: green }
-      : { frame: { ...frame(calls.length), after: first.ticket, unchanged: changed.ticket } };
+      : { frame: { ...frame(calls.length), after: first.ticket, unchanged: packet.args.known_ticket } };
     queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, ...answer }));
   };
   await ws.request("wait", goal, { live_desktop: true });
   await lab.drain();
-  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot"]);
+  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot", "screenshot"]);
+  assert.equal(calls[3].args.verify_after, first.ticket);
   assert.equal(calls[2].args.wait_for_change, true);
   assert.equal(calls[2].args.known_ticket, changed.ticket);
   assert.equal(JSON.stringify(lab.bodies[1].input).split(green).length, 2);
@@ -443,8 +484,8 @@ test("a corrected in-flight change requires a new inspection, never the old view
     if (c.type !== "call") return;
     calls.push(c);
     if (c.run === "first" && c.args.action.type === "click") return pending.resolve();
-    const view = frame(c.run === "first" || c.args.action.type === "screenshot" ? 1 : 2);
-    const after = c.args.action.type === "click" ? { after: current } : {};
+    const view = frame(c.args.verify_after ? 3 : c.run === "first" || c.args.action.type === "screenshot" ? 1 : 2);
+    const after = c.args.action.type === "click" ? { after: current } : c.args.verify_after ? { after: c.args.verify_after } : {};
     current = view.ticket;
     queueMicrotask(() => void ws.receive({
       type: "result", id: c.id, ok: true, image: c.run === "first" ? blue : after.after ? green : red,
@@ -458,7 +499,8 @@ test("a corrected in-flight change requires a new inspection, never the old view
   assert.equal(ws.last("cancel")?.id, calls[1].id);
   await ws.request("second", "Actually use violet.", { revises: "first", live_desktop: true });
   await lab.drain();
-  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot", "click"]);
+  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot", "click", "screenshot"]);
+  assert.equal(calls[4].args.verify_after, calls[3].args.frame_ticket);
   assert.equal(calls[2].args.known_ticket, undefined);
   assert.equal(calls[3].args.approval, undefined);
   assert.notEqual(calls[3].args.frame_ticket, calls[1].args.frame_ticket);
@@ -489,8 +531,8 @@ for (const outcome of ["no input", "no grant", "changed", "wrong target"] as con
       const input = packet.args.action.type === "click";
       queueMicrotask(() => void ws.receive({
         type: "result", id: packet.id, ok: true,
-        frame: { ...frame(calls.length), after: packet.args.frame_ticket },
-        image: packet.run === "first" ? red : input ? green : blue,
+        frame: { ...frame(calls.length), after: packet.args.frame_ticket ?? packet.args.verify_after },
+        image: packet.run === "first" ? red : input || packet.args.verify_after ? green : blue,
       }));
     };
     const original = "Select the red tile in the ribbon on the front window.";
@@ -504,7 +546,7 @@ for (const outcome of ["no input", "no grant", "changed", "wrong target"] as con
     const acted = outcome === "changed" || outcome === "wrong target";
     assert.equal(ws.last("reply")?.state, outcome === "changed" ? "done" : "error");
     assert.equal(verification.length, acted ? 1 : 0);
-    assert.equal(calls.length, outcome === "no grant" ? 1 : acted ? 3 : 2);
+    assert.equal(calls.length, outcome === "no grant" ? 1 : outcome === "changed" ? 4 : acted ? 3 : 2);
     const next = JSON.stringify(lab.bodies[1].input);
     assert.ok(next.includes(original));
     assert.equal(next.includes(blue), outcome !== "no grant");
