@@ -6880,6 +6880,9 @@ export class Home extends DurableObject<Env> {
     if (reply === MAC_UNCONFIRMED || reply === NO_VISUAL_PROOF || reply === NO_CONFIRMED_CHANGE || reply === NO_CURRENT_VIEW) {
       state = "error";
       failure = "unconfirmed";
+    } else if (turn.unfinished && state === "done") {
+      state = "error";
+      failure = "unfinished";
     }
     if (replay && this.pendingConfirm === replay) {
       replay.busy = false;

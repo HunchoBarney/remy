@@ -918,3 +918,44 @@ for (const variant of ["save", "other key", "save never settles"] as const) {
     assert.equal(calls.filter((c) => c.args.wait_for_change).length, variant === "other key" ? 0 : 1);
   });
 }
+
+for (const variant of ["accurate", "inaccurate", "save sent", "changed after the check", "click sent"] as const) {
+  test(`a checked account of a save left undone is spoken only when no sent input could have saved: ${variant}`, { timeout: 5000 }, async () => {
+    const said = "I typed Ruby 79, but the record number changed before saving, so I didn't save it.";
+    const steps = [
+      ...(variant === "click sent" ? [click] : []),
+      { type: "type", text: "Ruby 79" },
+      ...(variant === "save sent" ? [{ type: "keypress", keys: ["cmd", "s"] }] : []),
+    ];
+    const lab = laboratory((body) => {
+      if (isJudge(body)) return say(JSON.stringify({ achieved: false, settling: false, evidence: "Not saved", accurate: variant !== "inaccurate" }));
+      const turns = lab.bodies.filter((b) => !isJudge(b)).length;
+      return turns <= steps.length ? computer(steps[turns - 1]) : say(said);
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    let latest: any;
+    const first = frame(1);
+    ws.outgoing = (c) => {
+      if (c.type !== "call") return;
+      calls.push(c);
+      const action = c.args.action.type;
+      let result: any;
+      if (calls.length === 1) result = { ok: true, frame: first, image: blue };
+      else if (action !== "screenshot") result = { ok: true, frame: { ...frame(calls.length), after: c.args.frame_ticket }, image: action === "type" ? green : red };
+      else if (variant === "changed after the check" && lab.bodies.some(isJudge)) result = { ok: true, frame: { ...frame(calls.length), after: c.args.verify_after }, image: red };
+      else result = { ok: true, frame: { ...frame(calls.length), after: c.args.verify_after ?? latest.after, unchanged: latest.ticket } };
+      latest = result.frame;
+      queueMicrotask(() => void ws.receive({ type: "result", id: c.id, ...result }));
+    };
+    await ws.request("undone", "Change the selected text to Ruby 79 and save the file.", { live_desktop: true });
+    await lab.drain();
+    const judges = lab.bodies.filter(isJudge);
+    assert.equal(judges.length, 1);
+    assert.ok(judges[0].text.format.schema.required.includes("accurate"));
+    assert.equal(ws.last("reply")?.text, variant === "accurate" ? said : "I attempted the action, but I couldn't confirm it worked.");
+    assert.equal(ws.last("reply")?.state, "error");
+    assert.equal(calls.filter((c) => c.args.action.type === "keypress").length, variant === "save sent" ? 1 : 0);
+  });
+}

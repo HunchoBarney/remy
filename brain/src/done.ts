@@ -218,8 +218,12 @@ export class MacScreenProof {
   private lastRead?: { node: NodeLink; read: Outline };
   private recovery?: Presses | null;
   private navigation = false;
+  private readonly unseenWrites = new Set<MacWrite>();
 
   get recovering() { return this.recovery !== undefined; }
+  /** Whether an input sent in this turn could have had an effect no view shows: anything but typing one line, a key that
+   * only moves or deletes within the field, or a click the Mac attested only placed the caret. */
+  get unseen() { return this.unseenWrites.size > 0; }
   get requiresSource() { return this.navigation; }
   get incomplete() { return this.recovery === null || !!this.recovery?.remaining.length; }
 
@@ -295,6 +299,7 @@ export class MacScreenProof {
       || ((previous.outcome === "ambiguous" || previous.outcome === "local") && (previous.node !== node || !write?.scope || !sameScope(previous.scope, write.scope))));
     if (write) this.write = write;
     else if (prior) prior.observed = undefined;
+    if (write && !inFieldOnly(tool, args)) this.unseenWrites.add(write);
     return (result, after) => {
       this.inFlight--;
       const isolated = exclusive && this.sequence === sequence;
@@ -316,12 +321,14 @@ export class MacScreenProof {
           && !result.unsure && !result.busy && !result.consent && !result.effect) {
           if (previous?.visual) previous.visual.spent = true;
           this.write = previous;
+          this.unseenWrites.delete(write);
           return;
         }
         if (tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target") {
           this.recovery = null;
           if (!previous && isolated && !result.unsure && !result.consent && !result.busy && !result.effect && !result.text) {
             write.outcome = "not-started";
+            this.unseenWrites.delete(write);
             this.recovery = intendedPresses(args, snapshots.outlines, original?.node === node ? original.read : undefined);
             return;
           }
@@ -340,6 +347,7 @@ export class MacScreenProof {
           && result?.ok && result.effect === "caret" && !result.unsure && !result.error && !result.busy && !result.consent
           && sameWindow(before, after) && after.after === before.ticket && after.sequence > before.sequence && after.image === before.image) {
           write.outcome = "local";
+          this.unseenWrites.delete(write);
           return;
         }
         const mayInspect = !earlierUnproven && result?.ok && !result.unsure
@@ -398,6 +406,15 @@ export class MacScreenProof {
   }
 }
 
+/** Typing one line, or keys that only move the insertion point or delete within the focused field. */
+function inFieldOnly(tool: string, args: Record<string, unknown>): boolean {
+  const action = tool === "computer" ? args.action as { type?: unknown; text?: unknown; keys?: unknown } : undefined;
+  if (action?.type === "type") return typeof action.text === "string" && !/[\r\n]/.test(action.text);
+  if (action?.type !== "keypress" || !Array.isArray(action.keys) || !action.keys.length) return false;
+  return action.keys.flatMap((key) => String(key).toLowerCase().split("+"))
+    .every((key) => ["shift", "left", "right", "up", "down", "home", "end", "backspace", "delete"].includes(key));
+}
+
 /** A visual write that was the save shortcut itself: its first changed frame can still show the unsaved marker. */
 function saveKeys(write: MacWrite): boolean {
   const action = write.tool === "computer" ? write.args.action as { type?: unknown; keys?: unknown } : undefined;
@@ -435,6 +452,14 @@ export async function macWriteReply(turn: Turn, reply: string, check: Check): Pr
     if (rechecked) return MAC_UNCONFIRMED;
     verdict = await check(write, false, proposal);
   }
+  if (verdict && !verdict.achieved && verdict.accurate === true && !proof.unseen && write.visual && turn.desktop && proof.write === write
+    && !proof.incomplete && !turn.abort.signal.aborted) {
+    const checked = write.looked?.image;
+    if (!checked || !await turn.desktop.verify(turn, write.visual.source, false) || proof.write !== write
+      || write.looked?.image !== checked || turn.abort.signal.aborted) return MAC_UNCONFIRMED;
+    turn.unfinished = true;
+    return reply;
+  }
   return verdict?.achieved && (write.observed || write.looked?.image) && proof.write === write && !proof.incomplete
     && !turn.abort.signal.aborted ? reply : MAC_UNCONFIRMED;
 }
@@ -443,6 +468,8 @@ export interface Verdict {
   achieved: boolean;
   evidence: string;
   settling?: boolean;
+  /** The proposed reply plainly says the request isn't finished and every change and reason it states shows in the window. */
+  accurate?: boolean;
 }
 
 /**
@@ -640,7 +667,8 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
     const windows = item?.windows ? `\n\nWindow list for identifying the app:\n${untrusted(turn.node.device, item.windows.slice(0, 4000))}` : "";
     if (strict && !looked.image && (!looked.text || looked.text.length > 12_000)) return undefined;
     const content: any[] = [{ type: "input_text", text: `The person asked: ${requested}${windows}\n\nThe window now:\n${untrusted(device, (looked.text ?? "(a screenshot)").slice(0, 12_000))}` }];
-    if (before && proposal !== undefined) {
+    const proposing = !!before && proposal !== undefined;
+    if (proposing) {
       if (proposal.length > 2000) return undefined;
       content.push({ type: "input_text", text: `Proposed spoken answer to check, not evidence:\n${untrusted("proposed reply", proposal)}` });
     }
@@ -660,9 +688,10 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       model, reasoning: { effort: "low" }, max_output_tokens: 800, store: false,
       instructions: item ? CHECK + " For an item to count as open, the active content or selection must show that exact item in the requested app, if specified. App focus, an unselected sidebar entry, or a click report alone never counts." : before ? LIVE_CHECK : strict ? SCREEN_CHECK : CHECK, input: [{ role: "user", content }],
       text: { format: { type: "json_schema", name: "remy_check", strict: true, schema: {
-        type: "object", additionalProperties: false, required: ["achieved", "evidence", ...(before ? ["settling"] : [])],
+        type: "object", additionalProperties: false, required: ["achieved", "evidence", ...(before ? ["settling"] : []), ...(proposing ? ["accurate"] : [])],
         properties: { achieved: { type: "boolean" }, evidence: { type: "string" },
-          ...(before && { settling: { type: "boolean", description: "True only for visible loading or an ongoing transition that may complete the requested outcome. False for achieved, wrong, or unresolved targets." } }) },
+          ...(before && { settling: { type: "boolean", description: "True only for visible loading or an ongoing transition that may complete the requested outcome. False for achieved, wrong, or unresolved targets." } }),
+          ...(proposing && { accurate: { type: "boolean", description: "True only when the proposed answer plainly says the request is not finished and claims no part of it that isn't visible, every change it says was made and every reason it gives about the window is visible in the After window, and it mentions any change visible between Before and After. False otherwise, and false whenever achieved is true." } }) },
       } } },
     }, { signal: turn.abort.signal });
     try {
@@ -670,7 +699,8 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       if (typeof verdict.achieved !== "boolean") return undefined;
       if (before && (response.status !== "completed" || typeof verdict.evidence !== "string" || !verdict.evidence.trim())) return undefined;
       if (before && verdict.achieved && verdict.settling === true) return undefined;
-      return { achieved: verdict.achieved, evidence: String(verdict.evidence ?? "").slice(0, 200), ...(before && verdict.settling === true ? { settling: true } : {}) };
+      return { achieved: verdict.achieved, evidence: String(verdict.evidence ?? "").slice(0, 200), ...(before && verdict.settling === true ? { settling: true } : {}),
+        ...(proposing && !verdict.achieved && verdict.accurate === true ? { accurate: true } : {}) };
     } catch {
       return undefined;
     }

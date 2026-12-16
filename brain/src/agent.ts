@@ -221,6 +221,8 @@ export class Turn {
   private = false;
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
+  /** The reply is a checked account of the request left unfinished, with nothing sent that could have saved: spoken as is, never as done. */
+  unfinished = false;
   readonly macProof = new MacScreenProof();
   private openItemProof?: MacScreenProof;
   get screenProof() {
