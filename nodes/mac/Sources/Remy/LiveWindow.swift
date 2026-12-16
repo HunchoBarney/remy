@@ -90,10 +90,15 @@ struct WindowImage: Sendable {
         guard frame.window == window, !identity.isEmpty else { return nil }
         self.init(window: window, png: png, captured: frame.verified)
         self.frame = frame
+        digest = Self.liveDigest(identity)
+    }
+
+    /// A video view's digest: its frame's pixel-row identity, kept apart from a driver capture's PNG digest.
+    static func liveDigest(_ identity: Data) -> SHA256.Digest {
         var hash = SHA256()
         hash.update(data: Data("remy.live-frame".utf8))
         hash.update(data: identity)
-        digest = hash.finalize()
+        return hash.finalize()
     }
 
     func matches(_ other: WindowImage) -> Bool {
@@ -584,6 +589,7 @@ final class WindowControl {
 
     func perform(_ args: [String: JSONValue], bind: LiveWindow.Capture,
                  rebind: (@MainActor (WindowImage) async throws -> WindowImage?)? = nil,
+                 confirm: (@MainActor (NodeResult) -> NodeResult)? = nil,
                  act: @MainActor (JSONValue, WindowImage) async throws -> NodeResult) async throws -> NodeResult {
         guard !inFlight, live, let action = args["action"] else { return .failed("This screen session isn't available.") }
         inFlight = true
@@ -604,7 +610,12 @@ final class WindowControl {
                 }
                 budget = min(budget, Self.remainingWait(sinceInput: watch.now() - effect.at))
             }
-            var view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil, within: budget)
+            var after = effect?.at
+            if args["verify_after"] == nil, !wait, let frames = watch.frames {
+                frames.presenting()
+                if watch.latest?.frame == nil, frames.streaming { after = watch.now() - FrameReader.latestAge }
+            }
+            var view = await watch.observe(after: after, differentFrom: wait ? known?.image : nil, within: budget)
             if args["verify_after"] != nil, let first = view, let known, !first.matches(known.image), !first.caretExplains(attested(known.image)) {
                 view = await settle(first)
             } else if args["settle_view"]?.bool == true, let first = view {
@@ -622,8 +633,9 @@ final class WindowControl {
                     return .failed("The original window changed before verification.")
                 }
             }
-            let result = present(view, reusing: known, after: effect?.before.ticket)
-            if let effect, let ticket = presented?.ticket { afterInput = (ticket, effect.at) }
+            let chained = effect.flatMap { view.sameSource($0.before.image) ? $0 : nil }
+            let result = present(view, reusing: known, after: chained?.before.ticket)
+            if let chained, let ticket = presented?.ticket { afterInput = (ticket, chained.at) }
             return result
         }
         guard let before = presented, before.ticket == args["frame_ticket"]?.string, before.image.contains(action) else {
@@ -655,12 +667,13 @@ final class WindowControl {
             post = await settle(first, quiet: .milliseconds(400), cap: .milliseconds(1200))
         }
         if let post, live, watch.stillShowing(post), post.window == bound.window, epoch == watch.epoch {
-            result = present(post, reusing: before, after: before.ticket, result: result)
-            if let ticket = presented?.ticket { afterInput = (ticket, settled) }
+            let chained = post.sameSource(before.image)
+            result = present(post, reusing: before, after: chained ? before.ticket : nil, result: result)
+            if chained, let ticket = presented?.ticket { afterInput = (ticket, settled) }
         } else if post?.window != nil {
             effect = nil
         }
-        return result
+        return confirm.map { $0(result) } ?? result
     }
 
     private func binding(_ source: WindowImage, for action: JSONValue, bind: LiveWindow.Capture,
@@ -766,6 +779,7 @@ final class WindowControl {
         sequence += 1
         let ticket = UUID().uuidString.lowercased()
         presented = Presentation(ticket: ticket, image: image)
+        watch.frames?.presented(image)
         var wire: [String: JSONValue] = [
             "ticket": .string(ticket), "sequence": .number(Double(sequence)),
             "pid": .number(Double(image.window.pid)), "window_id": .number(Double(image.window.windowID)),

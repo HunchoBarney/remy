@@ -78,6 +78,14 @@ final class NodeTools {
     private(set) var windowControl: WindowControl?
     private var liveWindow: LiveWindow?
     private var boundImage: WindowImage?
+    /// A left click that, as far as accessibility showed right after it, only placed the caret in the focused field: it is
+    /// attested only if that still holds once the window's next view was observed (posting is asynchronous).
+    private var pendingCaret: (focus: WindowFocus, pid: Int32)?
+    private var videoInput: VideoInput? {
+        guard let liveWindow, let reader = liveWindow.frames else { return nil }
+        return VideoInput(reader: reader, watch: liveWindow)
+    }
+    private var running: @MainActor () -> Bool { { [weak self] in self.map { !$0.finished } == true && !Task.isCancelled } }
 
     /// The questions this Mac asked and the yes it saw; tests pass their own.
     let consent: LocalConsent
@@ -287,12 +295,16 @@ final class NodeTools {
                 }, rebind: { [self] source in
                     try claim(source.window.pid)
                     guard source.frame != nil else { return try await captureWindow(source.window, preview: false) }
-                    guard let reader = liveWindow?.frames, Self.videoActions.contains(args["action"]?["type"]?.string ?? "") else {
-                        liveWindow?.frames?.preferDriver()
-                        return nil
-                    }
-                    return await reader.bind(source.window, after: .now)
+                    return await videoInput?.rebind(source, action: args["action"]?["type"]?.string ?? "")
+                }, confirm: { [self] result in
+                    defer { pendingCaret = nil }
+                    guard let pending = pendingCaret, result.ok, result.error == nil, !result.unsure, result.busy == nil,
+                          Self.onlyPlacedCaret(pending.focus, pid: pending.pid) else { return result }
+                    var attested = result
+                    attested.effect = "caret"
+                    return attested
                 }, act: { [self] action, image in
+                    pendingCaret = nil
                     let target = image.window
                     guard !finished, !Task.isCancelled, liveWindow?.stillShowing(image) == true else { throw RunEnded() }
                     shot = Shot(pid: target.pid, windowID: target.windowID, frame: target.frame, width: Double(image.width))
@@ -1133,25 +1145,6 @@ final class NodeTools {
         return rect
     }
 
-    /// The inputs a view of the session's video can carry: a pointer press Remy posts itself at the pixel's screen point,
-    /// and keys, which go to the focused field. Scrolls, drags and moves look again through the driver.
-    static let videoActions: Set<String> = ["click", "double_click", "type", "keypress"]
-
-    /// A press on a view the session's video showed, posted by Remy at the screen point of that pixel, only when the video
-    /// still shows that exact frame (proved by a callback after the binding), the window, focus and grant still hold and
-    /// nothing but that window lies over the point.
-    private func videoClick(_ x: Double, _ y: Double, count: Int, button: String, image: WindowImage) async -> NodeResult {
-        let stale = NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
-        guard let liveWindow, let reader = liveWindow.frames, liveWindow.stillShowing(image), liveWindow.acceptingInput,
-              await reader.still(image), !finished, !Task.isCancelled, liveWindow.stillShowing(image), liveWindow.acceptingInput,
-              CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return stale }
-        let frame = image.window.frame
-        let point = CGPoint(x: frame.minX + x * frame.width / Double(image.width), y: frame.minY + y * frame.height / Double(image.height))
-        guard NativePointer.uncovered(point, window: image.window) else { return stale }
-        guard NativePointer.click(point, count: count, button: button) else { return .failed("The click couldn't be sent.") }
-        return NodeResult(text: count > 1 ? "Double-clicked." : "Clicked.", effect: "unverifiable")
-    }
-
     private func captureWindow(_ window: ObservedWindow, preview: Bool) async throws -> WindowImage? {
         let driver = try await cua()
         guard !finished, !Task.isCancelled, let start = activeWindow(), start.window == window else { return nil }
@@ -1223,8 +1216,10 @@ final class NodeTools {
             let caret = kind == "click" && (action["button"]?.string ?? "left") == "left" ? hit.flatMap { Self.caretPress($0, pid: shot.pid) } : nil
             var result: NodeResult
             if let bound = boundImage, bound.frame != nil {
+                guard let videoInput else { return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view") }
                 let button = action["button"]?.string ?? "left"
-                result = await videoClick(x, y, count: kind == "double_click" ? 2 : 1, button: ["right", "middle"].contains(button) ? button : "left", image: bound)
+                result = await videoInput.pointer(.click(VideoInput.point(x, y, in: bound), count: kind == "double_click" ? 2 : 1,
+                                                         button: ["right", "middle"].contains(button) ? button : "left"), image: bound, live: running)
             } else {
                 var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
                 if let id = boundImage?.captureID { args["capture_id"] = .string(id) }
@@ -1232,7 +1227,8 @@ final class NodeTools {
                 if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
                 result = try await cuaCall("click", args)
             }
-            if let caret, result.ok, result.error == nil, !result.unsure, result.busy == nil, Self.onlyPlacedCaret(caret, pid: shot.pid) { result.effect = "caret" }
+            if let caret, boundImage != nil, result.ok, result.error == nil, !result.unsure, result.busy == nil,
+               Self.onlyPlacedCaret(caret, pid: shot.pid) { pendingCaret = (caret, shot.pid) }
             return result
         case "type":
             let text = action["text"]?.string ?? ""
@@ -1261,9 +1257,19 @@ final class NodeTools {
             let dy = action["scroll_y"]?.double ?? 0, dx = action["scroll_x"]?.double ?? 0
             let direction = abs(dy) >= abs(dx) ? (dy > 0 ? "down" : "up") : (dx > 0 ? "right" : "left")
             let notches = max(1, Int(min(25, (max(abs(dx), abs(dy)) / 100).rounded(.up))))
+            if let bound = boundImage, bound.frame != nil {
+                guard let videoInput else { return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view") }
+                let lines = notches * 3
+                let (lx, ly) = abs(dy) >= abs(dx) ? (0, dy > 0 ? lines : -lines) : (dx > 0 ? lines : -lines, 0)
+                return await videoInput.pointer(.scroll(VideoInput.point(x, y, in: bound), dx: lx, dy: ly), image: bound, live: running)
+            }
             return try await cuaCall("scroll", window.merging([
                 "x": .number(x), "y": .number(y), "direction": .string(direction), "amount": .number(Double(notches))]) { $1 })
         case "move":
+            if let bound = boundImage, bound.frame != nil {
+                guard let videoInput else { return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view") }
+                return await videoInput.pointer(.move(VideoInput.point(x, y, in: bound)), image: bound, live: running)
+            }
             return try await cuaCall("move_cursor", [
                 "x": .number(x), "y": .number(y), "session": .string(session),
                 "target": .object(["kind": .string("window"), "pid": .number(Double(shot.pid)), "window_id": .number(Double(shot.windowID))])])
@@ -1278,6 +1284,10 @@ final class NodeTools {
             let drop = hitElement(atPixel: to.0, to.1)
             if let stop = await check("drag", points.merging(["window_id": .number(Double(shot.windowID))]) { $1 }, label: drop.flatMap(Self.pressLabel), pid: shot.pid,
                                 approval: approval, near: { drop.flatMap(Self.nearby) }, pressed: hitElement(atPixel: from.0, from.1)) { return stop }
+            if let bound = boundImage, bound.frame != nil {
+                guard let videoInput else { return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view") }
+                return await videoInput.pointer(.drag(path.map { VideoInput.point($0.0, $0.1, in: bound) }), image: bound, live: running)
+            }
             return try await cuaCall("drag", window.merging(points) { $1 })
         default:
             return .failed("Unknown computer action \(kind).")
@@ -1762,12 +1772,11 @@ final class NodeTools {
         if finished { throw RunEnded() }
         if let boundImage {
             guard let liveWindow, liveWindow.stillShowing(boundImage), liveWindow.acceptingInput else {
-                return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
+                return .stale
             }
             if boundImage.frame != nil {
-                guard Self.videoActions.contains(Self.videoKind(tool)), let reader = liveWindow.frames, await reader.still(boundImage),
-                      liveWindow.stillShowing(boundImage), liveWindow.acceptingInput, !finished, !Task.isCancelled else {
-                    return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
+                guard VideoInput.actions.contains(Self.videoKind(tool)), let videoInput, await videoInput.cleared(boundImage, live: running) else {
+                    return .stale
                 }
             }
         }
