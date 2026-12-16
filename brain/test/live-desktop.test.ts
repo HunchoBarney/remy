@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { png } from "../evals/desktop-pixels.ts";
-import { DesktopTurn, LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED, desktopRequest, visualChange, visualRequest } from "../src/live-desktop.ts";
+import { actsOnWindow, DesktopTurn, LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED, desktopRequest, visualChange, visualRequest } from "../src/live-desktop.ts";
 import { openRequest } from "../src/open-item.ts";
 import { control } from "../src/runs.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY } from "../src/request-receipts.ts";
@@ -29,6 +29,13 @@ test("only a final local request enables a screen session; model args cannot cho
   assert.equal(visualChange("Switch to Notes and select the title."), true);
   assert.equal(visualChange("How do I select the title?"), false);
   assert.deepEqual(stripReserved({ live_desktop: true, frame_ticket: "borrowed", args: { known_ticket: "x", wait_for_change: true, verify_after: "x", window_context: "x", color: "blue" } }), { args: { color: "blue" } });
+});
+
+test("a request that acts on the window waits for the one acting there; a question or remark asked beside it does not", () => {
+  for (const text of ["Select the red tile again.", "Then save.", "And then save it.", "Now press Return.", "Can you select the red tile again?",
+    "Click the blue tile.", "Type INDIGO in the field."]) assert.equal(actsOnWindow(text), true, text);
+  for (const text of ["Wait, is that the red one?", "What is a haiku?", "Actually, separately, tell me a joke.", "It's going to rain later.",
+    "Sorry to interrupt, what is a haiku?", "Is the red tile on the left?", "Wait, does it matter?"]) assert.equal(actsOnWindow(text), false, text);
 });
 
 test("ordinary speech, quoted commands and explanations do not trigger a window upload", () => {
@@ -657,12 +664,17 @@ for (const second of ["Select the blue tile, please.", "The one I want is the bl
     };
     const first = ws.request("first", goal, { live_desktop: true });
     await thinking.promise;
-    await ws.request("second", second, { live_desktop: true });
+    const later = ws.request("second", second, { live_desktop: true });
     const joined = second.startsWith("Select the blue tile,") || second.startsWith("The one I want");
     const replies = () => ws.sent.filter((f: any) => f.type === "reply" && f.id === "second");
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const asked = () => lab.bodies.filter(b => !isJudge(b) && JSON.stringify(b.input).includes(second)).length;
+    if (!joined && second !== "What time is it?") assert.equal(asked(), 0, "a second request that acts on the window waits for the first");
     release.resolve();
     await first;
+    await later;
     await lab.drain();
+    if (!joined) assert.ok(asked() >= 1);
     if (joined) assert.equal(replies().at(-1)?.text, "I'm already on that.");
     assert.equal(ws.sent.findLast((f: any) => f.type === "reply" && f.id === "first")?.state, "done");
     if (joined) assert.equal(calls.filter(c => c.args.action?.type === "click").length, 1);

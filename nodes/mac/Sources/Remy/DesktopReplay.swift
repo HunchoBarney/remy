@@ -1,4 +1,5 @@
 #if DEBUG
+import CryptoKit
 import Foundation
 import os
 
@@ -73,6 +74,8 @@ enum DesktopReplay {
             let png: String
             let sensitive: Bool
             let focus: WindowFocus
+            /// Areas (window points) the replayed app vouches are only its interface chrome.
+            var chrome: [CGRect] = []
         }
 
         private let wire = Wire()
@@ -170,13 +173,18 @@ enum DesktopReplay {
                     if let values = event["caret"]?.array?.compactMap(\.double), values.count == 4 {
                         focus.caret = CGRect(x: frame.minX + values[0], y: frame.minY + values[1], width: values[2], height: values[3])
                     }
+                    if let content = event["content"]?.string { focus.content = SHA256.hash(data: Data(content.utf8)) }
                     if let range = event["selection"]?.array {
                         guard range.count == 2, let location = range[0].integer, let length = range[1].integer else { return false }
                         focus.selection = NSRange(location: location, length: length)
                         guard focus.editable else { return false }
                     }
                 }
-                surfaces[id] = Surface(app: app, target: target, png: png, sensitive: event["sensitive"]?.bool == true, focus: focus)
+                let chrome = (event["chrome"]?.array ?? []).compactMap { box -> CGRect? in
+                    guard let v = box.array?.compactMap(\.double), v.count == 4 else { return nil }
+                    return CGRect(x: frame.minX + v[0], y: frame.minY + v[1], width: v[2], height: v[3])
+                }
+                surfaces[id] = Surface(app: app, target: target, png: png, sensitive: event["sensitive"]?.bool == true, focus: focus, chrome: chrome)
                 if event["front"]?.bool != false { front = id }
                 if event["ax"]?.bool == true, front == id { brain.desktop?.wake() }
             case "session":
@@ -185,6 +193,9 @@ enum DesktopReplay {
                     guard (1...180_000).contains(ms) else { return false }
                     let watch = LiveWindow(permitted: { [weak self] in self?.permitted == true },
                                            current: { [weak self] in self?.activeSurface }, lifetime: .milliseconds(ms),
+                                           incidental: { [weak self] window, area in
+                                               self?.surfaces[window.windowID]?.chrome.contains { $0.insetBy(dx: -1, dy: -1).contains(area) } == true
+                                           },
                                            capture: { [weak self] in self?.sample($0, binding: false) })
                     if !brain.beginDesktop(watch) { emit("session", ["active": false, "refused": true]) }
                 } else { brain.desktop?.stop() }

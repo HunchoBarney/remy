@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import Remy
@@ -22,6 +23,8 @@ struct LiveDesktopTests {
         var input = 0
         var reads = 0
         var at: ContinuousClock.Instant?
+        /// Areas (screen points) the app vouches are only its chrome.
+        var chrome: CGRect?
         func read(_ window: ObservedWindow) async throws -> WindowImage? {
             guard front == window else { return nil }
             reads += 1
@@ -38,7 +41,7 @@ struct LiveDesktopTests {
         }
         func watch(_ lifetime: Duration = .seconds(180)) -> LiveWindow {
             LiveWindow(permitted: { self.permitted }, current: { self.front.map { ($0, self.focus) } },
-                       lifetime: lifetime, now: { self.now }, capture: read)
+                       lifetime: lifetime, now: { self.now }, incidental: { _, area in self.chrome?.contains(area) == true }, capture: read)
         }
         func perform(_ control: WindowControl, ticket: String? = nil, known: String? = nil,
                      x: Double = 12, wait: Bool = false, result: NodeResult = NodeResult(text: "Pressed."),
@@ -338,18 +341,21 @@ struct LiveDesktopTests {
     }
 
     @Test(arguments: ["type", "click", "double_click", "save"].flatMap { action in
-        ["caret", "outside", "no caret", "range", "no count", "moved caret", "other change"].map { (action, $0) } })
+        ["caret", "outside", "no caret", "range", "no count", "moved caret", "other change", "other value", "other format"].map { (action, $0) } })
     func onlyTheAttestedCaretCanExplainADifferentBind(_ action: String, _ state: String) async throws {
         let scene = Scene()
         let caret = CGRect(x: Self.target.frame.minX + (state == "outside" ? 10 : 35), y: Self.target.frame.minY + 4, width: 2, height: 25)
         scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: state == "range" ? 2 : 0),
-                                  characters: state == "no count" ? nil : 10, caret: state == "no caret" ? nil : caret)
+                                  characters: state == "no count" ? nil : 10, caret: state == "no caret" ? nil : caret,
+                                  content: SHA256.hash(data: Data("PENDING|plain".utf8)))
         let watch = scene.watch()
         let control = WindowControl(watch: watch)
         let initial = try await scene.perform(control)
         let ticket = try #require(initial.frame?["ticket"]?.string)
         scene.picture = state == "other change" ? Self.red : Self.caret
         if state == "moved caret" { scene.focus.caret = caret.offsetBy(dx: 1, dy: 0) }
+        if state == "other value" { scene.focus.content = SHA256.hash(data: Data("PENDANT|plain".utf8)) }
+        if state == "other format" { scene.focus.content = SHA256.hash(data: Data("PENDING|bold".utf8)) }
         let kind: JSONValue = switch action {
         case "type": .object(["type": .string("type"), "text": .string("seven")])
         case "save": .object(["type": .string("keypress"), "keys": .array([.string("cmd"), .string("s")])])
@@ -364,7 +370,7 @@ struct LiveDesktopTests {
             scene.input += 1
             return NodeResult(text: "Done.")
         })
-        if state == "caret" {
+        if state == "caret" || state == "range" {
             #expect(result.ok)
             #expect(binds == 1)
             #expect(scene.input == 1)
@@ -410,12 +416,13 @@ struct LiveDesktopTests {
         if state == "other change" { scene.picture = Self.red }
         if state == "moved" { scene.focus.selection = NSRange(location: 4, length: 0) }
         let result = try await scene.perform(control, ticket: ticket)
-        #expect(result.ok == (state == "blinked"))
-        #expect(scene.input == (state == "blinked" ? 1 : 0))
-        if state != "blinked" { #expect(result.resultCode == "stale_view") }
+        let bound = state == "blinked" || state == "selection"
+        #expect(result.ok == bound)
+        #expect(scene.input == (bound ? 1 : 0))
+        if !bound { #expect(result.resultCode == "stale_view") }
     }
 
-    @Test(arguments: ["changed", "twice", "caret", "own redraw", "late own redraw", "other window", "invalidated", "unchanged"])
+    @Test(arguments: ["changed", "twice", "caret", "own redraw", "late own redraw", "own content redraw", "other window", "invalidated", "unchanged"])
     func theBrainHearsOnceWhenThePresentedViewNoLongerShows(_ state: String) async throws {
         let scene = Scene()
         if state == "caret" {
@@ -426,8 +433,9 @@ struct LiveDesktopTests {
         let control = WindowControl(watch: watch)
         var heard: [String] = []
         control.outdated = { heard.append($0) }
-        let redraw = state == "own redraw" || state == "late own redraw"
+        let redraw = state == "own redraw" || state == "late own redraw" || state == "own content redraw"
         if redraw { scene.picture = Self.red }
+        if state != "own content redraw" { scene.chrome = Self.target.frame }
         var shown = try #require(try await scene.perform(control).frame?["ticket"]?.string)
         if redraw {
             shown = try #require(try await scene.perform(control, ticket: shown) { scene.picture = Self.blue }.frame?["ticket"]?.string)
@@ -436,7 +444,7 @@ struct LiveDesktopTests {
         if state == "invalidated" { control.invalidate() }
         scene.now += .milliseconds(300)
         switch state {
-        case "caret", "own redraw", "late own redraw": scene.picture = Self.caret
+        case "caret", "own redraw", "late own redraw", "own content redraw": scene.picture = Self.caret
         case "other window": scene.front = ObservedWindow(pid: 51, windowID: 302, frame: Self.target.frame)
         case "unchanged": break
         default: scene.picture = Self.red
@@ -447,7 +455,7 @@ struct LiveDesktopTests {
             scene.picture = Self.blue
             _ = await watch.observe(after: scene.now)
         }
-        let expected = ["changed", "twice", "late own redraw", "other window"].contains(state)
+        let expected = ["changed", "twice", "late own redraw", "own content redraw", "other window"].contains(state)
         #expect(heard == (expected ? [shown] : []))
     }
 
@@ -485,11 +493,15 @@ struct LiveDesktopTests {
         #expect((again.image == nil) == (state == "caret"))
     }
 
-    @Test(arguments: ["late redraw", "anchored type", "save", "too late", "on target", "focus moved", "unseen", "unanchored type", "still changing"])
-    func onlyTheLastInputsOwnSteadyRedrawCanBeBoundWithoutAnotherLook(_ state: String) async throws {
+    @Test(arguments: ["late redraw", "anchored type", "save", "too late", "on target", "focus moved", "unseen", "unanchored type", "still changing",
+                      "content save", "content click", "content type", "other text"])
+    func onlyASteadyChromeRedrawAfterTheLastInputCanBeBoundWithoutAnotherLook(_ state: String) async throws {
         let scene = Scene()
         scene.picture = Self.red
-        if state == "anchored type" { scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 2), characters: 10) }
+        if !state.hasPrefix("content") { scene.chrome = Self.target.frame }
+        if ["anchored type", "content type", "other text"].contains(state) {
+            scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 2), characters: 10, content: SHA256.hash(data: Data("INDIGO".utf8)))
+        }
         if state == "unanchored type" { scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 2)) }
         let watch = scene.watch()
         let control = WindowControl(watch: watch)
@@ -502,10 +514,11 @@ struct LiveDesktopTests {
         scene.picture = Self.caret
         if state != "unseen" { _ = await watch.observe(after: scene.now) }
         if state == "focus moved" { scene.focus.selection = NSRange(location: 1, length: 0) }
+        if state == "other text" { scene.focus.content = SHA256.hash(data: Data("VIOLET".utf8)) }
         if state != "still changing" { scene.now += .milliseconds(200) }
         let action: JSONValue = switch state {
-        case "anchored type", "unanchored type": .object(["type": .string("type"), "text": .string("seven")])
-        case "save": .object(["type": .string("keypress"), "keys": .array([.string("cmd"), .string("s")])])
+        case "anchored type", "unanchored type", "content type", "other text": .object(["type": .string("type"), "text": .string("seven")])
+        case "save", "content save": .object(["type": .string("keypress"), "keys": .array([.string("cmd"), .string("s")])])
         default: .object(["type": .string("click"), "x": .number(state == "on target" ? 36 : 12), "y": .number(6)])
         }
         let result = try await control.perform(["action": action, "frame_ticket": .string(next)], bind: scene.read) { _, image in
@@ -806,6 +819,27 @@ struct LiveDesktopTests {
                      "Wait, can you pick the blue one?", "No, is it the blue one instead?"] {
             #expect(DesktopSpeech.interruption(text, prior: "Select the red tile.") == .correction, "\(text)")
         }
+    }
+
+    @Test func aQuestionCutAfterItsFirstWordHoldsRatherThanCorrects() {
+        for part in ["Wait, is th", "Wait, is", "Actually, does", "No, are th", "Hold on, should"] {
+            #expect(DesktopSpeech.interruption(part, prior: "Select the red tile.") == .partial, "\(part)")
+        }
+        #expect(DesktopSpeech.interruption("Wait, is that the red one?", prior: "Select the red tile.") == .none)
+        #expect(DesktopSpeech.interruption("Wait, is that the Pine panel?", prior: "Show the Pine panel.") == .none)
+        #expect(DesktopSpeech.interruption("Wait, the blue one.", prior: "Select the red tile.") == .correction)
+    }
+
+    @Test func statingADifferentTargetForThePendingGoalCorrectsItWhileRestatingItDoesNot() {
+        let goal = "Select the red tile on this window."
+        for text in ["The one I want is the blue tile.", "My choice is the blue one.", "The target should be the green tile."] {
+            #expect(DesktopSpeech.interruption(text, prior: goal) == .correction, "\(text)")
+            #expect(DesktopSpeech.correction(text, prior: goal), "\(text)")
+        }
+        for text in ["The one I want is the red tile.", "The one I want is the red one."] {
+            #expect(DesktopSpeech.interruption(text, prior: goal) == .none, "\(text)")
+        }
+        #expect(DesktopSpeech.interruption("The one I want is the blue tile.") == .none)
     }
 
     @Test func wordsThatOnlyQualifyTheRequestJustSentGoOnFromIt() {

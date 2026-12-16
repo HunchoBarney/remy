@@ -15,6 +15,9 @@ struct WindowFocus {
     var selection: NSRange?
     var characters: Int?
     var caret: CGRect?
+    /// A digest of the field's exposed text and formatting, taken and compared only in memory: an edit that keeps the range
+    /// and count (another value, a homoglyph, bold) still changes the focus. Nil when the field doesn't expose it.
+    var content: SHA256.Digest?
 
     var editable: Bool {
         guard field != nil, let selection, selection.location >= 0, selection.location != NSNotFound,
@@ -33,7 +36,11 @@ struct WindowFocus {
     }
 
     func matches(_ other: WindowFocus) -> Bool {
-        guard selection == other.selection, characters == other.characters, caret == other.caret else { return false }
+        guard selection == other.selection, characters == other.characters, caret == other.caret, content == other.content else { return false }
+        return sameElement(other)
+    }
+
+    func sameElement(_ other: WindowFocus) -> Bool {
         if let field, let next = other.field { return CFEqual(field, next) }
         return field == nil && other.field == nil
     }
@@ -43,6 +50,8 @@ struct WindowStamp: Equatable, Sendable {
     let window: UUID
     let focus: UUID
     let anchored: Bool
+    /// Changes only when another element takes the focus.
+    var element = UUID()
 }
 
 struct WindowImage: Sendable {
@@ -202,14 +211,18 @@ final class LiveWindow {
 
     private let permitted: @MainActor () -> Bool
     private let current: @MainActor () -> Surface?
+    /// Whether the app itself vouches that a changed area (screen points) is only its own interface chrome (a toolbar, a
+    /// status text, an image or button) with no text, scroll, web, table or document content around it. Defaults to no.
+    private let incidental: @MainActor (ObservedWindow, CGRect) -> Bool
     private let capture: Capture
     private let expires: ContinuousClock.Instant
     let now: @MainActor () -> ContinuousClock.Instant
     private var front: Surface?
     private var identity = UUID()
     private var focus = UUID()
+    private var element = UUID()
     private var stamp: WindowStamp {
-        WindowStamp(window: epoch, focus: focus, anchored: front?.focus.anchored == true)
+        WindowStamp(window: epoch, focus: focus, anchored: front?.focus.anchored == true, element: element)
     }
     private(set) var epoch = UUID()
     private var cycle: Task<Void, Never>?
@@ -241,9 +254,11 @@ final class LiveWindow {
 
     init(permitted: @escaping @MainActor () -> Bool, current: @escaping @MainActor () -> Surface?,
          lifetime: Duration = .seconds(180), now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+         incidental: @escaping @MainActor (ObservedWindow, CGRect) -> Bool = { _, _ in false },
          capture: @escaping Capture) {
         self.permitted = permitted
         self.current = current
+        self.incidental = incidental
         self.now = now
         self.expires = now() + min(.seconds(180), lifetime)
         self.capture = capture
@@ -330,6 +345,7 @@ final class LiveWindow {
             }
         } else if let next, front?.focus.matches(next.focus) != true {
             focus = UUID()
+            if front?.focus.sameElement(next.focus) != true { element = UUID() }
         }
         front = next
         return next?.window
@@ -349,10 +365,10 @@ final class LiveWindow {
             && (latest.map { $0.captured <= image.captured || $0.matches(image) } ?? true)
     }
 
-    /// The focused field's collapsed insertion point in the image's pixels, when the focus is fully anchored: its native
-    /// bounds, or else a blink the watch saw (`toggle`) at this same focus stamp.
+    /// The focused field's insertion point (at the selection's end) in the image's pixels, when the focus is fully anchored:
+    /// its native bounds, or else a blink the watch saw (`toggle`) at this same focus stamp.
     func caretBox(in image: WindowImage) -> CGRect? {
-        guard let focus = front?.focus, focus.anchored, focus.selection?.length == 0, front?.window == image.window else { return nil }
+        guard let focus = front?.focus, focus.anchored, front?.window == image.window else { return nil }
         guard let caret = focus.caret else {
             guard let toggle, toggle.count >= Self.blinked, let stamp = image.stamp, stamp == toggle.stamp, stamp == self.stamp else { return nil }
             return toggle.box
@@ -363,6 +379,15 @@ final class LiveWindow {
         let box = CGRect(x: (caret.minX - frame.minX) * sx, y: (caret.minY - frame.minY) * sy,
                          width: max(1, caret.width * sx), height: caret.height * sy).integral
         return CGRect(x: 0, y: 0, width: image.width, height: image.height).contains(box) ? box : nil
+    }
+
+    /// Whether everything that differs between two frames of this window lies in chrome the app itself vouches for.
+    func onlyChrome(_ image: WindowImage, from other: WindowImage) -> Bool {
+        guard image.window == other.window, let box = image.changedBox(from: other) else { return false }
+        let frame = image.window.frame
+        let sx = frame.width / Double(image.width), sy = frame.height / Double(image.height)
+        let area = CGRect(x: frame.minX + box.minX * sx, y: frame.minY + box.minY * sy, width: box.width * sx, height: box.height * sy)
+        return authorized && incidental(image.window, area)
     }
 
     func currentTarget(_ image: WindowImage) -> Bool {
@@ -412,7 +437,7 @@ final class LiveWindow {
     }
 
     private func learnBlink(_ image: WindowImage) {
-        guard let stamp = image.stamp, stamp.anchored, let focus = front?.focus, focus.caret == nil, focus.selection?.length == 0,
+        guard let stamp = image.stamp, stamp.anchored, let focus = front?.focus, focus.caret == nil,
               let last = latest, last.window == image.window, last.stamp == stamp else {
             toggle = nil
             return
@@ -492,10 +517,10 @@ final class WindowControl {
     private var revoked = false
     private var inFlight = false
     private var waitedFor: WindowStamp?
-    /// The view presented after an input, and when that input went out: later redraws it caused can still be bound.
+    /// The view presented after an input, and when that input went out: later chrome redraws can still be bound.
     private var afterInput: (ticket: String, at: ContinuousClock.Instant)?
-    /// Told once per presented view when the window no longer shows it, other than by its caret or by the last input's
-    /// own small late redraw, so a decision about it can be dropped before it acts. Carries no pixels.
+    /// Told once per presented view when the window no longer shows it, other than by its caret or by a chrome-only redraw
+    /// soon after the last input, so a decision about it can be dropped before it acts. Carries no pixels.
     var outdated: ((String) -> Void)?
     private var listening: UUID?
     private var reported: String?
@@ -520,7 +545,7 @@ final class WindowControl {
             let shown = attested(presented.image)
             if image.matches(shown) || image.caretExplains(shown) { return }
             if let input = afterInput, input.ticket == presented.ticket, image.captured <= input.at + .milliseconds(1500),
-               let box = image.changedBox(from: shown), box.width * box.height * 5 < Double(image.width * image.height) { return }
+               watch.onlyChrome(image, from: shown) { return }
         }
         reported = presented.ticket
         outdated(presented.ticket)
@@ -595,7 +620,10 @@ final class WindowControl {
         let settled = watch.now()
         effect = (before, settled, epoch)
         guard await watch.mayAct(), live else { return .unsure("A step was already sent. Check whether it went through.") }
-        let post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
+        var post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
+        if let first = post, first.window == bound.window, first.stamp?.element != bound.stamp?.element, live {
+            post = await settle(first, quiet: .milliseconds(400), cap: .milliseconds(1200))
+        }
         if let post, live, watch.stillShowing(post), post.window == bound.window, epoch == watch.epoch {
             result = present(post, reusing: before, after: before.ticket, result: result)
             if let ticket = presented?.ticket { afterInput = (ticket, settled) }
@@ -636,20 +664,21 @@ final class WindowControl {
         return nil
     }
 
-    /// A redraw that the previous input caused after its view was presented (a toolbar showing the new selection, a modified
-    /// or saved marker) can be bound without another decision, but only when nothing else could have changed the target:
-    /// the same window, epoch and focus stamp (field, range, count and caret), every change the watch saw since landed within
-    /// 1.5 s of that input and the window has been steady since, the bound frame is what the watch last saw, a pointer target
-    /// lies outside everything that changed, and a text edit goes to an anchored field.
+    /// A redraw after the previous input's view was presented (a toolbar showing the new selection, a modified or saved
+    /// marker, a status text) can be bound without another decision only when the app itself vouches that everything that
+    /// changed is its interface chrome, not content (`LiveWindow.onlyChrome`): timing or distance is no evidence of where a
+    /// change came from, and a keypress or Save must never commit content the model wasn't shown. It also needs the same
+    /// window, epoch and focus stamp (element, range, count, caret and exposed content), every change the watch saw since
+    /// within 1.5 s of that input and steady since, the bound frame being what the watch last saw, a pointer target outside
+    /// everything that changed, and a text edit going to an anchored field. Anything else is looked at again.
     private func redrawn(_ source: WindowImage, as bound: WindowImage, after input: ContinuousClock.Instant, for action: JSONValue) -> Bool {
         guard let changed = watch.changedAt, changed > source.captured, changed <= input + .milliseconds(1500),
               watch.now() - changed >= .milliseconds(150), let latest = watch.latest, latest.window == bound.window,
               latest.matches(bound) || bound.caretExplains(latest) else { return false }
         if Self.textEdit(action) && source.stamp?.anchored != true { return false }
-        let points = Self.points(action)
-        if points.isEmpty { return ["type", "keypress"].contains(action["type"]?.string ?? "") }
-        guard let box = bound.changedBox(from: source)?.insetBy(dx: -6, dy: -6) else { return false }
-        return points.allSatisfy { !box.contains($0) }
+        guard ["type", "keypress"].contains(action["type"]?.string ?? "") || !Self.points(action).isEmpty,
+              watch.onlyChrome(bound, from: source), let box = bound.changedBox(from: source)?.insetBy(dx: -6, dy: -6) else { return false }
+        return Self.points(action).allSatisfy { !box.contains($0) }
     }
 
     private static func points(_ action: JSONValue) -> [CGPoint] {

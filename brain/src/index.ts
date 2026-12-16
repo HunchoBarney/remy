@@ -57,7 +57,7 @@ import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQU
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
-import { DesktopTurn, desktopRequest, type DesktopRequest, initialView, LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED, NO_CONFIRMED_CHANGE, NO_CURRENT_VIEW, NO_VISUAL_PROOF, visualChange, visualReference } from "./live-desktop.ts";
+import { actsOnWindow, delayUntilReady, DesktopTurn, desktopRequest, type DesktopRequest, initialView, LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED, NO_CONFIRMED_CHANGE, NO_CURRENT_VIEW, NO_VISUAL_PROOF, visualChange, visualReference } from "./live-desktop.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
@@ -5728,6 +5728,15 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. `local`: extra reply fields only the asking device sees, never the transcript or history (a Mac's on-device speech). */
+  /** Waits for the desktop runs already acting on this run's Mac to end, so two requests never act on one window at once
+   * ("Select the red tile again.", "Then save." said while the first is still under way). Stopped runs don't hold it. */
+  private async afterDesktopRuns(run: Run, signal: AbortSignal) {
+    const earlier = [...this.runs.values()].filter((other) => other !== run && other.node === run.node && other.turn.desktop && !other.stopped);
+    const until = Date.now() + 120_000;
+    const acting = () => earlier.some((other) => !other.stopped && [...this.runs.values()].includes(other));
+    while (acting() && Date.now() < until && !signal.aborted) await delayUntilReady(40, signal).catch(() => undefined);
+  }
+
   private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true, quiet = false, local?: Record<string, unknown>): Promise<void> {
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
@@ -6394,6 +6403,7 @@ export class Home extends DurableObject<Env> {
       run.localVoice = { request: voice.request, turn: said.id, inspect: turn.requireObservation, visual: voice.visual };
     }
     if (desktop && !remoteCloud && localRequest && !turn.openItem) turn.desktop = new DesktopTurn(desktop, revision?.text);
+    if (turn.desktop && actsOnWindow(text)) await this.afterDesktopRuns(run, turn.abort.signal);
     const observing = turn.desktop ? initialView(turn).catch(() => undefined) : undefined;
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;

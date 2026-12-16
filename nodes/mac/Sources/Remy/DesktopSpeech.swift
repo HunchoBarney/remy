@@ -42,6 +42,9 @@ struct DesktopSpeech {
         if tail.contains(#/^(?:i (?:mean|meant|wanted)|correction|scratch that|not that|the other|instead|make that|(?:change|switch|replace|correct) (?:it|that|this|(?:the|my) (?:selection|choice|target|one|answer|destination)))\b/#) { return .correction }
         if tail.contains(#/^(?:please )?(?:pick|use|choose|select|click|tap|switch to|change|make (?:it|that)|go with|try)\b/#),
            tail.contains(#/\b(?:instead|rather than|not the|the other)\b/#) || said.contains(#/^(?:sorry|oops|my mistake|my bad|excuse me)\b/#) { return .correction }
+        if !".!?".contains(trimmed.last ?? " "), tail.wholeMatch(of: #/(?:is|are|was|were|am|do|does|did|has|have|had|should|can|could|will|would|shall|may|might)(?: \S+)?/#) != nil {
+            return .partial
+        }
         if said.contains(#/^(?:actually|no|nope|wait|hold on|hang on)\b/#) { return .correction }
         return .none
     }
@@ -66,7 +69,11 @@ struct DesktopSpeech {
         if pointing != nil, words.contains(#/\b(?:that|which) (?:needs to|has to|should|must) be (?:selected|chosen|picked|highlighted|opened|clicked|edited|changed)\b/#),
            prior.map({ normalize($0).contains(#/\b(?:select|pick|choose|highlight|open|click|edit|change)\b/#) }) ?? true { return .correction }
         guard let contrast = words.firstMatch(of: #/ (?:not|rather than|instead of) (.+)/#) else {
-            return ended ? nil : .partial
+            guard ended else { return .partial }
+            guard explicit, let prior, let stated = words.firstMatch(of: #/ (?:is|was|should be|needs to be|must be|ought to be|has to be) (.+)/#) else { return nil }
+            let earlier = Set(normalize(prior).split(separator: " "))
+            let named = String(stated.1).split(separator: " ").filter { !["the", "a", "an", "that", "this", "my", "one", "please", "now"].contains($0) }
+            return named.isEmpty || named.allSatisfy(earlier.contains) ? nil : .correction
         }
         let rejected = String(contrast.1).replacing(#/^(?:(?:the|that|my|a|an) )+/#, with: "")
         guard let noun = rejected.split(separator: " ").first, !["a", "an", "the", "that", "my"].contains(noun) else { return .partial }
@@ -80,7 +87,7 @@ struct DesktopSpeech {
         return .correction
     }
 
-    static func correction(_ text: String) -> Bool { interruption(text) == .correction || continues(text) }
+    static func correction(_ text: String, prior: String? = nil) -> Bool { interruption(text, prior: prior) == .correction || continues(text) }
 
     /// Words that only qualify what was just asked ("… in the second window", "… named Q3"), so they go on from a request
     /// already sent rather than start one. "Then …", "and also …" or a new verb are their own request.

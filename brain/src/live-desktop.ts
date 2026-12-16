@@ -75,6 +75,14 @@ export function visualRequest(text: string): boolean {
   return visualChange(said);
 }
 
+/** A request that acts on the window rather than an aside asked beside the task: a question ("Wait, is that the red one?",
+ * "What is a haiku?") or a remark runs at once; "Select the red tile again." or "Then save." waits its turn. */
+export function actsOnWindow(text: string): boolean {
+  const said = text.trim().replace(/^(?:(?:actually|sorry|okay|ok|so|and|now|then|also|please|(?:can|could|would) you)\b[,\s]*)+/i, "");
+  if (/\?\s*$/.test(text) && !/^(?:(?:actually|sorry|okay|ok|so)[,\s]+)*(?:can|could|would|will) you\b/i.test(text.trim())) return false;
+  return visualRequest(said) || /^(?:save|undo|redo|close|submit|press|type|enter|delete|paste|copy|select|click|choose|pick|tap|open|switch|do (?:it|that|this) again)\b/i.test(said);
+}
+
 export function visualReference(text: string): boolean {
   return /^(?:(?:and|well)[,\s]+)?(?:(?:what|how) about |(?:read|describe|compare|show me) )?(?:the )?(?:other|next|previous|first|second|last|that|this) one[.!?\s]*$|^what (?:is|are) (?:this|these|that)[.!?\s]*$/i.test(text.trim());
 }

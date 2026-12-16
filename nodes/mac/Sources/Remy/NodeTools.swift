@@ -950,6 +950,7 @@ final class NodeTools {
                                    video?.follow(surface)
                                    return surface
                                },
+                               incidental: { window, area in NodeTools.chromeOnly(window, area) },
                                capture: { target in try await camera.captureWindow(target, preview: true) })
         events.changed = { [weak watch] in watch?.wake() }
         video?.changed = { [weak watch] in watch?.wake() }
@@ -997,9 +998,98 @@ final class NodeTools {
         var origin = CGPoint.zero, size = CGSize.zero
         let framed = CFGetTypeID(values[8] as CFTypeRef) == AXValueGetTypeID() && CFGetTypeID(values[9] as CFTypeRef) == AXValueGetTypeID()
             && AXValueGetValue(values[8] as! AXValue, .cgPoint, &origin) && AXValueGetValue(values[9] as! AXValue, .cgSize, &size)
-        let caret = selection.flatMap { $0.length == 0 ? caretBounds(field, at: $0.location) : nil }
+        let caret = selection.flatMap { caretBounds(field, at: $0.location + $0.length) }
         return WindowFocus(field: field, selection: selection, characters: count,
-                           caret: caret.flatMap { WindowFocus.attested($0, in: framed ? CGRect(origin: origin, size: size) : nil) })
+                           caret: caret.flatMap { WindowFocus.attested($0, in: framed ? CGRect(origin: origin, size: size) : nil) },
+                           content: count.flatMap { exposedContent(field, characters: $0) })
+    }
+
+    /// A digest of the field's exposed text and its formatting runs, for the focus stamp only: computed in memory on each
+    /// read and never kept, logged or sent. Nil for a field that exposes no value or more than 8,000 characters.
+    private static func exposedContent(_ field: AXUIElement, characters: Int) -> SHA256.Digest? {
+        guard (0...8_000).contains(characters) else { return nil }
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &raw) == .success, let text = raw as? String else { return nil }
+        var hash = SHA256()
+        hash.update(data: Data(text.utf8))
+        var range = CFRange(location: 0, length: characters)
+        var styled: CFTypeRef?
+        if characters > 0, let parameter = AXValueCreate(.cfRange, &range),
+           AXUIElementCopyParameterizedAttributeValue(field, kAXAttributedStringForRangeParameterizedAttribute as CFString, parameter, &styled) == .success,
+           let styled, CFGetTypeID(styled) == CFAttributedStringGetTypeID() {
+            let string = styled as! NSAttributedString
+            string.enumerateAttributes(in: NSRange(location: 0, length: string.length)) { attributes, run, _ in
+                hash.update(data: Data("\(run.location):\(run.length)".utf8))
+                for key in attributes.keys.map(\.rawValue).sorted() {
+                    hash.update(data: Data("\(key)=\(styleValue(attributes[NSAttributedString.Key(key)]))".utf8))
+                }
+            }
+        }
+        return hash.finalize()
+    }
+
+    private static func styleValue(_ value: Any?) -> String {
+        guard let value else { return "" }
+        let object = value as CFTypeRef
+        if CFGetTypeID(object) == CGColor.typeID {
+            let color = object as! CGColor
+            return (color.components ?? []).map { String(format: "%.4f", $0) }.joined(separator: ",")
+        }
+        if let dictionary = value as? [String: Any] {
+            return dictionary.keys.sorted().map { "\($0):\(styleValue(dictionary[$0]))" }.joined(separator: ";")
+        }
+        if let number = value as? NSNumber { return number.stringValue }
+        if let string = value as? String { return string }
+        return String(CFGetTypeID(object))
+    }
+
+    /// Whether the app vouches that a changed area of its window (screen points) is only interface chrome: every probed
+    /// point of it lies in one toolbar, status text, image, button or indicator whose own frame holds the whole area, with
+    /// no text, scroll, web, table, list or document element around it. Anything unreadable counts as content.
+    static func chromeOnly(_ window: ObservedWindow, _ area: CGRect) -> Bool {
+        guard !area.isEmpty, window.frame.insetBy(dx: -1, dy: -1).contains(area) else { return false }
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.045)
+        let inner = area.insetBy(dx: min(1, area.width / 2), dy: min(1, area.height / 2))
+        let points = [CGPoint(x: area.midX, y: area.midY), CGPoint(x: inner.minX, y: inner.minY), CGPoint(x: inner.maxX, y: inner.minY),
+                      CGPoint(x: inner.minX, y: inner.maxY), CGPoint(x: inner.maxX, y: inner.maxY)]
+        return points.allSatisfy { chrome(app, at: $0, holding: area, pid: window.pid) }
+    }
+
+    private static let chromeRoles: Set<String> = [kAXToolbarRole, kAXStaticTextRole, kAXImageRole, kAXButtonRole, kAXCheckBoxRole,
+        kAXRadioButtonRole, kAXMenuButtonRole, kAXPopUpButtonRole, kAXProgressIndicatorRole, kAXBusyIndicatorRole,
+        kAXLevelIndicatorRole, kAXValueIndicatorRole, kAXRelevanceIndicatorRole]
+    private static let contentRoles: Set<String> = [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole, kAXScrollAreaRole, kAXTableRole,
+        kAXOutlineRole, kAXListRole, kAXGridRole, kAXBrowserRole, kAXCellRole, kAXRowRole, kAXColumnRole, kAXLayoutAreaRole,
+        kAXLayoutItemRole, "AXWebArea", "AXDocument", "AXSheet"]
+
+    private static func chrome(_ app: AXUIElement, at point: CGPoint, holding area: CGRect, pid: Int32) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, var element = hit else { return false }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { return false }
+        var holder: String?
+        for _ in 0..<24 {
+            AXUIElementSetMessagingTimeout(element, 0.045)
+            var fields: CFArray?
+            let attributes = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXParentAttribute] as CFArray
+            guard AXUIElementCopyMultipleAttributeValues(element, attributes, [], &fields) == .success,
+                  let values = fields as? [Any], values.count == 4, let role = values[0] as? String else { return false }
+            if role == kAXWindowRole || role == kAXApplicationRole { return holder != nil }
+            if contentRoles.contains(role) { return false }
+            if holder == nil, chromeRoles.contains(role) || role == kAXGroupRole {
+                var origin = CGPoint.zero, size = CGSize.zero
+                if CFGetTypeID(values[1] as CFTypeRef) == AXValueGetTypeID(), CFGetTypeID(values[2] as CFTypeRef) == AXValueGetTypeID(),
+                   AXValueGetValue(values[1] as! AXValue, .cgPoint, &origin), AXValueGetValue(values[2] as! AXValue, .cgSize, &size),
+                   CGRect(origin: origin, size: size).insetBy(dx: -1, dy: -1).contains(area) {
+                    guard chromeRoles.contains(role) else { return false }
+                    holder = role
+                }
+            }
+            guard CFGetTypeID(values[3] as CFTypeRef) == AXUIElementGetTypeID() else { return false }
+            element = values[3] as! AXUIElement
+        }
+        return false
     }
 
     private static func caretBounds(_ field: AXUIElement, at location: Int) -> CGRect? {

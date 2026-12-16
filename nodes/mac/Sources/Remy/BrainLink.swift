@@ -93,7 +93,9 @@ final class BrainLink {
     private var voiceRuns: Set<String> = []
     private var deferredSuccess: [String: JSONValue] = [:]
     private var supersededVoice: Set<String> = []
-    private var interrupted: (request: String, at: ContinuousClock.Instant)?
+    private var interrupted: (request: String, at: ContinuousClock.Instant, goal: String?)?
+    /// What each spoken run asked, so words that follow an interruption can be read against the goal they change.
+    private var voiceGoals: [String: String] = [:]
     private var earlyApp: [String: String] = [:]
     private var socket: URLSessionWebSocketTask?
     private var connecting: Task<Void, Never>?
@@ -240,7 +242,7 @@ final class BrainLink {
     func interruptVoice(_ id: String) -> Bool {
         let queued = held[id]?["via"] as? String == "voice" && held[id]?["final"] as? Bool == true
         guard (voiceRuns.contains(id) || queued), !ended.contains(id) else { return false }
-        if !queued, connected, negotiated { interrupted = (receiptOf[id]?.request ?? id, .now) }
+        if !queued, connected, negotiated { interrupted = (receiptOf[id]?.request ?? id, .now, voiceGoals[id]) }
         if desktopRuns.contains(id) { supersededVoice.insert(id) }
         stopRun(id)
         return true
@@ -303,6 +305,7 @@ final class BrainLink {
     func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true, reconnecting: Bool = false) {
         desktop?.stop()
         voiceRuns.removeAll()
+        voiceGoals.removeAll()
         deferredSuccess.removeAll()
         interrupted = nil
         offersDesktop = false
@@ -447,8 +450,9 @@ final class BrainLink {
             let normal = message["clarification"] == nil && message["voice_confirmation"] == nil && !Self.spokenApproval(message)
             if normal, voice {
                 voiceRuns.insert(id)
+                if let text = message["text"] as? String { voiceGoals[id] = String(text.prefix(800)) }
                 if let interrupted, .now - interrupted.at < .seconds(20), let text = message["text"] as? String,
-                   DesktopSpeech.correction(text) { message["revises"] = interrupted.request }
+                   DesktopSpeech.correction(text, prior: interrupted.goal) { message["revises"] = interrupted.request }
             }
             if normal, let desktop, desktop.authorized, voice || message["via"] as? String == "typed" {
                 desktopRuns.insert(id)
@@ -1006,6 +1010,7 @@ final class BrainLink {
         desktopRuns.remove(run)
         if desktopRuns.isEmpty { desktop?.releaseInput() }
         voiceRuns.remove(run)
+        voiceGoals[run] = nil
         earlyApp[run] = nil
         for (id, call) in calls where call.run == run {
             calls[id] = nil
