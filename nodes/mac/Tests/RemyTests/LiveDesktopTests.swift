@@ -876,6 +876,32 @@ struct LiveDesktopTests {
         }
     }
 
+    @Test func aContrastNamingTheTargetFirstCorrectsTheActiveTargetWhileAffirmingOrDiscussingItDoesNot() {
+        let goal = "Show the Tulip panel in Aster Preview and select Acorn 66. Leave it open and tell me which one is selected."
+        for text in ["Fennel 34 is the one I need, not Acorn 66.", "The one I need is Fennel 34, not Acorn 66.",
+                     "Fennel 34 is what I want, not Acorn 66.", "Fennel 34's the right one, not Acorn 66.",
+                     "Fennel 34 should be the selection rather than Acorn 66.", "Actually, Fennel 34 is the one I meant, not Acorn 66.",
+                     "The Fennel 34 row is the one we need instead of Acorn 66.", "Fennel 34 is the one I need."] {
+            #expect(DesktopSpeech.interruption(text, prior: goal) == .correction, "\(text)")
+            #expect(DesktopSpeech.correction(text, prior: goal), "\(text)")
+        }
+        for text in ["Acorn 66 is the one I need, not Fennel 34.", "Acorn 66 is the one I need.", "Acorn 66 is what I want.",
+                     "Is Fennel 34 the one I need, not Acorn 66?", "Which one is the one I need, Fennel 34 or Acorn 66?",
+                     "A novel is what I want, not a memoir.", "Lunch is the one I need, not a meeting.",
+                     "Fennel 34 is the one I need, not Acorn 66?", "Tell me if Fennel 34 is the one I need, not Acorn 66."] {
+            #expect(DesktopSpeech.interruption(text, prior: goal) != .correction, "\(text)")
+            #expect(!DesktopSpeech.correction(text, prior: goal), "\(text)")
+        }
+        for text in ["Acorn 66 is the one I need, not Fennel 34.", "Lunch is the one I need, not a meeting."] {
+            for i in text.indices {
+                let intent = DesktopSpeech.interruption(String(text[...i]), prior: goal)
+                #expect(intent == .none || intent == .partial, "\(text[...i])")
+            }
+        }
+        #expect(DesktopSpeech.interruption("Fennel 34 is the one I need", prior: goal) == .partial)
+        #expect(DesktopSpeech.interruption("Fennel 34 is the one I need.") == .none)
+    }
+
     @Test func aDanglingNavigationWaitsForItsObjectAndNeverSendsHalfOfIt() {
         let now = ContinuousClock.now
         func request(_ text: String) -> VoiceRequest {

@@ -17,6 +17,8 @@ struct DesktopSpeech {
         "don't", "never", "i wanted to ask", "i meant to ask", "i have a question", "do you know", "help me understand",
     ]
     private static let reassurance = ["worries", "problem", "thanks", "thank you", "matter", "one", "way", "need to", "rush", "trouble"]
+    private static let functionWords: Set<Substring> = ["i", "me", "my", "you", "your", "we", "us", "it", "its", "they", "them", "he", "him",
+        "she", "her", "one", "ones", "is", "are", "and", "or", "in", "on", "of", "to", "at", "for", "which", "what", "that", "this"]
     private static let leads = ["can you", "could you", "would you", "please", "sorry", "no", "nope", "actually", "wait", "hang on", "hold on"]
 
     static func normalize(_ text: String) -> String {
@@ -65,20 +67,21 @@ struct DesktopSpeech {
             guard !focus.contains(#/^(?:not|a|an|about|when|whether|why|how|time for|going to)\b/#),
                   !focus.contains(#/^\w+ing (?:in|at|for|to|on|by|with)\b/#) else { return nil }
         }
-        guard explicit || pointing != nil else { return nil }
+        let inverted = explicit || pointing != nil ? nil : words.prefixMatch(of: #/^((?:[\p{L}\p{N}]+ ){0,5}[\p{L}\p{N}]+?)(?:'s| is| was| should be| needs to be| must be| has to be) (?:(?:the|my|our) (?:(?:right|correct) )?(?:one|choice|selection|target|item|option)(?: (?:i|we) (?:want|wanted|mean|meant|need|needed|prefer))?|what (?:i|we) (?:want|wanted|mean|meant|need|needed))\b/#)
+        guard explicit || pointing != nil || inverted != nil else { return nil }
         if pointing != nil, words.contains(#/\b(?:that|which) (?:needs to|has to|should|must) be (?:selected|chosen|picked|highlighted|opened|clicked|edited|changed)\b/#),
            prior.map({ normalize($0).contains(#/\b(?:select|pick|choose|highlight|open|click|edit|change)\b/#) }) ?? true { return .correction }
         guard let contrast = words.firstMatch(of: #/ (?:not|rather than|instead of) (.+)/#) else {
             guard ended else { return .partial }
-            guard explicit, let prior, let stated = words.firstMatch(of: #/ (?:is|was|should be|needs to be|must be|ought to be|has to be) (.+)/#) else { return nil }
+            guard let prior, let stated = inverted.map({ $0.1 }) ?? (explicit ? words.firstMatch(of: #/ (?:is|was|should be|needs to be|must be|ought to be|has to be) (.+)/#)?.1 : nil) else { return nil }
             let earlier = Set(normalize(prior).split(separator: " "))
-            let named = String(stated.1).split(separator: " ").filter { !["the", "a", "an", "that", "this", "my", "one", "please", "now"].contains($0) }
+            let named = String(stated).split(separator: " ").filter { !["the", "a", "an", "that", "this", "my", "one", "please", "now"].contains($0) }
             return named.isEmpty || named.allSatisfy(earlier.contains) ? nil : .correction
         }
         let rejected = String(contrast.1).replacing(#/^(?:(?:the|that|my|a|an) )+/#, with: "")
         guard let noun = rejected.split(separator: " ").first, !["a", "an", "the", "that", "my"].contains(noun) else { return .partial }
         if let prior {
-            let earlier = normalize(prior).split(separator: " ")
+            let earlier = normalize(prior).split(separator: " ").filter { !functionWords.contains($0) }
             if !earlier.contains(noun) {
                 if noun.count == rejected.count, earlier.contains(where: { $0.hasPrefix(noun) }) { return .partial }
                 return Interruption.none
@@ -93,7 +96,7 @@ struct DesktopSpeech {
     /// already sent rather than start one. "Then …", "and also …" or a new verb are their own request.
     static func continues(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = trimmed.first, first.isLetter, trimmed.count <= 120 else { return false }
+        guard let first = trimmed.first, first.isLetter, trimmed.count <= 120, !trimmed.hasSuffix("?") else { return false }
         let words = normalize(trimmed)
         guard words.split(separator: " ").count <= 12, !words.contains(#/\b(?:stop|cancel|never mind|then|also|and then|instead)\b/#) else { return false }
         return words.prefixMatch(of: #/(?:in|on|at|into|onto|inside|under|below|above|beside|next to|near|from|of|with|without|for|by|named|called|labeled|labelled|titled|that says|which|where|whose)\b/#) != nil
