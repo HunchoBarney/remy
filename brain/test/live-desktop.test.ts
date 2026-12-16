@@ -846,3 +846,75 @@ for (const remote of [false, true]) for (const ok of [false, true]) {
     assert.match(source.last("reply")?.text, /couldn.t confirm/i);
   });
 }
+
+for (const variant of ["attested caret", "unattested", "right click", "after an unproven input"] as const) {
+  test(`an unchanged click leaves later inputs provable only when the Mac attests it just placed the caret: ${variant}`, { timeout: 5000 }, async () => {
+    const lab = laboratory((body) => {
+      if (isJudge(body)) return verdict(true);
+      const turns = lab.bodies.filter((b) => !isJudge(b)).length;
+      if (variant === "after an unproven input" && turns === 1) return computer({ type: "keypress", keys: ["tab"] });
+      const offset = variant === "after an unproven input" ? 1 : 0;
+      if (turns === 1 + offset) return computer(variant === "right click" ? { ...click, button: "right" } : click);
+      if (turns === 2 + offset) return computer({ type: "keypress", keys: ["shift", "home"] });
+      return say("Selected the blue tile.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    let latest: any;
+    ws.outgoing = (c) => {
+      if (c.type !== "call") return;
+      calls.push(c);
+      const action = c.args.action.type;
+      const current: any = { ...frame(calls.length), ...(action !== "screenshot" && { after: c.args.frame_ticket }) };
+      const result: any = { type: "result", id: c.id, ok: true, frame: current };
+      if (calls.length === 1) result.image = blue;
+      else if (action === "keypress" && c.args.action.keys.includes("home")) result.image = green;
+      else if (action === "click") {
+        current.unchanged = latest.ticket;
+        if (variant !== "unattested") result.effect = "caret";
+      } else if (action === "keypress" || c.args.verify_after) {
+        if (c.args.verify_after) current.after = c.args.verify_after;
+        current.unchanged = latest.ticket;
+      } else result.image = green;
+      latest = current;
+      queueMicrotask(() => void ws.receive(result));
+    };
+    await ws.request("caret", goal, { live_desktop: true });
+    await lab.drain();
+    const proven = variant === "attested caret";
+    assert.equal(ws.last("reply")?.state, proven ? "done" : "error");
+    assert.equal(calls.filter((c) => c.args.action.type === "click").length, 1);
+    assert.equal(lab.bodies.filter(isJudge).length, proven ? 1 : 0);
+  });
+}
+
+for (const variant of ["save", "other key", "save never settles"] as const) {
+  test(`a save judged on a frame still marked unsaved is judged once more on the next changed frame: ${variant}`, { timeout: 5000 }, async () => {
+    const keys = variant === "other key" ? ["cmd", "b"] : ["cmd", "s"];
+    const lab = laboratory((body) => isJudge(body) ? verdict(lastImage(body) === green)
+      : lab.bodies.filter((b) => !isJudge(b)).length === 1 ? computer({ type: "keypress", keys }) : say("Saved."));
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const first = frame(1);
+    const calls: any[] = [];
+    let latest: any;
+    ws.outgoing = (c) => {
+      if (c.type !== "call") return;
+      calls.push(c);
+      let result: any;
+      if (calls.length === 1) result = { ok: true, frame: first, image: blue };
+      else if (calls.length === 2) result = { ok: true, frame: { ...frame(2), after: first.ticket }, image: red };
+      else if (c.args.wait_for_change && variant !== "save never settles") result = { ok: true, frame: { ...frame(calls.length), after: first.ticket }, image: green };
+      else result = { ok: true, frame: { ...frame(calls.length), after: first.ticket, unchanged: latest.ticket } };
+      latest = result.frame;
+      queueMicrotask(() => void ws.receive({ type: "result", id: c.id, ...result }));
+    };
+    await ws.request("save", "Save this document.", { live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, variant === "save" ? "done" : "error");
+    assert.equal(calls.filter((c) => c.args.action.type === "keypress").length, 1);
+    assert.equal(lab.bodies.filter(isJudge).length, variant === "save" ? 2 : 1);
+    assert.equal(calls.filter((c) => c.args.wait_for_change).length, variant === "other key" ? 0 : 1);
+  });
+}

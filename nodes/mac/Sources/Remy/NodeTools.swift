@@ -985,6 +985,23 @@ final class NodeTools {
         return (ObservedWindow(pid: front.pid, windowID: front.windowID, frame: front.frame), focus)
     }
 
+    /// The focus a left click at `hit` could only move the insertion point in: the element hit is the editable text area or
+    /// field that already has focus, with an attested selection and a known digest of its exposed text and formatting.
+    static func caretPress(_ hit: AXUIElement, pid: Int32) -> WindowFocus? {
+        guard let focus = visibleFocus(pid), let field = focus.field, CFGetTypeID(field) == AXUIElementGetTypeID(),
+              CFEqual(hit, field), focus.anchored, focus.content != nil,
+              [kAXTextAreaRole, kAXTextFieldRole].contains(attribute(hit, kAXRoleAttribute) ?? "") else { return nil }
+        return focus
+    }
+
+    /// Whether, after the click, the same field still has focus with an empty selection and exactly the text and
+    /// formatting it had: the press placed the caret and did nothing else the app exposes.
+    static func onlyPlacedCaret(_ before: WindowFocus, pid: Int32) -> Bool {
+        guard let after = visibleFocus(pid), after.sameElement(before), after.anchored, after.selection?.length == 0,
+              let content = after.content, content == before.content, after.characters == before.characters else { return false }
+        return true
+    }
+
     static func mayObserveFocus(_ pid: Int32) -> Bool {
         visibleFocus(pid) != nil
     }
@@ -1203,15 +1220,20 @@ final class NodeTools {
             let tool = kind == "double_click" ? "double_click" : "click"
             if let stop = await check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
                                 label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }, pressed: hit) { return stop }
+            let caret = kind == "click" && (action["button"]?.string ?? "left") == "left" ? hit.flatMap { Self.caretPress($0, pid: shot.pid) } : nil
+            var result: NodeResult
             if let bound = boundImage, bound.frame != nil {
                 let button = action["button"]?.string ?? "left"
-                return await videoClick(x, y, count: kind == "double_click" ? 2 : 1, button: ["right", "middle"].contains(button) ? button : "left", image: bound)
+                result = await videoClick(x, y, count: kind == "double_click" ? 2 : 1, button: ["right", "middle"].contains(button) ? button : "left", image: bound)
+            } else {
+                var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
+                if let id = boundImage?.captureID { args["capture_id"] = .string(id) }
+                if kind == "double_click" { args["count"] = .number(2) }
+                if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
+                result = try await cuaCall("click", args)
             }
-            var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
-            if let id = boundImage?.captureID { args["capture_id"] = .string(id) }
-            if kind == "double_click" { args["count"] = .number(2) }
-            if let button = action["button"]?.string, button == "right" || button == "middle" { args["button"] = .string(button) }
-            return try await cuaCall("click", args)
+            if let caret, result.ok, result.error == nil, !result.unsure, result.busy == nil, Self.onlyPlacedCaret(caret, pid: shot.pid) { result.effect = "caret" }
+            return result
         case "type":
             let text = action["text"]?.string ?? ""
             if focusedIsSecure(in: shot.pid) { return .failed("Refused: I never type passwords.") }

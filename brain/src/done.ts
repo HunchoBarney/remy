@@ -78,7 +78,9 @@ interface MacWrite extends Write {
   settled: boolean;
   scope?: Scope;
   visual?: { before: View; source: View; latest?: View; spent?: boolean };
-  outcome?: "ambiguous" | "unproven" | "not-started";
+  /** `local`: a left click the Mac attested only placed the insertion point in the field that already had focus, with its
+   * text and formatting unchanged, and whose next view showed no change: it proves nothing, but leaves later inputs provable. */
+  outcome?: "ambiguous" | "unproven" | "not-started" | "local";
   beforeConsent?: MacWrite;
 }
 
@@ -290,7 +292,7 @@ export class MacScreenProof {
       node, tool, args, settled: false, scope: scope && (!tokenScope || sameScope(scope, tokenScope)) ? scope : undefined,
     } : undefined;
     const earlierUnproven = previous && (!previous.settled || previous.outcome === "unproven"
-      || (previous.outcome === "ambiguous" && (previous.node !== node || !write?.scope || !sameScope(previous.scope, write.scope))));
+      || ((previous.outcome === "ambiguous" || previous.outcome === "local") && (previous.node !== node || !write?.scope || !sameScope(previous.scope, write.scope))));
     if (write) this.write = write;
     else if (prior) prior.observed = undefined;
     return (result, after) => {
@@ -331,6 +333,13 @@ export class MacScreenProof {
             while (unresolved?.settled && !unresolved.outcome) unresolved = unresolved.beforeConsent;
             this.write = unresolved;
           }
+          return;
+        }
+        if (tool === "computer" && action === "click" && before && after && isolated && !earlierUnproven && write.scope
+          && only(args.action, "type", "x", "y", "button") && ((args.action as { button?: unknown }).button ?? "left") === "left"
+          && result?.ok && result.effect === "caret" && !result.unsure && !result.error && !result.busy && !result.consent
+          && sameWindow(before, after) && after.after === before.ticket && after.sequence > before.sequence && after.image === before.image) {
+          write.outcome = "local";
           return;
         }
         const mayInspect = !earlierUnproven && result?.ok && !result.unsure
@@ -389,6 +398,14 @@ export class MacScreenProof {
   }
 }
 
+/** A visual write that was the save shortcut itself: its first changed frame can still show the unsaved marker. */
+function saveKeys(write: MacWrite): boolean {
+  const action = write.tool === "computer" ? write.args.action as { type?: unknown; keys?: unknown } : undefined;
+  if (action?.type !== "keypress" || !Array.isArray(action.keys)) return false;
+  const keys = action.keys.flatMap((key) => String(key).toLowerCase().split("+"));
+  return keys.length === 2 && keys.includes("s") && keys.some((key) => ["cmd", "command", "meta", "super", "ctrl", "control"].includes(key));
+}
+
 export const MAC_UNCONFIRMED = "I attempted the action, but I couldn't confirm it worked.";
 
 export async function macWriteReply(turn: Turn, reply: string, check: Check): Promise<string> {
@@ -406,7 +423,7 @@ export async function macWriteReply(turn: Turn, reply: string, check: Check): Pr
   if (write.outcome !== "ambiguous" || !write.scope) return MAC_UNCONFIRMED;
   const proposal = write.visual ? spoken(reply) : undefined;
   let verdict = await check(write, false, proposal);
-  if (verdict?.settling && !verdict.achieved && write.visual && turn.desktop && proof.write === write && !turn.abort.signal.aborted) {
+  if (verdict && !verdict.achieved && (verdict.settling || saveKeys(write)) && write.visual && turn.desktop && proof.write === write && !turn.abort.signal.aborted) {
     const previous = write.looked?.image;
     if (await turn.desktop.verify(turn, write.visual.source, true)
       && write.looked?.image && write.looked.image !== previous && proof.write === write) verdict = await check(write, false, proposal);
