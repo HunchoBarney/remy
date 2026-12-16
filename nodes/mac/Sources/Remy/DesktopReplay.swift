@@ -113,7 +113,10 @@ enum DesktopReplay {
             voice.onLiveListening = { [weak self] in if !$0 { self?.brain.desktop?.stop() } }
             voice.onEndDesktop = { [weak self] in self?.brain.desktop?.stop() }
             voice.quietRoom = { [weak self] _ in self?.quiet == true }
-            voice.onInputHold = { [weak self] in self?.brain.holdDesktopInput($0) }
+            voice.onInputHold = { [weak self] hold in
+                emit("hold", ["value": hold])
+                self?.brain.holdDesktopInput(hold)
+            }
             voice.onStop = { [weak self] in self?.brain.stopSingleDesktopRun() == true }
             voice.onInterrupt = { [weak self] in self?.brain.interruptVoice($0) == true }
             voice.onEarlyFocus = { [weak self] id, name in

@@ -106,7 +106,7 @@ export const stuckNote = (stuck: string) => `This run looks stuck (${stuck}). Do
 export function steering(stuck: () => string | undefined, desktop?: DesktopTurn) {
   let steered: string | undefined;
   return (args: Parameters<typeof cacheable>[0]) => {
-    if (desktop?.exhausted) throw new Error("The active window kept changing before input.");
+    if (desktop?.exhausted || desktop?.unavailable) throw new Error("No stable window is available for this step.");
     const data = cacheable(args);
     if (desktop) data.input = controllerViews(data.input, desktop);
     const update = desktop?.notice();
@@ -543,7 +543,7 @@ class RemoteComputer implements Computer {
       return result;
     };
     let result = await look();
-    if (!result.ok || !result.image) {
+    if ((!result.ok || !result.image) && !this.turn.desktop?.unavailable) {
       await delayUntilReady(this.turn.desktop ? 60 : SCREENSHOT_RETRY_MS, this.turn.abort.signal);
       result = await look();
     }

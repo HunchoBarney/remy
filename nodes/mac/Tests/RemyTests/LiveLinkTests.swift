@@ -184,6 +184,29 @@ struct LiveLinkTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func aSuccessDuringHeldSpeechWaitsAndAnInterruptionTurnsItIntoAnError(interrupted: Bool) {
+        let c = Connection()
+        var replies: [(String, String)] = []
+        c.link.onReply = { id, text, state, _, _, _ in replies.append((state, text)) }
+        c.hello([LiveWindow.capability])
+        #expect(c.link.beginDesktop(c.watch))
+        c.voice("voice", text: "Select the blue tile")
+        c.link.holdDesktopInput(true)
+        c.link.handle(.object(["type": .string("reply"), "id": .string("voice"), "text": .string("Selected."), "state": .string("done")]))
+        #expect(replies.isEmpty)
+        if interrupted { #expect(c.link.interruptVoice("voice")) }
+        c.link.holdDesktopInput(false)
+        if interrupted {
+            #expect(replies.isEmpty)
+            c.link.handle(.object(["type": .string("reply"), "id": .string("voice"), "text": .string("Selected."), "state": .string("done")]))
+            #expect(replies.map(\.0) == ["error"])
+        } else {
+            #expect(replies.map(\.0) == ["done"])
+        }
+        c.watch.stop()
+    }
+
     @Test func aLateReplyCannotSpeakForACancelledRun() {
         let c = Connection()
         var speech = 0

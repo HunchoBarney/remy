@@ -90,6 +90,8 @@ final class BrainLink {
     private var desktopRuns: Set<String> = []
     var hasDesktopWork: Bool { desktop?.active == true && !desktopRuns.isEmpty }
     private var voiceRuns: Set<String> = []
+    private var deferredSuccess: [String: JSONValue] = [:]
+    private var supersededVoice: Set<String> = []
     private var interrupted: (request: String, at: ContinuousClock.Instant)?
     private var earlyApp: [String: String] = [:]
     private var socket: URLSessionWebSocketTask?
@@ -213,8 +215,17 @@ final class BrainLink {
     }
 
     func holdDesktopInput(_ hold: Bool) {
-        if !hold { desktop?.releaseInput() }
-        else if !desktopRuns.isEmpty { desktop?.holdInput() }
+        guard let desktop, desktop.authorized else { return }
+        if hold {
+            if !desktopRuns.isEmpty { desktop.holdInput() }
+            return
+        }
+        desktop.releaseInput()
+        let waiting = deferredSuccess
+        deferredSuccess.removeAll()
+        for (id, reply) in waiting where voiceRuns.contains(id) && desktopRuns.contains(id) && !ended.contains(id) {
+            handle(reply)
+        }
     }
 
     @discardableResult
@@ -229,6 +240,7 @@ final class BrainLink {
         let queued = held[id]?["via"] as? String == "voice" && held[id]?["final"] as? Bool == true
         guard (voiceRuns.contains(id) || queued), !ended.contains(id) else { return false }
         if !queued, connected, negotiated { interrupted = (receiptOf[id]?.request ?? id, .now) }
+        if desktopRuns.contains(id) { supersededVoice.insert(id) }
         stopRun(id)
         return true
     }
@@ -290,6 +302,7 @@ final class BrainLink {
     func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true, reconnecting: Bool = false) {
         desktop?.stop()
         voiceRuns.removeAll()
+        deferredSuccess.removeAll()
         interrupted = nil
         offersDesktop = false
         if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
@@ -645,12 +658,16 @@ final class BrainLink {
     /// Settles a request here, without the brain's reply: it never reached the brain, the connection dropped, or a receipt said how it ended.
     private func settle(_ id: String, _ message: String, state: String = "error") {
         guard let started = sentAt.removeValue(forKey: id) else { return }
+        let superseded = supersededVoice.remove(id) != nil
         held[id] = nil
         forgetReceipt(id)
         if runs[id] != nil || desktopRuns.contains(id) || voiceRuns.contains(id) { finish(id, keepQuestion: false) }
         onReplyWithoutHistory?(id)
-        onReply?(id, message, state, (ContinuousClock.now - started).milliseconds, false, [])
+        onReply?(id, superseded ? Self.interruptedMessage : message, superseded ? "error" : state,
+                 (ContinuousClock.now - started).milliseconds, superseded, [])
     }
+
+    private static let interruptedMessage = "That request was interrupted. Check any step that was already in progress."
 
     private var activeRunIDs: Set<String> {
         Set(sentAt.keys).union(runs.keys).union(receiptOf.keys).union(calls.values.compactMap(\.run))
@@ -856,6 +873,15 @@ final class BrainLink {
         case "reply":
             guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
             let alreadyEnded = ended.contains(id)
+            if !alreadyEnded, voiceRuns.contains(id), desktopRuns.contains(id), desktop?.holdingInput == true,
+               message["state"]?.string == "done" {
+                deferredSuccess[id] = message
+                return
+            }
+            if supersededVoice.remove(id) != nil, message["state"]?.string == "done" {
+                message = .object(["type": .string("reply"), "id": .string(id), "state": .string("error"),
+                                   "text": .string(Self.interruptedMessage), "history": .bool(false), "quiet": .bool(true)])
+            }
             acting = nil
             if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
                 if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
@@ -879,6 +905,7 @@ final class BrainLink {
             finish(id, keepQuestion: false)
         case "ended":
             guard let id = message["id"]?.string else { return }
+            supersededVoice.remove(id)
             sentAt[id] = nil
             forgetReceipt(id)
             finish(id)
@@ -966,6 +993,7 @@ final class BrainLink {
     /// One run is over: its windows are free and its cursor leaves the screen.
     private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
+        deferredSuccess[run] = nil
         desktopRuns.remove(run)
         if desktopRuns.isEmpty { desktop?.releaseInput() }
         voiceRuns.remove(run)
@@ -998,7 +1026,7 @@ final class BrainLink {
     /// though it never got a reply: a newer request replaced it, and usually carries on its label and slot.
     func takeSlot(_ slot: Int?, for run: String) {
         guard let slot, !ended.contains(run) else { return }
-        for (other, tools) in runs where other != run && tools.run?.slot == slot { finish(other) }
+        for (other, tools) in runs where other != run && tools.run?.slot == slot && deferredSuccess[other] == nil { finish(other) }
     }
 
     private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {

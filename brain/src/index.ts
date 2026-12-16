@@ -57,7 +57,7 @@ import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQU
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
-import { DesktopTurn, desktopRequest, type DesktopRequest, initialView, LIVE_DESKTOP, NO_CONFIRMED_CHANGE, NO_VISUAL_PROOF, visualChange, visualReference } from "./live-desktop.ts";
+import { DesktopTurn, desktopRequest, type DesktopRequest, initialView, LIVE_DESKTOP, NO_CONFIRMED_CHANGE, NO_CURRENT_VIEW, NO_VISUAL_PROOF, visualChange, visualReference } from "./live-desktop.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
@@ -1235,6 +1235,8 @@ export class Home extends DurableObject<Env> {
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   private readonly interruptedVoice = new WeakMap<WebSocket, (LocalGoal | PendingVoice) & { at: number; node: string; conn: string; steps: string[] }>();
   private readonly previousDesktop = new WeakMap<WebSocket, DesktopRequest>();
+  /** The last local voice goal that finished as done on this socket, before the node accepted its reply. */
+  private readonly finishedVoice = new WeakMap<WebSocket, LocalGoal & { run: string; at: number; node: string; conn: string; steps: string[] }>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
   private readonly clarificationHandles = new WeakMap<WebSocket, Set<string>>();
   private readonly openExchanges = new OpenExchanges(this.ctx.storage.sql);
@@ -2485,6 +2487,9 @@ export class Home extends DurableObject<Env> {
       if (run) {
         this.rememberInterruption(ws, this.runs.get(run), this.receiptWork.get(run)?.voice);
         this.cancelReceipt(run);
+      } else {
+        const ended = this.requestReceipts.status(install, generation, request, () => false);
+        if (ended.state === "completed" && ended.outcome === "done" && !ended.result_acknowledged && ended.run) this.rememberFinished(ws, ended.run);
       }
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
@@ -2559,6 +2564,7 @@ export class Home extends DurableObject<Env> {
       case "hello": {
         this.interruptedVoice.delete(ws);
         this.previousDesktop.delete(ws);
+        this.finishedVoice.delete(ws);
         const device = deviceOf(message.device);
         if (!device) {
           ws.send(JSON.stringify({ type: "error", error: "unknown_device" }));
@@ -2709,7 +2715,10 @@ export class Home extends DurableObject<Env> {
         }
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
-        if (message.run !== undefined && !run) break;
+        if (message.run !== undefined && !run) {
+          if (typeof message.run === "string") this.rememberFinished(ws, message.run);
+          break;
+        }
         const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
           if (run) this.rememberInterruption(ws, going);
@@ -5080,6 +5089,7 @@ export class Home extends DurableObject<Env> {
     this.clarifications.delete(ws);
     this.interruptedVoice.delete(ws);
     this.previousDesktop.delete(ws);
+    this.finishedVoice.delete(ws);
     const { conn, kind, registered, node, receiptGeneration } = attached(ws);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
@@ -5768,6 +5778,17 @@ export class Home extends DurableObject<Env> {
       || run.turn.private || run.turn.consent || run.turn.location || run.approval || run.approvalFor) return;
     this.interruptedVoice.set(ws, { ...run.localVoice, node, conn, at: Date.now(),
       steps: run.turn.steps.filter((s) => s.ok).slice(-8).map((s) => s.tool) });
+  }
+
+  /** A stop for a run that already finished as done, whose reply the node held back while the person kept speaking. */
+  private rememberFinished(ws: WebSocket, run: string) {
+    const finished = this.finishedVoice.get(ws);
+    this.finishedVoice.delete(ws);
+    const { node, conn } = attached(ws);
+    if (!finished || finished.run !== run || finished.node !== node || finished.conn !== conn || this.wiped
+      || Date.now() < finished.at || Date.now() - finished.at >= 20_000) return;
+    const { run: _, ...goal } = finished;
+    this.interruptedVoice.set(ws, { ...goal, at: Date.now() });
   }
 
   private revision(ws: WebSocket, request?: string): RequestContext["revision"] {
@@ -6547,6 +6568,9 @@ export class Home extends DurableObject<Env> {
         try {
           answer = await attempt(agent, input);
         } catch (error) {
+          if (turn.desktop?.unavailable && !turn.abort.signal.aborted && !turn.uncertain && !turn.consent) {
+            return turn.macProof.write ? MAC_UNCONFIRMED : NO_CURRENT_VIEW;
+          }
           if (turn.desktop?.exhausted && !turn.abort.signal.aborted && !turn.uncertain && !turn.consent) return NO_VISUAL_PROOF;
           if (turn.macProof.write && !turn.consent && !turn.abort.signal.aborted && !turn.uncertain) {
             return MAC_UNCONFIRMED;
@@ -6835,7 +6859,7 @@ export class Home extends DurableObject<Env> {
       const macSent = turn.releasedMac?.result.ok && !turn.releasedMac.result.unsure && ["mail_send", "messages_send"].includes(String(asked.arguments.tool));
       if (sent || macSent) reply = "Sent.";
     }
-    if (reply === MAC_UNCONFIRMED || reply === NO_VISUAL_PROOF || reply === NO_CONFIRMED_CHANGE) {
+    if (reply === MAC_UNCONFIRMED || reply === NO_VISUAL_PROOF || reply === NO_CONFIRMED_CHANGE || reply === NO_CURRENT_VIEW) {
       state = "error";
       failure = "unconfirmed";
     }
@@ -6853,6 +6877,11 @@ export class Home extends DurableObject<Env> {
       reply = "That action is no longer waiting for approval.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
+    if (state === "done" && run.localVoice && run.node && run.from && !run.stopped && !run.replaced && !turn.private && !turn.consent
+      && !turn.location && !run.approval && !approvalFor && !turn.abort.signal.aborted) {
+      this.finishedVoice.set(ws, { ...run.localVoice, run: id, node: run.node, conn: run.from, at: Date.now(),
+        steps: turn.steps.filter((s) => s.ok).slice(-8).map((s) => s.tool) });
+    } else if (run.localVoice) this.finishedVoice.delete(ws);
     let presentedClarification = false;
     if (turn.recipient && state === "done" && !turn.abort.signal.aborted) {
       const waitingRecipient = { ...turn.recipient, at: Date.now(), node: install, request: chosenRecipient ? recipient!.request : text };

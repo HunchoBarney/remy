@@ -181,6 +181,7 @@ final class LiveWindow {
 
     func holdInput() { if inputHold == nil { inputHold = now() } }
     func releaseInput() { inputHold = nil }
+    var holdingInput: Bool { inputHold != nil }
     var acceptingInput: Bool { authorized && inputHold == nil }
 
     func mayAct() async -> Bool {
@@ -336,7 +337,8 @@ final class WindowControl {
             let wait = args["wait_for_change"]?.bool == true
             var budget: Duration = wait ? .milliseconds(800) : .zero
             if let source = args["verify_after"]?.string {
-                guard let effect, effect.before.ticket == source, known?.image.window == effect.before.image.window, effect.epoch == watch.epoch else {
+                guard await watch.mayAct(), live, let effect, effect.before.ticket == source,
+                      known?.image.window == effect.before.image.window, effect.epoch == watch.epoch else {
                     return .failed("The original window observation is no longer available.")
                 }
                 budget = min(budget, Self.remainingWait(sinceInput: watch.now() - effect.at))
@@ -371,6 +373,7 @@ final class WindowControl {
         guard live, result.ok, !result.unsure, result.consent == nil, result.busy == nil else { return result }
         let settled = watch.now()
         effect = (before, settled, epoch)
+        guard await watch.mayAct(), live else { return .unsure("A step was already sent. Check whether it went through.") }
         let post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
         if let post, live, watch.stillShowing(post), post.window == bound.window, epoch == watch.epoch {
             result = present(post, reusing: before, after: before.ticket, result: result)

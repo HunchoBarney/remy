@@ -127,6 +127,11 @@ struct VoiceRequest {
     /// Live delegated a request of its own after this one: this one is over.
     var superseded = false
     var screenCommand = false
+    var awaitingTarget = false
+    var screenRepair = false
+    var incompleteNavigation: Bool {
+        screenCommand && (DesktopSpeech.unfinishedNavigation(split.request) || (awaitingTarget && tailAt != nil))
+    }
     var firstCheck: ContinuousClock.Instant { screenCommand ? readyAt - .milliseconds(Addressed.settleMs) : readyAt }
     /// Every fragment the request's words came from, continuation included.
     var heard: [LiveTranscriptDelta] { fragments + continuation }
@@ -178,13 +183,20 @@ struct VoiceRequest {
 
     /// Whether the person finished. `quiet`: how long the microphone feeding Live has heard no speech; nil when unknown.
     func finished(at now: ContinuousClock.Instant, quiet: Duration?) -> Bool {
-        let navigation = screenCommand && !superseded && continued.isEmpty && tailAt == nil
-            && split.aside.isEmpty && DesktopSpeech.navigation(split.request)
+        if !superseded && incompleteNavigation {
+            let elapsed = now - (heardAt.map { max($0, readyAt) } ?? readyAt)
+            return now - readyAt >= EndOfSpeech.longest || elapsed >= EndOfSpeech.dictationHold
+                || (elapsed >= EndOfSpeech.commandHold && (quiet ?? .zero) >= EndOfSpeech.transcriptLag)
+        }
+        let navigation = screenCommand && !superseded && tailAt == nil && split.aside.isEmpty
+            && (continued.isEmpty || (awaitingTarget && resolved.apart.isEmpty))
+            && (DesktopSpeech.navigation(split.request) || (screenRepair && DesktopSpeech.navigationRepair(split.request)))
         if navigation, let quiet, quiet >= .milliseconds(350), now >= firstCheck,
            heardAt.map({ now - $0 >= .milliseconds(Addressed.settleMs) }) ?? true { return true }
         guard now >= readyAt else { return false }
         if superseded { return true }
         let quiet = quiet ?? .seconds(3600)
+        if awaitingTarget, quiet < EndOfSpeech.commandPause, now - readyAt < EndOfSpeech.dictationHold { return false }
         let dictation = !navigation && isDictation
         if !dictation && continued.isEmpty && tailAt == nil {
             return quiet >= EndOfSpeech.commandPause || now - readyAt >= EndOfSpeech.transcriptLag
@@ -236,7 +248,9 @@ final class VoiceRequestQueue {
     func append(_ request: VoiceRequest) -> Bool {
         guard admitted.insert(request.id).inserted else { return false }
         for index in pending.indices { pending[index].superseded = true }
-        pending.append(request)
+        var next = request
+        next.awaitingTarget = request.incompleteNavigation
+        pending.append(next)
         return true
     }
 
@@ -268,11 +282,15 @@ final class VoiceRequestQueue {
             } else if fenced { return nil }
         }
         if let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
-            if interruptible, pending.count == 1, !pending[index].fragments.isEmpty, delta.startMs >= pending[index].offsetMs,
-               DesktopSpeech.stop(delta.text), !pending[index].isDictation || (pending[index].screenCommand && DesktopSpeech.navigation(pending[index].split.request)) { return delta }
+            if interruptible, pending.count == 1, !pending[index].fragments.isEmpty, delta.startMs >= pending[index].offsetMs {
+                if pending[index].incompleteNavigation, DesktopSpeech.normalize(delta.text).contains(#/^(?:hey|hi|ok|okay)\b/#) { return delta }
+                if DesktopSpeech.stop(delta.text), !pending[index].isDictation || pending[index].incompleteNavigation
+                    || (pending[index].screenCommand && DesktopSpeech.navigation(pending[index].split.request)) { return delta }
+            }
             if !cancelled.contains(pending[index].id) {
                 pending[index].fragments.append(delta)
                 pending[index].heardAt = now
+                if !pending[index].awaitingTarget { pending[index].awaitingTarget = pending[index].incompleteNavigation }
                 if interruptible, !pending[index].superseded { update?(pending[index]) }
             }
             return nil
@@ -297,10 +315,11 @@ final class VoiceRequestQueue {
         let offset = pending[index].offsetMs
         let late = fragments.filter { Addressed.belongs($0, to: offset) }
         let more = fragments.filter { !Addressed.belongs($0, to: offset) }
-        guard VoiceRequest.continues(more, after: pending[index].heard, offsetMs: offsetMs, liveSpoke: liveSpoke) else { return false }
+        guard VoiceRequest.continues(late + more, after: pending[index].heard, offsetMs: offsetMs, liveSpoke: liveSpoke) else { return false }
         admitted.insert(id)
         pending[index].fragments = (pending[index].fragments + late).sorted { $0.startMs < $1.startMs }
         pending[index].continued.append(.init(id: id, offsetMs: offsetMs, liveSpoke: liveSpoke, fragments: more))
+        if pending[index].awaitingTarget { pending[index].tailAt = nil }
         pending[index].heardAt = now
         return true
     }

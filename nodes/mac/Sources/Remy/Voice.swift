@@ -125,6 +125,8 @@ final class Voice {
     private var captureStart: TimeInterval?
     /// Requests Live handed over whose spoken answer hasn't come back yet.
     var working: Set<String> = []
+    private var delegatedGoals: [String: String] = [:]
+    private var navigationRepairs: Set<Int> = []
     /// Whether this wake's Live connection was already retried once after failing to start.
     private var retriedStart = false
     /// When the person last spoke to Remy (a wake or a request) or Remy last
@@ -375,6 +377,7 @@ final class Voice {
     /// Live to say. A quiet answer (a scroll that worked) is context only.
     /// `brain`: the brain's model calls for it, kept in the turn's row.
     func reply(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = []) {
+        delegatedGoals[id] = nil
         record(turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime, quiet: quiet))
         guard working.remove(id) != nil else { return }
         lastActivity = ProcessInfo.processInfo.systemUptime
@@ -427,6 +430,7 @@ final class Voice {
     }
 
     func cancelRequest(_ id: String) {
+        delegatedGoals[id] = nil
         cancelTurnTiming(id)
         working.remove(id)
         if preparing?.id == id {
@@ -446,6 +450,8 @@ final class Voice {
         preparing = nil
         desktopSpeech = DesktopSpeech()
         interruptedAt.removeAll()
+        delegatedGoals.removeAll()
+        navigationRepairs.removeAll()
         for row in turns.cancelUnsent() { record(row) }
         requests.reset()
     }
@@ -764,7 +770,8 @@ final class Voice {
         guard sessionReady, !awaitingConfirm, !gated, !pauseHold.holding else { return }
         let addressed = Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: liveSpoke)
         let words = addressed.request
-        let intent = DesktopSpeech.interruption(words)
+        let prior = working.count == 1 ? working.first.flatMap { delegatedGoals[$0] } : nil
+        let intent = DesktopSpeech.interruption(words, prior: prior)
         if desktopActive() {
             desktopSpeech.heard(words.isEmpty ? .partial : intent, at: ProcessInfo.processInfo.systemUptime)
             onInputHold?(true)
@@ -782,6 +789,7 @@ final class Voice {
                 session?.send(LiveAppend(kind: .thinking, content: "Stopped before dispatch.", delegationID: pending.id))
             } else if working.count == 1, let id = working.first {
                 guard stopping || LocalConsent.shared.openTokens.isEmpty, onInterrupt?(id) == true else { return }
+                if !stopping, let prior, DesktopSpeech.navigation(prior) { navigationRepairs.insert(start) }
                 cancelRequest(id)
                 session?.send(LiveAppend(kind: .thinking, content: "The person interrupted this request. A step in progress may still finish. Do not resume it or announce success.", delegationID: id))
             } else {
@@ -856,6 +864,9 @@ final class Voice {
                                        spokenThrough: spoke, readyAt: readyAt)
             request.screenCommand = desktopActive() && working.isEmpty && !requests.waiting && LocalConsent.shared.openTokens.isEmpty
                 && clarificationVoice.prompt == nil && captureStart.map(quietRoom) == true && !Self.overlaps(mine, speech)
+            if let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs {
+                request.screenRepair = navigationRepairs.remove(start) != nil
+            }
             guard requests.append(request) else { return }
             let firstCheck = request.firstCheck
             lastActivity = now
@@ -907,6 +918,10 @@ final class Voice {
                 reply(to: request.id, text: "I didn't catch that. Say it again?")
                 return
             }
+            if request.incompleteNavigation || (self.desktopActive() && DesktopSpeech.unfinishedNavigation(text)) {
+                reply(to: request.id, text: "Which item did you mean?", quiet: request.superseded)
+                return
+            }
             turns.continued()
             turns.requested(request.id, at: ProcessInfo.processInfo.systemUptime)
             if supportsClarification {
@@ -920,6 +935,7 @@ final class Voice {
                     return
                 }
             }
+            delegatedGoals[request.id] = String(text.prefix(800))
             onRequest?(request.id, text, aside, .final(quiet: quiet, confirmation: confirmation))
         }
         guard let next, let session else { return }

@@ -95,6 +95,17 @@ test("exact item names, app names and titles stay literal when they contain a co
   assert.equal(openRequest("Open A and Click This.", ["A and Click This"])?.launch, true);
 });
 
+test("open and pick, choose, press or activate inside a named surface is navigation, not one item", () => {
+  for (const prompt of ["Open the Pine panel in Fable Preview and pick Mint 69.", "Open the north workspace and choose Indigo 64.",
+    "Open the layers panel in Fable Preview and activate Mist 14.", "Open the Marble group and select B.",
+    "Open the context menu in Fable Preview and press Apply."]) {
+    assert.equal(openRequest(prompt, ["Fable Preview"]), undefined, prompt);
+    assert.equal(visualChange(prompt), true, prompt);
+  }
+  for (const label of ["Pick and Mix", "Document called Maps and Select Views"]) assert.equal(openRequest(`Open ${label}.`, [])?.label, label);
+  assert.equal(visualChange("Pick a number between one and ten."), false);
+});
+
 for (const phrase of ["Open Fixture and select", "Open Fixture and click", "Open Fixture and then select", "Switch to Fixture and select"]) {
   test(`coordinated application navigation stays in the bound controller: ${phrase}`, async () => {
     const lab = laboratory((body) => isJudge(body) ? verdict(true) : lab.bodies.length === 1 ? computer(click) : say("Selected."));
@@ -612,6 +623,34 @@ for (const variant of ["mac", "windows", "receipt", "wrong id", "another socket"
       assert.match(prompt, /not any prior permission/);
     }
     assert.equal(next.last("call"), undefined);
+  });
+}
+
+for (const variant of ["receipt", "plain", "acknowledged", "expired", "other run"] as const) {
+  test(`a correction before the node accepted a finished reply keeps only that goal: ${variant}`, { timeout: 6000 }, async (t) => {
+    const lab = laboratory(() => say(lab.bodies.length === 1 ? "Selected Ruby." : "Which one?"));
+    const ws = await lab.connect();
+    const keyed = variant !== "plain";
+    await ws.receive({ ...hello, capabilities: keyed ? receipt : [] });
+    const id = keyed ? randomUUID() : "delegation-1";
+    await ws.request(id, "Show the Pine panel and select Ruby 53", keyed ? { reserve: true } : {});
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, "done");
+    const run = keyed ? ws.last("request.receipt")?.run : id;
+    assert.ok(run);
+    if (variant === "acknowledged") await ws.receive({ type: "request.result_ack", request: id, run });
+    if (variant === "expired") {
+      const expired = Date.now() + 21_000;
+      t.mock.method(Date, "now", () => expired);
+    }
+    await ws.receive(keyed ? { type: "request.stop", request: variant === "other run" ? randomUUID() : id } : { type: "stop", run });
+    await lab.drain();
+    await ws.request(keyed ? randomUUID() : "delegation-2", "The one I want is Bloom 27, not Ruby 53.", { ...(keyed ? { reserve: true } : {}), revises: id });
+    await lab.drain();
+    const prompt = JSON.stringify(lab.bodies.at(-1)?.input);
+    const carried = variant === "receipt" || variant === "plain";
+    assert.equal(prompt.includes("A correction interrupted this previous goal"), carried);
+    if (carried) assert.match(prompt, /Pine panel and select Ruby 53/);
   });
 }
 

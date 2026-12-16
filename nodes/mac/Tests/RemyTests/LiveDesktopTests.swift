@@ -614,6 +614,60 @@ struct LiveDesktopTests {
         #expect(DesktopSpeech.interruption("Wait, stop.") == .stop)
     }
 
+    @Test func contrastiveRestatementsCorrectOnlyTheActiveTarget() {
+        let goal = "Show the Pine panel in Fable Preview and select Ruby 53."
+        for text in ["The one I want is Bloom 27, not Ruby 53.", "It should be Pearl 11, not Ruby 53.",
+                     "The target should be Olive 72 rather than Ruby 53.", "That should be Coast 93, not Ruby 53. Keep the same panel."] {
+            #expect(DesktopSpeech.interruption(text, prior: goal) == .correction, "\(text)")
+        }
+        #expect(DesktopSpeech.interruption("It's Birch 58 that needs to be selected, not Coast 23.",
+                                           prior: "Show the Crane panel and select Coast 23.") == .correction)
+        for (text, prior) in [("The one I want is a novel, not a memoir.", goal), ("It's raining in Paris, not London.", "Select London."),
+                              ("It’s time for lunch, not a meeting.", goal), ("It’s not even finished yet.", goal),
+                              ("Does it need to be selected, not highlighted?", goal), ("I wanted to ask what a haiku is.", goal),
+                              ("It's Tuesday 14 that works for me, not Wednesday.", goal), ("It's the second day of spring.", goal)] {
+            #expect(DesktopSpeech.interruption(text, prior: prior) == .none, "\(text)")
+            for i in text.indices {
+                let intent = DesktopSpeech.interruption(String(text[...i]), prior: prior)
+                #expect(intent == .none || intent == .partial, "\(text[...i])")
+            }
+        }
+        for unfinished in ["The one I want is Bloom 27", "It's Tuesday 14 that works for me", "The one I wanted was the blue one,"] {
+            #expect(DesktopSpeech.interruption(unfinished, prior: goal) == .partial, "\(unfinished)")
+        }
+    }
+
+    @Test func aDanglingNavigationWaitsForItsObjectAndNeverSendsHalfOfIt() {
+        let now = ContinuousClock.now
+        func request(_ text: String) -> VoiceRequest {
+            VoiceRequest(id: "navigate", offsetMs: 900, fragments: [LiveTranscriptDelta(text: text, startMs: 20, endMs: 880)],
+                         spokenThrough: [], readyAt: now, screenCommand: true)
+        }
+        let dangling = request("Switch to Cedar Viewer and select")
+        #expect(dangling.incompleteNavigation)
+        #expect(!dangling.finished(at: now + .milliseconds(700), quiet: .seconds(1)))
+        #expect(dangling.finished(at: now + .milliseconds(1600), quiet: .seconds(1)))
+        var clipped = request("Switch to Cedar Viewer and select Kiwi")
+        #expect(!clipped.incompleteNavigation)
+        clipped.awaitingTarget = true
+        clipped.tailAt = now + .milliseconds(100)
+        #expect(clipped.incompleteNavigation)
+        #expect(!clipped.finished(at: now + .milliseconds(700), quiet: .seconds(1)))
+        for complete in ["Switch to Cedar Viewer and select Kiwi 92 in Otter.", "Open Notes and select A.", "Open the file and close it."] {
+            #expect(!request(complete).incompleteNavigation, "\(complete)")
+        }
+        let queue = VoiceRequestQueue()
+        #expect(queue.append(request("Switch to Cedar Viewer and select")))
+        #expect(queue.consume(.init(text: " Kiwi", startMs: 1000, endMs: 1200), interruptible: true))
+        #expect(queue.preview?.split.request == "Switch to Cedar Viewer and select Kiwi")
+        #expect(queue.preview?.awaitingTarget == true)
+        let other = VoiceRequestQueue()
+        #expect(other.append(request("Switch to Cedar Viewer and select")))
+        let greeting = LiveTranscriptDelta(text: " Hey Remy,", startMs: 1010, endMs: 1300)
+        #expect(other.remainder(greeting, interruptible: true) == greeting)
+        #expect(other.preview?.split.request == "Switch to Cedar Viewer and select")
+    }
+
     @Test func onlySettledNavigationGetsTheShortScreenPath() {
         let now = ContinuousClock.now
         func request(_ text: String) -> VoiceRequest {

@@ -8,6 +8,7 @@ import { untrusted } from "./untrusted.ts";
 export const LIVE_DESKTOP = "desktop.live.v1";
 export const NO_VISUAL_PROOF = "The window changed before I could act. I didn’t repeat that step.";
 export const NO_CONFIRMED_CHANGE = "I couldn’t verify the requested change in the current window.";
+export const NO_CURRENT_VIEW = "I couldn’t get a current view of the requested window.";
 
 export interface WindowFrame {
   ticket: string;
@@ -77,12 +78,14 @@ export function visualReference(text: string): boolean {
 }
 
 export function visualChange(text: string): boolean {
-  if (/\b(?:select|choose) (?:between|a (?:name|word|number)|one of (?:these|the following))\b/i.test(text)
+  if (/\b(?:select|choose|pick) (?:between|a (?:name|word|number)|one of (?:these|the following))\b/i.test(text)
     && !/\b(?:on screen|window|button|icon|tile|menu|panel|field)\b/i.test(text)) return false;
   const said = text.trim().replace(/"[^"]*"|“[^”]*”|‘[^’]*’/g, "");
   if (/^(?:how (?:can|do|would|should) (?:i|we)|what|why|explain|define|translate|spell|do not|don['’]t|never)\b/i.test(said)) return false;
   const surface = /\b(?:selected|highlighted|screen|window|spreadsheet|document|canvas|toolbar|dialog)\b/i.test(said)
     || /\b(?:field|cell|slide|form|panel|chart)(?=$|[.,?!;:]|\s+(?:and|in|on|here|to|with|from|at|for|by)\b)/i.test(said);
+  if (/\b(?:pick|press|activate)\s+\S/i.test(said)
+    && (surface || /^(?:(?:can|could|would) you )?(?:please )?(?:open|show|switch to|bring up) .+?\s+(?:and(?: then)?|then)\s+/i.test(said))) return true;
   if (surface
     && /(?:^|[.,:;]\s*|\b(?:and|then|please|(?:can|could|would) you) )(?:(?:please|then) )?(?:edit|rewrite|replace|update|fill|insert|enter|format|rename|change|paste|type|put|save|transfer|copy .+? (?:to|into))\b/i.test(said)) return true;
   return /^(?:(?:can|could|would) you )?(?:please )?(?:(?:open|show|switch to|bring up) [^.!?]{1,70}?\s+(?:and(?: then)?|then)\s+|(?:in|on|from) [^.!?]{1,80}?[,:]?\s+)?(?:click|double[ -]?click|select|tap|drag|drop|choose|highlight|toggle|scroll|edit this|change this)\b/i.test(text.trim());
@@ -129,6 +132,7 @@ export class DesktopTurn {
   private observedAt = 0;
   private stale = 0;
   private refusals = 0;
+  private failedReads = 0;
   private message?: string;
 
   constructor(readonly request: DesktopRequest) {}
@@ -209,6 +213,7 @@ export class DesktopTurn {
   }
 
   accept(result: NodeResult, read: boolean, before?: View, action?: string): View | undefined {
+    if (read && !result.busy && !result.consent && !result.unsure) this.failedReads++;
     const stale = !read && !result.ok && !result.unsure && !result.consent && !result.busy
       && result.result_code === "stale_view" && !result.effect;
     if (!read) {
@@ -235,6 +240,7 @@ export class DesktopTurn {
     if (!validImage(image, frame)) return;
     this.tickets.add(frame.ticket);
     this.sequence = frame.sequence;
+    this.failedReads = 0;
     if (!read && !stale && action && action !== "move" && before && image !== before.image
       && (result.effect === undefined || result.effect === "confirmed" || result.effect === "unverifiable")) this.stale = 0;
     this.view = { ...frame, image };
@@ -272,6 +278,7 @@ export class DesktopTurn {
   }
 
   get exhausted() { return this.stale >= 3 || this.refusals >= 8; }
+  get unavailable() { return this.failedReads >= 2; }
   get aged() { return Date.now() - this.observedAt > 600; }
 
   notice(): string | undefined {
