@@ -121,7 +121,7 @@ struct WindowStreamTests {
         (true, false, true, true, false, true, true, "Waits for Screen Recording and Accessibility; until then sessions work as before."),
         (true, true, false, true, false, true, true, "Waits for Screen Recording and Accessibility; until then sessions work as before."),
         (true, true, true, true, true, true, true, "Applies from the next live session."),
-        (true, true, true, true, false, true, true, "Live sessions watch the front window for changes. Nothing is kept, recorded or sent."),
+        (true, true, true, true, false, true, true, "Live sessions watch the front window as video while they run. Nothing is recorded or saved."),
     ])
     func theMenuChoiceSaysWhatAppliesAndNeverOffersOutsideTheApp(
         _ row: (chosen: Bool, screen: Bool, accessibility: Bool, packaged: Bool, session: Bool, on: Bool, available: Bool, subtitle: String)

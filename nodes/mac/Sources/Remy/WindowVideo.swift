@@ -1,22 +1,29 @@
 import ApplicationServices
 import CoreGraphics
 import CoreMedia
+import CoreVideo
+import CryptoKit
 import Foundation
+import ImageIO
 import ScreenCaptureKit
 import os
 
 /// ScreenCaptureKit video of the one window a live screen session watches, feeding `WindowStream`: a single-window
-/// filter (`desktopIndependentWindow`, so no other window, app or display), no audio, microphone or cursor, at most
-/// 30 frames a second and the minimum queue of three. Each callback reads only the frame's status, display time and
-/// changed areas; its pixels are never read, kept, written or sent. It never asks for Screen Recording: without the
-/// grant already there, or when the window is no longer that app's own on-screen window, no stream starts and the
-/// watch keeps sampling as before.
+/// filter (`desktopIndependentWindow`, so no other window, app or display), no audio, microphone or cursor, 32-bit BGRA
+/// in sRGB at the window's native pixels (long edge capped at `maxEdge`), at most 30 frames a second. Each Complete
+/// callback hands on its retained pixel buffer and what it says about it; nothing is copied, logged, written or sent,
+/// and only the current view's buffer is kept. It never asks for Screen Recording: without the grant already there, the
+/// consent gate (`captured`), or when the window is no longer that app's own on-screen window, no stream starts, every
+/// read returns nil and the watch keeps sampling as before.
 @MainActor
 final class WindowVideo: WindowVideoSource {
     /// Off by default; the menu's "Watch the Front Window in Live Sessions" choice, saved per Mac.
     static let enabledKey = "LiveWindowVideo"
-    /// The long edge of the stream's frames: only their changed areas are read, so it stays small.
-    static let edge = 640
+    /// The long edge of the stream's frames: a window's native pixels up to this size, scaled to fit above it.
+    static let maxEdge = 3072
+    /// Callback frames ScreenCaptureKit may queue: the stream holds at most one current view, one waiting frame and
+    /// `WindowStream.jobs` jobs' worth of buffers, which leaves the system at least one to render into.
+    static let queueDepth = 6
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "window-video")
 
     private enum Refusal: Error { case grant, window, closed }
@@ -48,10 +55,13 @@ final class WindowVideo: WindowVideoSource {
     init(permitted: @escaping @MainActor () -> Bool) {
         stream = WindowStream(permitted: permitted)
         stream.source = self
+        stream.visible = Self.onScreen
+        stream.identify = { VideoIdentity.of($0, using: SHA256Digest.self) }
+        stream.encode = { WindowVideo.encode($0, $1) }
     }
 
     /// The watch's current surface: its window, or nil when it has none it may observe. A different focused field,
-    /// range, count or caret forgets the last change.
+    /// range, count or caret forgets the last change and view.
     func follow(_ surface: LiveWindow.Surface?) {
         guard let surface else {
             focus = nil
@@ -67,6 +77,20 @@ final class WindowVideo: WindowVideoSource {
     /// The watch's own driver capture landed (see `WindowStream.captured`).
     func captured() { stream.captured() }
 
+    func latest(maxAge: Duration) -> VideoObservation? { stream.latest(maxAge: maxAge) }
+
+    func current(after: ContinuousClock.Instant, within: Duration) async -> VideoObservation? {
+        await stream.current(after: after, within: within)
+    }
+
+    func still(_ view: VideoView, after: ContinuousClock.Instant) -> Bool { stream.still(view, after: after) }
+
+    func identity(_ view: VideoView) async -> VideoIdentity? { await stream.identity(view) }
+
+    func encoded(_ view: VideoView, maxEdge: Int = 1280, format: VideoFormat = .png) async -> EncodedView? {
+        await stream.encoded(view, maxEdge: maxEdge, format: format)
+    }
+
     func stop() {
         guard stream.active else { return }
         stream.stop()
@@ -75,7 +99,7 @@ final class WindowVideo: WindowVideoSource {
         let report = stream.report
         let p50 = report.latencyP50?.milliseconds ?? -1, p95 = report.latencyP95?.milliseconds ?? -1
         let cadence = report.cadenceP50?.milliseconds ?? -1
-        Self.log.notice("window_video frames=\(report.frames, privacy: .public) changes=\(report.changes, privacy: .public) idle=\(report.idle, privacy: .public) late=\(report.late, privacy: .public) coalesced=\(report.coalesced, privacy: .public) opened=\(report.opened, privacy: .public) refused=\(report.refused, privacy: .public) failed=\(report.failed, privacy: .public) latency_p50_ms=\(p50, privacy: .public) latency_p95_ms=\(p95, privacy: .public) cadence_p50_ms=\(cadence, privacy: .public)")
+        Self.log.notice("window_video frames=\(report.frames, privacy: .public) changes=\(report.changes, privacy: .public) views=\(report.views, privacy: .public) rejected=\(report.rejected, privacy: .public) idle=\(report.idle, privacy: .public) late=\(report.late, privacy: .public) coalesced=\(report.coalesced, privacy: .public) opened=\(report.opened, privacy: .public) refused=\(report.refused, privacy: .public) failed=\(report.failed, privacy: .public) latency_p50_ms=\(p50, privacy: .public) latency_p95_ms=\(p95, privacy: .public) cadence_p50_ms=\(cadence, privacy: .public)")
     }
 
     func open(_ target: VideoTarget, id: UInt64) async throws {
@@ -90,9 +114,10 @@ final class WindowVideo: WindowVideoSource {
               window.windowLayer == 0, window.isOnScreen else { throw Refusal.window }
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let scale = Double(filter.pointPixelScale)
-        let output = WindowVideoOutput(id: id, deliver: { [weak stream] in stream?.deliver($0) },
+        let expected = VideoExpectation(target: target, scale: scale, maxEdge: Self.maxEdge)
+        let output = WindowVideoOutput(id: id, expected: expected, deliver: { [weak stream] in stream?.deliver($0) },
                                        ended: { [weak stream] in stream?.ended($0) })
-        let capture = SCStream(filter: filter, configuration: Self.configuration(target, scale: scale), delegate: output)
+        let capture = SCStream(filter: filter, configuration: Self.configuration(expected), delegate: output)
         try capture.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
         streams[id] = (capture, output, scale)
         do {
@@ -104,9 +129,12 @@ final class WindowVideo: WindowVideoSource {
         guard streams[id] != nil else { throw Refusal.closed }
     }
 
+    /// Frames already queued at the old size no longer match and are refused, so nothing is shown until the new size lands.
     func resize(_ target: VideoTarget, id: UInt64) async {
         guard let entry = streams[id] else { return }
-        try? await entry.capture.updateConfiguration(Self.configuration(target, scale: entry.scale))
+        let expected = VideoExpectation(target: target, scale: entry.scale, maxEdge: Self.maxEdge)
+        entry.output.expect(expected)
+        try? await entry.capture.updateConfiguration(Self.configuration(expected))
     }
 
     func close(_ id: UInt64) async {
@@ -119,19 +147,84 @@ final class WindowVideo: WindowVideoSource {
         try? await entry.capture.stopCapture()
     }
 
-    static func configuration(_ target: VideoTarget, scale: Double) -> SCStreamConfiguration {
-        let size = target.outputSize(scale: scale, edge: edge)
+    static func configuration(_ expected: VideoExpectation) -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
-        configuration.width = size.width
-        configuration.height = size.height
+        configuration.width = expected.width
+        configuration.height = expected.height
+        configuration.scalesToFit = expected.contentScale < 1
+        configuration.preservesAspectRatio = true
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.colorSpaceName = CGColorSpace.sRGB
+        configuration.captureDynamicRange = .SDR
         configuration.showsCursor = false
         configuration.capturesAudio = false
         configuration.captureMicrophone = false
-        configuration.queueDepth = 3
+        configuration.queueDepth = queueDepth
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         configuration.ignoreShadowsSingleWindow = true
         return configuration
+    }
+
+    /// Whether the window is still that app's, on screen in the current Space: a window on another Space can stream
+    /// blank Complete frames.
+    static func onScreen(_ target: VideoTarget) -> Bool {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(target.windowID)) as? [[CFString: Any]])?.first
+        else { return false }
+        return (info[kCGWindowNumber] as? Int) == target.windowID && (info[kCGWindowOwnerPID] as? Int32) == target.pid
+            && (info[kCGWindowIsOnscreen] as? Bool) == true
+    }
+
+    /// sRGB PNG or JPEG of a downscaled view, in memory only.
+    nonisolated static func encode(_ bitmap: VideoBitmap, _ format: VideoFormat) -> Data? {
+        let info = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let provider = CGDataProvider(data: Data(bitmap.bytes) as CFData),
+              let image = CGImage(width: bitmap.width, height: bitmap.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: bitmap.width * 4, space: space, bitmapInfo: info, provider: provider, decode: nil,
+                                  shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+        let type: CFString, options: [CFString: Any]
+        switch format {
+        case .png:
+            (type, options) = ("public.png" as CFString, [:])
+        case .jpeg(let quality):
+            (type, options) = ("public.jpeg" as CFString, [kCGImageDestinationLossyCompressionQuality: Double(min(100, max(1, quality))) / 100])
+        }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, type, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+}
+
+/// SHA-256 for `VideoIdentity`.
+struct SHA256Digest: VideoDigest {
+    private var hasher = SHA256()
+
+    init() {}
+
+    mutating func update(_ bytes: UnsafeRawBufferPointer) { hasher.update(bufferPointer: bytes) }
+
+    mutating func finish() -> [UInt8] { Array(hasher.finalize()) }
+}
+
+/// One stream frame's retained BGRA buffer, read under a read-only lock.
+final class StreamPixels: VideoPixels, @unchecked Sendable {
+    private let buffer: CVPixelBuffer
+    let width: Int
+    let height: Int
+
+    init?(_ buffer: CVPixelBuffer) {
+        guard !CVPixelBufferIsPlanar(buffer) else { return nil }
+        self.buffer = buffer
+        width = CVPixelBufferGetWidth(buffer)
+        height = CVPixelBufferGetHeight(buffer)
+    }
+
+    func read<R>(_ body: (UnsafeRawBufferPointer, Int) throws -> R) rethrows -> R? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        return try body(UnsafeRawBufferPointer(start: base, count: stride * height), stride)
     }
 }
 
@@ -141,17 +234,30 @@ final class WindowVideoOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     let id: UInt64
     let queue = DispatchQueue(label: "com.karanvirkang.remy.window-video", qos: .userInteractive)
     let mailbox = FrameMailbox()
+    private let lock = NSLock()
+    private var expected: VideoExpectation
     private let deliver: @MainActor @Sendable (VideoFrame) -> Void
     private let ended: @MainActor @Sendable (UInt64) -> Void
 
-    init(id: UInt64, deliver: @escaping @MainActor @Sendable (VideoFrame) -> Void, ended: @escaping @MainActor @Sendable (UInt64) -> Void) {
+    init(id: UInt64, expected: VideoExpectation, deliver: @escaping @MainActor @Sendable (VideoFrame) -> Void,
+         ended: @escaping @MainActor @Sendable (UInt64) -> Void) {
         self.id = id
+        self.expected = expected
         self.deliver = deliver
         self.ended = ended
     }
 
+    func expect(_ next: VideoExpectation) {
+        lock.lock()
+        expected = next
+        lock.unlock()
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, let frame = Self.frame(sampleBuffer, stream: id), mailbox.put(frame) else { return }
+        lock.lock()
+        let expected = expected
+        lock.unlock()
+        guard type == .screen, let frame = Self.frame(sampleBuffer, stream: id, expected: expected), mailbox.put(frame) else { return }
         DispatchQueue.main.async { [mailbox, deliver] in
             guard let frame = mailbox.take() else { return }
             MainActor.assumeIsolated { deliver(frame) }
@@ -165,8 +271,10 @@ final class WindowVideoOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         }
     }
 
-    /// The frame's status, display time and changed areas from its attachments; the image buffer is never touched.
-    static func frame(_ buffer: CMSampleBuffer, stream: UInt64) -> VideoFrame? {
+    /// The frame's status, display time, changed areas and, for a Complete frame, its retained buffer and what the
+    /// callback says about it. An empty changed-area list is an empty rect; a missing one is nil.
+    static func frame(_ buffer: CMSampleBuffer, stream: UInt64, expected: VideoExpectation) -> VideoFrame? {
+        let heard = ContinuousClock.now
         guard buffer.isValid,
               let attachments = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = attachments[.status] as? Int, let status = SCFrameStatus(rawValue: raw) else { return nil }
@@ -180,10 +288,21 @@ final class WindowVideoOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         case .stopped: kind = .stopped
         @unknown default: return nil
         }
-        let dirty = (attachments[.dirtyRects] as? [NSDictionary] ?? [])
-            .compactMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
-            .reduce(nil as CGRect?) { $0?.union($1) ?? $1 }
-        return VideoFrame(stream: stream, status: kind, displayed: displayed(attachments[.displayTime] as? UInt64), dirty: dirty)
+        let dirty = (attachments[.dirtyRects] as? [NSDictionary]).map { rects in
+            rects.compactMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }.reduce(CGRect.zero) { $0.isEmpty ? $1 : $0.union($1) }
+        }
+        var frame = VideoFrame(stream: stream, status: kind, displayed: displayed(attachments[.displayTime] as? UInt64), dirty: dirty, heard: heard)
+        if kind == .complete, let image = CMSampleBufferGetImageBuffer(buffer), let pixels = StreamPixels(image) {
+            func number(_ key: SCStreamFrameInfo) -> Double? { (attachments[key] as? NSNumber)?.doubleValue }
+            func rect(_ key: SCStreamFrameInfo) -> CGRect? {
+                (attachments[key] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+            }
+            frame.pixels = pixels
+            frame.info = VideoFrameInfo(expected: expected, bgra: CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
+                                        contentScale: number(.contentScale), scaleFactor: number(.scaleFactor),
+                                        contentRect: rect(.contentRect), screenRect: rect(.screenRect))
+        }
+        return frame
     }
 
     private static let timebase: mach_timebase_info_data_t = {
