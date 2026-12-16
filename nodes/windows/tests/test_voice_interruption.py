@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
-from conftest import run
+from conftest import NOTEPAD, FakeDesktop, make_toolbox, run
 from test_protocol import session
 from test_voice_recovery import local, talk, until
 
+from remy_windows.policy import Focus
+from remy_windows.tools import Call
 from remy_windows.voice import live, recovery
 from remy_windows.voice.run import attach
 
@@ -348,4 +351,45 @@ def test_a_hold_in_the_middle_of_a_press_sequence_never_replays_partial_input(mo
             result = await brain.run_call("computer", {"action": {"type": "double_click", "x": 10, "y": 20}}, run="A")
             assert result["code"] == "stopped" and result["completion"] == "unknown" and result["unsure"] is True
             assert observed == [True, True] and desktop.actions == [("first", 10, 20)]
+    run(body())
+
+
+@pytest.mark.parametrize("interruption", ["stop", "hold", "changed"])
+def test_a_hold_or_stop_during_keyboard_revalidation_also_guards_restoring_focus(monkeypatch, interruption):
+    async def body():
+        desktop = FakeDesktop()
+        desktop.focused = Focus("Send", "Button")
+        box = make_toolbox(desktop=desktop)
+        ready = asyncio.Event()
+        ready.set()
+        action = {"type": "keypress", "keys": ["enter"]}
+        call = Call("c", "computer", {"action": action}, run="A", ready=ready)
+        inspected = []
+
+        def inspect(hwnd):
+            inspected.append(hwnd)
+            if len(inspected) == 1:
+                if interruption == "stop":
+                    call.stopped = True
+                else:
+                    ready.clear()
+            elif interruption == "changed":
+                return replace(NOTEPAD, title="Another draft")
+            return NOTEPAD
+
+        async def approve(_):
+            desktop.front = None
+            monkeypatch.setattr(desktop, "window_info", inspect)
+            return True
+
+        task = asyncio.create_task(box.run(call, approve))
+        await until(lambda: inspected)
+        assert not desktop.actions
+        ready.set()
+        result = await task
+        if interruption == "hold":
+            assert result.ok and desktop.actions == [("focus", NOTEPAD.hwnd), ("press", ("enter",))]
+        else:
+            assert result.code == ("stopped" if interruption == "stop" else "target_changed")
+            assert result.completion == "not_applied" and not desktop.actions
     run(body())

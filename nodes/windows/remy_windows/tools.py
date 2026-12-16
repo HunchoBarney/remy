@@ -203,6 +203,10 @@ class Refused(Exception):
         self.code = code
 
 
+class _PauseInput(Exception):
+    pass
+
+
 class DesktopThread:
     """One thread for every desktop call: UI Automation is COM, and input must stay in order."""
 
@@ -333,24 +337,21 @@ class ToolBox:
         selection = self.desktop.selected_paths() if focus.control_type in ("MenuItem", "Button", "SplitButton") else None
         return window, focus, context, line, selection
 
+    def _guard_input(self, call: Call) -> None:
+        self._held(call.id)
+        if call.stopped:
+            raise Refused(STOPPED, "stopped")
+        if call.held:
+            raise _PauseInput
+
     async def _final(self, call: Call, act: Callable[[], Any], verify: Callable[[], bool] | None = None) -> Any:
         """The input job: dropped once the call is stopped, held while a question is open, guarded
         again, and only on the same target (window, control, and the command line a yes named)."""
-        paused = object()
-
         def run() -> Any:
-            if call.stopped:
-                raise Refused(STOPPED, "stopped")
-            if call.held:
-                return paused
-            self._held(call.id)
+            self._guard_input(call)
             if verify is not None and not verify():
                 raise Refused(CHANGED, "target_changed")
-            if call.stopped:
-                raise Refused(STOPPED, "stopped")
-            self._held(call.id)
-            if call.held:
-                return paused
+            self._guard_input(call)
             call._attempted = True
             self._input_epoch += 1
             result = act()
@@ -361,9 +362,10 @@ class ToolBox:
         while True:
             if call.ready is not None:
                 await call.ready.wait()
-            result = await self.on_desktop(run)
-            if result is not paused:
-                return result
+            try:
+                return await self.on_desktop(run)
+            except _PauseInput:
+                continue
 
     async def _decide(self, decision: policy.Decision, ask: Asker, call: Call,
                       window: policy.WindowInfo | None = None) -> tuple[Result | None, bool]:
@@ -556,7 +558,11 @@ class ToolBox:
             def same_focus() -> bool:
                 if asked and window and d.foreground_hwnd() != window.hwnd:
                     current = d.window_info(window.hwnd)
-                    if current != window or policy.guarded_reason(current, self.own_pid) or not d.focus(window.hwnd):
+                    if current != window or policy.guarded_reason(current, self.own_pid):
+                        return False
+                    self._guard_input(call)
+                    self._input_epoch += 1
+                    if not d.focus(window.hwnd):
                         return False
                 current_window, current_focus, current_context, current_line, current_selection = self._key_target(call.id)
                 return (current_window == window and current_focus == focus and current_context == context
