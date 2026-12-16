@@ -80,7 +80,17 @@ struct DesktopSpeech {
         return .correction
     }
 
-    static func correction(_ text: String) -> Bool { interruption(text) == .correction }
+    static func correction(_ text: String) -> Bool { interruption(text) == .correction || continues(text) }
+
+    /// Words that only qualify what was just asked ("… in the second window", "… named Q3"), so they go on from a request
+    /// already sent rather than start one. "Then …", "and also …" or a new verb are their own request.
+    static func continues(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first, first.isLetter, trimmed.count <= 120 else { return false }
+        let words = normalize(trimmed)
+        guard words.split(separator: " ").count <= 12, !words.contains(#/\b(?:stop|cancel|never mind|then|also|and then|instead)\b/#) else { return false }
+        return words.prefixMatch(of: #/(?:in|on|at|into|onto|inside|under|below|above|beside|next to|near|from|of|with|without|for|by|named|called|labeled|labelled|titled|that says|which|where|whose)\b/#) != nil
+    }
     static func stop(_ text: String) -> Bool { interruption(text) == .stop }
 
     static func cuePrefix(_ text: String) -> Bool {

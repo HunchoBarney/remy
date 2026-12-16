@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { png } from "../evals/desktop-pixels.ts";
-import { DesktopTurn, LIVE_DESKTOP, desktopRequest, visualChange, visualRequest } from "../src/live-desktop.ts";
+import { DesktopTurn, LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED, desktopRequest, visualChange, visualRequest } from "../src/live-desktop.ts";
 import { openRequest } from "../src/open-item.ts";
 import { control } from "../src/runs.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY } from "../src/request-receipts.ts";
@@ -44,6 +44,69 @@ test("ordinary speech, quoted commands and explanations do not trigger a window 
   assert.deepEqual(control("Actually, make it purple.", running), { kind: "redirect", run: "a" });
   assert.deepEqual(control("Stop.", running), { kind: "stop", runs: ["a"] });
 });
+
+for (const variant of ["moved", "before deciding", "old ticket", "other run", "keeps changing", "unchanged"] as const) {
+  test(`a decision about a view the Mac says no longer shows is dropped and made on the newest view: ${variant}`, async () => {
+    let shown = blue, target = { x: 15, y: 12 };
+    const tickets: string[] = [];
+    let run = "", decisions = 0, dropped = 0;
+    const lab = laboratory(async (body, signal) => {
+      if (isJudge(body)) return verdict(true);
+      const images = JSON.stringify(body.input).match(/data:image\/png;base64,[\w+/=]+/g) ?? [];
+      if (!images.length) return computer({ type: "screenshot" });
+      if (images.at(-1)!.endsWith(green)) return say("Selected.");
+      decisions++;
+      if (decisions === 1 && variant !== "before deciding" || (variant === "keeps changing" && decisions <= 4)) {
+        setTimeout(() => {
+          if (variant === "moved" || variant === "keeps changing") { shown = red; target = { x: 40, y: 12 }; }
+          const ticket = variant === "old ticket" ? randomUUID() : tickets.at(-1)!;
+          void ws.receive({ type: "desktop.outdated", run: variant === "other run" ? "elsewhere" : run, ticket });
+        }, 20);
+      }
+      try {
+        await delay(200, undefined, { signal });
+      } catch (error) {
+        dropped++;
+        throw error;
+      }
+      return computer({ ...click, ...target });
+    });
+    const ws = await lab.connect();
+    await ws.receive({ ...hello, capabilities: [LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED] });
+    const inputs: any[] = [];
+    let reads = 0;
+    ws.outgoing = (packet) => {
+      if (packet.type !== "call") return;
+      run = packet.run ?? run;
+      const action = packet.args.action;
+      if (action.type === "screenshot") reads++;
+      if (variant === "before deciding" && reads === 1 && action.type === "screenshot") {
+        queueMicrotask(() => void ws.receive({ type: "desktop.outdated", run, ticket: tickets.at(-1) }));
+      }
+      if (action.type === "click") {
+        inputs.push({ ...action, ticket: packet.args.frame_ticket, newest: tickets.at(-1), shown });
+        shown = green;
+      }
+      const f = { ...frame(tickets.length + 1), ...(packet.args.frame_ticket ? { after: packet.args.frame_ticket } : {}),
+        ...(packet.args.verify_after ? { after: packet.args.verify_after } : {}) };
+      tickets.push(f.ticket);
+      const same = action.type === "screenshot" && variant === "unchanged" && packet.args.known_ticket && reads > 1;
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, ...(same ? { frame: { ...f, unchanged: packet.args.known_ticket } } : { image: shown, frame: f }) }));
+    };
+    await ws.request("task", goal, { live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, "done");
+    assert.equal(inputs.length, 1);
+    const live = ["moved", "before deciding", "keeps changing", "unchanged"].includes(variant);
+    assert.equal(dropped, variant === "before deciding" || !live ? 0 : variant === "keeps changing" ? 2 : 1);
+    if (variant === "moved" || variant === "keeps changing") {
+      assert.deepEqual([inputs[0].x, inputs[0].shown], [40, red]);
+    }
+    assert.equal(inputs[0].ticket, inputs[0].newest);
+    const decided = lab.bodies.filter(body => !isJudge(body)).length;
+    assert.equal(decided, variant === "keeps changing" ? 4 : live && variant !== "before deciding" ? 3 : 2);
+  });
+}
 
 for (const variant of ["speech", "grounded", "changed", "different grant", "no context", "intervening", "expired"] as const) {
   test(`ambiguous spoken references prefetch only in a recently grounded context: ${variant}`, async (t) => {

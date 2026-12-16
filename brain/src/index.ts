@@ -57,7 +57,7 @@ import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQU
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
-import { DesktopTurn, desktopRequest, type DesktopRequest, initialView, LIVE_DESKTOP, NO_CONFIRMED_CHANGE, NO_CURRENT_VIEW, NO_VISUAL_PROOF, visualChange, visualReference } from "./live-desktop.ts";
+import { DesktopTurn, desktopRequest, type DesktopRequest, initialView, LIVE_DESKTOP, LIVE_DESKTOP_OUTDATED, NO_CONFIRMED_CHANGE, NO_CURRENT_VIEW, NO_VISUAL_PROOF, visualChange, visualReference } from "./live-desktop.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
@@ -210,6 +210,7 @@ type Inbound =
   | { type: "request"; id: string; text: string; clarification?: unknown; voice_confirmation?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown; live_desktop?: unknown; early_app?: unknown; window_context?: unknown; revises?: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
+  | { type: "desktop.outdated"; run?: unknown; ticket?: unknown }
   | Asking
   | { type: "stop"; run?: string }
   | { type: "push.register"; token?: unknown; env?: unknown }
@@ -2640,13 +2641,18 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready", reads_unsure: true }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(liveDesktop ? [LIVE_DESKTOP] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(liveDesktop ? [LIVE_DESKTOP, ...(capabilities.includes(LIVE_DESKTOP_OUTDATED) ? [LIVE_DESKTOP_OUTDATED] : [])] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
         const waiting = this.pendingConfirm;
         if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
+        break;
+      }
+      case "desktop.outdated": {
+        const run = typeof message.run === "string" ? this.runs.get(message.run) : undefined;
+        if (run && typeof message.ticket === "string" && run.node !== undefined && run.node === attached(ws).node) run.turn.desktop?.outdated(message.ticket);
         break;
       }
       case "result":

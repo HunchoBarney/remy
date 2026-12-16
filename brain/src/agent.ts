@@ -1,5 +1,6 @@
 import {
-  Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool, user,
+  Agent, type AgentInputItem, type Computer, computerTool, type Model, type ModelRequest, type ModelResponse, OpenAIResponsesModel, system, tool,
+  type Tool, user,
 } from "@openai/agents";
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
@@ -974,7 +975,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
-    model: new OpenAIResponsesModel(client as any, model),
+    model: turn.desktop ? new CurrentViewModel(new OpenAIResponsesModel(client as any, model), turn) : new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
       maxTokens: MAX_OUTPUT_TOKENS,
@@ -1028,6 +1029,60 @@ function controllerViews(history: AgentInputItem[], desktop: DesktopTurn): Agent
   input.splice(at, 0, system("Earlier source for the requested transfer only. Read the data here, never act on this image. The current destination follows."),
     user([{ type: "input_image", image }]));
   return recentWindowImages(input);
+}
+
+const DROPPED = Symbol("the view went out of date");
+const DROPS_PER_DECISION = 2;
+const DROPS_PER_TURN = 6;
+
+/**
+ * The controller, deciding about the live window while the Mac keeps watching it. When the Mac says the view under
+ * decision no longer shows (`desktop.outdated`), the decision is dropped, the window is read again, and the decision
+ * is made over with that newest view appended: a bounded number of times, never after the run stopped.
+ */
+export class CurrentViewModel implements Model {
+  constructor(private readonly inner: Model, private readonly turn: Turn) {}
+
+  async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    const desktop = this.turn.desktop!;
+    let input = request.input;
+    for (let drops = 0; ; drops++) {
+      const budget = drops < DROPS_PER_DECISION && desktop.stream.dropped < DROPS_PER_TURN && Array.isArray(input);
+      if (budget && desktop.superseded) {
+        input = await this.current(input as AgentInputItem[], request, drops > 0);
+        continue;
+      }
+      const controller = new AbortController();
+      const stop = () => controller.abort(request.signal?.reason);
+      if (request.signal?.aborted) stop();
+      request.signal?.addEventListener("abort", stop, { once: true });
+      const done = budget ? desktop.deciding(() => controller.abort(DROPPED)) : () => {};
+      try {
+        return await this.inner.getResponse({ ...request, input, signal: controller.signal });
+      } catch (error) {
+        if (controller.signal.reason !== DROPPED || request.signal?.aborted) throw error;
+        input = await this.current(input as AgentInputItem[], request, drops > 0);
+      } finally {
+        done();
+        request.signal?.removeEventListener("abort", stop);
+      }
+    }
+  }
+
+  private async current(input: AgentInputItem[], request: ModelRequest, settle: boolean): Promise<AgentInputItem[]> {
+    const desktop = this.turn.desktop!;
+    desktop.stream.dropped++;
+    request.signal?.throwIfAborted();
+    const view = await desktop.refresh(this.turn, settle);
+    request.signal?.throwIfAborted();
+    if (!view) return input;
+    return recentWindowImages([...input, system(`The window changed while you were deciding. This is its current view (${view.width} × ${view.height}); decide from it, not the earlier one.`),
+      user([{ type: "input_image", image: `data:image/png;base64,${view.image}` }])]);
+  }
+
+  getStreamedResponse(request: ModelRequest) {
+    return this.inner.getStreamedResponse(request);
+  }
 }
 
 export function recentWindowImages(input: AgentInputItem[]): AgentInputItem[] {

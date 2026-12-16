@@ -6,6 +6,8 @@ import { validReceiptID } from "./request-receipts.ts";
 import { untrusted } from "./untrusted.ts";
 
 export const LIVE_DESKTOP = "desktop.live.v1";
+/** The Mac says when the view a decision is about no longer shows (`desktop.outdated`), without pixels. */
+export const LIVE_DESKTOP_OUTDATED = "desktop.live.outdated.v1";
 export const NO_VISUAL_PROOF = "The window changed before I could act. I didn’t repeat that step.";
 export const NO_CONFIRMED_CHANGE = "I couldn’t verify the requested change in the current window.";
 export const NO_CURRENT_VIEW = "I couldn’t get a current view of the requested window.";
@@ -161,6 +163,11 @@ export class DesktopTurn {
   private refusals = 0;
   private failedReads = 0;
   private message?: string;
+  private outdatedTicket?: string;
+  private settling = false;
+  private dropDecision?: () => void;
+  /** Decisions dropped because the window changed under them, and the views re-read for them. */
+  readonly stream = { notices: 0, dropped: 0, refreshed: 0 };
 
   constructor(readonly request: DesktopRequest) {}
 
@@ -178,7 +185,7 @@ export class DesktopTurn {
     const context = this.verification ? undefined : (this.transfer?.requested ? this.transfer.context : undefined) ?? this.activation
       ?? (read && !this.sequence && this.request.followup ? this.request.context : undefined);
     return { live_desktop: true, ...(context && { window_context: context }), ...(read
-      ? { ...(this.view && { known_ticket: this.view.ticket }), ...(this.waitForChange && { wait_for_change: true }),
+      ? { ...(this.view && { known_ticket: this.view.ticket }), ...(this.waitForChange && { wait_for_change: true }), ...(this.settling && { settle_view: true }),
         ...(this.verification && { verify_after: this.verification }) }
       : { frame_ticket: this.view?.ticket }) };
   }
@@ -293,6 +300,38 @@ export class DesktopTurn {
     if (read) this.waitForChange = false;
     else this.staged = this.view;
     return this.view;
+  }
+
+  /** The Mac's notice that `ticket`'s view no longer shows: a decision about the current view is dropped. */
+  outdated(ticket: string) {
+    this.stream.notices++;
+    if (this.view?.ticket !== ticket) return;
+    this.outdatedTicket = ticket;
+    this.dropDecision?.();
+  }
+
+  /** Whether the Mac said the current view no longer shows. */
+  get superseded() { return !!this.view && this.outdatedTicket === this.view.ticket; }
+
+  /** Calls `drop` if the current view goes out of date while a decision about it is under way. */
+  deciding(drop: () => void): () => void {
+    this.dropDecision = drop;
+    return () => { if (this.dropDecision === drop) this.dropDecision = undefined; };
+  }
+
+  /** A fresh read of the window for a decision whose view went out of date; `settle` once it has gone out of date again
+   * in the same decision, so a burst of changes costs one more decision, not one per change. */
+  async refresh(turn: Turn, settle: boolean): Promise<View | undefined> {
+    const before = this.view;
+    if (!before) return;
+    this.stream.refreshed++;
+    this.settling = settle;
+    try {
+      const result = await turn.call("computer", { action: { type: "screenshot" } }, "Looking at the changed window");
+      return result.ok && this.view && this.view !== before ? this.view : undefined;
+    } finally {
+      this.settling = false;
+    }
   }
 
   requireView() {

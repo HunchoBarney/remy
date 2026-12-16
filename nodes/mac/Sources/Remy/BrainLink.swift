@@ -86,6 +86,7 @@ final class BrainLink {
     typealias Execute = @MainActor (NodeTools, String, [String: JSONValue]) async -> NodeResult
     private let execute: Execute
     private(set) var offersDesktop = false
+    private var streamsDesktop = false
     private(set) var desktop: LiveWindow?
     private var desktopRuns: Set<String> = []
     var hasDesktopWork: Bool { desktop?.active == true && !desktopRuns.isEmpty }
@@ -727,7 +728,7 @@ final class BrainLink {
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
                                             "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
                                                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                                                + [Self.offerAlertsCapability, SpokenConfirmations.capability, LiveWindow.capability]
+                                                + [Self.offerAlertsCapability, SpokenConfirmations.capability, LiveWindow.capability, LiveWindow.outdatedCapability]
                                                 + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
@@ -925,6 +926,7 @@ final class BrainLink {
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
             offersDesktop = types.contains(LiveWindow.capability) && (!requiresReceipts || receipts)
+            streamsDesktop = offersDesktop && types.contains(LiveWindow.outdatedCapability)
             if !offersDesktop { desktop?.stop() }
             voiceConfirmations = types.contains(SpokenConfirmations.capability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
@@ -964,6 +966,13 @@ final class BrainLink {
         if let run, desktopRuns.contains(run) {
             guard let desktop, desktop.authorized else { return .failed("The screen session ended.") }
             target.observe(desktop)
+            if streamsDesktop, let control = target.windowControl {
+                let socket = callSocket
+                control.outdated = { [weak self] ticket in
+                    guard let self, self.socket === socket, !self.ended.contains(run) else { return }
+                    self.send(["type": "desktop.outdated", "run": self.receiptOf[self.localID(run)]?.run ?? run, "ticket": ticket])
+                }
+            }
         }
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
         if run == nil { await ending?.value }

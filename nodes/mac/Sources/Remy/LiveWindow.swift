@@ -1,3 +1,4 @@
+import ApplicationServices
 import CryptoKit
 import Foundation
 import ImageIO
@@ -157,9 +158,45 @@ struct WindowImage: Sendable {
     }
 }
 
+/// Accessibility events from the app whose window the live session watches (a value, selection, focus, layout or window
+/// change), so the watch samples at once instead of at its next poll. Only the app the watch already observes, under the
+/// Accessibility permission it already needs; nothing leaves the Mac.
+@MainActor
+final class WindowEvents {
+    private static let names = [kAXValueChangedNotification, kAXSelectedTextChangedNotification, kAXFocusedUIElementChangedNotification,
+                                 kAXFocusedWindowChangedNotification, kAXLayoutChangedNotification, kAXCreatedNotification,
+                                 kAXUIElementDestroyedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification,
+                                 kAXTitleChangedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification,
+                                 kAXSelectedChildrenChangedNotification, kAXRowCountChangedNotification]
+    private var observer: AXObserver?
+    private var pid: pid_t?
+    var changed: (() -> Void)?
+
+    func follow(_ next: pid_t?) {
+        guard next != pid else { return }
+        if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode) }
+        observer = nil
+        pid = next
+        guard let next else { return }
+        var made: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, context in
+            guard let context else { return }
+            let events = Unmanaged<WindowEvents>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { events.changed?() }
+        }
+        guard AXObserverCreate(next, callback, &made) == .success, let made else { return }
+        let app = AXUIElementCreateApplication(next)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        for name in Self.names { AXObserverAddNotification(made, app, name as CFString, context) }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(made), .defaultMode)
+        observer = made
+    }
+}
+
 @MainActor
 final class LiveWindow {
     static let capability = "desktop.live.v1"
+    static let outdatedCapability = "desktop.live.outdated.v1"
     typealias Capture = @MainActor (ObservedWindow) async throws -> WindowImage?
     typealias Surface = (window: ObservedWindow, focus: WindowFocus)
 
@@ -185,11 +222,20 @@ final class LiveWindow {
     private(set) var failures = 0
     /// When the window last changed other than by its attested caret blink.
     private(set) var changedAt: ContinuousClock.Instant?
+    /// The time between the last two such changes, when both were recent: how long a window that keeps changing pauses.
+    private(set) var changeGap: Duration?
     /// An insertion point the field doesn't report (LibreOffice Calc's in-cell editor): the same thin bar seen to switch
     /// between the same two frames, at least `blinked` times, at least 250 ms apart, with the field, range and count unchanged.
     private var toggle: (stamp: WindowStamp, frames: Set<SHA256.Digest>, box: CGRect, count: Int, at: ContinuousClock.Instant)?
     static let blinked = 2
     private var inputHold: ContinuousClock.Instant?
+    private var listeners: [UUID: @MainActor (WindowImage) -> Void] = [:]
+    private var nap: Task<Void, Never>?
+    private var woken = false
+    /// Samples taken early because the window said it changed.
+    private(set) var wakes = 0
+    /// The least time between a wake and its sample, so a burst of events costs one capture.
+    static let wakeGap: Duration = .milliseconds(40)
     var revoked: (() -> Void)?
     var release: (() -> Void)?
 
@@ -216,7 +262,18 @@ final class LiveWindow {
                 let image = await self.sample()
                 quiet = self.changes == changes ? min(5, quiet + 1) : 0
                 let interval = image == nil ? 400 : quiet < 3 ? 100 : 280
-                do { try await Task.sleep(for: .milliseconds(interval)) } catch { return }
+                if !self.woken {
+                    let nap = Task { _ = try? await Task.sleep(for: .milliseconds(interval)) }
+                    self.nap = nap
+                    await nap.value
+                    self.nap = nil
+                }
+                guard !Task.isCancelled, self.active else { return }
+                if self.woken {
+                    self.woken = false
+                    self.wakes += 1
+                    do { try await Task.sleep(for: Self.wakeGap) } catch { return }
+                }
             }
         }
     }
@@ -226,6 +283,8 @@ final class LiveWindow {
         active = false
         cycle?.cancel()
         cycle = nil
+        nap?.cancel()
+        nap = nil
         expiry?.cancel()
         expiry = nil
         sampling?.cancel()
@@ -335,8 +394,15 @@ final class LiveWindow {
             self.learnBlink(image)
             image.caret = self.caretBox(in: image)
             if self.latest?.matches(image) != true { self.changes += 1 }
-            if let last = self.latest, !image.matches(last), !image.caretExplains(last) { self.changedAt = image.captured }
+            let last = self.latest
+            if let last, !image.matches(last), !image.caretExplains(last) {
+                if let previous = self.changedAt, image.captured - previous <= .seconds(2) { self.changeGap = image.captured - previous } else { self.changeGap = nil }
+                self.changedAt = image.captured
+            }
             self.latest = image
+            if last.map({ $0.window != image.window || (!image.matches($0) && !image.caretExplains($0)) }) ?? true {
+                for heard in self.listeners.values { heard(image) }
+            }
             return image
         }
         sampling = read
@@ -364,6 +430,22 @@ final class LiveWindow {
             toggle = (stamp, frames, box, 1, image.captured)
         }
     }
+
+    /// The window says something in it changed (an accessibility event): sample now instead of at the next poll.
+    func wake() {
+        guard active else { return }
+        woken = true
+        nap?.cancel()
+    }
+
+    /// Called with each sample that changed beyond the caret, or shows another window.
+    func listen(_ handler: @escaping @MainActor (WindowImage) -> Void) -> UUID {
+        let id = UUID()
+        listeners[id] = handler
+        return id
+    }
+
+    func unlisten(_ id: UUID) { listeners[id] = nil }
 
     /// An input may change what blinks; the next blink is learned again.
     func forgetBlink() { toggle = nil }
@@ -412,13 +494,36 @@ final class WindowControl {
     private var waitedFor: WindowStamp?
     /// The view presented after an input, and when that input went out: later redraws it caused can still be bound.
     private var afterInput: (ticket: String, at: ContinuousClock.Instant)?
+    /// Told once per presented view when the window no longer shows it, other than by its caret or by the last input's
+    /// own small late redraw, so a decision about it can be dropped before it acts. Carries no pixels.
+    var outdated: ((String) -> Void)?
+    private var listening: UUID?
+    private var reported: String?
 
-    init(watch: LiveWindow) { self.watch = watch }
+    init(watch: LiveWindow) {
+        self.watch = watch
+        listening = watch.listen { [weak self] image in self?.saw(image) }
+    }
 
     func invalidate() {
         revoked = true
         presented = nil
         effect = nil
+        outdated = nil
+        if let listening { watch.unlisten(listening) }
+        listening = nil
+    }
+
+    private func saw(_ image: WindowImage) {
+        guard let outdated, live, !inFlight, let presented, reported != presented.ticket else { return }
+        if image.window == presented.image.window {
+            let shown = attested(presented.image)
+            if image.matches(shown) || image.caretExplains(shown) { return }
+            if let input = afterInput, input.ticket == presented.ticket, image.captured <= input.at + .milliseconds(1500),
+               let box = image.changedBox(from: shown), box.width * box.height * 5 < Double(image.width * image.height) { return }
+        }
+        reported = presented.ticket
+        outdated(presented.ticket)
     }
 
     private var live: Bool { !revoked && watch.authorized }
@@ -451,6 +556,9 @@ final class WindowControl {
             var view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil, within: budget)
             if args["verify_after"] != nil, let first = view, let known, !first.matches(known.image), !first.caretExplains(attested(known.image)) {
                 view = await settle(first)
+            } else if args["settle_view"]?.bool == true, let first = view {
+                let paused = watch.changeGap.map { $0 * 3 / 2 } ?? .zero
+                view = await settle(first, quiet: min(.seconds(1), max(.milliseconds(250), paused)), cap: .seconds(2))
             }
             guard let view, live, watch.stillShowing(view), context == nil || context == watch.context else {
                 presented = nil
@@ -556,11 +664,11 @@ final class WindowControl {
 
     /// A verification read that found a changed frame presents the frame the window settles on: no change other than the
     /// attested caret for 450 ms, sampled at least every 90 ms, for at most 1.2 s.
-    private func settle(_ first: WindowImage) async -> WindowImage {
+    private func settle(_ first: WindowImage, quiet: Duration = .milliseconds(450), cap: Duration = .milliseconds(1200)) async -> WindowImage {
         var current = first
         var steadySince = watch.now()
-        let until = watch.now() + .milliseconds(1200)
-        while live, watch.now() < until, watch.now() - steadySince < .milliseconds(450) {
+        let until = watch.now() + cap
+        while live, watch.now() < until, watch.now() - steadySince < quiet {
             do { try await Task.sleep(for: min(.milliseconds(90), until - watch.now())) } catch { break }
             guard live, let next = await watch.observe(after: current.captured), next.window == current.window else { break }
             if !next.matches(current) && !next.caretExplains(current) { steadySince = watch.now() }

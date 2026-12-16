@@ -415,6 +415,61 @@ struct LiveDesktopTests {
         if state != "blinked" { #expect(result.resultCode == "stale_view") }
     }
 
+    @Test(arguments: ["changed", "twice", "caret", "own redraw", "late own redraw", "other window", "invalidated", "unchanged"])
+    func theBrainHearsOnceWhenThePresentedViewNoLongerShows(_ state: String) async throws {
+        let scene = Scene()
+        if state == "caret" {
+            scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 0), characters: 10,
+                                      caret: CGRect(x: Self.target.frame.minX + 35, y: Self.target.frame.minY + 4, width: 2, height: 25))
+        }
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        var heard: [String] = []
+        control.outdated = { heard.append($0) }
+        let redraw = state == "own redraw" || state == "late own redraw"
+        if redraw { scene.picture = Self.red }
+        var shown = try #require(try await scene.perform(control).frame?["ticket"]?.string)
+        if redraw {
+            shown = try #require(try await scene.perform(control, ticket: shown) { scene.picture = Self.blue }.frame?["ticket"]?.string)
+            if state == "late own redraw" { scene.now += .seconds(2) }
+        }
+        if state == "invalidated" { control.invalidate() }
+        scene.now += .milliseconds(300)
+        switch state {
+        case "caret", "own redraw", "late own redraw": scene.picture = Self.caret
+        case "other window": scene.front = ObservedWindow(pid: 51, windowID: 302, frame: Self.target.frame)
+        case "unchanged": break
+        default: scene.picture = Self.red
+        }
+        _ = await watch.observe(after: scene.now)
+        if state == "twice" {
+            scene.now += .milliseconds(300)
+            scene.picture = Self.blue
+            _ = await watch.observe(after: scene.now)
+        }
+        let expected = ["changed", "twice", "late own redraw", "other window"].contains(state)
+        #expect(heard == (expected ? [shown] : []))
+    }
+
+    @Test func anAccessibilityEventSamplesAtOnceAndABurstCostsOneCapture() async throws {
+        let scene = Scene()
+        let watch = scene.watch()
+        watch.start()
+        defer { watch.stop() }
+        func until(_ done: () -> Bool) async throws {
+            for _ in 0..<300 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        try await until { scene.reads >= 4 }
+        let before = scene.reads
+        for _ in 0..<5 { watch.wake() }
+        try await until { watch.wakes > 0 && scene.reads > before }
+        #expect(scene.reads > before)
+        #expect(watch.wakes == 1)
+        watch.stop()
+        watch.wake()
+        #expect(watch.wakes == 1)
+    }
+
     @Test(arguments: ["caret", "content"])
     func aCaretBlinkIsNotAChangeForAKnownView(_ state: String) async throws {
         let scene = Scene()
@@ -750,6 +805,17 @@ struct LiveDesktopTests {
         for text in ["Could you use the blue one instead?", "Wait, could you do the blue one?", "No, the other one.", "Actually, select the blue tile.",
                      "Wait, can you pick the blue one?", "No, is it the blue one instead?"] {
             #expect(DesktopSpeech.interruption(text, prior: "Select the red tile.") == .correction, "\(text)")
+        }
+    }
+
+    @Test func wordsThatOnlyQualifyTheRequestJustSentGoOnFromIt() {
+        for text in [" in the second window.", "on the Pine row", "named Q3 budget.", "from the shared folder", "with the blue label"] {
+            #expect(DesktopSpeech.continues(text), "\(text)")
+            #expect(DesktopSpeech.correction(text), "\(text)")
+        }
+        for text in ["Then open Safari.", "And also check the mail.", "Open the second window.", "In ten minutes, stop.", "\"in quotes\"",
+                     "What is in the second window?", "in the second window, then save it and close the other one and leave it there please"] {
+            #expect(!DesktopSpeech.continues(text), "\(text)")
         }
     }
 

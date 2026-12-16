@@ -248,6 +248,8 @@ final class VoiceRequestQueue {
     private var admitted: Set<String> = []
     private var closedThrough: Int?
     private var lastSpokenThrough: Int?
+    /// Where the words of the requests already sent end, on Live's clock.
+    var spokenThrough: Int? { lastSpokenThrough }
     private var clipped: LiveTranscriptDelta?
     var awaitingCue: Bool { clipped != nil }
 

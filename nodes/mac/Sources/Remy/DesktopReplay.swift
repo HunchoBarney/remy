@@ -132,7 +132,7 @@ enum DesktopReplay {
             try await voice.replaySession(wire)
             emit("boot", ["protocol": "remy-desktop-replay-v1", "hello": [
                 "type": "hello", "device": "mac", "screen": true, "runs": true, "time_zone": "UTC", "tools": [],
-                "capabilities": [LiveWindow.capability, BrainLink.receiptsCapability, BrainLink.pipelineCapability],
+                "capabilities": [LiveWindow.capability, LiveWindow.outdatedCapability, BrainLink.receiptsCapability, BrainLink.pipelineCapability],
             ] as [String: Any]])
         }
 
@@ -178,6 +178,7 @@ enum DesktopReplay {
                 }
                 surfaces[id] = Surface(app: app, target: target, png: png, sensitive: event["sensitive"]?.bool == true, focus: focus)
                 if event["front"]?.bool != false { front = id }
+                if event["ax"]?.bool == true, front == id { brain.desktop?.wake() }
             case "session":
                 if event["active"]?.bool == true {
                     let ms = event["lifetime_ms"]?.integer ?? 180_000

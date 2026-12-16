@@ -771,7 +771,9 @@ final class Voice {
         let addressed = Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: liveSpoke)
         let words = addressed.request
         let prior = working.count == 1 ? working.first.flatMap { delegatedGoals[$0] } : nil
-        let intent = DesktopSpeech.interruption(words, prior: prior)
+        var intent = DesktopSpeech.interruption(words, prior: prior)
+        if intent == .none, prior != nil, let start = addressed.startMs, let through = requests.spokenThrough,
+           start - through <= Int(EndOfSpeech.dictationPause / .milliseconds(1)), DesktopSpeech.continues(words) { intent = .correction }
         if desktopActive() {
             desktopSpeech.heard(words.isEmpty ? .partial : intent, at: ProcessInfo.processInfo.systemUptime)
             onInputHold?(true)
