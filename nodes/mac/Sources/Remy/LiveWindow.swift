@@ -185,6 +185,10 @@ final class LiveWindow {
     private(set) var failures = 0
     /// When the window last changed other than by its attested caret blink.
     private(set) var changedAt: ContinuousClock.Instant?
+    /// An insertion point the field doesn't report (LibreOffice Calc's in-cell editor): the same thin bar seen to switch
+    /// between the same two frames, at least `blinked` times, at least 250 ms apart, with the field, range and count unchanged.
+    private var toggle: (stamp: WindowStamp, frames: Set<SHA256.Digest>, box: CGRect, count: Int, at: ContinuousClock.Instant)?
+    static let blinked = 2
     private var inputHold: ContinuousClock.Instant?
     var revoked: (() -> Void)?
     var release: (() -> Void)?
@@ -286,10 +290,15 @@ final class LiveWindow {
             && (latest.map { $0.captured <= image.captured || $0.matches(image) } ?? true)
     }
 
-    /// The focused field's collapsed insertion point in the image's pixels, when the focus is fully anchored.
+    /// The focused field's collapsed insertion point in the image's pixels, when the focus is fully anchored: its native
+    /// bounds, or else a blink the watch saw (`toggle`) at this same focus stamp.
     func caretBox(in image: WindowImage) -> CGRect? {
-        guard let focus = front?.focus, focus.anchored, focus.selection?.length == 0, let caret = focus.caret,
-              front?.window == image.window, caret.width >= 0, caret.height > 0 else { return nil }
+        guard let focus = front?.focus, focus.anchored, focus.selection?.length == 0, front?.window == image.window else { return nil }
+        guard let caret = focus.caret else {
+            guard let toggle, toggle.count >= Self.blinked, let stamp = image.stamp, stamp == toggle.stamp, stamp == self.stamp else { return nil }
+            return toggle.box
+        }
+        guard caret.width >= 0, caret.height > 0 else { return nil }
         let frame = image.window.frame
         let sx = Double(image.width) / frame.width, sy = Double(image.height) / frame.height
         let box = CGRect(x: (caret.minX - frame.minX) * sx, y: (caret.minY - frame.minY) * sy,
@@ -323,6 +332,7 @@ final class LiveWindow {
                 return nil
             }
             image.stamp = stamp
+            self.learnBlink(image)
             image.caret = self.caretBox(in: image)
             if self.latest?.matches(image) != true { self.changes += 1 }
             if let last = self.latest, !image.matches(last), !image.caretExplains(last) { self.changedAt = image.captured }
@@ -334,6 +344,29 @@ final class LiveWindow {
         sampling = nil
         return image
     }
+
+    private func learnBlink(_ image: WindowImage) {
+        guard let stamp = image.stamp, stamp.anchored, let focus = front?.focus, focus.caret == nil, focus.selection?.length == 0,
+              let last = latest, last.window == image.window, last.stamp == stamp else {
+            toggle = nil
+            return
+        }
+        guard !image.matches(last) else { return }
+        guard let box = image.changedBox(from: last), box.width <= 6, box.height >= 6, box.height <= 64 else { return }
+        let frames: Set = [image.digest, last.digest]
+        if var seen = toggle, seen.stamp == stamp, seen.box == box, image.captured - seen.at >= .milliseconds(250),
+           seen.count >= Self.blinked || seen.frames == frames {
+            seen.count += 1
+            seen.frames = frames
+            seen.at = image.captured
+            toggle = seen
+        } else {
+            toggle = (stamp, frames, box, 1, image.captured)
+        }
+    }
+
+    /// An input may change what blinks; the next blink is learned again.
+    func forgetBlink() { toggle = nil }
 
     func observe(after: ContinuousClock.Instant? = nil, differentFrom previous: WindowImage? = nil,
                  within wait: Duration = .zero) async -> WindowImage? {
@@ -416,7 +449,7 @@ final class WindowControl {
                 budget = min(budget, Self.remainingWait(sinceInput: watch.now() - effect.at))
             }
             var view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil, within: budget)
-            if args["verify_after"] != nil, let first = view, let known, !first.matches(known.image), !first.caretExplains(known.image) {
+            if args["verify_after"] != nil, let first = view, let known, !first.matches(known.image), !first.caretExplains(attested(known.image)) {
                 view = await settle(first)
             }
             guard let view, live, watch.stillShowing(view), context == nil || context == watch.context else {
@@ -442,11 +475,12 @@ final class WindowControl {
         let input = afterInput.flatMap { $0.ticket == before.ticket ? $0.at : nil }
         afterInput = nil
         guard await watch.mayAct(), live else { return .failed("This request was stopped.") }
-        let bound = try await binding(before.image, for: action, bind: bind, after: input)
+        let bound = try await binding(attested(before.image), for: action, bind: bind, after: input)
         guard live else { return .failed("This request was stopped.") }
         guard let bound, watch.stillShowing(bound), watch.acceptingInput else { return await staleView(in: context) }
         waitedFor = nil
         let epoch = watch.epoch
+        watch.forgetBlink()
         var result = try await act(action, bound)
         if !result.ok, result.resultCode == "stale_view", !result.unsure, result.effect == nil { return await staleView(in: context) }
         guard live, result.ok, !result.unsure, result.consent == nil, result.busy == nil else { return result }
@@ -535,6 +569,14 @@ final class WindowControl {
         return current
     }
 
+    /// A view presented before the watch had learned its field's blink, given that blink's box when it is still the same focus.
+    private func attested(_ image: WindowImage) -> WindowImage {
+        guard image.caret == nil else { return image }
+        var image = image
+        image.caret = watch.caretBox(in: image)
+        return image
+    }
+
     private static func textEdit(_ action: JSONValue) -> Bool {
         if action["type"]?.string == "type" { return action["text"]?.string?.isEmpty == false }
         guard action["type"]?.string == "keypress", let keys = action["keys"]?.array else { return false }
@@ -565,7 +607,7 @@ final class WindowControl {
         ]
         if let after { wire["after"] = .string(after) }
         var result = result
-        if let known, image.matches(known.image) || image.caretExplains(known.image) { wire["unchanged"] = .string(known.ticket) }
+        if let known, image.matches(known.image) || image.caretExplains(attested(known.image)) { wire["unchanged"] = .string(known.ticket) }
         else { result.image = image.png }
         result.frame = wire
         return result

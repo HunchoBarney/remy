@@ -118,14 +118,14 @@ for (const mode of ["saved", "wrong value", "unrelated goal", "focus alone", "af
   });
 }
 
-for (const mode of ["derived value", "starting deictic", "two legs", "generated text", "literal value", "unnamed source"] as const) {
+for (const mode of ["derived value", "starting deictic", "two legs", "generated text", "generated beside a named source", "literal value", "unnamed source"] as const) {
   test(`source evidence follows the task's data flow, not a verb list: ${mode}`, async () => {
     const views: string[][] = [];
     let choices = 0;
     const legs = mode === "two legs" ? ["Meter", "Ledger"] : ["Ledger"];
-    const script = [...(mode === "derived value" ? [computer({ type: "screenshot" })] : []),
+    const script = [...(mode === "derived value" || mode === "generated beside a named source" ? [computer({ type: "screenshot" })] : []),
       ...legs.flatMap(name => [focus(name), computer({ type: "screenshot" })]),
-      computer({ type: "type", text: mode === "literal value" ? "3418" : mode === "generated text" ? "Rain on tin roofs" : "69" }),
+      computer({ type: "type", text: mode === "literal value" ? "3418" : mode === "generated text" ? "Rain on tin roofs" : mode === "generated beside a named source" ? "Hello team" : "69" }),
       computer({ type: "keypress", keys: ["CMD", "S"] })];
     const lab = laboratory(body => {
       if (judge(body)) {
@@ -157,6 +157,7 @@ for (const mode of ["derived value", "starting deictic", "two legs", "generated 
       "starting deictic": "Check the intake register in this window. In Ledger correct only the Pine Units cell from it and save the spreadsheet.",
       "two legs": "Edit this Ledger document from the register in Meter. Replace only the Pine count with the approved one and save it.",
       "generated text": "Open Ledger and write a short haiku about rain in the selected field of the document, then save it.",
+      "generated beside a named source": "Looking at the register in Meter, in Ledger replace the selected field with a short greeting and save the spreadsheet.",
       "literal value": "In Ledger type 3418 into the selected field of the document and save it.",
       "unnamed source": "In Ledger correct the selected field of the document and save it.",
     }[mode];

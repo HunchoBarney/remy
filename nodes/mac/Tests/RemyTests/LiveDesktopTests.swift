@@ -391,6 +391,30 @@ struct LiveDesktopTests {
         #expect((attested == nil) == !["writer", "line end"].contains(state))
     }
 
+    @Test(arguments: ["blinked", "blinked once", "too fast", "other change", "moved", "selection", "unanchored", "native caret elsewhere"])
+    func aFieldWithoutCaretBoundsCanOnlyExplainABlinkTheWatchSaw(_ state: String) async throws {
+        let scene = Scene()
+        scene.focus = WindowFocus(field: "cell" as NSString, selection: NSRange(location: 3, length: state == "selection" ? 2 : 0),
+                                  characters: state == "unanchored" ? nil : 10,
+                                  caret: state == "native caret elsewhere" ? CGRect(x: Self.target.frame.minX + 10, y: Self.target.frame.minY + 4, width: 2, height: 25) : nil)
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"]?.string)
+        for picture in (state == "blinked once" ? [Self.caret] : [Self.caret, Self.blue, Self.caret]) {
+            scene.now += .milliseconds(state == "too fast" ? 120 : 500)
+            scene.picture = picture
+            _ = await watch.observe(after: scene.now)
+        }
+        scene.now += .milliseconds(200)
+        if state == "other change" { scene.picture = Self.red }
+        if state == "moved" { scene.focus.selection = NSRange(location: 4, length: 0) }
+        let result = try await scene.perform(control, ticket: ticket)
+        #expect(result.ok == (state == "blinked"))
+        #expect(scene.input == (state == "blinked" ? 1 : 0))
+        if state != "blinked" { #expect(result.resultCode == "stale_view") }
+    }
+
     @Test(arguments: ["caret", "content"])
     func aCaretBlinkIsNotAChangeForAKnownView(_ state: String) async throws {
         let scene = Scene()

@@ -111,6 +111,17 @@ function namedSource(request: string, destination: string, opened: string | unde
   return running.some(other) || / (?:this|the current|the open) (?:[\p{L}\p{N}]+ ){0,2}(?:window|tab|page|document|spreadsheet|sheet|workbook|file|screen) /u.test(said);
 }
 
+/**
+ * The request says the entered value comes from somewhere (`with the first lot ID`, `correct only that bin's cell`, `from it`),
+ * not that it's composed (`with a short greeting`): naming the source app alone is no data flow.
+ */
+function dependsOnSource(request: string): boolean {
+  const said = ` ${label(request)} `;
+  if (/ (?:with|to|as|enter|type|write|put|add|insert|compose|draft) (?:a|an|some|something|any|another|your own|my own|new) /.test(said)) return false;
+  return / (?:with|to|as|enter|type|put|paste|insert|use|fill in|from) (?:it|that|this|them|those|these|the|its|their) /.test(said)
+    || / (?:correct|fix|update|match|sync|reconcile) (?:only )?(?:the|that|this|those|these|its|their) /.test(said);
+}
+
 function requestedTransfer(request: string, app: string): boolean {
   const said = request.replace(/"[^"]*"|“[^”]*”|‘[^’]*’/g, "");
   if (!visualChange(said) || !(/\b(?:copy|transfer|extract|transcribe|carry)\b/i.test(said)
@@ -183,7 +194,7 @@ export class DesktopTurn {
     if (!source) return;
     const requested = requestedTransfer(request, app);
     if (requested) this.requiresReference = true;
-    else if (!visualChange(request) || !namedDestination(request, app) || !namedSource(request, app, sourceApp, running)) return;
+    else if (!visualChange(request) || !namedDestination(request, app) || !namedSource(request, app, sourceApp, running) || !dependsOnSource(request)) return;
     if (!validReceiptID(context) || this.edited || this.needsAction) return;
     if (source.after && (!/\b(?:tab|sheet|page|section|panel|scroll)\b/i.test(request) || !proof?.checkpointNavigation(source))) return;
     this.transfer = { source: evidence(source), navigated: !!source.after, requested, asked: request, context };
