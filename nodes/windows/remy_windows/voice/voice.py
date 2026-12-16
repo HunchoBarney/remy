@@ -799,6 +799,10 @@ class Voice:
         unknown = bool(self._submitted or self._pending)
         self._answer = self._last_spoken_answer = None
         self._pending.clear()
+        if self.in_flight and not self.in_flight["submitted"] and self._turn_issue is not recovery.OFFLINE:
+            self._issue(recovery.LOST)
+            self._ended(self.session, silent=True)
+            return
         for run in list(self._submitted):
             self.reply(run, LOST_BRAIN)
         self._last_spoken_answer = None
@@ -876,6 +880,9 @@ class Voice:
     def stop_turn(self) -> None:
         for run in self._submitted | self._pending:
             self.stop_run(run)
+        self.stopped_all()
+
+    def stopped_all(self) -> None:
         self._pending.clear()
         self._turn_issue = None
         self._answer = None

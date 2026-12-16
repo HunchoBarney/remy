@@ -33,6 +33,8 @@ def attach(node: Any, voice: Any) -> Callable[[], None]:
             voice.ended(request_id)
         elif kind == "run.stopped":
             voice.stopped(request_id)
+        elif kind == "local.stop":
+            voice.stopped_all()
         elif kind == "asking":
             voice.asked(message.get("run"))
         elif kind == "offline":

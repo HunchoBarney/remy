@@ -366,6 +366,44 @@ def test_pending_replacement_can_still_be_withdrawn_before_submission(monkeypatc
     run(body())
 
 
+@pytest.mark.parametrize("event", ["tray", "reconnect", "unrelated"])
+def test_a_settling_correction_is_bound_to_the_original_connection_and_scope(monkeypatch, event):
+    async def body():
+        async with session() as (brain, node, _, desktop):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                transport = await talk(v)
+                say(v, "A", "select red")
+                await brain.until(lambda: brain.messages("request"))
+                say(v, "B", "Actually, select blue")
+                await brain.until(lambda: brain.messages("stop"))
+                assert not v._submitted and v.working == {"B"}
+                if event == "reconnect":
+                    await brain.close(1011)
+                    await brain.until(lambda: node.state == "offline")
+                    node.reconnect_now()
+                    await brain.wait_connected(connects=2)
+                    await brain.until(lambda: node.state == "connected")
+                    v.retry_request()
+                else:
+                    await asyncio.to_thread(node.stop_runs, None if event == "tray" else "remote")
+                await asyncio.sleep(voice.CORRECTION_QUIET + 0.1)
+                assert not desktop.actions
+                if event == "unrelated":
+                    assert brain.messages("request")[1:] == [
+                        {"type": "request", "id": "B", "text": "Actually, select blue", "via": "voice", "revises": "A"}]
+                    assert transport.relay.sending
+                else:
+                    assert not v.working and v.in_flight is None and not transport.relay.sending
+                    assert len(brain.messages("request")) == 1
+                    if event == "tray":
+                        assert brain.messages("stop") == [{"type": "stop", "run": "A"}, {"type": "stop"}]
+                    else:
+                        assert v.view.issue is recovery.LOST
+    run(body())
+
+
 def test_remote_stop_retires_only_the_matching_voice_work_and_ignores_a_late_answer(monkeypatch):
     async def body():
         async with session() as (brain, node, _, _):

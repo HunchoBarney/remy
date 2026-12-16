@@ -827,19 +827,21 @@ class Node:
             if self.ws is not ws:
                 return
             message: dict[str, Any] = {"type": "stop"}
-            self._revision = None
             if run:
                 message["run"] = run
                 if self._last_voice_goal == run and self._voice_runs == {run}:
                     self._revision = (ws, run, time.monotonic())
                 self._end_run(run, stopped=True)
             else:
+                self.forget_voice_context()
                 active = self._voice_runs | set(self.remote_runs) | {call.run for call, _ in self.calls.values() if call.run}
                 for active_run in active:
                     self._end_run(active_run, stopped=True)
                 for call_id in list(self.calls):
                     self._cancel(call_id)
                 self.surface.hide_all()
+                if self.on_brain:
+                    self.on_brain({"type": "local.stop"})
             asyncio.ensure_future(self._send(message))
             log.info("stop sent")
 
