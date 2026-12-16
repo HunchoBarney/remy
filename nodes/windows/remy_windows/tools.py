@@ -99,7 +99,9 @@ class Call:
     slot: int | None = None
     origin: str | None = None  # the call's "from": the device whose request this is; None for this PC's own
     stopped: bool = False  # set by a Stop, cancel or ended: input still queued for it is never sent
+    ready: asyncio.Event | None = None
     _attempted: bool = field(default=False, init=False, repr=False)
+    _interrupted: bool = field(default=False, init=False, repr=False)
     _capture_epoch: int | None = field(default=None, init=False, repr=False)
 
     @property
@@ -107,7 +109,13 @@ class Call:
         return self.run or "remy"
 
     def is_stopped(self) -> bool:
-        return self.stopped
+        if self.held:
+            self._interrupted = True
+        return self.stopped or self._interrupted
+
+    @property
+    def held(self) -> bool:
+        return self.ready is not None and not self.ready.is_set()
 
 
 @dataclass
@@ -325,26 +333,37 @@ class ToolBox:
         selection = self.desktop.selected_paths() if focus.control_type in ("MenuItem", "Button", "SplitButton") else None
         return window, focus, context, line, selection
 
-    def _final(self, call: Call, act: Callable[[], Any], verify: Callable[[], bool] | None = None
-               ) -> Callable[[], Any]:
+    async def _final(self, call: Call, act: Callable[[], Any], verify: Callable[[], bool] | None = None) -> Any:
         """The input job: dropped once the call is stopped, held while a question is open, guarded
         again, and only on the same target (window, control, and the command line a yes named)."""
+        paused = object()
+
         def run() -> Any:
             if call.stopped:
                 raise Refused(STOPPED, "stopped")
+            if call.held:
+                return paused
             self._held(call.id)
             if verify is not None and not verify():
                 raise Refused(CHANGED, "target_changed")
             if call.stopped:
                 raise Refused(STOPPED, "stopped")
             self._held(call.id)
+            if call.held:
+                return paused
             call._attempted = True
             self._input_epoch += 1
             result = act()
-            if call.stopped:
+            if call.stopped or call._interrupted:
                 raise Refused("Stopped while sending input. Inspect the target to see what took effect.", "stopped")
             return result
-        return run
+
+        while True:
+            if call.ready is not None:
+                await call.ready.wait()
+            result = await self.on_desktop(run)
+            if result is not paused:
+                return result
 
     async def _decide(self, decision: policy.Decision, ask: Asker, call: Call,
                       window: policy.WindowInfo | None = None) -> tuple[Result | None, bool]:
@@ -452,13 +471,13 @@ class ToolBox:
                     selection is None or d.foreground() == owner)
 
             if kind == "move":
-                await self.on_desktop(self._final(call, lambda: d.move(x, y), same_point))
+                await self._final(call, lambda: d.move(x, y), same_point)
                 return Result(ok=True, text=f"Moved to ({x:.0f}, {y:.0f}).")
             if kind == "scroll":
-                await self.on_desktop(self._final(call, lambda: d.scroll(x, y, dx, dy, call.is_stopped), same_point))
+                await self._final(call, lambda: d.scroll(x, y, dx, dy, call.is_stopped), same_point)
                 return Result(ok=True, text=f"Scrolled at ({x:.0f}, {y:.0f}).")
             count = 2 if kind == "double_click" else 1
-            await self.on_desktop(self._final(call, lambda: d.click(x, y, button, count, call.is_stopped), same_point))
+            await self._final(call, lambda: d.click(x, y, button, count, call.is_stopped), same_point)
             return Result(ok=True, text=f"{'Double-clicked' if count == 2 else 'Clicked'} at ({x:.0f}, {y:.0f}).")
         if kind == "drag":
             points = []
@@ -496,7 +515,7 @@ class ToolBox:
                         and d.shell_folder_at(*points[-1]) == end_folder
                         and (selection is None or d.foreground() == owner))
 
-            await self.on_desktop(self._final(call, lambda: d.drag(points, call.is_stopped), same_drag))
+            await self._final(call, lambda: d.drag(points, call.is_stopped), same_drag)
             return Result(ok=True, text="Dragged.")
         if kind in ("type", "keypress"):
             if kind == "type":
@@ -551,7 +570,7 @@ class ToolBox:
                 else:
                     d.press(names, call.is_stopped)
 
-            await self.on_desktop(self._final(call, act, same_focus))
+            await self._final(call, act, same_focus)
             if terminal:
                 entered = "\n" in text or "\r" in text if kind == "type" else "enter" in names
                 after = text.replace("\r", "\n").rsplit("\n", 1)[-1] if kind == "type" else ""
@@ -629,7 +648,7 @@ class ToolBox:
         if stop:
             return stop
         before = {(h, info.pid) for h, info in await self.on_desktop(d.top_windows)}
-        await self.on_desktop(self._final(call, lambda: d.launch(path)))
+        await self._final(call, lambda: d.launch(path))
 
         def verified_window() -> bool:
             front = d.foreground_hwnd()
@@ -656,7 +675,7 @@ class ToolBox:
         stop, _ = await self._decide(policy.url_decision(url), ask, call)
         if stop:
             return stop
-        await self.on_desktop(self._final(call, lambda: self.desktop.open_url(url.strip())))
+        await self._final(call, lambda: self.desktop.open_url(url.strip()))
         return Result(ok=True, text="Sent the open request to the default browser. " + BROWSER_SOURCE,
                       provenance="navigation_only")
 
@@ -664,7 +683,7 @@ class ToolBox:
         key = call.args.get("key")
         if key not in ("play_pause", "next", "previous", "volume_up", "volume_down", "mute"):
             return invalid("media key must be play_pause, next, previous, volume_up, volume_down or mute.")
-        await self.on_desktop(self._final(call, lambda: self.desktop.media(key)))
+        await self._final(call, lambda: self.desktop.media(key))
         return Result(ok=True, text=f"Pressed {key}.")
 
     async def list_windows(self, call: Call, ask: Asker) -> Result:
@@ -705,7 +724,7 @@ class ToolBox:
                 raise Refused(reason, "protected_target")
             return current == info
 
-        if not await self.on_desktop(self._final(call, lambda: d.focus(hwnd), current_target)):
+        if not await self._final(call, lambda: d.focus(hwnd), current_target):
             if not await self.on_desktop(current_target):
                 return failed("The window changed during the focus attempt. Refresh the window list.",
                               "target_changed", "unknown")

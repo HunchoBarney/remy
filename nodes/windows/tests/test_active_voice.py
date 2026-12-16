@@ -161,15 +161,15 @@ def test_empty_delegation_rejects_whitespace_and_late_dismissal(monkeypatch):
 ])
 def test_corrections_straddling_delegation_are_one_request(monkeypatch, prefix, tail):
     async def body():
-        sent, stopped = [], []
+        sent, stopped, holds = [], [], []
         async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            v.hold_run = lambda key, held: holds.append((key, held))
             await talk(v)
             say(v, "first", "use the red one")
             say(v, "next", prefix)
-            assert len(sent) == 1
-            if prefix:
-                assert stopped == ["first"]
+            assert len(sent) == 1 and not stopped and holds == [("first", True)]
             v._receive(live.InputTranscript(tail))
+            assert stopped == ["first"] and holds == [("first", True), ("first", False)]
             await until(lambda: len(sent) > 1)
             v._receive(live.Delegation("next"))
             assert sent == [("first", "use the red one"), ("next", prefix + tail)]
@@ -193,14 +193,19 @@ def test_a_trailing_politeness_fragment_does_not_swallow_a_correction_or_rewrite
 @pytest.mark.parametrize("prefix,tail", [("St", "op"), ("please c", "ancel"), ("", "stop"), ("", "cancel it")])
 def test_delegation_during_an_unfinished_stop_does_not_dispatch_a_fragment(monkeypatch, prefix, tail):
     async def body():
-        sent, stopped = [], []
+        sent, stopped, holds = [], [], []
         async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            v.hold_run = lambda key, held: holds.append((key, held))
             transport = await talk(v)
             say(v, "first", "select red")
             say(v, "next", prefix)
-            assert not stopped and sent == [("first", "select red")]
+            assert not stopped and sent == [("first", "select red")] and holds == [("first", True)]
             v._receive(live.InputTranscript(tail))
-            assert v._resend.when() - v.loop.time() < 0.05
+            if (prefix + tail).casefold() == "please cancel":
+                await asyncio.sleep(.055)
+                assert not stopped and holds == [("first", True)]
+            else:
+                assert v._resend.when() - v.loop.time() < 0.05
             await until(lambda: stopped)
             assert stopped == ["first"] and sent == [("first", "select red")]
             assert not transport.relay.sending
@@ -265,12 +270,22 @@ def test_pending_target_stays_with_its_delegation_until_settled(monkeypatch, pre
                 desktop.label = "Send"
                 old = await brain.call("computer", {"action": {"type": "click", "x": 1, "y": 2}}, run="A")
                 await brain.asking(old)
+
+                def stop(run):
+                    node.stop_runs(run)
+                    assert old not in node.calls and old in surface.closed and not v._submitted
+
+                v.stop_run = stop
                 say(v, "B", prefix)
-                assert old not in node.calls and old in surface.closed and not v._submitted
+                if prefix == "Actually,":
+                    assert node.calls[old][0].held and v._submitted == {"A"} and not brain.messages("stop")
+                else:
+                    assert old not in node.calls and old in surface.closed and not v._submitted
                 for delay, fragment in events:
                     await asyncio.sleep(delay)
                     v._receive(live.Delegation("C") if fragment is None else live.InputTranscript(fragment))
                 await brain.until(lambda: len(brain.messages("request")) >= 2)
+                assert old not in node.calls and old in surface.closed and v._submitted == {"B"}
                 await asyncio.sleep(voice.TRAILING + 0.02)
                 assert brain.messages("stop") == [{"type": "stop", "run": "A"}]
                 assert brain.messages("request")[1:] == [

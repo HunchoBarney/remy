@@ -20,6 +20,8 @@ log = logging.getLogger("remy.voice")
 def attach(node: Any, voice: Any) -> Callable[[], None]:
     """Routes the brain's messages for spoken requests (and the PC's own consent questions) to voice."""
     previous = node.on_brain
+    if hold := getattr(node, "hold_voice", None):
+        voice.hold_run = hold
 
     def on_brain(message: dict[str, Any]) -> None:
         kind, request_id = message.get("type"), str(message.get("id"))

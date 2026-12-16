@@ -44,7 +44,7 @@ from . import devicekey, devicelink
 from .surface import Surface
 from .token import USER_AGENT, RegistrationError, sha256_hex
 from .tools import NO_LIVE_VIEW, STALE_FRAME, TOOLS, Call, Result, ToolBox, failed, needs_live_view, strip_reserved
-from .voice import is_correction, is_rejection, is_stop
+from .voice.intent import is_correction, is_rejection, is_stop
 
 log = logging.getLogger("remy.node")
 
@@ -156,7 +156,7 @@ class Node:
         self.approvals: dict[str, asyncio.Future[bool]] = {}
         self.remote_runs: dict[str, str] = {}
         self._stopped_runs: set[str] = set()
-        self._voice_runs: set[str] = set()
+        self._voice_runs: dict[str, asyncio.Event] = {}
         self._last_voice_goal: str | None = None
         self._revision: tuple[object, str, float] | None = None
         self._remote_idle: dict[str, asyncio.TimerHandle] = {}
@@ -424,6 +424,8 @@ class Node:
             if needs_live_view(message):
                 asyncio.ensure_future(self._send(NO_LIVE_VIEW.message(call.id)))
                 return
+            if not call.origin:
+                call.ready = self._voice_runs.get(call.run_key)
             if call.origin:
                 if idle := self._remote_idle.pop(call.run_key, None):
                     idle.cancel()
@@ -446,8 +448,8 @@ class Node:
             self._cancel(str(message.get("id")))
         elif kind in ("ended", "run.stopped") and isinstance(message.get("id"), str):
             self._end_run(message["id"], stopped=kind == "run.stopped")
-        elif kind == "reply":
-            self._voice_runs.discard(str(message.get("id")))
+        elif kind == "reply" and isinstance(message.get("id"), str) and message["id"] in self._voice_runs:
+            self._end_run(message["id"], stopped=False)
         elif kind == "status":
             self._remote_status(message)
         elif kind == "features":
@@ -663,8 +665,7 @@ class Node:
 
     def _end_run(self, run: str, *, stopped: bool) -> None:
         self._stopped_runs.add(run)
-        local = run in self._voice_runs
-        self._voice_runs.discard(run)
+        local = self._voice_runs.pop(run, None)
         self._hide_remote(run)
         for call_id, (call, _) in list(self.calls.items()):
             if call.run_key == run:
@@ -788,6 +789,13 @@ class Node:
         self._revision = None
         self._last_voice_goal = None
 
+    def hold_voice(self, request_id: str, held: bool) -> None:
+        if ready := self._voice_runs.get(request_id):
+            if held:
+                ready.clear()
+            else:
+                ready.set()
+
     def request(self, request_id: str, text: str) -> bool:
         """A request the person spoke on this PC (asyncio thread). Its words
         never relax consent. False when there's no brain to send it to."""
@@ -803,11 +811,12 @@ class Node:
         self.forget_voice_context()
         ws = self.ws
         sole = not self._voice_runs
-        self._voice_runs.add(request_id)
+        ready = self._voice_runs[request_id] = asyncio.Event()
+        ready.set()
         sending = self._send(message, guard=lambda: request_id in self._voice_runs)
 
         async def submit() -> None:
-            if (await sending and self.ws is ws and sole and self._voice_runs == {request_id}
+            if (await sending and self.ws is ws and sole and self._voice_runs.keys() == {request_id}
                     and re.fullmatch(r"(?!rr_)[a-zA-Z0-9_-]{1,128}", request_id)
                     and not is_stop(text) and not is_rejection(text)):
                 self._last_voice_goal = request_id
@@ -829,12 +838,12 @@ class Node:
             message: dict[str, Any] = {"type": "stop"}
             if run:
                 message["run"] = run
-                if self._last_voice_goal == run and self._voice_runs == {run}:
+                if self._last_voice_goal == run and self._voice_runs.keys() == {run}:
                     self._revision = (ws, run, time.monotonic())
                 self._end_run(run, stopped=True)
             else:
                 self.forget_voice_context()
-                active = self._voice_runs | set(self.remote_runs) | {call.run for call, _ in self.calls.values() if call.run}
+                active = self._voice_runs.keys() | self.remote_runs.keys() | {call.run for call, _ in self.calls.values() if call.run}
                 for active_run in active:
                     self._end_run(active_run, stopped=True)
                 for call_id in list(self.calls):
