@@ -389,7 +389,7 @@ actor CuaConnection {
         return result
     }
 
-    func callResult(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval = 30) async throws -> CuaToolResult {
+    func callResult(_ name: String, arguments: [String: JSONValue], timeout: TimeInterval = 30, retryRead: Bool = true) async throws -> CuaToolResult {
         var arguments = Self.argumentsForTool(name, arguments)
         guard initialized else { throw DriverConnectionError.closed }
         try Task.checkCancellation()
@@ -409,9 +409,10 @@ actor CuaConnection {
             try Task.checkCancellation()
         }
         onToolCall?(name, arguments["text"]?.string?.count)
-        var attempts = Self.isReadOnly(name, arguments: arguments) ? 4 : 1
+        var attempts = retryRead && Self.isReadOnly(name, arguments: arguments) ? 4 : 1
         var backoff: Duration = Self.readRetryInitialBackoff
         while true {
+            try Task.checkCancellation()
             attempts -= 1
             do {
                 let result = try await callResultOnce(name, arguments: arguments, timeout: timeout)
@@ -431,7 +432,7 @@ actor CuaConnection {
                     // slow daemon exhausts on .timedOut/.closed — noteTimeout
                     // already tore this transport down, and recycling the
                     // shared daemon for that would kill healthy proxies.
-                    if Self.isReadOnly(name, arguments: arguments),
+                    if retryRead, Self.isReadOnly(name, arguments: arguments),
                        case .toolRefused(_, let code, _) = error,
                        code == "tool_invocation_failed", let socket = boundSocket {
                         disconnect(DriverConnectionError.closed)
@@ -441,7 +442,7 @@ actor CuaConnection {
                 }
                 // A daemon waking alongside the machine stalls in steps —
                 // bounded backoff covers seconds of it, never a mutation.
-                try? await Task.sleep(for: backoff)
+                try await Task.sleep(for: backoff)
                 backoff = min(backoff * 2, Self.readRetryMaxBackoff)
             }
         }
@@ -557,7 +558,7 @@ actor CuaConnection {
                     guard await self.armDeadline(id, timeout: timeout) else { return }
                     do {
                         try await self.write(.object(["jsonrpc": .string("2.0"), "id": .number(Double(id)),
-                                           "method": .string(method), "params": params]))
+                                           "method": .string(method), "params": params]), request: id)
                     } catch { await self.complete(id, result: .failure(error)) }
                 }
             }
@@ -590,13 +591,19 @@ actor CuaConnection {
     /// pipe would wedge every request, deadline, and disconnect behind it,
     /// so the syscall runs off-actor behind the write tail. Order is
     /// preserved while the timeout machinery stays reachable.
-    private func write(_ message: JSONValue) async throws {
+    private func pendingWrite(_ id: Int, generation: UUID) -> Bool {
+        self.generation == generation && pending[id] != nil
+    }
+
+    private func write(_ message: JSONValue, request id: Int? = nil) async throws {
         guard let input else { throw DriverConnectionError.closed }
         var data = try JSONEncoder().encode(message)
         data.append(10)
         let prior = writeTail
-        let write = Task.detached {
+        let token = generation
+        let write = Task.detached { [weak self] in
             _ = await prior?.value
+            if let id, await self?.pendingWrite(id, generation: token) != true { throw CancellationError() }
             try input.write(contentsOf: data)
         }
         writeTail = Task { _ = try? await write.value }

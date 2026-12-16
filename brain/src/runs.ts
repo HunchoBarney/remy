@@ -310,6 +310,25 @@ function taskName(run: Addressable, resolveAddress = false) {
   return { run, heading, subject: run.editOf?.subject ?? subject, recipient, words: new Set([...raw, ...words(run.label)].map(nameStem)) };
 }
 
+const RESTATED = new Set(("a an the this that these those it its it's is was be should must one ones i i'm me my we our you your please just " +
+  "want wanted need needed mean meant select selected pick choose click tap use go with for to of in on at yes yeah ok okay so now thanks thank").split(" "));
+
+/** A request that only names part of a goal already being worked on ("Select the red tile, please", "The one I want is the red tile"). */
+export function restates(text: string, goal: string): boolean {
+  const said = words(text);
+  if (!said.length || said.some((word) => /^(?:again|another|twice|more|also|too|new|second|next|not|instead|rather|other|else|undo|stop|cancel|don't|never)$/.test(word))) return false;
+  const content = said.filter((word) => !RESTATED.has(word));
+  const known = new Set(words(goal));
+  return content.length > 0 && content.every((word) => known.has(word));
+}
+
+/** An aside asked about the task ("is that the red one?", "does it matter?"), not a change; "could you use the red one instead?" still is one. */
+function asks(command: string, questioned: boolean) {
+  if (/\b(?:instead|rather|not the|the other)\b/i.test(command)) return false;
+  if (/^(?:is|are|was|were|am|does|did|has|have|had|should|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|doesn['’]t|didn['’]t|hasn['’]t|haven['’]t)\s+(?:it|that|this|there|they|those|these|he|she|you|we|i|the|a|an|my|your|our|their|any)\b/i.test(command)) return true;
+  return questioned && /^(?:do\s+(?:you|i|we|they)|(?:can|could|will|would|shall|may|might)\s+(?!you\b)\w)/i.test(command);
+}
+
 function correctedCommand(text: string) {
   while (REDIRECT.test(text)) text = text.replace(REDIRECT, "").replace(REQUEST_PREFIX, "");
   return text;
@@ -1308,8 +1327,10 @@ export function control(text: string, running: Addressable[], answering = false,
   const runs = running.map(steeringTask).sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
-  const correction = !answering && REDIRECT.test(said);
   const command = !answering && !approval ? correctedCommand(said) : said;
+  const correction = !answering && REDIRECT.test(said) && !asks(command, /\?\s*$/.test(text))
+    && !/^no[,!.\s]+(?:worries|problem|thanks|thank you|need to|one|way|matter|rush|trouble)\b/i.test(said)
+    && !/^(?:separate(?:ly)?|unrelated|while you|another (?:question|thing|request)|new (?:task|question)|also|tell me|explain|what|where|why|how|who|when|which|the word|do you know|help me understand|i (?:wanted to ask|meant to ask|have a question))\b/i.test(command);
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };
   const stop = STOP.exec(command);

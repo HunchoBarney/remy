@@ -138,7 +138,11 @@ final class InputTurns {
             }
             self?.leave(id)
         }
-        return await withCheckedContinuation { queue.append((id, $0)) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { queue.append((id, $0)) }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.leave(id) }
+        }
     }
 
     /// The step whose turn it was is done: the next waiting step goes.

@@ -1,5 +1,6 @@
 import {
-  Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
+  Agent, type AgentInputItem, type Computer, computerTool, type Model, type ModelRequest, type ModelResponse, OpenAIResponsesModel, system, tool,
+  type Tool, user,
 } from "@openai/agents";
 import type OpenAI from "openai";
 import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
@@ -23,7 +24,8 @@ import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
 import { batchObservation, type Check, consequentialPress, MacScreenProof, screenWrite, type Write } from "./done.ts";
-import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, offered, plain, TOOL_NAME } from "./devices.ts";
+import { delayUntilReady, type DesktopTurn, type WindowFrame } from "./live-desktop.ts";
+import { bare, DEVICE_TOOL_DESCRIPTION, DEVICE_TOOLS, type Kind, nodeRead, offered, plain, TOOL_NAME } from "./devices.ts";
 import type { Location } from "./location.ts";
 import { MAX_SEARCHES, SEARCH_SOURCES_INCLUDE, type Source } from "./sources.ts";
 import { isRemyViewAlias, REMY_SHOW_VIEW, REMY_VIEW_FALLBACK } from "./remy-views.ts";
@@ -36,8 +38,11 @@ import type { MailMatches, RecipientLookup } from "./runs.ts";
 export interface NodeResult {
   ok: boolean;
   unsure?: boolean;
+  completion?: "applied" | "not_applied" | "unknown";
   text?: string;
   image?: string;
+  frame?: WindowFrame;
+  window_context?: string;
   consent?: string;
   consent_token?: string;
   consent_tier?: "spoken" | "tap";
@@ -99,10 +104,14 @@ export const stuckNote = (stuck: string) => `This run looks stuck (${stuck}). Do
   + "a direct page or setting, or another tool. If nothing else can get there, stop and say plainly what's blocking, what you tried and the one step that's his.";
 
 /** The run's input filter: `cacheable`, plus the stuck note once each time the run starts to look stuck. */
-export function steering(stuck: () => string | undefined) {
+export function steering(stuck: () => string | undefined, desktop?: DesktopTurn) {
   let steered: string | undefined;
   return (args: Parameters<typeof cacheable>[0]) => {
+    if (desktop?.exhausted || desktop?.unavailable) throw new Error("No stable window is available for this step.");
     const data = cacheable(args);
+    if (desktop) data.input = controllerViews(data.input, desktop);
+    const update = desktop?.notice();
+    if (update) data.input.push(system(update));
     const now = stuck();
     if (now === steered) return data;
     steered = now;
@@ -143,6 +152,9 @@ export interface ForgetTarget { ids: number[]; about?: string }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
+  desktop?: DesktopTurn;
+  requireObservation = false;
+  correctsVisualChange = false;
   location?: Location;
   /** Calendar events and reminders this email offer's press has added; the press is the one yes for them. */
   mailWrites = 0;
@@ -209,6 +221,8 @@ export class Turn {
   private = false;
   /** The last screen write nothing has confirmed, which a reply saying done is checked against (done.ts). */
   unverified?: Write;
+  /** The reply is a checked account of the request left unfinished, with nothing sent that could have saved: spoken as is, never as done. */
+  unfinished = false;
   readonly macProof = new MacScreenProof();
   private openItemProof?: MacScreenProof;
   get screenProof() {
@@ -296,6 +310,9 @@ export class Turn {
 
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (this.requireObservation && !nodeRead(tool, args)) {
+      return { ok: false, error: "Inspect the current window before changing anything: an interrupted step may already have run." };
+    }
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
@@ -312,7 +329,12 @@ export class Turn {
     const released = this.releasedMac;
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
     const heldPress = tool === "click" ? this.screenProof.heldPress : undefined;
-    const finishProof = this.screenProof.begin(node, tool, args);
+    const desktop = tool === "computer" ? this.desktop : undefined;
+    const action = (args.action as { type?: string } | undefined)?.type;
+    const reading = action === "screenshot";
+    const before = desktop?.view;
+    if (desktop && !reading && !before) return { ok: false, error: "Read the current window before using its coordinates." };
+    const finishProof = this.screenProof.begin(node, tool, args, !reading ? before : undefined);
     if (typeof finishProof === "object") return finishProof;
     this.node.status({ state: "acting", device: this.node.device, step });
     const started = Date.now();
@@ -338,6 +360,7 @@ export class Turn {
       this.onTool?.(tool, final, draftForSend, tool === "mail_search" ? { query: args.query } : tool === "mail_read" ? { id: args.id } : undefined);
       result = await this.node.call(tool, {
         ...args,
+        ...desktop?.arguments(reading),
         ...(this.approved ? { approved: this.approved, ...(this.approval ? { approval: this.approval } : {}) } : {}),
         ...(this.agent && tool !== REMY_SHOW_VIEW ? { agent: true } : {}), ...(this.private ? { private: true } : {}),
       });
@@ -347,7 +370,21 @@ export class Turn {
     } finally {
       this.openItemCalls--;
     }
-    finishProof?.(result);
+    const view = !this.abort.signal.aborted ? desktop?.accept(result, reading, before, action, (args.action as { text?: unknown } | undefined)?.text as string | undefined) : undefined;
+    if (desktop && reading) {
+      if (result.ok && view) result = { ...result, image: view.image };
+      else if (result.ok) result = { ok: false, error: "The window observation expired. Look again." };
+    }
+    finishProof?.(result, view);
+    if (this.desktop && tool === "open_app" && args.background !== true) {
+      const confirmed = result.ok && !result.unsure && !result.error && !result.busy && !result.consent && !this.abort.signal.aborted
+        && !this.private && !this.location && !this.passportPrivate && !this.approved && !this.releasedMac;
+      this.desktop.opened(this.request, args.name, confirmed ? result.window_context : undefined, this.screenProof, this.openApps);
+    }
+    if (result.ok && !result.unsure && !result.consent && !result.busy && !result.error
+      && ((tool === "computer" && reading && result.image) || (tool === "get_window_state" && (result.image || result.text)))) {
+      this.requireObservation = false;
+    }
     if (this.mailScope && (tool === "new_event" || tool === "add_reminder") && (result.ok || result.unsure)) this.onMailWrite?.();
     if (item && result.ok && (result.text || result.image)) {
       if (tool === "list_windows") item.windows = result.text;
@@ -482,7 +519,16 @@ class RemoteComputer implements Computer {
   constructor(private readonly turn: Turn) {}
 
   private async act(action: Record<string, unknown>, step: string): Promise<void> {
+    const desktop = this.turn.desktop;
+    if (desktop?.batchUsed) return desktop.skipBatchTail();
+    if (desktop?.exhausted) throw new Error("The window keeps changing. Stop using these coordinates.");
+    if (desktop && !desktop.view) return desktop.requireView();
+    const previous = this.turn.macProof.write;
+    if (desktop && previous?.visual && previous.outcome === "unproven" && jcs(previous.args.action) === jcs(action)) {
+      return desktop.withholdRepeat();
+    }
     const result = await this.turn.call("computer", { action }, step);
+    if (desktop && result.result_code === "stale_view" && !result.unsure) return;
     if (result.ok) return;
     const error = result.error ?? "computer action failed";
     if (!result.busy && SCREEN_BROKEN.test(error)) this.turn.screenFailed = error;
@@ -491,14 +537,17 @@ class RemoteComputer implements Computer {
 
   /** A screenshot is only a read, so a failed one is tried once more before the run is told the screen failed. */
   async screenshot(): Promise<string> {
+    this.turn.abort.signal.throwIfAborted();
+    const staged = this.turn.desktop?.takeStaged();
+    if (staged) return staged;
     const look = async () => {
       const result = await this.turn.call("computer", { action: { type: "screenshot" } }, "Looking at the screen");
       if (result.busy) throw new Error(untrusted(this.turn.node.device, result.error ?? "no screenshot"));
       return result;
     };
     let result = await look();
-    if (!result.ok || !result.image) {
-      await new Promise((resolve) => setTimeout(resolve, SCREENSHOT_RETRY_MS));
+    if ((!result.ok || !result.image) && !this.turn.desktop?.unavailable) {
+      await delayUntilReady(this.turn.desktop ? 60 : SCREENSHOT_RETRY_MS, this.turn.abort.signal);
       result = await look();
     }
     if (!result.ok || !result.image) {
@@ -514,7 +563,13 @@ class RemoteComputer implements Computer {
     return this.act({ type: "scroll", x, y, scroll_x: scrollX, scroll_y: scrollY }, "Scrolling");
   }
   type(text: string) { return this.act({ type: "type", text }, "Typing"); }
-  async wait() { await new Promise((resolve) => setTimeout(resolve, 800)); }
+  async wait() {
+    if (this.turn.desktop) {
+      this.turn.desktop.takeStaged();
+      this.turn.desktop.waitForChange = true;
+      this.turn.desktop.batchUsed = true;
+    } else await delayUntilReady(800, this.turn.abort.signal);
+  }
   move(x: number, y: number) { return this.act({ type: "move", x, y }, "Moving the pointer"); }
   keypress(keys: string[]) { return this.act({ type: "keypress", keys }, `Pressing ${keys.join("+")}`); }
   drag(path: [number, number][]) { return this.act({ type: "drag", path }, "Dragging"); }
@@ -668,6 +723,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }
     const last = final === true && !turn.openItem;
     const result = await turn.call(name, rest, step, turn.node, last, draftForSend);
+    if (name === "open_app" && !last && rest.background !== true && result.ok) await turn.desktop?.inspectOpened(turn);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
@@ -921,7 +977,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
-    model: new OpenAIResponsesModel(client as any, model),
+    model: turn.desktop ? new CurrentViewModel(new OpenAIResponsesModel(client as any, model), turn) : new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
       maxTokens: MAX_OUTPUT_TOKENS,
@@ -959,6 +1015,97 @@ export function cacheable({ modelData }: { modelData: { input: AgentInputItem[];
  * blanked `every` at a time, leaving the newest `keep` to `keep + every - 1`, so the prefix changes once per batch.
  */
 const BLANK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function controllerViews(history: AgentInputItem[], desktop: DesktopTurn): AgentInputItem[] {
+  const opened = desktop.openedView();
+  const input = recentWindowImages([...history, ...opened]);
+  const source = desktop.sourceForEntry;
+  if (!source) return input;
+  const image = `data:image/png;base64,${source}`;
+  const at = opened.length ? history.length : input.map(item => item.type).lastIndexOf("computer_call");
+  const latest = [...input].reverse().find(item => item.type === "computer_call_result");
+  if (at < 0 || (!opened.length && latest?.output.data !== `data:image/png;base64,${desktop.view?.image}`)) return input;
+  if (input.some(item => (item.type === "computer_call_result" && item.output.data === image)
+    || (item.type === "message" && item.role === "user" && Array.isArray(item.content)
+      && item.content.some(part => part.type === "input_image" && part.image === image)))) return input;
+  input.splice(at, 0, system("Earlier source for the requested transfer only. Read the data here, never act on this image. The current destination follows."),
+    user([{ type: "input_image", image }]));
+  return recentWindowImages(input);
+}
+
+const DROPPED = Symbol("the view went out of date");
+const DROPS_PER_DECISION = 2;
+const DROPS_PER_TURN = 6;
+
+/**
+ * The controller, deciding about the live window while the Mac keeps watching it. When the Mac says the view under
+ * decision no longer shows (`desktop.outdated`), the decision is dropped, the window is read again, and the decision
+ * is made over with that newest view appended: a bounded number of times, never after the run stopped.
+ */
+export class CurrentViewModel implements Model {
+  constructor(private readonly inner: Model, private readonly turn: Turn) {}
+
+  async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    const desktop = this.turn.desktop!;
+    let input = request.input;
+    for (let drops = 0; ; drops++) {
+      const budget = drops < DROPS_PER_DECISION && desktop.stream.dropped < DROPS_PER_TURN && Array.isArray(input);
+      if (budget && desktop.superseded) {
+        input = await this.current(input as AgentInputItem[], request, drops > 0);
+        continue;
+      }
+      const controller = new AbortController();
+      const stop = () => controller.abort(request.signal?.reason);
+      if (request.signal?.aborted) stop();
+      request.signal?.addEventListener("abort", stop, { once: true });
+      const done = budget ? desktop.deciding(() => controller.abort(DROPPED)) : () => {};
+      try {
+        return await this.inner.getResponse({ ...request, input, signal: controller.signal });
+      } catch (error) {
+        if (controller.signal.reason !== DROPPED || request.signal?.aborted) throw error;
+        input = await this.current(input as AgentInputItem[], request, drops > 0);
+      } finally {
+        done();
+        request.signal?.removeEventListener("abort", stop);
+      }
+    }
+  }
+
+  private async current(input: AgentInputItem[], request: ModelRequest, settle: boolean): Promise<AgentInputItem[]> {
+    const desktop = this.turn.desktop!;
+    desktop.stream.dropped++;
+    request.signal?.throwIfAborted();
+    const view = await desktop.refresh(this.turn, settle);
+    request.signal?.throwIfAborted();
+    if (!view) return input;
+    return recentWindowImages([...input, system(`The window changed while you were deciding. This is its current view (${view.width} × ${view.height}); decide from it, not the earlier one.`),
+      user([{ type: "input_image", image: `data:image/png;base64,${view.image}` }])]);
+  }
+
+  getStreamedResponse(request: ModelRequest) {
+    return this.inner.getStreamedResponse(request);
+  }
+}
+
+export function recentWindowImages(input: AgentInputItem[]): AgentInputItem[] {
+  const seen = new Set<string>();
+  function retain(data?: string) {
+    if (!data || data === BLANK || seen.size >= 2 || seen.has(data)) return false;
+    seen.add(data);
+    return true;
+  }
+  return [...input].reverse().map((item) => {
+    if (item.type === "computer_call_result" && !retain(item.output.data)) {
+      return { ...item, output: { ...item.output, data: BLANK } };
+    }
+    if (item.type === "message" && item.role === "user" && Array.isArray(item.content)
+      && item.content.length === 1 && item.content[0].type === "input_image"
+      && typeof item.content[0].image === "string" && !retain(item.content[0].image)) {
+      return user("(Earlier active-window view omitted.)");
+    }
+    return item;
+  }).reverse();
+}
 
 export function trimScreenshots(input: AgentInputItem[], keep = 2, every = 6): AgentInputItem[] {
   const image = (part: any) => part?.type === "image" || part?.type === "input_image";

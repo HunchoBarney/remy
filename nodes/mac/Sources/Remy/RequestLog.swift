@@ -43,6 +43,9 @@ final class RequestLog: @unchecked Sendable {
     }
 
     func write(_ event: String, _ fields: [String: Any]) {
+        #if DEBUG
+        if CommandLine.arguments.contains("--desktop-replay") { return }
+        #endif
         if event == "request" || event == "lane", let id = fields["id"] as? String {
             recent.withLock { ids in
                 ids.removeAll { $0 == id }

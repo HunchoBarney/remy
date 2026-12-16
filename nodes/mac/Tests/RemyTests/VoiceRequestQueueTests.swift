@@ -95,6 +95,42 @@ struct EndOfSpeechTests {
         #expect(sent == [prefix + tail])
     }
 
+    @Test(arguments: [
+        ("Click the blue Save button in the fixture toolbar now", false),
+        ("Change the price of Pine in the fixture sheet to sixty nine", false),
+        ("The one I want is Bloom 27, not Ruby 53.", false),
+        ("Open the fixture spreadsheet and select the second row of the", true),
+        ("Open the fixture spreadsheet and select the second row,", true),
+        ("Change the price of Pine in the fixture sheet", true),
+        ("Type into the fixture the first part of the sentence", true),
+        ("Send Alex the fixture notes about the launch tomorrow", true),
+        ("Search the fixture wiki for the launch checklist owner", true),
+    ])
+    func onlyALongRequestStillComposingWaitsOutANaturalPause(_ text: String, holds: Bool) {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        queue.append(request(text, endMs: 1000, offsetMs: 1200))
+        #expect((queue.dispatch("first", at: at(600), quiet: quiet(800), send) != nil) == holds)
+        if holds {
+            #expect(queue.dispatch("first", at: at(1400), quiet: quiet(1600), send) != nil)
+            queue.dispatch("first", at: at(1400), quiet: quiet(2000), send)
+        }
+        #expect(sent == [text])
+    }
+
+    @Test func aCompleteLongCommandStillWaitsForItsOwnLateWords() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        queue.append(request("Click the blue Save button in the fixture", endMs: 900, offsetMs: 1200))
+        #expect(queue.consume(LiveTranscriptDelta(text: " toolbar now", startMs: 950, endMs: 1150), at: at(500)))
+        #expect(queue.dispatch("first", at: at(600), quiet: quiet(100), send) != nil)
+        #expect(queue.dispatch("first", at: at(1100), quiet: quiet(500), send) != nil)
+        queue.dispatch("first", at: at(1100), quiet: quiet(600), send)
+        #expect(sent == ["Click the blue Save button in the fixture toolbar now"])
+    }
+
     @Test func aSpokenCorrectionAfterAPauseStaysInTheSameRequest() {
         let queue = VoiceRequestQueue()
         var sent: [String] = []
@@ -250,6 +286,85 @@ struct EndOfSpeechTests {
         #expect(queue.dispatch("first", at: at(1500), quiet: quiet(100)) { _, text, _ in sent.append(text) } != nil)
         queue.dispatch("first", at: at(2100), quiet: .zero) { _, text, _ in sent.append(text) }
         #expect(sent == ["Open Safari"])
+    }
+
+    private func navigation(_ queue: VoiceRequestQueue) -> VoiceRequest {
+        var request = VoiceRequest(id: "first", offsetMs: 1030, fragments: [LiveTranscriptDelta(text: "Switch to Boards", startMs: 0, endMs: 650),
+                                                                         LiveTranscriptDelta(text: " and select", startMs: 650, endMs: 1030)],
+                                   spokenThrough: [], readyAt: at(600))
+        request.screenCommand = true
+        queue.append(request)
+        return request
+    }
+
+    private func spoken(_ text: String, from startMs: Int, through endMs: Int, words: Bool) -> [LiveTranscriptDelta] {
+        let parts = words ? text.matches(of: #/\s*\S+/#).map { String($0.output) } : [text]
+        let each = (endMs - startMs) / parts.count
+        return parts.enumerated().map { LiveTranscriptDelta(text: $1, startMs: startMs + $0 * each, endMs: startMs + ($0 + 1) * each) }
+    }
+
+    /// Live delegated "Switch to Boards and select" early and never again: the words that went straight on from it are its
+    /// object, chunked or word by word, sent once after a short command's pause.
+    @Test(arguments: [false, true])
+    func anEarlyDelegatedNavigationTakesTheTargetSaidStraightAfterIt(words: Bool) {
+        let queue = VoiceRequestQueue()
+        _ = navigation(queue)
+        var sent: [(String, Bool)] = []
+        let record: (VoiceRequest, String, String) -> Void = { request, text, _ in sent.append((text, request.incompleteNavigation)) }
+        for (offset, delta) in (spoken(" the blue shape", from: 1030, through: 1590, words: words)
+                                + spoken(" in the second row.", from: 1590, through: 2410, words: words)).enumerated() {
+            let owned = Addressed.belongs(delta, to: 1030)
+            #expect(queue.consume(delta, at: at(delta.endMs + 120)) == owned, "\(delta.text) stays room speech until sent")
+            #expect(queue.dispatch("first", at: at(delta.endMs + 121 + offset), quiet: quiet(60), record) != nil)
+        }
+        #expect(queue.dispatch("first", at: at(2700), quiet: quiet(250), record) != nil, "still within a short command's pause")
+        queue.dispatch("first", at: at(3200), quiet: quiet(700), record)
+        #expect(sent.map(\.0) == ["Switch to Boards and select the blue shape in the second row."])
+        #expect(sent.first?.1 == false)
+        #expect(queue.adoptedThrough == 2410)
+    }
+
+    @Test(arguments: [
+        (" actually no, switch to Notebook and select the blue one.", [Int]()), (" the blue one. What time is it?", []),
+        (" the blue one and delete it.", []), (" the blue one, hey Remy", []), (" the blue one?", []), (" the blue one.", [1200]),
+        (" \"the blue one\" into the note.", []), (" the blue one, uh, no wait", []),
+    ])
+    func wordsThatAreNotJustTheTargetLeaveTheNavigationAsking(_ tail: String, liveSpoke: [Int]) {
+        for words in [false, true] {
+            let queue = VoiceRequestQueue()
+            _ = navigation(queue)
+            var sent: [(String, Bool)] = []
+            for delta in spoken(tail, from: 1400, through: 2600, words: words) {
+                #expect(!queue.consume(delta, at: at(delta.endMs + 100), liveSpoke: liveSpoke), "\(delta.text)")
+            }
+            queue.dispatch("first", at: at(12_000), quiet: quiet(5000)) { request, text, _ in sent.append((text, request.incompleteNavigation)) }
+            #expect(sent.map(\.0) == ["Switch to Boards and select"], "\(tail)")
+            #expect(sent.first?.1 == true, "\(tail)")
+            #expect(queue.adoptedThrough == nil)
+        }
+    }
+
+    @Test func aTargetAfterTooLongAPauseIsNotTaken() {
+        let queue = VoiceRequestQueue()
+        _ = navigation(queue)
+        var sent: [String] = []
+        #expect(!queue.consume(LiveTranscriptDelta(text: " the blue one.", startMs: 1700, endMs: 2200), at: at(2300)))
+        queue.dispatch("first", at: at(12_000), quiet: quiet(5000)) { _, text, _ in sent.append(text) }
+        #expect(sent == ["Switch to Boards and select"])
+    }
+
+    @Test func liveDelegatingTheTargetAgainSendsItOnceWithItsWordsInOrder() {
+        let queue = VoiceRequestQueue()
+        _ = navigation(queue)
+        var sent: [String] = []
+        let first = LiveTranscriptDelta(text: " the blue shape", startMs: 1400, endMs: 1900)
+        let second = LiveTranscriptDelta(text: " in the second row.", startMs: 1900, endMs: 2600)
+        #expect(!queue.consume(first, at: at(2000)))
+        #expect(!queue.consume(second, at: at(2700)))
+        #expect(queue.absorb("again", offsetMs: 2600, fragments: [first, second], at: at(2750)))
+        queue.dispatch("first", at: at(4000), quiet: quiet(1200)) { _, text, _ in sent.append(text) }
+        #expect(sent == ["Switch to Boards and select the blue shape in the second row."])
+        #expect(queue.adoptedThrough == nil, "Live delegated those words itself")
     }
 
     @Test func aDelegationAfterALongerPauseOrLiveSpeakingIsANewRequest() {

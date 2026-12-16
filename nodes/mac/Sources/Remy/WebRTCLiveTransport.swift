@@ -8,7 +8,7 @@ import os
 /// module runs on one AVAudioEngine that owns the microphone and plays Live's
 /// voice with Apple's voice processing (echo cancellation), and the JSON
 /// events ride the "oai-events" data channel.
-final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
+final class WebRTCLiveTransport: NSObject, LiveTransport, LivePlayback, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "live")
     /// One per process. The paid tests reach its audio device module to
     /// feed rendered speech or watch the shared engine.

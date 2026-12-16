@@ -1,5 +1,5 @@
 const GAP = "[\\s\\p{Default_Ignorable_Code_Point}]*";
-export const RESERVED_ARGS = ["approved", "approval", "agent", "private", "derived"] as const;
+export const RESERVED_ARGS = ["approved", "approval", "agent", "private", "derived", "live_desktop", "frame_ticket", "known_ticket", "wait_for_change", "settle_view", "verify_after", "window_context"] as const;
 const reserved = (key: unknown, domain: "node" | "connector") => (domain !== "connector" || key !== "private")
   && (RESERVED_ARGS as readonly unknown[]).includes(key);
 

@@ -1,5 +1,7 @@
 # App-task eval
 
+For the offline Mac voice, screen, interruption and worker loop see [Desktop replay](desktop.md).
+
 Owner-style asks across every app the brain drives (Gmail, Google Calendar, Slack, Notion, Linear, GitHub, Spotify, Google Drive, Todoist, and the Mac's Calendar, Mail, Messages and Reminders), each run through the brain's real agent loop (`buildAgent`, the Agents SDK `Runner`, the configured model through jarvis-keys) against fake apps at realistic sizes, and graded automatically.
 
 ```sh

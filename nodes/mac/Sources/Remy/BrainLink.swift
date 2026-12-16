@@ -64,6 +64,7 @@ final class BrainLink {
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
     var onFeatures: (([String]) -> Void)?
+    var onDesktopChanged: ((Bool) -> Void)?
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -82,9 +83,24 @@ final class BrainLink {
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
     private let tools: NodeTools
+    typealias Execute = @MainActor (NodeTools, String, [String: JSONValue]) async -> NodeResult
+    private let execute: Execute
+    private(set) var offersDesktop = false
+    private var streamsDesktop = false
+    private(set) var desktop: LiveWindow?
+    private var desktopRuns: Set<String> = []
+    var hasDesktopWork: Bool { desktop?.active == true && !desktopRuns.isEmpty }
+    private var voiceRuns: Set<String> = []
+    private var deferredSuccess: [String: JSONValue] = [:]
+    private var supersededVoice: Set<String> = []
+    private var interrupted: (request: String, at: ContinuousClock.Instant, goal: String?)?
+    /// What each spoken run asked, so words that follow an interruption can be read against the goal they change.
+    private var voiceGoals: [String: String] = [:]
+    private var earlyApp: [String: String] = [:]
     private var socket: URLSessionWebSocketTask?
     private var connecting: Task<Void, Never>?
-    private var calls: [String: (run: String?, task: Task<Void, Never>)] = [:]
+    private var calls: [String: (run: String?, task: Task<Void, Never>, started: Bool)] = [:]
+    private var recentCalls: [String] = []
     private var running = false
     private var generation = 0
     private var backoff = 1.0
@@ -159,8 +175,10 @@ final class BrainLink {
 
     private let requiresReceipts: Bool
 
-    init(tools: NodeTools, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts) {
+    init(tools: NodeTools, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts,
+         execute: @escaping Execute = { await $0.run($1, $2) }) {
         self.tools = tools
+        self.execute = execute
         self.requiresReceipts = requiresReceipts
         self.scheduleReceiptTimer = scheduleReceiptTimer ?? { delay, fire in
             Task { @MainActor in
@@ -176,6 +194,58 @@ final class BrainLink {
         [receiptsCapability, windowLayoutCapability, mailActionsCapability, consentTiersCapability, remyViewsCapability, typingVerifyCapability,
          scanProgressCapability, pipelineCapability]
             + (requiresReceipts ? [requiredReceiptsCapability] : [])
+    }
+
+    @discardableResult
+    func beginDesktop(_ watch: LiveWindow) -> Bool {
+        guard desktop == nil, connected, negotiated, offersDesktop, watch.authorized else { return false }
+        desktop = watch
+        watch.revoked = { [weak self, weak watch] in
+            guard let self, let watch, self.desktop === watch else { return }
+            self.desktop = nil
+            self.earlyApp.removeAll()
+            for id in Array(self.desktopRuns) { self.stopRun(id) }
+            self.onDesktopChanged?(false)
+        }
+        watch.start()
+        onDesktopChanged?(true)
+        return true
+    }
+
+    func focusedDuringSpeech(_ id: String, app: String) {
+        guard desktop?.authorized == true, sentAt[id] == nil, !ended.contains(id) else { return }
+        earlyApp[id] = app
+    }
+
+    func holdDesktopInput(_ hold: Bool) {
+        guard let desktop, desktop.authorized else { return }
+        if hold {
+            if !desktopRuns.isEmpty { desktop.holdInput() }
+            return
+        }
+        desktop.releaseInput()
+        let waiting = deferredSuccess
+        deferredSuccess.removeAll()
+        for (id, reply) in waiting where voiceRuns.contains(id) && desktopRuns.contains(id) && !ended.contains(id) {
+            handle(reply)
+        }
+    }
+
+    @discardableResult
+    func stopSingleDesktopRun() -> Bool {
+        guard desktopRuns.count == 1, let run = desktopRuns.first else { return false }
+        stopRun(run)
+        return true
+    }
+
+    @discardableResult
+    func interruptVoice(_ id: String) -> Bool {
+        let queued = held[id]?["via"] as? String == "voice" && held[id]?["final"] as? Bool == true
+        guard (voiceRuns.contains(id) || queued), !ended.contains(id) else { return false }
+        if !queued, connected, negotiated { interrupted = (receiptOf[id]?.request ?? id, .now, voiceGoals[id]) }
+        if desktopRuns.contains(id) { supersededVoice.insert(id) }
+        stopRun(id)
+        return true
     }
 
     func start() {
@@ -233,6 +303,12 @@ final class BrainLink {
     /// `reconnecting`: the link will try again by itself, so requests that never reached the brain stay held, and
     /// requests under a receipt wait for the next connection to say what became of them instead of settling now.
     func disconnect(message: String, wasActive: Bool = true, closeSocket: Bool = true, reconnecting: Bool = false) {
+        desktop?.stop()
+        voiceRuns.removeAll()
+        voiceGoals.removeAll()
+        deferredSuccess.removeAll()
+        interrupted = nil
+        offersDesktop = false
         if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
@@ -246,6 +322,7 @@ final class BrainLink {
         pipelined = false
         for call in calls.values { call.task.cancel() }
         calls.removeAll()
+        recentCalls.removeAll()
         answerRelink(.retry)
         acting = nil
         for run in Array(runs.keys) { finish(run, keepQuestion: false) }
@@ -366,6 +443,26 @@ final class BrainLink {
         guard connected, negotiated else {
             if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
             return hold(id, message)
+        }
+        var message = message
+        let voice = message["via"] as? String == "voice" && message["final"] as? Bool == true
+        if message["type"] as? String == "request" {
+            let normal = message["clarification"] == nil && message["voice_confirmation"] == nil && !Self.spokenApproval(message)
+            if normal, voice {
+                voiceRuns.insert(id)
+                if let text = message["text"] as? String { voiceGoals[id] = String(text.prefix(800)) }
+                if let interrupted, .now - interrupted.at < .seconds(20), let text = message["text"] as? String,
+                   DesktopSpeech.correction(text, prior: interrupted.goal) { message["revises"] = interrupted.request }
+            }
+            if normal, let desktop, desktop.authorized, voice || message["via"] as? String == "typed" {
+                desktopRuns.insert(id)
+                message["live_desktop"] = true
+                message["window_context"] = desktop.context
+                message["early_app"] = earlyApp.removeValue(forKey: id).flatMap { app in
+                    (message["text"] as? String).flatMap(DesktopSpeech.opening)?.caseInsensitiveCompare(app) == .orderedSame ? app : nil
+                }
+            }
+            interrupted = nil
         }
         let startedAt = sentAt[id]
         guard receipts else {
@@ -568,12 +665,16 @@ final class BrainLink {
     /// Settles a request here, without the brain's reply: it never reached the brain, the connection dropped, or a receipt said how it ended.
     private func settle(_ id: String, _ message: String, state: String = "error") {
         guard let started = sentAt.removeValue(forKey: id) else { return }
+        let superseded = supersededVoice.remove(id) != nil
         held[id] = nil
         forgetReceipt(id)
-        if runs[id] != nil { finish(id, keepQuestion: false) }
+        if runs[id] != nil || desktopRuns.contains(id) || voiceRuns.contains(id) { finish(id, keepQuestion: false) }
         onReplyWithoutHistory?(id)
-        onReply?(id, message, state, (ContinuousClock.now - started).milliseconds, false, [])
+        onReply?(id, superseded ? Self.interruptedMessage : message, superseded ? "error" : state,
+                 (ContinuousClock.now - started).milliseconds, superseded, [])
     }
+
+    private static let interruptedMessage = "That request was interrupted. Check any step that was already in progress."
 
     private var activeRunIDs: Set<String> {
         Set(sentAt.keys).union(runs.keys).union(receiptOf.keys).union(calls.values.compactMap(\.run))
@@ -633,7 +734,8 @@ final class BrainLink {
                                             "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
                                             "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
                                                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                                                + [Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
+                                                + [Self.offerAlertsCapability, SpokenConfirmations.capability, LiveWindow.capability, LiveWindow.outdatedCapability]
+                                                + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
                 if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
@@ -714,19 +816,28 @@ final class BrainLink {
             readsUnsure = message["reads_unsure"]?.bool == true
             onConnected?(true)
             Self.log.notice("brain_ready")
+        case "cancel":
+            guard let id = message["id"]?.string else { return }
+            calls.removeValue(forKey: id)?.task.cancel()
         case "call":
-            guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
+            guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil, !recentCalls.contains(id) else { return }
+            recentCalls.append(id)
+            if recentCalls.count > 512 { recentCalls.removeFirst() }
             guard !requiresReceipts || receipts else {
                 return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
             }
             let args = message["args"]?.object ?? [:]
             let run = message["run"]?.string
+            if args["live_desktop"]?.bool == true, message["from"] != nil || run.map(desktopRuns.contains) != true || desktop?.authorized != true {
+                return send(["type": "result", "id": id, "ok": false, "error": "The screen session ended."])
+            }
             let localRequest = run.map { localOf[$0] ?? $0 }
                 ?? (message["from"] == nil && sentAt.count == 1 ? sentAt.keys.first : nil)
             let callSocket = socket
             let task = Task {
                 defer { if self.socket === callSocket, !Task.isCancelled { self.calls[id] = nil } }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
+                self.calls[id]?.started = true
                 let started = ContinuousClock.now
                 let startedUptime = ProcessInfo.processInfo.systemUptime
                 let result: NodeResult
@@ -734,11 +845,11 @@ final class BrainLink {
                     result = .failed("Typing into the focused field is only available for requests on this Mac.")
                 } else {
                     result = await dispatchCall(tool, args, run: run, slot: message["slot"]?.integer ?? 0,
-                                                label: message["label"]?.string ?? "Agent", localRequest: localRequest)
+                                                label: message["label"]?.string ?? "Agent", localRequest: localRequest, execute: execute)
                 }
                 guard self.socket === callSocket, !Task.isCancelled else { return }
                 if let localRequest { self.onToolTimed?(localRequest, startedUptime, ProcessInfo.processInfo.systemUptime) }
-                let quiet = Self.isPrivate(tool, args)
+                let quiet = Self.isPrivate(tool, args) || args["live_desktop"]?.bool == true
                 let personal = MessagesTool.names.contains(tool) || MailTool.names.contains(tool)
                 if let image = result.image, !quiet { self.onFrame?(image, run) }
                 let ms = (ContinuousClock.now - started).milliseconds
@@ -755,7 +866,7 @@ final class BrainLink {
                 RequestLog.shared.write("tool", logged)
                 send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
             }
-            calls[id] = (run, task)
+            calls[id] = (run, task, false)
         case "status":
             if let id = message["id"]?.string { takeSlot(message["slot"]?.integer, for: id) }
             onRunStatus?(message)
@@ -768,6 +879,16 @@ final class BrainLink {
             }
         case "reply":
             guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
+            let alreadyEnded = ended.contains(id)
+            if !alreadyEnded, voiceRuns.contains(id), desktopRuns.contains(id), desktop?.holdingInput == true,
+               message["state"]?.string == "done" {
+                deferredSuccess[id] = message
+                return
+            }
+            if supersededVoice.remove(id) != nil, message["state"]?.string == "done" {
+                message = .object(["type": .string("reply"), "id": .string(id), "state": .string("error"),
+                                   "text": .string(Self.interruptedMessage), "history": .bool(false), "quiet": .bool(true)])
+            }
             acting = nil
             if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
                 if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
@@ -785,12 +906,13 @@ final class BrainLink {
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
             let items = LocalSpeech.items(message["speak"])
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
-            if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
+            if let items, !alreadyEnded { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
         case "run.stopped":
             guard let id = message["id"]?.string, activeRunIDs.contains(id) else { return }
             finish(id, keepQuestion: false)
         case "ended":
             guard let id = message["id"]?.string else { return }
+            supersededVoice.remove(id)
             sentAt[id] = nil
             forgetReceipt(id)
             finish(id)
@@ -809,6 +931,9 @@ final class BrainLink {
             negotiated = true
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
+            offersDesktop = types.contains(LiveWindow.capability) && (!requiresReceipts || receipts)
+            streamsDesktop = offersDesktop && types.contains(LiveWindow.outdatedCapability)
+            if !offersDesktop { desktop?.stop() }
             voiceConfirmations = types.contains(SpokenConfirmations.capability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
@@ -844,12 +969,23 @@ final class BrainLink {
         if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
+        if let run, desktopRuns.contains(run) {
+            guard let desktop, desktop.authorized else { return .failed("The screen session ended.") }
+            target.observe(desktop)
+            if streamsDesktop, let control = target.windowControl {
+                let socket = callSocket
+                control.outdated = { [weak self] ticket in
+                    guard let self, self.socket === socket, !self.ended.contains(run) else { return }
+                    self.send(["type": "desktop.outdated", "run": self.receiptOf[self.localID(run)]?.run ?? run, "ticket": ticket])
+                }
+            }
+        }
         if let acting { onStatus?(.acting(device: acting.device, app: target.targetApp(tool, args) ?? "", step: acting.step)) }
         if run == nil { await ending?.value }
         guard socket === callSocket, !Task.isCancelled else { return .failed("The brain disconnected.") }
         if let run, runs[run] !== target { return .failed("This request was stopped or ended.") }
         let result = await target.counting { await execute(target, tool, args) }
-        if socket === callSocket, !Task.isCancelled,
+        if socket === callSocket, !Task.isCancelled, run.map({ !ended.contains($0) }) ?? true,
            let action = HandsFreeTouchWindow.completedTool(tool, computerKind: args["action"]?["type"]?.string,
                                                            systemKind: args["action"]?.string, result: result) {
             onActionCompleted?(localRequest, action)
@@ -872,6 +1008,22 @@ final class BrainLink {
     /// One run is over: its windows are free and its cursor leaves the screen.
     private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
+        deferredSuccess[run] = nil
+        desktopRuns.remove(run)
+        if desktopRuns.isEmpty { desktop?.releaseInput() }
+        voiceRuns.remove(run)
+        voiceGoals[run] = nil
+        earlyApp[run] = nil
+        for (id, call) in calls where call.run == run {
+            calls[id] = nil
+            call.task.cancel()
+            let stopped: NodeResult = call.started ? .unsure("Stopped during a step. Check whether it went through.") : .failed("Stopped before this step.")
+            let current = socket
+            Task { [weak self] in
+                guard let self, self.socket === current, self.ended.contains(run) else { return }
+                self.send(["type": "result", "id": id].merging(Self.wire(stopped, readsUnsure: self.readsUnsure)) { $1 })
+            }
+        }
         if !keepQuestion { askers[run] = nil }
         guard let tools = runs.removeValue(forKey: run) else { return }
         tools.invalidate()
@@ -890,7 +1042,7 @@ final class BrainLink {
     /// though it never got a reply: a newer request replaced it, and usually carries on its label and slot.
     func takeSlot(_ slot: Int?, for run: String) {
         guard let slot, !ended.contains(run) else { return }
-        for (other, tools) in runs where other != run && tools.run?.slot == slot { finish(other) }
+        for (other, tools) in runs where other != run && tools.run?.slot == slot && deferredSuccess[other] == nil { finish(other) }
     }
 
     private func send(_ object: [String: Any], failed: (() -> Void)? = nil) {

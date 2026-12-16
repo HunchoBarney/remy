@@ -13,6 +13,10 @@ protocol LiveTransport: AnyObject, Sendable {
     func close()
 }
 
+protocol LivePlayback: AnyObject {
+    var playsAudio: Bool { get set }
+}
+
 enum LiveTransportEvent: Sendable, Equatable {
     case message(Data)
     case closed(String?)
@@ -143,10 +147,15 @@ final class LiveSession: LiveSessionSending {
         }
     }
 
+    func play(_ enabled: Bool) {
+        (transport as? LivePlayback)?.playsAudio = enabled
+    }
+
     /// Asks Live to finish and waits for session.closed, so the reason and the
     /// final usage are confirmed. On timeout the connection is dropped and the
     /// usage stays unconfirmed.
     func close(timeout: Duration = .seconds(5)) async -> LiveSessionEnding {
+        play(false)
         switch phase {
         case .ended(let ending): return ending
         case .idle, .connecting:
