@@ -155,16 +155,18 @@ uncheck stop cancel""".split())
 _ACTIONS = frozenset("select click choose pick press open use tap highlight mark check".split())
 _SAME_ACTION = {"chosen": "select", "chose": "select", "choose": "select", "pick": "select", "click": "select",
                 "tap": "select", "tapped": "select", "tapping": "select", "press": "select", "mark": "highlight"}
-_TARGET = r"(?:the |that |this )?(?P<target>(?:[\w'-]+ ){0,2}?[\w'-]+)"
+_TARGET = r"the (?P<target>(?:[\w'-]+ ){0,2}?[\w'-]+)"
 _DONE = r"(?:selected|chosen|picked|clicked|tapped|pressed)"
+_WANT = r"(?:i|we)(?:'d| would)? (?:really )?(?:want|wanted|need|needed|meant|mean|like|prefer)"
 _SPECIFIES = tuple(re.compile(p) for p in (
-    rf"(?:the|which) one (?:that )?(?:i|we)(?:'d| would)? (?:really )?(?:want|wanted|need|needed|meant|mean|like|prefer|"
-    rf"asked for)(?: {_DONE})? (?:is|was) {_TARGET}",
-    rf"(?:it's|it is|it should be|that should be) {_TARGET}(?: (?:that|which) (?:needs|has|ought) to be {_DONE}| "
-    rf"(?:that )?(?:i|we) (?:want|wanted|need|meant|mean))?",
-    rf"(?:i|we)(?:'d| would)? (?:really )?(?:want|need|meant|mean|like|prefer) {_TARGET}(?: {_DONE})?",
-    rf"{_TARGET} (?:is|was) (?:the one|what) (?:i|we)(?:'d| would)? (?:want|wanted|need|meant|mean|like|prefer)",
-    rf"{_TARGET} (?:needs|has) to be {_DONE}"))
+    rf"the one (?:that )?{_WANT}(?: {_DONE})? (?:is|was) (?:the )?(?P<target>(?:[\w'-]+ ){{0,2}}?[\w'-]+)",
+    rf"{_WANT} {_TARGET}(?: {_DONE})?",
+    rf"{_TARGET} (?:is|was) the one (?:that )?{_WANT}",
+    rf"{_TARGET} (?:needs|has) to be {_DONE}",
+    rf"(?:it's|it is|it should be) {_TARGET}(?: (?:that|which) (?:needs|has) to be {_DONE}| (?:that )?{_WANT})?"))
+_GOAL = re.compile(r"(?P<action>[\w'-]+) (?:the|that|this) (?P<target>(?:[\w'-]+ ){1,2}?[\w'-]+)"
+                   r"(?: (?:on|in|at|from|of|inside|under|near)\b.*)?")
+_JUDGES = frozenset("right correct proper intend actual exact real usual current original good fine better best".split())
 
 
 def _words(text: str) -> list[str]:
@@ -207,23 +209,31 @@ def restates(goal: str, text: str) -> bool:
 
 
 def retargets(goal: str, text: str) -> bool:
-    """True when text states that the single pending goal's target is a different one of the same kind
-    ("The one I want is the blue tile." while selecting the red tile): a statement, not a new instruction,
-    with no question, negation, repeat or added task, and no other action than the goal's own.
-    The caller replaces the goal instead of running both."""
+    """True only when text unambiguously replaces the single pending goal's target with another of the same kind:
+    a statement of what the person wants ("The one I want is the blue tile.", "It's the blue one." while
+    selecting the red tile) whose describing words take the place of the goal's: as many as the goal has, none
+    shared with it, on the goal's own noun, "one", or nothing after "the one I want is". Judging words say whether
+    the target is the intended one rather than describe another ("It's the right one."), so they are never enough;
+    nor are instructions, questions, negation, repeats, added tasks or other actions. The caller then keeps the
+    goal and sends the words as before."""
     if not _about_goal(goal, text) or restates(goal, text):
         return False
     _, body = _parts(text)
     body = re.sub(r",? (?:please|thanks|thank you)$", "", body.strip(" ,;:.!?"))
-    if not (match := next(filter(None, (p.fullmatch(body) for p in _SPECIFIES)), None)):
+    match = next(filter(None, (p.fullmatch(body) for p in _SPECIFIES)), None)
+    pending = _GOAL.fullmatch(_parts(goal)[1].strip(" ,;:.!?"))
+    if not match or not pending or (action := _words(pending["action"])[:1]) == [] or action[0] not in _ACTIONS:
         return False
-    action = next((w for w in _words(goal) if w in _ACTIONS), None)
-    if action is None or any(w in _ACTIONS and w != action for w in _words(body)):
+    if any(w in _ACTIONS and w != action[0] for w in _words(body)):
         return False
-    *named, head = _words(match["target"])
-    named = {w for w in named if w not in _FUNCTION_WORDS}
-    wanted = {w for w in _words(goal) if w not in _FUNCTION_WORDS} - _ACTIONS
-    return bool(named) and not named & _ACTIONS and (head == "one" or head in wanted) and bool(named - wanted)
+    *old, noun = _words(pending["target"])
+    new = _words(match["target"])
+    if new[-1] in (noun, "one"):
+        new = new[:-1]
+    elif not body.startswith("the one "):
+        return False
+    return (len(new) == len(old) and not set(new) & set(old)
+            and not set(new) & (_FUNCTION_WORDS | _ACTIONS | _JUDGES))
 
 
 def starts_new_turn(previous: str, delta: str) -> bool:
