@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from typing import Callable
 
+from .cursor import GLIDE_MS
+
 Rect = tuple[float, float, float, float]
 
 
 class Surface:
-    def show_cursor(self, run: str, slot: int, label: str, x: float, y: float, action: str) -> None:
+    def show_cursor(self, run: str, slot: int, label: str, x: float, y: float, action: str, glide_ms: int = GLIDE_MS) -> None:
         pass
 
     def hide_cursor(self, run: str) -> None:
