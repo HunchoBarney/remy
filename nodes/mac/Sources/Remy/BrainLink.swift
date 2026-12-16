@@ -458,7 +458,9 @@ final class BrainLink {
                 desktopRuns.insert(id)
                 message["live_desktop"] = true
                 message["window_context"] = desktop.context
-                message["early_app"] = earlyApp.removeValue(forKey: id)
+                message["early_app"] = earlyApp.removeValue(forKey: id).flatMap { app in
+                    (message["text"] as? String).flatMap(DesktopSpeech.opening)?.caseInsensitiveCompare(app) == .orderedSame ? app : nil
+                }
             }
             interrupted = nil
         }

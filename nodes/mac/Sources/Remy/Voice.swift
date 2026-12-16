@@ -818,7 +818,7 @@ final class Voice {
                 confirmationWhenHeard[delta.startMs] = captureConfirmation?(began)
             }
             arrivedWhenHeard[delta.startMs] = now
-            let remainder = requests.remainder(delta, interruptible: desktopActive() || working.count == 1) { request in
+            let remainder = requests.remainder(delta, interruptible: desktopActive() || working.count == 1, liveSpoke: spoke) { request in
                 self.interruptIfNeeded(request.fragments, offsetMs: request.offsetMs, liveSpoke: request.spokenThrough, delegated: request.id)
             }
             if let delta = remainder {
@@ -850,6 +850,13 @@ final class Voice {
         case .delegation(let delegation):
             guard let session, !gated, !awaitingConfirm, !pauseHold.holding else { return }
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
+            if mine.isEmpty, let through = requests.adoptedThrough, delegation.offsetMs >= through - Addressed.settleMs,
+               delegation.offsetMs < through + Int(EndOfSpeech.commandPause / .milliseconds(1)) {
+                Self.log.notice("live_delegation_repeated")
+                session.send(LiveAppend(kind: .thinking, content: "The person was still finishing their previous request. This continues it; its answer comes with that one.",
+                                        delegationID: delegation.id))
+                return
+            }
             if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
                 lastActivity = now
                 heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
@@ -914,6 +921,8 @@ final class Voice {
             confirmationWhenHeard = confirmationWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             arrivedWhenHeard = arrivedWhenHeard.filter { start, _ in start >= request.offsetMs + Addressed.settleMs }
             if preparing?.id == request.id { preparing = nil }
+            let taken = Set(request.heard.map(\.startMs))
+            heard.removeAll { taken.contains($0.startMs) }
             let quiet = captureStart.map(quietRoom) == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
             guard !text.isEmpty else {

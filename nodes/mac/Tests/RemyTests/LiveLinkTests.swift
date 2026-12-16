@@ -61,6 +61,23 @@ struct LiveLinkTests {
         #expect(!c.link.offersDesktop)
     }
 
+    @Test func theAppBroughtForwardDuringSpeechIsReportedOnlyWhileTheRequestStillOpensWithIt() {
+        let c = Connection()
+        c.hello([LiveWindow.capability])
+        #expect(c.link.beginDesktop(c.watch))
+        for (text, sent) in [("Switch to Boards and select the blue shape in the second row.", true),
+                             ("switch to boards and select the blue one", true),
+                             ("Switch to Boards and select actually no, switch to Notebook and select the blue one.", false),
+                             ("Switch to Notebook and select the blue one.", false), ("Select the blue one.", false)] {
+            let id = UUID().uuidString
+            c.link.focusedDuringSpeech(id, app: "Boards")
+            c.voice(id, text: text)
+            #expect(c.last("request")?["live_desktop"] as? Bool == true, "\(text)")
+            #expect((c.last("request")?["early_app"] as? String) == (sent ? "Boards" : nil), "\(text)")
+        }
+        c.link.disconnect(message: "Gone.")
+    }
+
     @Test(arguments: [false, true])
     func correctionsUseThePriorRequestNotTheRunAndNeverNeedAScreenGrant(receipts: Bool) throws {
         let c = Connection()

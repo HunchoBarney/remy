@@ -158,6 +158,18 @@ struct DesktopSpeech {
         return words.wholeMatch(of: #/(?:(?:can|could|would) you )?(?:please )?(?:open|show|switch (?:over )?to|bring up) [\p{L}\p{N} ]{1,80} (?:and(?: then)?|then)(?: (?:please )?(?:select|choose|pick|click|tap|press|highlight|scroll to|look at|show me)(?: (?:on|the|a|an|this|that|next)){0,2})?/#) != nil
     }
 
+    /// Whether `words`, heard straight after a navigation Live delegated while it still waited for its object, are only that object: one plain
+    /// statement naming a target ("the blue shape in the second row."), with no question, quote, address, joined or new
+    /// request, and the two together one plain navigation.
+    static func completes(_ request: String, with words: String) -> Bool {
+        let said = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !said.isEmpty, said.count <= 100, !said.dropLast().contains(where: { ".!?;:".contains($0) }), !said.hasSuffix("?") else { return false }
+        let tail = normalize(said)
+        guard (1...10).contains(tail.split(separator: " ").count),
+              !tail.contains(#/\b(?:remy|hey|hi|ok|okay|open|close|quit|switch|show|bring|launch|go|and|then|also|or|but|please|can|could|would|what|why|how|who|when|where|which|is|are|was|were|do|does|did|i|me|you|it|that|this|um|uh|er|hmm|like)\b/#) else { return false }
+        return navigation(request.trimmingCharacters(in: .whitespacesAndNewlines) + " " + said)
+    }
+
     static func navigationRepair(_ text: String) -> Bool {
         guard text.count <= 150, !text.contains(where: { "\n:;\"“”".contains($0) }) else { return false }
         let words = normalize(text)

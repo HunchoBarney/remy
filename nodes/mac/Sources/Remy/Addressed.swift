@@ -140,6 +140,18 @@ struct VoiceRequest {
     var screenCommand = false
     var awaitingTarget = false
     var screenRepair = false
+    /// Words Live didn't delegate that went straight on from a navigation left waiting for its object (Live delegated
+    /// "Switch to Boards and select" before "the blue shape in the second row."), and whether anything else was heard after it.
+    var adopted: [LiveTranscriptDelta] = []
+    var adoptionBroken = false
+    /// The adopted words, when all of them, and nothing heard after them, complete the one plain navigation Live delegated
+    /// (`DesktopSpeech.completes`); nothing otherwise, and nothing once Live delegated again.
+    var target: [LiveTranscriptDelta] {
+        guard screenCommand, awaitingTarget, !adoptionBroken, !superseded, tailAt == nil, continued.isEmpty, !adopted.isEmpty else { return [] }
+        let said = Addressed.split(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
+        guard said.aside.isEmpty, DesktopSpeech.completes(said.request, with: adopted.map(\.text).joined()) else { return [] }
+        return adopted
+    }
     var incompleteNavigation: Bool {
         screenCommand && (DesktopSpeech.unfinishedNavigation(split.request) || (awaitingTarget && tailAt != nil))
     }
@@ -147,7 +159,7 @@ struct VoiceRequest {
     /// Every fragment the request's words came from, continuation included.
     var heard: [LiveTranscriptDelta] { fragments + continuation }
     /// The words of the later delegations that go on from it.
-    var continuation: [LiveTranscriptDelta] { resolved.joined }
+    var continuation: [LiveTranscriptDelta] { continued.isEmpty ? target : resolved.joined }
 
     /// The later delegations' words that go on from this request (`continues`), in order, and the rest as requests of
     /// their own, sent after it: a new utterance, a pause past dictation's, Live speaking first, or "Hey Remy".
@@ -197,6 +209,11 @@ struct VoiceRequest {
 
     /// Whether the person finished. `quiet`: how long the microphone feeding Live has heard no speech; nil when unknown.
     func finished(at now: ContinuousClock.Instant, quiet: Duration?) -> Bool {
+        if !superseded, !target.isEmpty {
+            guard now >= firstCheck else { return false }
+            let since = now - (heardAt ?? readyAt)
+            return since >= EndOfSpeech.commandHold || (since >= .milliseconds(Addressed.settleMs) && (quiet ?? .zero) >= EndOfSpeech.commandPause)
+        }
         if !superseded && incompleteNavigation {
             let elapsed = now - (heardAt.map { max($0, readyAt) } ?? readyAt)
             return now - readyAt >= EndOfSpeech.longest || elapsed >= EndOfSpeech.dictationHold
@@ -251,6 +268,9 @@ final class VoiceRequestQueue {
     /// Where the words of the requests already sent end, on Live's clock.
     var spokenThrough: Int? { lastSpokenThrough }
     private var clipped: LiveTranscriptDelta?
+    /// Where the undelegated words the last sent request took in (`VoiceRequest.target`) end: a delegation of only those
+    /// words, made after it was sent, is Live repeating it.
+    private(set) var adoptedThrough: Int?
     var awaitingCue: Bool { clipped != nil }
 
     /// A request is still waiting for the person to finish.
@@ -273,12 +293,14 @@ final class VoiceRequestQueue {
     /// A transcript fragment: its request's (true), or (false) not yet anyone's, which stays room speech until Live
     /// delegates it. Words after a waiting request's delegation keep that request waiting a little for that delegation.
     func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now, interruptible: Bool = false,
-                 update: ((VoiceRequest) -> Void)? = nil) -> Bool {
-        remainder(delta, at: now, interruptible: interruptible, update: update) == nil
+                 liveSpoke: [Int] = [], update: ((VoiceRequest) -> Void)? = nil) -> Bool {
+        remainder(delta, at: now, interruptible: interruptible, liveSpoke: liveSpoke, update: update) == nil
     }
 
+    /// Words no request owns yet come back as room speech. Words that go straight on from a navigation left waiting for its
+    /// object are also kept as that request's possible target (`VoiceRequest.target`), still room speech until it is sent.
     func remainder(_ fragment: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now, interruptible: Bool,
-                   update: ((VoiceRequest) -> Void)? = nil) -> LiveTranscriptDelta? {
+                   liveSpoke: [Int] = [], update: ((VoiceRequest) -> Void)? = nil) -> LiveTranscriptDelta? {
         var delta = fragment
         if let closedThrough, Addressed.belongs(fragment, to: closedThrough) || clipped != nil {
             let fenced = Addressed.belongs(fragment, to: closedThrough)
@@ -318,7 +340,19 @@ final class VoiceRequestQueue {
             }
             return nil
         }
-        if let index = pending.lastIndex(where: { !cancelled.contains($0.id) && !$0.superseded }) { pending[index].tailAt = now }
+        if let index = pending.lastIndex(where: { !cancelled.contains($0.id) && !$0.superseded }) {
+            let request = pending[index]
+            let last = (request.fragments + request.adopted).map(\.endMs).max()
+            if request.screenCommand, request.awaitingTarget, !request.adoptionBroken, request.tailAt == nil, request.continued.isEmpty,
+               let last, delta.startMs >= last - Addressed.settleMs, delta.startMs - last <= Int(EndOfSpeech.commandPause / .milliseconds(1)),
+               !liveSpoke.contains(where: { last < $0 && $0 <= delta.startMs }) {
+                pending[index].adopted.append(delta)
+                pending[index].heardAt = now
+            } else {
+                pending[index].adoptionBroken = pending[index].awaitingTarget
+                pending[index].tailAt = now
+            }
+        }
         return delta
     }
 
@@ -331,8 +365,10 @@ final class VoiceRequestQueue {
         let offset = pending[index].offsetMs
         let late = fragments.filter { Addressed.belongs($0, to: offset) }
         let more = fragments.filter { !Addressed.belongs($0, to: offset) }
-        guard VoiceRequest.continues(late + more, after: pending[index].heard, offsetMs: offsetMs, liveSpoke: liveSpoke) else { return false }
+        let before = pending[index].fragments + pending[index].resolved.joined
+        guard VoiceRequest.continues(late + more, after: before, offsetMs: offsetMs, liveSpoke: liveSpoke) else { return false }
         admitted.insert(id)
+        pending[index].adopted.removeAll()
         pending[index].fragments = (pending[index].fragments + late).sorted { $0.startMs < $1.startMs }
         pending[index].continued.append(.init(id: id, offsetMs: offsetMs, liveSpoke: liveSpoke, fragments: more))
         if pending[index].awaitingTarget { pending[index].tailAt = nil }
@@ -353,6 +389,7 @@ final class VoiceRequestQueue {
         closedThrough = nil
         lastSpokenThrough = nil
         clipped = nil
+        adoptedThrough = nil
     }
 
     /// Sends request `id` once the person finished (`VoiceRequest.finished`). Returns when to ask again while it waits.
@@ -368,6 +405,7 @@ final class VoiceRequestQueue {
         clipped = nil
         closedThrough = max(closedThrough ?? request.offsetMs, request.continued.map(\.offsetMs).max() ?? request.offsetMs)
         lastSpokenThrough = max(lastSpokenThrough ?? 0, closedThrough ?? 0, request.heard.map(\.endMs).max() ?? 0)
+        adoptedThrough = request.continued.isEmpty ? request.target.map(\.endMs).max() : nil
         if cancelled.remove(id) == nil {
             for each in [request] + request.resolved.apart {
                 let split = each.split
