@@ -959,3 +959,41 @@ for (const variant of ["accurate", "inaccurate", "save sent", "changed after the
     assert.equal(calls.filter((c) => c.args.action.type === "keypress").length, variant === "save sent" ? 1 : 0);
   });
 }
+
+for (const first of ["Write me a short poem about clocks.", "Select the red tile in this window."] as const) {
+  test(`a request that acts on the window waits only for a run that acts there too: ${first}`, { timeout: 6000 }, async () => {
+    const thinking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const later = "Select the blue tile in this window.";
+    const lab = laboratory(async (body) => {
+      if (isJudge(body)) return verdict(true);
+      const text = JSON.stringify(body.input);
+      if (text.includes(first) && !text.includes(later)) {
+        thinking.resolve();
+        await release.promise;
+        return say("Done with that.");
+      }
+      return text.includes("data:image/png") && text.includes("Clicked") ? say("Selected.") : computer(click);
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    ws.outgoing = (packet) => {
+      if (packet.type !== "call") return;
+      calls.push(packet);
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true,
+        frame: { ...frame(calls.length), after: packet.args.frame_ticket ?? packet.args.verify_after },
+        image: calls.length === 1 ? blue : green }));
+    };
+    const running = ws.request("first", first, { live_desktop: true });
+    await thinking.promise;
+    const second = ws.request("second", later, { live_desktop: true });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const asked = lab.bodies.filter(b => !isJudge(b) && JSON.stringify(b.input).includes(later)).length;
+    if (first.startsWith("Write")) assert.ok(asked >= 1, "an unrelated request in the session doesn't hold a window request back");
+    else assert.equal(asked, 0, "a second window request waits for the one acting there");
+    release.resolve();
+    await running;
+    await second;
+    await lab.drain();
+  });
+}

@@ -5731,7 +5731,8 @@ export class Home extends DurableObject<Env> {
   /** Waits for the desktop runs already acting on this run's Mac to end, so two requests never act on one window at once
    * ("Select the red tile again.", "Then save." said while the first is still under way). Stopped runs don't hold it. */
   private async afterDesktopRuns(run: Run, signal: AbortSignal) {
-    const earlier = [...this.runs.values()].filter((other) => other !== run && other.node === run.node && other.turn.desktop && !other.stopped);
+    const earlier = [...this.runs.values()].filter((other) => other !== run && other.node === run.node && other.turn.desktop && !other.stopped
+      && (actsOnWindow(other.turn.request) || !!other.turn.macProof.write || other.turn.consequential));
     const until = Date.now() + 120_000;
     const acting = () => earlier.some((other) => !other.stopped && [...this.runs.values()].includes(other));
     while (acting() && Date.now() < until && !signal.aborted) await delayUntilReady(40, signal).catch(() => undefined);
