@@ -101,6 +101,17 @@ enum EndOfSpeech {
     /// No request waits longer than this after its delegation was due.
     static let longest: Duration = .seconds(30)
     static let recheck: Duration = .milliseconds(100)
+
+    /// Whether a natural pause may still be inside the request: words the person is composing (what to type, send or
+    /// search for), a change still missing its value, or a sentence left hanging on a joining word or mark.
+    static func composes(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last, !"\"“”:,;-–—…".contains(last), !trimmed.contains(where: { "\"“”".contains($0) }) else { return true }
+        let words = DesktopSpeech.normalize(trimmed)
+        if words.contains(#/\b(?:type|typing|write|writing|dictate|jot|note|text|texting|message|email|e mail|mail|reply|respond|tell|say|saying|says|send|compose|draft|remind|post|tweet|caption|search|google|look up|enter|fill in|called|named|titled|subject|paste|spell|spelled|read)\b/#) { return true }
+        if words.contains(#/\b(?:change|set|rename|move|replace|update|convert|resize|turn)\b(?!.*\b(?:to|into|with|as|by|on|off|up|down)\b)/#) { return true }
+        return words.contains(#/\b(?:and|or|but|so|then|to|the|a|an|of|in|on|at|for|with|from|into|onto|by|about|as|that|which|who|whose|where|when|because|if|than|my|your|his|her|their|our|its|this|these|those|is|are|was|were|be|um|uh|er|hmm|like|please|also|plus|maybe|i|we|it|not|no)$/#)
+    }
 }
 
 struct VoiceRequest {
@@ -160,13 +171,16 @@ struct VoiceRequest {
         return ((said.request + continuation.map(\.text).joined()).trimmingCharacters(in: .whitespacesAndNewlines), said.aside)
     }
 
-    /// Long enough to be dictation, whose natural pauses are longer than a command's.
+    /// Long enough to be dictation, whose natural pauses are longer than a command's, and still composing or unfinished
+    /// (`EndOfSpeech.composes`): a complete long command ends like a short one.
     var isDictation: Bool {
         let said = Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: spokenThrough)
-        let words = (said.request + continuation.map(\.text).joined()).split(whereSeparator: \.isWhitespace).count
+        let text = said.request + continuation.map(\.text).joined()
+        let words = text.split(whereSeparator: \.isWhitespace).count
         let end = (fragments.filter { Addressed.belongs($0, to: offsetMs) } + continuation).map(\.endMs).max()
-        guard words < EndOfSpeech.dictationWords, let start = said.startMs, let end else { return words >= EndOfSpeech.dictationWords }
-        return end - start >= EndOfSpeech.dictationSpanMs
+        let long = if words < EndOfSpeech.dictationWords, let start = said.startMs, let end { end - start >= EndOfSpeech.dictationSpanMs }
+            else { words >= EndOfSpeech.dictationWords }
+        return long && EndOfSpeech.composes(text)
     }
 
     /// Whether a later delegation's words go on from the words before them: said within a natural pause of the last,

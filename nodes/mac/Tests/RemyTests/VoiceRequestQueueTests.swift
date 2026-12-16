@@ -95,6 +95,42 @@ struct EndOfSpeechTests {
         #expect(sent == [prefix + tail])
     }
 
+    @Test(arguments: [
+        ("Click the blue Save button in the fixture toolbar now", false),
+        ("Change the price of Pine in the fixture sheet to sixty nine", false),
+        ("The one I want is Bloom 27, not Ruby 53.", false),
+        ("Open the fixture spreadsheet and select the second row of the", true),
+        ("Open the fixture spreadsheet and select the second row,", true),
+        ("Change the price of Pine in the fixture sheet", true),
+        ("Type into the fixture the first part of the sentence", true),
+        ("Send Alex the fixture notes about the launch tomorrow", true),
+        ("Search the fixture wiki for the launch checklist owner", true),
+    ])
+    func onlyALongRequestStillComposingWaitsOutANaturalPause(_ text: String, holds: Bool) {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        queue.append(request(text, endMs: 1000, offsetMs: 1200))
+        #expect((queue.dispatch("first", at: at(600), quiet: quiet(800), send) != nil) == holds)
+        if holds {
+            #expect(queue.dispatch("first", at: at(1400), quiet: quiet(1600), send) != nil)
+            queue.dispatch("first", at: at(1400), quiet: quiet(2000), send)
+        }
+        #expect(sent == [text])
+    }
+
+    @Test func aCompleteLongCommandStillWaitsForItsOwnLateWords() {
+        let queue = VoiceRequestQueue()
+        var sent: [String] = []
+        let send: (VoiceRequest, String, String) -> Void = { _, text, _ in sent.append(text) }
+        queue.append(request("Click the blue Save button in the fixture", endMs: 900, offsetMs: 1200))
+        #expect(queue.consume(LiveTranscriptDelta(text: " toolbar now", startMs: 950, endMs: 1150), at: at(500)))
+        #expect(queue.dispatch("first", at: at(600), quiet: quiet(100), send) != nil)
+        #expect(queue.dispatch("first", at: at(1100), quiet: quiet(500), send) != nil)
+        queue.dispatch("first", at: at(1100), quiet: quiet(600), send)
+        #expect(sent == ["Click the blue Save button in the fixture toolbar now"])
+    }
+
     @Test func aSpokenCorrectionAfterAPauseStaysInTheSameRequest() {
         let queue = VoiceRequestQueue()
         var sent: [String] = []
