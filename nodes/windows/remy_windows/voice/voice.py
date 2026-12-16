@@ -36,7 +36,7 @@ import numpy as np
 from . import live, model, recovery
 from .audio import EARCONS, RATE, AudioCloseError, AudioEngine, CaptureError, microphone_blocked
 from .intent import (clear_revision, correction_prefix, describing_target, is_correction, is_rejection, is_stop,
-                     may_name_object, needs_target, partial_interrupt, pending_choice, starts_new_turn)
+                     may_name_object, needs_target, partial_interrupt, pending_choice, restates, starts_new_turn)
 from .relay import InputRelay
 from .wake import SAMPLE_RATE, Confirmed, Hit, Recognizer, Unconfirmed, WakePhraseSpotter
 
@@ -80,6 +80,8 @@ Interruption policy: stop speaking as soon as the person talks."""
 ASKING_NOTE = ("The PC is showing a question on its screen before a step that matters. "
                "Ask the person to tap Yes or Not now on the PC's screen; a spoken yes doesn't count.")
 TAP_NOTE = "That yes wasn't used: on the PC only a tap on Yes approves. Ask the person to tap Yes on the screen."
+RESTATED_NOTE = ("The person repeated the request that's already in progress. It's still running once; don't start it "
+                 "again, and don't say it's done before its result arrives.")
 BARGED_NOTE = "The person cut you off, so they didn't hear the rest of what you were saying."
 LOST_BRAIN = "I lost the connection, so I can't tell what finished. I won't repeat the request."
 RETRY_WINDOW = 25.0
@@ -258,6 +260,7 @@ class Voice:
         self._held_run: str | None = None
         self._hold_timeout: asyncio.TimerHandle | None = None
         self._held_reply: Callable[[], None] | None = None
+        self._goals: dict[str, str] = {}
         self.earcons = earcons
         self.relay = InputRelay(RATE)
         self.engine = engine or AudioEngine(self._heard)
@@ -755,6 +758,12 @@ class Voice:
             log.info("spoken_yes_not_used id=%s", flight["id"])
             self.reply(flight["id"], TAP_NOTE)
             return
+        if (not is_correction(text) and len(self._submitted) == 1 and not self._pending
+                and restates(self._goals.get(next(iter(self._submitted)), ""), text)):
+            self._release_hold()
+            log.info("restatement_joined id=%s", flight["id"])
+            self.reply(flight["id"], RESTATED_NOTE, quiet=True)
+            return
         if is_correction(text) and not flight.get("interrupted"):
             self._interrupt_single()
         self._release_hold()
@@ -764,6 +773,7 @@ class Voice:
         if self.request(flight["id"], text):
             flight["submitted"] = True
             self._submitted.add(flight["id"])
+            self._goals[flight["id"]] = text
             self._turn_issue = None
             self._cancel_waits()
         else:
@@ -812,6 +822,7 @@ class Voice:
             return
         self._pending.discard(request_id)
         self._submitted.discard(request_id)
+        self._goals.pop(request_id, None)
         log.info("reply id=%s quiet=%s delegated=%s", request_id, quiet, delegated)
         self.working.discard(request_id)
         if self.in_flight and self.in_flight["id"] == request_id:
@@ -909,6 +920,7 @@ class Voice:
             return
         self.working.discard(run)
         self._submitted.discard(run)
+        self._goals.pop(run, None)
         self._pending.discard(run)
         if self.in_flight and self.in_flight["id"] == run:
             self.in_flight = None
@@ -1076,6 +1088,7 @@ class Voice:
         self.in_flight = None
         self.heard = ""
         self._submitted.clear()
+        self._goals.clear()
         self._delegations.clear()
         self.working.clear()
         self._last_spoken_answer = None

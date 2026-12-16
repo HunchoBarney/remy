@@ -145,6 +145,47 @@ def pending_choice(text: str) -> bool:
         or re.search(r"\b(?:it|that|this|one|selection|choice|target|option|item)$", body)))
 
 
+_FUNCTION_WORDS = frozenset("""a an the this that these those it its it's that's there there's here is are was be been being am
+i i'm i'd i'll me my mine we we're our you you're your one ones thing to of on in at for with from by as please thanks
+thank kindly just really okay ok yeah yes so um uh hmm oh well hey remy sorry actually wait need needs needed want wants
+wanted like would could can will should must have has had get got make sure do does said""".split())
+_REPEAT_OR_NEW = frozenset("""again twice thrice more another also too additional extra then and or but plus both all every
+each after before next other else different instead rather not no never don't without except undo unselect deselect
+uncheck stop cancel""".split())
+_ACTIONS = frozenset("select click choose pick press open use tap highlight mark check".split())
+
+
+def _words(text: str) -> list[str]:
+    stems = []
+    for word in re.findall(r"[a-z0-9']+", text.casefold().replace("’", "'")):
+        word = {"chosen": "choose", "chose": "choose"}.get(word, word)
+        if word.endswith("s") and not word.endswith(("ss", "'s")) and len(word) > 3:
+            word = word[:-1]
+        for suffix in ("ing", "ed"):
+            if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                word = word[:-len(suffix)]
+                break
+        stems.append(word)
+    return stems
+
+
+def restates(goal: str, text: str) -> bool:
+    """True when text asks for the single pending goal again and adds no word the goal doesn't already have:
+    no question, negation, repeat or added target. The caller keeps the goal running once instead."""
+    said, wanted = _words(text), _words(goal)
+    if not said or any(w in _REPEAT_OR_NEW or w.endswith("n't") for w in said):
+        return False
+    if any(w in ("and", "or", "then", "plus", "both", "all", "every") for w in wanted) or "," in goal.strip(" .!?"):
+        return False
+    cue, body = _parts(text)
+    if _INDEPENDENT.match(body) or _DICTATION.match(body):
+        return False
+    if text.rstrip().endswith("?") and not (body.split() or [""])[0] in _ACTIONS:
+        return False
+    content = {w for w in said if w not in _FUNCTION_WORDS}
+    return bool(content) and content <= set(wanted) - _FUNCTION_WORDS and bool(content - _ACTIONS)
+
+
 def starts_new_turn(previous: str, delta: str) -> bool:
     if not is_correction(previous) or not (word := delta.strip()):
         return False

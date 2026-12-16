@@ -393,3 +393,55 @@ def test_a_hold_or_stop_during_keyboard_revalidation_also_guards_restoring_focus
             assert result.code == ("stopped" if interruption == "stop" else "target_changed")
             assert result.completion == "not_applied" and not desktop.actions
     run(body())
+
+
+@pytest.mark.parametrize("order", ["transcript", "delegated", "split"])
+@pytest.mark.parametrize("words,joined", [
+    ("It's the red one that needs to be selected.", True),
+    ("The one I want is the red tile.", True),
+    ("Select the red tile, please.", True),
+    ("Could you select the red tile on this window?", True),
+    ("Select the red tile again.", False),
+    ("Click the red tile one more time.", False),
+    ("Wait, is that the red one?", False),
+    ("Actually, is the red tile on the left?", False),
+    ("No, does it matter?", False),
+    ("It's going to rain later.", False),
+    ("Also select the blue tile.", False),
+    ("Don't select the red tile.", False),
+])
+def test_restating_the_pending_goal_keeps_it_running_once(monkeypatch, order, words, joined):
+    async def body():
+        async with session() as (brain, node, _, desktop):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                transport = await talk(v)
+                speak(v, "A", "Select the red tile on this window.")
+                await brain.until(lambda: brain.messages("request"))
+                if order == "delegated":
+                    v._receive(live.Delegation("B"))
+                    await asyncio.sleep(.047)
+                    v._receive(live.InputTranscript(words))
+                elif order == "split":
+                    v._receive(live.InputTranscript(words[:9]))
+                    v._receive(live.Delegation("B"))
+                    await asyncio.sleep(.047)
+                    v._receive(live.InputTranscript(words[9:]))
+                else:
+                    speak(v, "B", words)
+                if joined:
+                    await until(lambda: "B" not in v.working)
+                    await asyncio.sleep(.3)
+                else:
+                    await brain.until(lambda: brain.messages("request", "B"))
+                assert not brain.messages("stop")
+                assert brain.messages("request")[1:] == ([] if joined else [
+                    {"type": "request", "id": "B", "text": words, "via": "voice"}])
+                assert (await brain.run_call("computer", CLICK, run="A"))["ok"]
+                assert desktop.actions == [("click", 10, 20, "left", 1)]
+                await brain.send({"type": "reply", "id": "A", "text": "Red selected."})
+                await until(lambda: any(m.get("content") == "Red selected." for m in transport.sent))
+                notes = [m for m in transport.sent if m.get("delegation_id") == "B"]
+                assert bool(notes) == joined and all(m["type"] == live.THINKING for m in notes)
+    run(body())
