@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import Remy
 
-/// The wiring `NodeTools.makeWindowWatch` uses, with a fake stream source and capture: a streamed redraw wakes the live
-/// window watch at once, and the session's end closes the stream and silences anything it still sends.
+/// The wiring `NodeTools.makeWindowWatch` uses, with a fake stream source and capture: the stream starts only after the
+/// watch's own capture landed, a streamed redraw wakes the watch at once, and the session's end closes the stream and
+/// silences anything it still sends.
 @MainActor
 struct WindowVideoWakeTests {
     private static let blue = "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAATklEQVR4nO3PUQkAIBTAwNfKusYxliH8OITBAtxm7fN1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjx2ATrs+LXOTih3AAAAAElFTkSuQmCC"
@@ -31,13 +32,16 @@ struct WindowVideoWakeTests {
             return WindowImage(window: window, png: Self.blue, captured: .now)
         })
         video.changed = { [weak watch] in watch?.wake() }
+        _ = watch.listen { _ in video.captured() }
         watch.release = { video.stop() }
         watch.start()
         defer { watch.stop() }
         func until(_ done: () -> Bool) async throws {
             for _ in 0..<300 where !done() { try await Task.sleep(for: .milliseconds(10)) }
         }
+        #expect(!video.proven)
         try await until { reads >= 4 && video.running != nil }
+        #expect(video.proven)
         let id = try #require(video.running)
         #expect(source.opened == 1)
         let before = reads

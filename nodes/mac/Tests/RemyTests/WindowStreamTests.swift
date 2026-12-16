@@ -38,10 +38,13 @@ struct WindowStreamTests {
         var permitted = true
         var wakes = 0
         let source = Source()
+        let proven: Bool
+        init(proven: Bool = true) { self.proven = proven }
         lazy var stream: WindowStream = {
             let stream = WindowStream(permitted: { self.permitted }, now: { self.now })
             stream.source = source
             stream.changed = { self.wakes += 1 }
+            if proven { stream.captured() }
             now += .seconds(1)
             return stream
         }()
@@ -78,6 +81,56 @@ struct WindowStreamTests {
         scene.stream.deliver(scene.frame())
         #expect(scene.wakes == 1)
         #expect(scene.stream.latest?.sequence == 1)
+    }
+
+    @Test func noStreamStartsBeforeTheWatchsOwnCaptureLanded() async throws {
+        let scene = Scene(proven: false)
+        scene.stream.follow(Self.editor)
+        scene.now += WindowStream.retryGap
+        scene.stream.follow(Self.editor, focusChanged: true)
+        await scene.settle()
+        #expect(scene.source.opened.isEmpty)
+        scene.stream.captured()
+        scene.stream.captured()
+        await scene.settle()
+        #expect(scene.source.opened.map(\.0) == [Self.editor])
+        #expect(scene.stream.running == 1)
+        let unproven = Scene(proven: false)
+        unproven.stream.follow(Self.editor)
+        unproven.stream.follow(nil)
+        unproven.stream.captured()
+        await unproven.settle()
+        #expect(unproven.source.opened.isEmpty)
+        unproven.stream.stop()
+        unproven.stream.follow(Self.editor)
+        await unproven.settle()
+        #expect(unproven.source.opened.isEmpty)
+        let stopped = Scene(proven: false)
+        stopped.stream.follow(Self.editor)
+        stopped.stream.stop()
+        stopped.stream.captured()
+        await stopped.settle()
+        #expect(stopped.source.opened.isEmpty)
+        #expect(!stopped.stream.proven)
+    }
+
+    @Test(arguments: [
+        (false, true, true, false, false, false, false, "Only in the installed Remy app."),
+        (true, true, true, false, false, false, false, "Only in the installed Remy app."),
+        (false, true, true, true, true, false, true, "Off: live sessions look at the front window only when Remy reads it."),
+        (true, false, true, true, false, true, true, "Waits for Screen Recording and Accessibility; until then sessions work as before."),
+        (true, true, false, true, false, true, true, "Waits for Screen Recording and Accessibility; until then sessions work as before."),
+        (true, true, true, true, true, true, true, "Applies from the next live session."),
+        (true, true, true, true, false, true, true, "Live sessions watch the front window for changes. Nothing is kept, recorded or sent."),
+    ])
+    func theMenuChoiceSaysWhatAppliesAndNeverOffersOutsideTheApp(
+        _ row: (chosen: Bool, screen: Bool, accessibility: Bool, packaged: Bool, session: Bool, on: Bool, available: Bool, subtitle: String)
+    ) {
+        let option = WindowVideoOption(chosen: row.chosen, screen: row.screen, accessibility: row.accessibility,
+                                       packaged: row.packaged, session: row.session)
+        #expect(option.on == row.on)
+        #expect(option.available == row.available)
+        #expect(option.subtitle == row.subtitle)
     }
 
     @Test func idleAndUnchangedFramesDoNotWakeTheWatch() async throws {

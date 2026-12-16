@@ -140,6 +140,11 @@ final class WindowStream {
     private(set) var scope = 0
     private var floor: ContinuousClock.Instant
     private(set) var latest: Change?
+    /// Whether this session's own driver capture already succeeded. From macOS 15 the first direct capture by an app
+    /// raises a one-time alert ("bypass the system private window picker") that takes the front and the keyboard; the
+    /// driver skips captures until it has been answered, so a stream started before one of them landed could raise it
+    /// over the person's window.
+    private(set) var proven = false
     private var refusal: (target: VideoTarget, at: ContinuousClock.Instant)?
     private var counts = Report()
     private var latencies: [Duration] = []
@@ -208,6 +213,13 @@ final class WindowStream {
         }
     }
 
+    /// The watch's driver capture of this window succeeded: the stream may start.
+    func captured() {
+        guard active, !proven else { return }
+        proven = true
+        if let target, running == nil, opening == nil { open(target) }
+    }
+
     /// The stream stopped on its own (the window closed, the grant went, the system ended it).
     func ended(_ id: UInt64) {
         guard active, id == running || id == opening else { return }
@@ -243,6 +255,7 @@ final class WindowStream {
     }
 
     private func open(_ next: VideoTarget) {
+        guard proven else { return }
         if let refusal, refusal.target.sameWindow(next), now() - refusal.at < Self.retryGap { return }
         guard let source else { return }
         ids += 1
@@ -298,5 +311,34 @@ final class WindowStream {
     private static func percentile(_ sorted: [Duration], _ p: Int) -> Duration? {
         guard !sorted.isEmpty else { return nil }
         return sorted[min(sorted.count - 1, (sorted.count * p + 99) / 100 - 1)]
+    }
+}
+
+/// The live-session menu's window video choice, from what the Mac already knows: it asks for and changes no permission.
+/// Off by default; when on, it applies from the next live session, and without either grant the session samples the
+/// window as before.
+struct WindowVideoOption: Equatable, Sendable {
+    let on: Bool
+    let available: Bool
+    let subtitle: String
+
+    init(chosen: Bool, screen: Bool, accessibility: Bool, packaged: Bool, session: Bool) {
+        guard packaged else {
+            on = false
+            available = false
+            subtitle = "Only in the installed Remy app."
+            return
+        }
+        on = chosen
+        available = true
+        if !chosen {
+            subtitle = "Off: live sessions look at the front window only when Remy reads it."
+        } else if !screen || !accessibility {
+            subtitle = "Waits for Screen Recording and Accessibility; until then sessions work as before."
+        } else if session {
+            subtitle = "Applies from the next live session."
+        } else {
+            subtitle = "Live sessions watch the front window for changes. Nothing is kept, recorded or sent."
+        }
     }
 }

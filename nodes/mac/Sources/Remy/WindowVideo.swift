@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -12,7 +13,7 @@ import os
 /// watch keeps sampling as before.
 @MainActor
 final class WindowVideo: WindowVideoSource {
-    /// Off until the Mac signoff: `defaults write com.karanvirkang.remy LiveWindowVideo -bool YES`.
+    /// Off by default; the menu's "Watch the Front Window in Live Sessions" choice, saved per Mac.
     static let enabledKey = "LiveWindowVideo"
     /// The long edge of the stream's frames: only their changed areas are read, so it stays small.
     static let edge = 640
@@ -30,9 +31,18 @@ final class WindowVideo: WindowVideoSource {
         set { stream.changed = newValue }
     }
 
+    /// Only the installed app streams: its embedded driver answers to the same app for macOS's one-time direct capture
+    /// alert, so the driver's first capture this session shows it was already answered.
+    static var packaged: Bool { CuaDependency.bundledExecutable != nil }
+
     /// A video for one live screen session when it is turned on; nil keeps the session on its existing sampling.
     static func make(permitted: @escaping @MainActor () -> Bool, defaults: UserDefaults = .standard) -> WindowVideo? {
-        defaults.bool(forKey: enabledKey) ? WindowVideo(permitted: permitted) : nil
+        packaged && defaults.bool(forKey: enabledKey) ? WindowVideo(permitted: permitted) : nil
+    }
+
+    static func option(defaults: UserDefaults = .standard, session: Bool) -> WindowVideoOption {
+        WindowVideoOption(chosen: defaults.bool(forKey: enabledKey), screen: CGPreflightScreenCaptureAccess(),
+                          accessibility: AXIsProcessTrusted(), packaged: packaged, session: session)
     }
 
     init(permitted: @escaping @MainActor () -> Bool) {
@@ -53,6 +63,9 @@ final class WindowVideo: WindowVideoSource {
         let window = surface.window
         stream.follow(VideoTarget(pid: window.pid, windowID: window.windowID, frame: window.frame), focusChanged: moved)
     }
+
+    /// The watch's own driver capture landed (see `WindowStream.captured`).
+    func captured() { stream.captured() }
 
     func stop() {
         guard stream.active else { return }

@@ -97,6 +97,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let wake = ListenForWake()
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var desktopItem = menuItem("Start Live Screen Session", #selector(toggleDesktop))
+    private lazy var windowVideoItem = menuItem("Watch the Front Window in Live Sessions", #selector(toggleWindowVideo))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
     /// Signed out from Home's Settings: sign-in stays required, across relaunches, until this Mac signs in again.
@@ -673,6 +674,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPauseMenu()
         menu.addItem(listenItem)
         menu.addItem(desktopItem)
+        menu.addItem(windowVideoItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
         let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
@@ -842,6 +844,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let desktop = brain.desktop { desktop.stop() }
         else if !startDesktop() { show(.error("Finish any open question. Live Screen needs a connection, Screen Recording and Accessibility.")) }
         else if wake.on, voice.armed { _ = voice.listenNow() }
+    }
+
+    /// Window video for live sessions on this Mac (WindowVideo). It changes no permission and applies from the next session.
+    @objc private func toggleWindowVideo() {
+        guard WindowVideo.packaged else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(!defaults.bool(forKey: WindowVideo.enabledKey), forKey: WindowVideo.enabledKey)
     }
 
     private func startDesktop() -> Bool {
@@ -1145,6 +1154,11 @@ extension RemyApp: NSMenuItemValidation {
                 : state == .unavailable ? "Unavailable for this copy of Remy" : nil
             return state != .unavailable
         case #selector(toggleCrashReports): item.state = UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey) ? .on : .off
+        case #selector(toggleWindowVideo):
+            let option = WindowVideo.option(session: brain.desktop != nil)
+            item.state = option.on ? .on : .off
+            item.subtitle = option.subtitle
+            return option.available
         case #selector(toggleDesktop):
             let active = brain.desktop != nil
             let withVoice = wake.on && voice.armed

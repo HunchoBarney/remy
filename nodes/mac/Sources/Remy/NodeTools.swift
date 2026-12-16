@@ -953,6 +953,7 @@ final class NodeTools {
                                capture: { target in try await camera.captureWindow(target, preview: true) })
         events.changed = { [weak watch] in watch?.wake() }
         video?.changed = { [weak watch] in watch?.wake() }
+        if let video { _ = watch.listen { [weak video] _ in video?.captured() } }
         watch.release = {
             events.follow(nil)
             video?.stop()
