@@ -30,7 +30,7 @@ final class WindowVideo: WindowVideoSource {
     private enum Refusal: Error { case grant, window, closed }
 
     let stream: WindowStream
-    private var streams: [UInt64: (capture: SCStream, output: WindowVideoOutput, scale: Double)] = [:]
+    private var streams: [UInt64: (capture: SCStream, output: WindowVideoOutput, scale: Double, filter: SCContentFilter)] = [:]
     private var closed: Set<UInt64> = []
     private var focus: WindowFocus?
 
@@ -57,10 +57,27 @@ final class WindowVideo: WindowVideoSource {
         stream = WindowStream(permitted: permitted)
         stream.source = self
         stream.visible = Self.onScreen
+        Self.prepare(stream)
+    }
+
+    /// The app's own identity, encoding and scaling of a stream's views.
+    static func prepare(_ stream: WindowStream) {
         stream.identify = { VideoIdentity.of($0, using: SHA256Digest.self) }
         stream.encode = { WindowVideo.encode($0, $1) }
         stream.scale = { WindowVideo.scaled($0, maxEdge: $1) }
     }
+
+    #if DEBUG
+    /// A video whose frames come from `source` instead of ScreenCaptureKit, for the DEBUG desktop replay: every read,
+    /// identity, encoding, binding and input check is the app's own; only the frames, the one-shot captures and whether
+    /// the window is on screen come from the replay. `make` and its packaging and permission gate are unchanged.
+    init(permitted: @escaping @MainActor () -> Bool, replaying source: WindowVideoSource, visible: @escaping @MainActor (VideoTarget) -> Bool) {
+        stream = WindowStream(permitted: permitted)
+        stream.source = source
+        stream.visible = visible
+        Self.prepare(stream)
+    }
+    #endif
 
     /// The watch's current surface: its window, or nil when it has none it may observe. A different focused field,
     /// range, count or caret forgets the last change and view.
@@ -86,6 +103,10 @@ final class WindowVideo: WindowVideoSource {
     }
 
     func still(_ view: VideoView, after: ContinuousClock.Instant) -> Bool { stream.still(view, after: after) }
+
+    var available: Bool { stream.available }
+
+    func fresh() async -> VideoObservation? { await stream.fresh() }
 
     func identity(_ view: VideoView) async -> VideoIdentity? { await stream.identity(view) }
 
@@ -121,7 +142,7 @@ final class WindowVideo: WindowVideoSource {
                                        ended: { [weak stream] in stream?.ended($0) })
         let capture = SCStream(filter: filter, configuration: Self.configuration(expected), delegate: output)
         try capture.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
-        streams[id] = (capture, output, scale)
+        streams[id] = (capture, output, scale, filter)
         do {
             try await capture.startCapture()
         } catch {
@@ -137,6 +158,16 @@ final class WindowVideo: WindowVideoSource {
         let expected = VideoExpectation(target: target, scale: entry.scale, maxEdge: Self.maxEdge)
         entry.output.expect(expected)
         try? await entry.capture.updateConfiguration(Self.configuration(expected))
+    }
+
+    func snapshot(id: UInt64) async -> VideoFrame? {
+        guard let entry = streams[id], CGPreflightScreenCaptureAccess() else { return nil }
+        let expected = entry.output.expectation
+        let started = ContinuousClock.now
+        guard let buffer = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: entry.filter,
+                                                                               configuration: Self.configuration(expected)),
+              streams[id] != nil else { return nil }
+        return WindowVideoOutput.still(buffer, stream: id, expected: expected, at: started)
     }
 
     func close(_ id: UInt64) async {
@@ -269,6 +300,12 @@ final class WindowVideoOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         self.ended = ended
     }
 
+    var expectation: VideoExpectation {
+        lock.lock()
+        defer { lock.unlock() }
+        return expected
+    }
+
     func expect(_ next: VideoExpectation) {
         lock.lock()
         expected = next
@@ -324,6 +361,23 @@ final class WindowVideoOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unch
                                         contentScale: number(.contentScale), scaleFactor: number(.scaleFactor),
                                         contentRect: rect(.contentRect), screenRect: rect(.screenRect))
         }
+        return frame
+    }
+
+    /// A one-shot capture as a Complete frame: its pixels, captured after `at` (when it counts as shown and heard, never
+    /// later), with whatever the buffer says about them.
+    static func still(_ buffer: CMSampleBuffer, stream: UInt64, expected: VideoExpectation, at: ContinuousClock.Instant) -> VideoFrame? {
+        guard buffer.isValid, let image = CMSampleBufferGetImageBuffer(buffer), let pixels = StreamPixels(image) else { return nil }
+        let attachments = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first ?? [:]
+        func number(_ key: SCStreamFrameInfo) -> Double? { (attachments[key] as? NSNumber)?.doubleValue }
+        func rect(_ key: SCStreamFrameInfo) -> CGRect? {
+            (attachments[key] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+        }
+        var frame = VideoFrame(stream: stream, status: .complete, displayed: at, dirty: nil, heard: at)
+        frame.pixels = pixels
+        frame.info = VideoFrameInfo(expected: expected, bgra: CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
+                                    contentScale: number(.contentScale), scaleFactor: number(.scaleFactor),
+                                    contentRect: rect(.contentRect), screenRect: rect(.screenRect))
         return frame
     }
 

@@ -108,6 +108,13 @@ protocol WindowVideoSource: AnyObject {
     /// The same window's frame changed while it streams.
     func resize(_ target: VideoTarget, id: UInt64) async
     func close(_ id: UInt64) async
+    /// One still frame of stream `id`'s window through the stream's own filter and configuration, captured now, with its
+    /// pixels and the capture's own description of them; nil when it can't be taken.
+    func snapshot(id: UInt64) async -> VideoFrame?
+}
+
+extension WindowVideoSource {
+    func snapshot(id: UInt64) async -> VideoFrame? { nil }
 }
 
 /// The live screen session's video of its foreground window, as change events: each new frame of that window that the
@@ -132,6 +139,8 @@ final class WindowStream {
         var opened = 0, refused = 0, failed = 0
         /// Frames that became views, and Complete frames whose pixels could not be trusted.
         var views = 0, rejected = 0
+        /// One-shot captures asked for when the stream said nothing, and how many of them became the current view.
+        var snapshots = 0, snapshotViews = 0
         var invalidated: [String: Int] = [:]
         /// From a frame being on screen to the main actor taking it, over the last `window` changes.
         var latencyP50: Duration?, latencyP95: Duration?, latencyMax: Duration?
@@ -162,6 +171,8 @@ final class WindowStream {
     /// over the person's window.
     private(set) var proven = false
     private var refusal: (target: VideoTarget, at: ContinuousClock.Instant)?
+    /// The running stream's last Complete frame with pixels was refused: until one is accepted, reads don't wait for it.
+    private var rejecting = false
     private var counts = Report()
     private var latencies: [Duration] = []
     private var gaps: [Duration] = []
@@ -251,7 +262,7 @@ final class WindowStream {
             changed?()
         case .complete, .idle, .started:
             counts.idle += 1
-            if held != nil, frame.pixels == nil || frame.dirty?.isEmpty == true {
+            if held != nil, frame.pixels == nil {
                 verified = max(verified ?? frame.displayed, frame.heard ?? frame.displayed)
             }
         case .blank, .suspended, .stopped:
@@ -261,28 +272,63 @@ final class WindowStream {
     }
 
     /// Makes a Complete frame the current view when its pixels are exactly the configured window and newer than the
-    /// current view; otherwise the current view goes too, since what the window shows may have changed. A frame that
-    /// reports no changed area and brings no pixels only proves the current view still holds.
+    /// current view; otherwise the current view goes too, since what the window shows may have changed. Only a frame that
+    /// reports no changed area and brings no pixels proves the current view still holds: a frame with pixels always
+    /// becomes the new view, whatever its changed areas say, so old content is never re-attested by metadata.
     private func adopt(_ frame: VideoFrame, running: UInt64) {
         if frame.pixels == nil, frame.dirty?.isEmpty == true, held != nil { return }
         guard let pixels = frame.pixels, let info = frame.info, let target, info.accepts(pixels),
               held.map({ frame.displayed > $0.view.presented }) ?? true else {
             if frame.pixels != nil || frame.changes || held != nil {
                 counts.rejected += 1
+                if frame.pixels != nil { rejecting = true }
                 drop()
             }
             return
         }
-        if frame.dirty?.isEmpty == true, held != nil { return }
+        rejecting = false
+        hold(pixels, presented: frame.displayed, heard: frame.heard, running: running, target: target)
+        if !frame.changes { changed?() }
+    }
+
+    private func hold(_ pixels: VideoPixels, presented: ContinuousClock.Instant, heard: ContinuousClock.Instant?, running: UInt64,
+                      target: VideoTarget) {
         sequence += 1
         counts.views += 1
-        let view = VideoView(scope: VideoScope(stream: running, epoch: scope), sequence: sequence, presented: frame.displayed,
+        let view = VideoView(scope: VideoScope(stream: running, epoch: scope), sequence: sequence, presented: presented,
                              target: target, geometry: VideoGeometry(window: target.frame, width: pixels.width, height: pixels.height))
         held = (view, pixels)
-        verified = max(frame.displayed, frame.heard ?? frame.displayed)
+        verified = max(presented, heard ?? presented)
         identityJob = nil
         encodeJobs = [:]
-        if !frame.changes { changed?() }
+    }
+
+    /// Whether reads can be answered at all: a stream runs for the current window after the session's own capture, under
+    /// the grant, on screen, and its frames aren't being refused. When false every read returns at once, so the caller
+    /// uses the driver without waiting.
+    var available: Bool {
+        guard active, proven, running != nil, let target, !rejecting, permitted() else { return false }
+        return visible(target)
+    }
+
+    /// A one-shot capture of the streamed window through the stream's own filter and configuration, for a window the
+    /// stream says nothing about (ScreenCaptureKit documents no idle cadence): when its pixels are exactly the configured
+    /// window it becomes the current view, proven by pixels captured after the call, never by the stream's silence. A
+    /// capture that can't be trusted leaves the current view as it was; none is taken while the stream's own frames are
+    /// refused, and only an accepted stream frame ends that.
+    func fresh() async -> VideoObservation? {
+        guard available, let running, let source, let target else { return nil }
+        let epoch = scope
+        counts.snapshots += 1
+        guard let frame = await source.snapshot(id: running), active, self.running == running, scope == epoch,
+              self.target == target, permitted(), visible(target), frame.status == .complete,
+              let pixels = frame.pixels, let info = frame.info, info.acceptsStill(pixels), frame.displayed >= floor,
+              held.map({ frame.displayed > $0.view.presented }) ?? true else { return nil }
+        counts.snapshotViews += 1
+        hold(pixels, presented: frame.displayed, heard: frame.heard, running: running, target: target)
+        signal()
+        guard let held, let verified else { return nil }
+        return VideoObservation(view: held.view, verified: verified)
     }
 
     /// The watch's driver capture of this window succeeded: the stream may start.
@@ -328,7 +374,7 @@ final class WindowStream {
                 return VideoObservation(view: held.view, verified: verified)
             }
             let left = deadline - ContinuousClock.now
-            guard active, scope == epoch, permitted(), left > .zero, !Task.isCancelled else { return nil }
+            guard available, scope == epoch, left > .zero, !Task.isCancelled else { return nil }
             await wait(left)
         }
     }
@@ -459,6 +505,7 @@ final class WindowStream {
                 return
             }
             self.running = id
+            self.rejecting = false
             self.counts.opened += 1
             if let target = self.target, target.frame != next.frame { await source.resize(target, id: id) }
         }

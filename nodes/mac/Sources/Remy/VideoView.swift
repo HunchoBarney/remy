@@ -175,9 +175,17 @@ struct VideoFrameInfo: Equatable, Sendable {
     /// meaning for a single-window filter (window or display) is for the Mac to confirm, and window moves already end
     /// the scope through `follow`.
     func accepts(_ pixels: VideoPixels) -> Bool {
-        guard bgra, pixels.width == expected.width, pixels.height == expected.height,
-              let contentScale, abs(contentScale - expected.contentScale) <= 0.01,
-              let scaleFactor, abs(scaleFactor - expected.scale) <= 0.001, let contentRect else { return false }
+        guard contentScale != nil, scaleFactor != nil, contentRect != nil else { return false }
+        return acceptsStill(pixels)
+    }
+
+    /// The same check for a one-shot capture through the stream's filter and configuration, whose buffer may not describe
+    /// itself: BGRA at exactly the configured size, and whatever it does say must match.
+    func acceptsStill(_ pixels: VideoPixels) -> Bool {
+        guard bgra, pixels.width == expected.width, pixels.height == expected.height else { return false }
+        if let contentScale, abs(contentScale - expected.contentScale) > 0.01 { return false }
+        if let scaleFactor, abs(scaleFactor - expected.scale) > 0.001 { return false }
+        guard let contentRect else { return true }
         guard abs(Double(contentRect.minX)) <= 1, abs(Double(contentRect.minY)) <= 1 else { return false }
         let units: [Double] = [1, expected.contentScale * expected.scale]
         return units.contains { unit in

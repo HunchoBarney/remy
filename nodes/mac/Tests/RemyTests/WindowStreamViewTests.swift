@@ -59,9 +59,15 @@ struct WindowStreamViewTests {
 
     @MainActor
     final class Source: WindowVideoSource {
+        var still: ((UInt64) -> VideoFrame?)?
+        var stills = 0
         func open(_ target: VideoTarget, id: UInt64) async throws {}
         func resize(_ target: VideoTarget, id: UInt64) async {}
         func close(_ id: UInt64) async {}
+        func snapshot(id: UInt64) async -> VideoFrame? {
+            stills += 1
+            return still?(id)
+        }
     }
 
     /// Holds a detached job until the test lets it go.
@@ -234,6 +240,101 @@ struct WindowStreamViewTests {
         #expect(await scene.stream.current(after: scene.now, within: .milliseconds(80)) == nil)
         #expect(ContinuousClock.now - started >= .milliseconds(80))
         #expect(scene.stream.latest(maxAge: .seconds(1))?.view == view)
+    }
+
+    @Test(arguments: [40, 77] as [UInt8])
+    func aFrameWithPixelsAndNoChangedAreaIsANewViewNeverProofOfTheOldOne(_ shade: UInt8) async throws {
+        let scene = Scene()
+        await scene.run()
+        let view = try #require(scene.show(40))
+        let old = try #require(await scene.stream.identity(view))
+        let shownAt = scene.now
+        scene.now += .milliseconds(20)
+        scene.stream.deliver(scene.frame(scene.pixels(shade), dirty: .zero))
+        let next = try #require(scene.stream.latest(maxAge: .milliseconds(50)))
+        #expect(next.view.sequence == view.sequence + 1, "the new pixels are consumed as a view of their own")
+        #expect(!scene.stream.still(view, after: shownAt), "metadata never re-attests the old view")
+        #expect(await scene.stream.identity(view) == nil)
+        let identity = try #require(await scene.stream.identity(next.view))
+        #expect((identity == old) == (shade == 40), "only identical pixel rows carry the same identity")
+    }
+
+    @Test(arguments: ["not proven", "not running", "rejecting", "off screen", "stopped"])
+    func readsOnAStreamThatCannotAnswerReturnAtOnce(_ state: String) async throws {
+        let scene = Scene()
+        if state == "not proven" {
+            let stream = WindowStream(permitted: { true }, now: { scene.now })
+            stream.source = scene.source
+            stream.follow(Self.window)
+            await scene.settle()
+            #expect(!stream.available)
+            let started = ContinuousClock.now
+            #expect(await stream.current(after: scene.now, within: .seconds(2)) == nil)
+            #expect(await stream.fresh() == nil)
+            #expect(ContinuousClock.now - started < .milliseconds(50))
+            return
+        }
+        if state != "not running" { await scene.run() }
+        if state != "not running" { _ = try #require(scene.show()) }
+        switch state {
+        case "rejecting": scene.stream.deliver(scene.frame(scene.pixels(), info: scene.info { $0.scaleFactor = 1 }))
+        case "off screen": scene.visible = false
+        case "stopped": scene.stream.stop()
+        default: _ = scene.stream
+        }
+        #expect(!scene.stream.available)
+        let started = ContinuousClock.now
+        #expect(await scene.stream.current(after: scene.now, within: .seconds(2)) == nil)
+        #expect(await scene.stream.fresh() == nil)
+        #expect(ContinuousClock.now - started < .milliseconds(50), "no wait on a source known not to answer")
+        #expect(scene.source.stills == 0)
+        if state == "rejecting" {
+            scene.source.still = { _ in scene.frame(scene.pixels(), shownAgo: .zero, dirty: nil) }
+            #expect(await scene.stream.fresh() == nil, "no one-shot capture stands in for a stream whose frames are refused")
+            scene.now += .milliseconds(10)
+            scene.stream.deliver(scene.frame(scene.pixels()))
+            #expect(scene.stream.available, "an accepted stream frame makes the stream answer again")
+        }
+    }
+
+    @Test(arguments: ["same pixels", "changed pixels", "wrong size", "no capture", "says another scale", "older than the view"])
+    func aOneShotCaptureProvesAStillWindowOnlyWithNewlyCapturedPixels(_ state: String) async throws {
+        let scene = Scene()
+        await scene.run()
+        let view = try #require(scene.show(40))
+        let old = try #require(await scene.stream.identity(view))
+        scene.now += .milliseconds(200)
+        let asked = scene.now
+        scene.source.still = { id in
+            switch state {
+            case "no capture": return nil
+            case "wrong size": return scene.frame(scene.pixels(40, width: 120), dirty: nil)
+            case "says another scale":
+                return scene.frame(scene.pixels(40), info: scene.info { $0.scaleFactor = 1 }, dirty: nil)
+            case "older than the view": return scene.frame(scene.pixels(40), shownAgo: .seconds(1), dirty: nil)
+            case "changed pixels": return scene.frame(scene.pixels(77), shownAgo: .zero, dirty: nil)
+            default:
+                var frame = scene.frame(scene.pixels(40), shownAgo: .zero, dirty: nil)
+                frame.info = VideoFrameInfo(expected: WindowStreamViewTests.expected, bgra: true, contentScale: nil, scaleFactor: nil,
+                                            contentRect: nil, screenRect: nil)
+                return frame
+            }
+        }
+        let fresh = await scene.stream.fresh()
+        #expect(scene.source.stills == 1)
+        switch state {
+        case "same pixels", "changed pixels":
+            let proven = try #require(fresh)
+            #expect(proven.view.sequence == view.sequence + 1)
+            #expect(proven.verified >= asked)
+            let identity = try #require(await scene.stream.identity(proven.view))
+            #expect((identity == old) == (state == "same pixels"))
+            #expect(scene.stream.report.snapshotViews == 1)
+        default:
+            #expect(fresh == nil)
+            #expect(scene.stream.latest(maxAge: .seconds(1))?.view == view, "a capture that can't be trusted leaves the view as it was")
+            #expect(scene.stream.report.snapshotViews == 0)
+        }
     }
 
     @Test func aFreshReadWaitsForTheNextCallbackOrNewFrame() async throws {
