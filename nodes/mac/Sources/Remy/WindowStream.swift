@@ -173,6 +173,9 @@ final class WindowStream {
     var identify: (@Sendable (VideoPixels) -> VideoIdentity?)?
     /// sRGB PNG or JPEG of a downscaled view, run off the main actor.
     var encode: (@Sendable (VideoBitmap, VideoFormat) -> Data?)?
+    /// A view's pixels shrunk to a long edge of at most the given size, run off the main actor (area averaging here;
+    /// Accelerate in the app, where an unoptimized build would otherwise spend seconds per view).
+    var scale: @Sendable (VideoPixels, Int) -> VideoBitmap? = { VideoBitmap.downscaled($0, maxEdge: $1) }
     /// The only pixels the stream keeps: the current view's.
     private var held: (view: VideoView, pixels: VideoPixels)?
     private var verified: ContinuousClock.Instant?
@@ -368,8 +371,9 @@ final class WindowStream {
             let pixels = held.pixels
             busy += 1
             if encodeJobs.count >= Self.jobs { encodeJobs = [:] }
+            let scale = scale
             task = Task.detached(priority: .userInitiated) {
-                guard let bitmap = VideoBitmap.downscaled(pixels, maxEdge: maxEdge), let data = encode(bitmap, format) else { return nil }
+                guard let bitmap = scale(pixels, maxEdge), let data = encode(bitmap, format) else { return nil }
                 return EncodedView(view: view, format: format, data: data, width: bitmap.width, height: bitmap.height)
             }
             started = true

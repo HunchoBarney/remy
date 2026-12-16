@@ -1,3 +1,4 @@
+import Accelerate
 import ApplicationServices
 import CoreGraphics
 import CoreMedia
@@ -58,6 +59,7 @@ final class WindowVideo: WindowVideoSource {
         stream.visible = Self.onScreen
         stream.identify = { VideoIdentity.of($0, using: SHA256Digest.self) }
         stream.encode = { WindowVideo.encode($0, $1) }
+        stream.scale = { WindowVideo.scaled($0, maxEdge: $1) }
     }
 
     /// The watch's current surface: its window, or nil when it has none it may observe. A different focused field,
@@ -172,6 +174,26 @@ final class WindowVideo: WindowVideoSource {
         else { return false }
         return (info[kCGWindowNumber] as? Int) == target.windowID && (info[kCGWindowOwnerPID] as? Int32) == target.pid
             && (info[kCGWindowIsOnscreen] as? Bool) == true
+    }
+
+    /// `pixels` shrunk with Accelerate (Lanczos) to the same size `VideoBitmap.downscaled` gives, tightly packed BGRA.
+    nonisolated static func scaled(_ pixels: VideoPixels, maxEdge: Int) -> VideoBitmap? {
+        let width = pixels.width, height = pixels.height
+        guard width > 0, height > 0, maxEdge > 0 else { return nil }
+        let factor = min(1, Double(maxEdge) / Double(max(width, height)))
+        let outWidth = max(1, Int((Double(width) * factor).rounded())), outHeight = max(1, Int((Double(height) * factor).rounded()))
+        var out = [UInt8](repeating: 0, count: outWidth * outHeight * 4)
+        let scaled = pixels.read { bytes, stride -> Bool in
+            guard stride >= width * 4, bytes.count >= stride * (height - 1) + width * 4, let base = bytes.baseAddress else { return false }
+            var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base), height: vImagePixelCount(height),
+                                       width: vImagePixelCount(width), rowBytes: stride)
+            return out.withUnsafeMutableBytes { target -> Bool in
+                var destination = vImage_Buffer(data: target.baseAddress, height: vImagePixelCount(outHeight),
+                                                width: vImagePixelCount(outWidth), rowBytes: outWidth * 4)
+                return vImageScale_ARGB8888(&source, &destination, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+            }
+        } ?? false
+        return scaled ? VideoBitmap(width: outWidth, height: outHeight, bytes: out) : nil
     }
 
     /// sRGB PNG or JPEG of a downscaled view, in memory only.
