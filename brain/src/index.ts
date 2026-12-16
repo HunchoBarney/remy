@@ -6547,6 +6547,7 @@ export class Home extends DurableObject<Env> {
         try {
           answer = await attempt(agent, input);
         } catch (error) {
+          if (turn.desktop?.exhausted && !turn.abort.signal.aborted && !turn.uncertain && !turn.consent) return NO_VISUAL_PROOF;
           if (turn.macProof.write && !turn.consent && !turn.abort.signal.aborted && !turn.uncertain) {
             return MAC_UNCONFIRMED;
           }
@@ -6689,7 +6690,7 @@ export class Home extends DurableObject<Env> {
         } else if (desktopOpen?.appOnly) {
           input.push(system("Don't resume any earlier task to open an on-screen item unless given as the outstanding goal. For other requests, use the conversation as usual."));
         }
-        if (turn.desktop) input.push(...turn.desktop.input(await observing));
+        if (turn.desktop) input.push(...turn.desktop.input(await observing, text));
         reply = await runAgent([...input, user(text)], text);
         if (turn.openItem && !turn.openItem.verified && !reply.endsWith("?")) {
           state = "error";

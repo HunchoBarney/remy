@@ -8,6 +8,31 @@ struct ObservedWindow: Equatable, Sendable {
     let frame: CGRect
 }
 
+@MainActor
+struct WindowFocus {
+    var field: CFTypeRef?
+    var selection: NSRange?
+    var characters: Int?
+
+    var editable: Bool {
+        guard field != nil, let selection, selection.location >= 0, selection.location != NSNotFound,
+              selection.length >= 0, selection.location <= (characters ?? Int.max) else { return false }
+        return selection.length <= (characters ?? Int.max) - selection.location
+    }
+
+    func matches(_ other: WindowFocus) -> Bool {
+        guard selection == other.selection, characters == other.characters else { return false }
+        if let field, let next = other.field { return CFEqual(field, next) }
+        return field == nil && other.field == nil
+    }
+}
+
+struct WindowStamp: Equatable, Sendable {
+    let window: UUID
+    let focus: UUID
+    let editable: Bool
+}
+
 struct WindowImage: Sendable {
     let window: ObservedWindow
     let png: String
@@ -16,6 +41,7 @@ struct WindowImage: Sendable {
     let digest: SHA256.Digest
     let captured: ContinuousClock.Instant
     var captureID: String?
+    var stamp: WindowStamp?
 
     init?(window: ObservedWindow, png: String, captured: ContinuousClock.Instant, captureID: String? = nil) {
         guard png.utf8.count <= 6_000_000, png.hasPrefix("iVBORw0KGgo"),
@@ -80,13 +106,19 @@ struct WindowImage: Sendable {
 final class LiveWindow {
     static let capability = "desktop.live.v1"
     typealias Capture = @MainActor (ObservedWindow) async throws -> WindowImage?
+    typealias Surface = (window: ObservedWindow, focus: WindowFocus)
 
     private let permitted: @MainActor () -> Bool
-    private let current: @MainActor () -> ObservedWindow?
+    private let current: @MainActor () -> Surface?
     private let capture: Capture
     private let expires: ContinuousClock.Instant
     let now: @MainActor () -> ContinuousClock.Instant
-    private var front: ObservedWindow?
+    private var front: Surface?
+    private var identity = UUID()
+    private var focus = UUID()
+    private var stamp: WindowStamp {
+        WindowStamp(window: epoch, focus: focus, editable: front?.focus.editable == true)
+    }
     private(set) var epoch = UUID()
     private var cycle: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
@@ -100,7 +132,7 @@ final class LiveWindow {
     var revoked: (() -> Void)?
     var release: (() -> Void)?
 
-    init(permitted: @escaping @MainActor () -> Bool, current: @escaping @MainActor () -> ObservedWindow?,
+    init(permitted: @escaping @MainActor () -> Bool, current: @escaping @MainActor () -> Surface?,
          lifetime: Duration = .seconds(180), now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          capture: @escaping Capture) {
         self.permitted = permitted
@@ -138,6 +170,7 @@ final class LiveWindow {
         sampling?.cancel()
         sampling = nil
         latest = nil
+        front = nil
         inputHold = nil
         release?()
         release = nil
@@ -168,22 +201,35 @@ final class LiveWindow {
     }
 
     private func foreground() -> ObservedWindow? {
-        let window = current()
-        if front != window {
-            front = window
+        let next = current()
+        if front?.window != next?.window {
             epoch = UUID()
+            if front?.window.pid != next?.window.pid || front?.window.windowID != next?.window.windowID {
+                identity = UUID()
+            }
+        } else if let next, front?.focus.matches(next.focus) != true {
+            focus = UUID()
         }
-        return window
+        front = next
+        return next?.window
     }
 
     var context: String? {
-        guard authorized, foreground() != nil else { return nil }
-        return epoch.uuidString.lowercased()
+        context(for: nil)
+    }
+
+    func context(for pid: Int32?) -> String? {
+        guard authorized, let window = foreground(), pid == nil || window.pid == pid else { return nil }
+        return identity.uuidString.lowercased()
     }
 
     func stillShowing(_ image: WindowImage) -> Bool {
-        authorized && foreground() == image.window && image.fresh(at: now())
+        currentTarget(image)
             && (latest.map { $0.captured <= image.captured || $0.matches(image) } ?? true)
+    }
+
+    func currentTarget(_ image: WindowImage) -> Bool {
+        authorized && foreground() == image.window && image.stamp == stamp && image.fresh(at: now())
     }
 
     private func sample() async -> WindowImage? {
@@ -198,13 +244,16 @@ final class LiveWindow {
         }
         let read = Task { [weak self] () -> WindowImage? in
             guard let self, self.authorized, self.foreground() == window else { return nil }
+            let stamp = self.stamp
             let image = try? await self.capture(window)
             self.samples += 1
-            guard let image, self.authorized, image.window == window, image.fresh(at: self.now()), self.foreground() == window else {
+            guard var image, self.authorized, image.window == window, image.fresh(at: self.now()),
+                  self.foreground() == window, self.stamp == stamp else {
                 self.failures += 1
                 self.latest = nil
                 return nil
             }
+            image.stamp = stamp
             if self.latest?.matches(image) != true { self.changes += 1 }
             self.latest = image
             return image
@@ -256,6 +305,7 @@ final class WindowControl {
     private var sequence = 0
     private var revoked = false
     private var inFlight = false
+    private var waitedFor: WindowStamp?
 
     init(watch: LiveWindow) { self.watch = watch }
 
@@ -276,9 +326,12 @@ final class WindowControl {
         guard !inFlight, live, let action = args["action"] else { return .failed("This screen session isn't available.") }
         inFlight = true
         defer { inFlight = false }
+        let context = args["window_context"]?.string
+        if let context, context != watch.context {
+            presented = nil
+            return .failed("That window is no longer active.")
+        }
         if action["type"]?.string == "screenshot" {
-            let context = args["window_context"]?.string
-            if let context, context != watch.context { return .failed("That window is no longer active.") }
             let known = presented.flatMap { $0.ticket == args["known_ticket"]?.string ? $0 : nil }
             let wait = args["wait_for_change"]?.bool == true
             var budget: Duration = wait ? .milliseconds(800) : .zero
@@ -308,14 +361,13 @@ final class WindowControl {
         presented = nil
         effect = nil
         guard await watch.mayAct(), live else { return .failed("This request was stopped.") }
-        let bound = try await bind(before.image.window)
+        let bound = try await binding(before.image, for: action, bind: bind)
         guard live else { return .failed("This request was stopped.") }
-        guard let bound, bound.matches(before.image), watch.stillShowing(bound), watch.acceptingInput else {
-            return await staleView()
-        }
+        guard let bound, watch.stillShowing(bound), watch.acceptingInput else { return await staleView(in: context) }
+        waitedFor = nil
         let epoch = watch.epoch
         var result = try await act(action, bound)
-        if !result.ok, result.resultCode == "stale_view", !result.unsure, result.effect == nil { return await staleView() }
+        if !result.ok, result.resultCode == "stale_view", !result.unsure, result.effect == nil { return await staleView(in: context) }
         guard live, result.ok, !result.unsure, result.consent == nil, result.busy == nil else { return result }
         let settled = watch.now()
         effect = (before, settled, epoch)
@@ -328,9 +380,46 @@ final class WindowControl {
         return result
     }
 
-    private func staleView() async -> NodeResult {
+    private func binding(_ source: WindowImage, for action: JSONValue, bind: LiveWindow.Capture) async throws -> WindowImage? {
+        guard var first = try await bind(source.window), live else { return nil }
+        first.stamp = source.stamp
+        if first.matches(source) { return first }
+        guard Self.textEdit(action), let stamp = source.stamp, stamp.editable, waitedFor != stamp,
+              watch.currentTarget(first), watch.acceptingInput else { return nil }
+        waitedFor = stamp
+        let deadline = watch.now() + .milliseconds(600)
+        var after = first.captured
+        for _ in 0..<12 {
+            guard live, watch.acceptingInput, watch.now() < deadline else { return nil }
+            try await Task.sleep(for: min(.milliseconds(48), deadline - watch.now()))
+            guard live, watch.acceptingInput, watch.now() < deadline,
+                  let preview = await watch.observe(after: after), preview.stamp == source.stamp,
+                  live, watch.acceptingInput, watch.now() < deadline else { return nil }
+            after = preview.captured
+            if preview.matches(source) {
+                guard var bound = try await bind(source.window), bound.matches(source), watch.now() <= deadline else { return nil }
+                bound.stamp = source.stamp
+                return bound
+            }
+        }
+        return nil
+    }
+
+    private static func textEdit(_ action: JSONValue) -> Bool {
+        if action["type"]?.string == "type" { return action["text"]?.string?.isEmpty == false }
+        guard action["type"]?.string == "keypress", let keys = action["keys"]?.array else { return false }
+        let names = keys.compactMap { $0.string?.lowercased() }
+        guard names.count == keys.count, let key = names.last else { return false }
+        if names.count == 2, ["cmd", "command", "meta", "super"].contains(names[0]) { return key == "a" }
+        if names.count == 1, ["delete", "backspace"].contains(key) { return true }
+        return (names.count == 1 || (names.count == 2 && names[0] == "shift"))
+            && ["arrowleft", "arrowright", "arrowup", "arrowdown", "left", "right", "up", "down", "home", "end"].contains(key)
+    }
+
+    private func staleView(in context: String?) async -> NodeResult {
         let result = NodeResult(ok: false, error: "The window changed. No input was sent.", resultCode: "stale_view")
-        guard live, let fresh = await watch.observe(after: watch.now()), live, watch.stillShowing(fresh) else { return result }
+        guard live, context == nil || context == watch.context, let fresh = await watch.observe(after: watch.now()),
+              live, watch.stillShowing(fresh), context == nil || context == watch.context else { return result }
         return present(fresh, reusing: nil, result: result)
     }
 

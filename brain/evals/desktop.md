@@ -11,7 +11,7 @@ swift build --build-tests --force-resolved-versions --disable-index-store -Xswif
 swift test --skip-build --filter 'LiveDesktopTests|LiveLinkTests|VoiceRequestQueueTests|EndOfSpeechTests|AgentRunsTests|BrainLinkReceiptsTests'
 cd ../../brain
 corepack pnpm install --frozen-lockfile --ignore-scripts
-node --experimental-transform-types --no-warnings --test test/live-desktop.test.ts
+node --experimental-transform-types --no-warnings --test test/live-desktop.test.ts test/live-workflow.test.ts
 node --experimental-transform-types --no-warnings evals/replay-mac.ts 2
 ```
 
@@ -25,6 +25,10 @@ The callback receives a synthetic Responses **body**, not authorization headers 
 
 Preserve the order of computer-call outputs. The Responses format needs an image on each one. Older or duplicate views can be 1×1 PNG placeholders, and the newest output can be a placeholder when a call failed or was cancelled. A 1×1 is never an observation: **do not** silently substitute an older image for a missing latest view. Check for failure notes, request a fresh view, and report missing observations separately. Only real window images can supply before/after evidence. For a visible transition a judge can return `verdict(false, true)` to trigger a bounded read-only recheck; an ordinary negative verdict is definitive.
 
+On a requested visual edit a confirmed foreground app switch can supply a new scoped user image without a separate controller decision. A read-only transfer source can precede the current destination during entry. Never use the earlier image for coordinates. The checker may receive up to four labeled images: source, original destination, before the last input, and after it. Compare the proposed spoken reply to the evidence; the reply is not a fact. Test content, save state and spoken numbers separately, including negative controls. No file is proven persisted by a simulator acknowledgement.
+
+For adapters implementing the client side, echo the active window's opaque grant-local `window_context` on a successful, verified foreground `open_app`. Only that app can satisfy the resulting scoped screenshot. Keep window identity independent of pure resizes, but always invalidate stale input bindings and old verification chains on any geometry change. The stale limits are three consecutive and eight total, not eight free retries. The controller stops at the limit rather than feeding another empty view to the model.
+
 ## Standalone NDJSON protocol
 
 For a different worker, invoke `python3 -I -B nodes/mac/evals/replay-desktop.py` from the project root. **Do not pass a new flag to an older app.** The launcher verifies the debug-only marker, uses a disposable home, blocks network and confines writes to its temporary directory. One process per test. stdin and stdout use one JSON object per line. Append `"tag":"id"` to get an `ack` for receipt (not completion). Unknown events fail closed. EOF ends the replay.
@@ -33,7 +37,7 @@ Inputs:
 
 - `{"type":"brain","frame":{...}}` for `ready`, `features`, `request.receipt`, `call`, `cancel`, `reply`, `status`, `run.stopped` or `ended`. No `scan.connect`. For a minimal peer, send `ready` with `reads_unsure:true`, then `features` with `types:["desktop.live.v1"]`.
 - `{"type":"permissions","screen":true,"control":true}` is **synthetic**. Set either flag false to revoke. `{"type":"session","active":true,"lifetime_ms":180000}` starts the lease; set `active:false` to end. Neither permissions nor the feature echo alone starts it.
-- `{"type":"window","app":"Fixture","pid":41,"window_id":51,"width":640,"height":320,"png":"..."}` sets the synthetic front window. Use base64 PNG without a prefix; longest edge ≤1280. Optional `front:false` stages an already-running app, `x`/`y` set geometry, `sensitive:true` excludes the window. The next event with the same `window_id` replaces it.
+- `{"type":"window","app":"Fixture","pid":41,"window_id":51,"width":640,"height":320,"png":"..."}` sets the synthetic front window. Use base64 PNG without a prefix; longest edge ≤1280. Optional `front:false` stages an already-running app, `x`/`y` set geometry, `sensitive:true` excludes the window. Optional `field:"body",selection:[3,0],characters:10` supplies synthetic focus identity, UTF-16 range and length, not text. Omit these to test a missing Accessibility anchor. The next event with the same `window_id` replaces it.
 - `{"type":"quiet","value":true}` sets the independent room-audio check (false initially). `{"type":"audio","level":0.16,"ms":80}` feeds the real input relay synthetic samples ending now. Send silence explicitly, e.g. `level:0,ms:800`. This injects buffered duration, not real-time playback.
 - `{"type":"live","event":{"type":"session.input_transcript.delta","delta":"Select the blue tile.","start_ms":100,"end_ms":710}}`, then `{"type":"live","event":{"type":"session.delegation.created","delegation":{"target":"client","id":"d1"},"offset_ms":710}}`. Use increasing offsets on one session timeline. Output transcript deltas use `session.output_transcript.delta`. A transcript alone never starts a new request. `{"type":"typed","text":"Select the blue tile.","id":"d2"}` skips voice.
 - On `input`, apply the action to **your own disposable state**, send the resulting `window`, then `{"type":"effect","id":"…","ok":true,"text":"Pressed."}`. `ok:false` with `unsure:true` models uncertainty; `consent` models a held input, never an automatic approval. Unanswered inputs time out as unknown after four seconds. Do not equate a dispatched input or `ok` with completion.

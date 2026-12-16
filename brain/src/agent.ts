@@ -41,6 +41,7 @@ export interface NodeResult {
   text?: string;
   image?: string;
   frame?: WindowFrame;
+  window_context?: string;
   consent?: string;
   consent_token?: string;
   consent_tier?: "spoken" | "tap";
@@ -105,8 +106,9 @@ export const stuckNote = (stuck: string) => `This run looks stuck (${stuck}). Do
 export function steering(stuck: () => string | undefined, desktop?: DesktopTurn) {
   let steered: string | undefined;
   return (args: Parameters<typeof cacheable>[0]) => {
+    if (desktop?.exhausted) throw new Error("The active window kept changing before input.");
     const data = cacheable(args);
-    if (desktop) data.input = recentWindowImages(data.input);
+    if (desktop) data.input = controllerViews(data.input, desktop);
     const update = desktop?.notice();
     if (update) data.input.push(system(update));
     const now = stuck();
@@ -325,7 +327,8 @@ export class Turn {
     if (released?.action.arguments.tool === tool && jcs(released.action.arguments.args) === jcs(args)) return released.result;
     const heldPress = tool === "click" ? this.screenProof.heldPress : undefined;
     const desktop = tool === "computer" ? this.desktop : undefined;
-    const reading = (args.action as { type?: string } | undefined)?.type === "screenshot";
+    const action = (args.action as { type?: string } | undefined)?.type;
+    const reading = action === "screenshot";
     const before = desktop?.view;
     if (desktop && !reading && !before) return { ok: false, error: "Read the current window before using its coordinates." };
     const finishProof = this.screenProof.begin(node, tool, args, !reading ? before : undefined);
@@ -364,12 +367,17 @@ export class Turn {
     } finally {
       this.openItemCalls--;
     }
-    const view = !this.abort.signal.aborted ? desktop?.accept(result, reading, before) : undefined;
+    const view = !this.abort.signal.aborted ? desktop?.accept(result, reading, before, action) : undefined;
     if (desktop && reading) {
       if (result.ok && view) result = { ...result, image: view.image };
       else if (result.ok) result = { ok: false, error: "The window observation expired. Look again." };
     }
     finishProof?.(result, view);
+    if (this.desktop && tool === "open_app" && args.background !== true) {
+      const confirmed = result.ok && !result.unsure && !result.error && !result.busy && !result.consent && !this.abort.signal.aborted
+        && !this.private && !this.location && !this.passportPrivate && !this.approved && !this.releasedMac;
+      this.desktop.opened(this.request, args.name, confirmed ? result.window_context : undefined, this.screenProof, this.openApps);
+    }
     if (result.ok && !result.unsure && !result.consent && !result.busy && !result.error
       && ((tool === "computer" && reading && result.image) || (tool === "get_window_state" && (result.image || result.text)))) {
       this.requireObservation = false;
@@ -712,6 +720,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     }
     const last = final === true && !turn.openItem;
     const result = await turn.call(name, rest, step, turn.node, last, draftForSend);
+    if (name === "open_app" && !last && rest.background !== true && result.ok) await turn.desktop?.inspectOpened(turn);
     if (name === "open_app" && turn.opening?.launch && !turn.openItem && appMissing(result)) {
       turn.openItem = { label: turn.opening.label };
       if (turn.node.tools.some((tool) => tool.name === "list_windows")) {
@@ -1003,6 +1012,23 @@ export function cacheable({ modelData }: { modelData: { input: AgentInputItem[];
  * blanked `every` at a time, leaving the newest `keep` to `keep + every - 1`, so the prefix changes once per batch.
  */
 const BLANK = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function controllerViews(history: AgentInputItem[], desktop: DesktopTurn): AgentInputItem[] {
+  const opened = desktop.openedView();
+  const input = recentWindowImages([...history, ...opened]);
+  const source = desktop.sourceForEntry;
+  if (!source) return input;
+  const image = `data:image/png;base64,${source}`;
+  const at = opened.length ? history.length : input.map(item => item.type).lastIndexOf("computer_call");
+  const latest = [...input].reverse().find(item => item.type === "computer_call_result");
+  if (at < 0 || (!opened.length && latest?.output.data !== `data:image/png;base64,${desktop.view?.image}`)) return input;
+  if (input.some(item => (item.type === "computer_call_result" && item.output.data === image)
+    || (item.type === "message" && item.role === "user" && Array.isArray(item.content)
+      && item.content.some(part => part.type === "input_image" && part.image === image)))) return input;
+  input.splice(at, 0, system("Earlier source for the requested transfer only. Read the data here, never act on this image. The current destination follows."),
+    user([{ type: "input_image", image }]));
+  return recentWindowImages(input);
+}
 
 export function recentWindowImages(input: AgentInputItem[]): AgentInputItem[] {
   const seen = new Set<string>();

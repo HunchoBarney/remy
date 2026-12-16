@@ -31,6 +31,7 @@ struct NodeResult: Sendable {
     var typingVerification: String?
     var resultCode: String?
     var frame: [String: JSONValue]?
+    var windowContext: String?
 
     static func failed(_ error: String) -> NodeResult { NodeResult(ok: false, error: error) }
     static func unsure(_ error: String) -> NodeResult { NodeResult(ok: false, error: error, unsure: true) }
@@ -40,6 +41,7 @@ struct NodeResult: Sendable {
         if let text { out["text"] = text }
         if let image { out["image"] = image }
         if let frame { out["frame"] = JSONValue.object(frame).foundation }
+        if let windowContext { out["window_context"] = windowContext }
         if let consent { out["consent"] = consent }
         if let consentToken { out["consent_token"] = consentToken }
         if let consentTier { out["consent_tier"] = consentTier }
@@ -296,7 +298,12 @@ final class NodeTools {
             case "open_app":
                 let name = args["name"]?.string ?? ""
                 if Self.namesRemy(name) { return .failed(Self.ownWindowRefusal) }
-                return try await openApp(name, background: args["background"]?.bool ?? false)
+                let background = args["background"]?.bool ?? false
+                var result = try await openApp(name, background: background)
+                if !background, result.ok, let workingPID {
+                    result.windowContext = liveWindow?.context(for: workingPID)
+                }
+                return result
             case "remy_show_view":
                 guard let view = args["view"]?.string.flatMap(HomeWindow.View.init(rawValue:)) else { return .failed("Choose Remy Home, Settings, Chat, or Activity.") }
                 guard let showRemyView else { return .failed("Remy's window isn't available here.") }
@@ -944,34 +951,42 @@ final class NodeTools {
         return watch
     }
 
-    private func activeWindow() -> ObservedWindow? {
+    private func activeWindow() -> LiveWindow.Surface? {
         guard !finished, CGPreflightScreenCaptureAccess(), AXIsProcessTrusted(), !MissionControl.isOpen,
               let front = Self.taskWindow(preferring: nil), let owner = NSWorkspace.shared.frontmostApplication,
               owner.processIdentifier == front.pid, owner.activationPolicy == .regular, let bundle = owner.bundleIdentifier,
-              !Self.passwordManagers.contains(bundle), Self.mayObserveFocus(front.pid) else { return nil }
-        return ObservedWindow(pid: front.pid, windowID: front.windowID, frame: front.frame)
+              !Self.passwordManagers.contains(bundle), let focus = Self.visibleFocus(front.pid) else { return nil }
+        return (ObservedWindow(pid: front.pid, windowID: front.windowID, frame: front.frame), focus)
     }
 
     static func mayObserveFocus(_ pid: Int32) -> Bool {
+        visibleFocus(pid) != nil
+    }
+
+    private static func visibleFocus(_ pid: Int32) -> WindowFocus? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.045)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
-        if status == .noValue { return true }
-        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        if status == .noValue { return WindowFocus() }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let field = value as! AXUIElement
         AXUIElementSetMessagingTimeout(field, 0.045)
         var fields: CFArray?
-        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute as String]
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute,
+                          kAXPlaceholderValueAttribute as String, kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]
         guard AXUIElementCopyMultipleAttributeValues(field, attributes as CFArray, [], &fields) == .success,
-              let values = fields as? [Any], values.count == attributes.count, let role = values[0] as? String else { return false }
-        let label = values.dropFirst(2).compactMap { $0 as? String }.joined(separator: " ")
-        return !DriveCandidates.isSecure(role: role + " " + (values[1] as? String ?? ""), label: label)
+              let values = fields as? [Any], values.count == attributes.count, let role = values[0] as? String else { return nil }
+        let label = values[2..<6].compactMap { $0 as? String }.joined(separator: " ")
+        guard !DriveCandidates.isSecure(role: role + " " + (values[1] as? String ?? ""), label: label) else { return nil }
+        let count = (values[7] as? NSNumber)?.intValue
+        let selection = typingRange(values[6] as CFTypeRef)
+        return WindowFocus(field: field, selection: selection, characters: count)
     }
 
     private func captureWindow(_ window: ObservedWindow, preview: Bool) async throws -> WindowImage? {
         let driver = try await cua()
-        guard !finished, !Task.isCancelled, activeWindow() == window else { return nil }
+        guard !finished, !Task.isCancelled, let start = activeWindow(), start.window == window else { return nil }
         let captured = ContinuousClock.now
         let result = try await driver.callResult("get_window_state", arguments: [
             "pid": .number(Double(window.pid)), "window_id": .number(Double(window.windowID)),
@@ -979,7 +994,7 @@ final class NodeTools {
             "display_only": .bool(preview), "max_image_dimension": .number(Double(Self.screenshotEdge)),
             "session": .string(session),
         ], timeout: 1.2, retryRead: false)
-        guard !finished, !Task.isCancelled, activeWindow() == window else { return nil }
+        guard !finished, !Task.isCancelled, let end = activeWindow(), end.window == window, start.focus.matches(end.focus) else { return nil }
         return await Task.detached(priority: .userInitiated) {
             WindowImage.captured(result, window: window, preview: preview, at: captured)
         }.value
@@ -1569,7 +1584,7 @@ final class NodeTools {
         try Task.checkCancellation()
         if finished { throw RunEnded() }
         if let boundImage {
-            guard let liveWindow, liveWindow.acceptingInput, liveWindow.stillShowing(boundImage) else {
+            guard let liveWindow, liveWindow.stillShowing(boundImage), liveWindow.acceptingInput else {
                 return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
             }
         }
@@ -2204,9 +2219,15 @@ final class NodeTools {
     private static func typingSelection(_ field: AXUIElement) -> NSRange? {
         var raw: CFTypeRef?
         guard AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &raw) == .success,
-              let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+              let raw else { return nil }
+        return typingRange(raw)
+    }
+
+    private static func typingRange(_ raw: CFTypeRef) -> NSRange? {
+        guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
-        guard AXValueGetValue(raw as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        guard AXValueGetValue(raw as! AXValue, .cfRange, &range), range.location >= 0, range.location != NSNotFound,
+              range.length >= 0, range.length <= Int.max - range.location else { return nil }
         return NSRange(location: range.location, length: range.length)
     }
 

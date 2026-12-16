@@ -5,12 +5,14 @@ import Testing
 @MainActor
 struct LiveDesktopTests {
     private static let blue = "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAATklEQVR4nO3PUQkAIBTAwNfKusYxliH8OITBAtxm7fN1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjx2ATrs+LXOTih3AAAAAElFTkSuQmCC"
+    private static let caret = "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAR0lEQVR4nO3PUQkAIAxAwZVYAxvsw7rGMZYpZAwOXoB3sc8dXbQfAHQfjAHkqlwFAAAAAAAAAAAAAAAAAAAAAAAwDPApgO4eSt+8v1QA/QUAAAAASUVORK5CYII="
     private static let red = "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAATUlEQVR4nO3PQQkAMAzAwGqqf1kTMBF7HINABFzm7H7dcEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBY9dwffAl0daIcwAAAAASUVORK5CYII="
     private static let target = ObservedWindow(pid: 50, windowID: 301, frame: CGRect(x: 80, y: 64, width: 64, height: 32))
 
     @MainActor
     private final class Scene {
         var front: ObservedWindow? = target
+        var focus = WindowFocus()
         var permitted = true
         var picture = blue
         var suspend = false
@@ -35,7 +37,8 @@ struct LiveDesktopTests {
             reading = nil
         }
         func watch(_ lifetime: Duration = .seconds(180)) -> LiveWindow {
-            LiveWindow(permitted: { self.permitted }, current: { self.front }, lifetime: lifetime, now: { self.now }, capture: read)
+            LiveWindow(permitted: { self.permitted }, current: { self.front.map { ($0, self.focus) } },
+                       lifetime: lifetime, now: { self.now }, capture: read)
         }
         func perform(_ control: WindowControl, ticket: String? = nil, known: String? = nil,
                      x: Double = 12, wait: Bool = false, result: NodeResult = NodeResult(text: "Pressed."),
@@ -91,7 +94,8 @@ struct LiveDesktopTests {
         #expect(await second.value?.png == Self.blue)
         #expect(scene.reads == 1)
         watch.stop()
-        let expiring = LiveWindow(permitted: { true }, current: { Self.target }, lifetime: .milliseconds(120), capture: scene.read)
+        let expiring = LiveWindow(permitted: { true }, current: { (Self.target, WindowFocus()) },
+                                  lifetime: .milliseconds(120), capture: scene.read)
         var ends = 0
         await withCheckedContinuation { resumed in
             expiring.revoked = { ends += 1; resumed.resume() }
@@ -155,6 +159,36 @@ struct LiveDesktopTests {
         #expect(watch.latest == nil)
     }
 
+    @Test(arguments: ["before", "during", "after dispatch guard"])
+    func anOpenedAppCannotHandOffToAnUnrelatedWindow(_ timing: String) async throws {
+        let scene = Scene()
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        #expect(watch.context(for: 51) == nil)
+        let scope = try #require(watch.context(for: 50))
+        let result = try await scene.perform(control)
+        let ticket = try #require(result.frame?["ticket"])
+        let args: [String: JSONValue] = [
+            "action": .object(["type": .string("type"), "text": .string("total")]),
+            "frame_ticket": ticket, "window_context": .string(scope),
+        ]
+        let other = ObservedWindow(pid: 51, windowID: 305, frame: Self.target.frame)
+        if timing == "before" { scene.front = other }
+        let stale = try await control.perform(args, bind: { window in
+            let image = try await scene.read(window)
+            if timing == "during" { scene.front = other }
+            return image
+        }, act: { _, _ in
+            #expect(timing == "after dispatch guard")
+            scene.front = other
+            return NodeResult(ok: false, resultCode: "stale_view")
+        })
+        #expect(!stale.ok)
+        #expect(stale.frame == nil && stale.image == nil)
+        #expect(watch.context != scope)
+        #expect(scene.reads == (timing == "before" ? 1 : 2))
+    }
+
     @Test(arguments: ["window", "position", "pid", "content", "covered"])
     func changedViewsRefuseInputAndReturnOnlyACurrentWindow(_ change: String) async throws {
         let scene = Scene()
@@ -175,6 +209,41 @@ struct LiveDesktopTests {
         #expect(scene.input == 0)
         #expect(answer.frame?["after"] == nil)
         #expect(try await !scene.perform(control, ticket: ticket).ok)
+    }
+
+    @Test func aResizeKeepsOnlyTheWindowIdentityNotTheTicketOrProof() async throws {
+        let scene = Scene()
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let scope = try #require(watch.context)
+        let initial = try await scene.perform(control)
+        let spent = try #require(initial.frame?["ticket"])
+        let originalEpoch = watch.epoch
+        scene.front = ObservedWindow(pid: 50, windowID: 301, frame: CGRect(x: 80, y: 64, width: 128, height: 64))
+        let stale = try await control.perform([
+            "action": .object(["type": .string("click"), "x": .number(8), "y": .number(4)]),
+            "frame_ticket": spent, "window_context": .string(scope),
+        ], bind: scene.read) { _, _ in
+            scene.input += 1
+            return NodeResult()
+        }
+        #expect(stale.resultCode == "stale_view")
+        #expect(stale.frame?["ticket"] != spent)
+        #expect(stale.frame?["after"] == nil)
+        #expect(scene.input == 0)
+        #expect(watch.context == scope)
+        #expect(watch.epoch != originalEpoch)
+        let ticket = try #require(stale.frame?["ticket"]?.string)
+        let changed = try await scene.perform(control, ticket: ticket) { scene.picture = Self.red }
+        #expect(changed.ok)
+        scene.front = Self.target
+        let verify = try await control.perform([
+            "action": .object(["type": .string("screenshot")]),
+            "known_ticket": try #require(changed.frame?["ticket"]), "verify_after": .string(ticket),
+        ], bind: scene.read) { _, _ in .failed("Unexpected input.") }
+        #expect(!verify.ok)
+        #expect(verify.frame == nil)
+        #expect(scene.input == 1)
     }
 
     @Test func oneUseTicketsBindPixelsPerRunAndObserveTheActualChange() async throws {
@@ -200,6 +269,136 @@ struct LiveDesktopTests {
         #expect(changed.frame?["after"] == .string(live))
         #expect(try await !scene.perform(a, ticket: live).ok)
         #expect(scene.input == 1)
+    }
+
+    @Test(arguments: ["restored", "moved", "selection", "length", "other field", "no range", "no focus",
+                      "different window", "away and back", "range changed and back", "sensitive", "persistent", "nontext"])
+    func aBlinkCanSettleOnlyAtTheSameTextTarget(_ state: String) async throws {
+        let scene = Scene()
+        let focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 0), characters: 10)
+        if state != "no focus" { scene.focus = focus }
+        if state == "no range" { scene.focus.selection = nil }
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"]?.string)
+        let args: [String: JSONValue] = ["action": .object(["type": .string(state == "nontext" ? "keypress" : "type"),
+                                                           "text": .string("seven")]), "frame_ticket": .string(ticket)]
+        switch state {
+        case "moved": scene.focus.selection = NSRange(location: 4, length: 0)
+        case "selection": scene.focus.selection = NSRange(location: 3, length: 1)
+        case "length": scene.focus.characters = 11
+        case "other field": scene.focus.field = "title" as NSString
+        case "no focus", "no range": scene.picture = Self.caret
+        case "different window": scene.front = ObservedWindow(pid: 50, windowID: 302, frame: Self.target.frame)
+        case "sensitive": scene.front = nil
+        case "away and back":
+            scene.front = ObservedWindow(pid: 51, windowID: 303, frame: Self.target.frame)
+            _ = watch.context
+            scene.front = Self.target
+        case "range changed and back":
+            scene.focus.selection = NSRange(location: 3, length: 1)
+            _ = watch.context
+            scene.focus = focus
+        default: scene.picture = Self.caret
+        }
+        var binds = 0
+        let result = try await control.perform(args, bind: { window in
+            binds += 1
+            var image = try await scene.read(window)
+            image?.captureID = "binding-\(binds)"
+            if state != "persistent" { scene.picture = Self.blue }
+            return image
+        }, act: { _, image in
+            #expect(image.png == Self.blue)
+            #expect(image.captureID == "binding-2")
+            #expect(watch.stillShowing(image))
+            scene.input += 1
+            scene.picture = Self.red
+            return NodeResult(text: "Typed.")
+        })
+        if state == "restored" {
+            #expect(result.ok)
+            #expect(binds == 2)
+            #expect(scene.input == 1)
+            #expect(result.frame?["after"] == .string(ticket))
+            #expect(result.image == Self.red)
+        } else {
+            #expect(!result.ok)
+            #expect(result.resultCode == "stale_view")
+            #expect(result.frame?["after"] == nil)
+            #expect(binds <= 1)
+            #expect(scene.input == 0)
+            if ["nontext", "no range", "no focus"].contains(state) { #expect(scene.reads == 3) }
+        }
+        let replay = try await scene.perform(control, ticket: ticket)
+        #expect(!replay.ok)
+        #expect(scene.input == (state == "restored" ? 1 : 0))
+    }
+
+    @Test(arguments: ["stale", "different", "denied", "held", "expired", "cancelled", "revoked", "range", "lost", "late", "newer preview"])
+    func theSecondBindingIsStillAnOrdinaryFreshOneUseBind(_ state: String) async throws {
+        let scene = Scene()
+        scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 0, length: 3))
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"])
+        let args: [String: JSONValue] = ["action": .object(["type": .string("type"), "text": .string("text")]), "frame_ticket": ticket]
+        var binds = 0
+        let result = try await control.perform(args, bind: { window in
+            binds += 1
+            if binds == 1 {
+                scene.picture = Self.caret
+                let first = try await scene.read(window)
+                scene.picture = Self.blue
+                return first
+            }
+            if state == "stale" { scene.at = scene.now - .seconds(1) }
+            if state == "different" { scene.picture = Self.caret }
+            let rebound = try await scene.read(window)
+            switch state {
+            case "denied": scene.permitted = false
+            case "held": watch.holdInput()
+            case "expired": scene.now += .seconds(180)
+            case "revoked": watch.stop()
+            case "cancelled": control.invalidate()
+            case "range": scene.focus.selection = NSRange(location: 0, length: 1)
+            case "lost": scene.focus = WindowFocus()
+            case "late": scene.now += .milliseconds(550)
+            case "newer preview":
+                scene.picture = Self.red
+                _ = await watch.observe(after: scene.now)
+            default: break
+            }
+            return rebound
+        }, act: { _, _ in
+            scene.input += 1
+            return NodeResult(text: "Typed.")
+        })
+        #expect(binds == 2)
+        #expect(!result.ok)
+        #expect(result.frame?["after"] == nil)
+        #expect(scene.input == 0)
+    }
+
+    @Test func aSelectionChangeDuringAnApprovalInvalidatesTheFinalDispatchGuard() async throws {
+        let scene = Scene()
+        scene.focus = WindowFocus(field: "reference" as NSString, selection: NSRange(location: 3, length: 0))
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let initial = try await scene.perform(control)
+        let ticket = try #require(initial.frame?["ticket"])
+        let args: [String: JSONValue] = ["action": .object(["type": .string("type"), "text": .string("test")]), "frame_ticket": ticket]
+        let result = try await control.perform(args, bind: scene.read) { _, bound in
+            #expect(watch.stillShowing(bound))
+            scene.focus.selection = NSRange(location: 0, length: 3)
+            #expect(!watch.stillShowing(bound))
+            return NodeResult(ok: false, error: "Selection changed.", resultCode: "stale_view")
+        }
+        #expect(result.resultCode == "stale_view")
+        #expect(result.frame?["after"] == nil)
+        #expect(result.frame?["ticket"] != ticket)
     }
 
     @Test func aSlowEffectIsTaggedAfterTheBoundInputAndNotAfterAFocusChange() async throws {
@@ -387,6 +586,32 @@ struct LiveDesktopTests {
         watch.releaseInput()
         #expect(await watch.mayAct())
         #expect(watch.acceptingInput)
+    }
+
+    @Test(arguments: ["Actually, what is a haiku?", "No worries, what is the time?", "Actually, separately, tell me a joke.",
+                      "Wait, how old is the sun?", "Actually, could you tell me a joke?", "No thank you, John.",
+                      "Actually, another question: is this ready?", "No need to worry.", "Wait, while you work, tell me about Pluto.",
+                      "Actually, please explain the word blue.", "Actually, unrelated, why are leaves green?", "No trouble at all."])
+    func aPrefixOfAnIndependentQuestionNeverCancelsAnActiveRequest(_ words: String) {
+        for i in words.indices {
+            let part = String(words[...i])
+            let intent = DesktopSpeech.interruption(part)
+            #expect(intent == .none || intent == .partial, "\(part)")
+        }
+        #expect(DesktopSpeech.interruption(words) == .none)
+    }
+
+    @Test(arguments: ["Actually, wh", "Actually, se", "No wor", "No pro", "Wait, w", "Actually, could y", "Actually, the wo"])
+    func anAmbiguousCueHoldsUntilTheSuffixSettles(_ words: String) {
+        var speech = DesktopSpeech()
+        let intent = DesktopSpeech.interruption(words)
+        #expect(intent == .partial)
+        speech.heard(intent, at: 2)
+        #expect(speech.holdInput(now: 4, waiting: false) == nil)
+        speech.heard(.none, at: 4)
+        #expect(speech.holdInput(now: 4.4, waiting: false) == false)
+        #expect(DesktopSpeech.interruption("Actually, select the blue tile.") == .correction)
+        #expect(DesktopSpeech.interruption("Wait, stop.") == .stop)
     }
 
     @Test func onlySettledNavigationGetsTheShortScreenPath() {

@@ -72,6 +72,7 @@ enum DesktopReplay {
             let target: ObservedWindow
             let png: String
             let sensitive: Bool
+            let focus: WindowFocus
         }
 
         private let wire = Wire()
@@ -89,6 +90,11 @@ enum DesktopReplay {
         private var target: ObservedWindow? {
             guard permitted, let front, let surface = surfaces[front], !surface.sensitive else { return nil }
             return surface.target
+        }
+
+        private var activeSurface: LiveWindow.Surface? {
+            guard let target, let surface = surfaces[target.windowID] else { return nil }
+            return (target, surface.focus)
         }
 
         func start() async throws {
@@ -154,14 +160,24 @@ enum DesktopReplay {
                 let frame = CGRect(x: event["x"]?.integer ?? 0, y: event["y"]?.integer ?? 0, width: w, height: h)
                 let target = ObservedWindow(pid: pid, windowID: id, frame: frame)
                 guard WindowImage(window: target, png: png, captured: .now) != nil else { return false }
-                surfaces[id] = Surface(app: app, target: target, png: png, sensitive: event["sensitive"]?.bool == true)
+                var focus = WindowFocus()
+                if let field = event["field"]?.string, !field.isEmpty {
+                    focus.field = field as NSString
+                    focus.characters = event["characters"]?.integer
+                    if let range = event["selection"]?.array {
+                        guard range.count == 2, let location = range[0].integer, let length = range[1].integer else { return false }
+                        focus.selection = NSRange(location: location, length: length)
+                        guard focus.editable else { return false }
+                    }
+                }
+                surfaces[id] = Surface(app: app, target: target, png: png, sensitive: event["sensitive"]?.bool == true, focus: focus)
                 if event["front"]?.bool != false { front = id }
             case "session":
                 if event["active"]?.bool == true {
                     let ms = event["lifetime_ms"]?.integer ?? 180_000
                     guard (1...180_000).contains(ms) else { return false }
                     let watch = LiveWindow(permitted: { [weak self] in self?.permitted == true },
-                                           current: { [weak self] in self?.target }, lifetime: .milliseconds(ms),
+                                           current: { [weak self] in self?.activeSurface }, lifetime: .milliseconds(ms),
                                            capture: { [weak self] in self?.sample($0, binding: false) })
                     if !brain.beginDesktop(watch) { emit("session", ["active": false, "refused": true]) }
                 } else { brain.desktop?.stop() }
@@ -209,7 +225,9 @@ enum DesktopReplay {
         private func execute(_ tools: NodeTools, _ name: String, _ args: [String: JSONValue]) async -> NodeResult {
             guard let run = tools.run?.id, let control = tools.windowControl, brain.desktop?.authorized == true,
                   !Task.isCancelled else { return .failed("Outside the fixture.") }
-            if name == "open_app", let app = args["name"]?.string, focus(app, id: run) { return NodeResult(text: "Focused \(app).") }
+            if name == "open_app", let app = args["name"]?.string, focus(app, id: run), let target {
+                return NodeResult(text: "Focused \(app).", windowContext: brain.desktop?.context(for: target.pid))
+            }
             guard name == "computer", args["live_desktop"]?.bool == true else { return .failed("Unsupported fixture tool.") }
             do {
                 return try await control.perform(args, bind: { [self] in

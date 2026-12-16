@@ -10,6 +10,15 @@ struct DesktopSpeech {
 
     enum Interruption { case stop, correction, partial, none }
 
+    private static let independent = [
+        "to interrupt", "separate", "separately", "unrelated", "another thing", "another request", "another question",
+        "new task", "new question", "while you", "also", "what", "why", "how", "who", "when", "where", "which",
+        "tell me", "explain", "read me", "read aloud", "the word", "quote", "say", "type", "dictate", "do not",
+        "don't", "never", "i wanted to ask", "i meant to ask", "i have a question", "do you know", "help me understand",
+    ]
+    private static let reassurance = ["worries", "problem", "thanks", "thank you", "matter", "one", "way", "need to", "rush", "trouble"]
+    private static let leads = ["can you", "could you", "would you", "please", "sorry", "no", "nope", "actually", "wait", "hang on", "hold on"]
+
     static func normalize(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" }.joined(separator: " ")
@@ -21,10 +30,13 @@ struct DesktopSpeech {
         let words = normalize(trimmed)
         let said = words.replacing(#/^(?:(?:um+|uh+|er+|ah+|hmm+|oh|okay|ok|please) )+/#, with: "")
         if said.wholeMatch(of: #/(?:(?:sorry|actually|wait|no|please) )*(?:stop|cancel|never mind|nevermind)(?: that)?(?: now| please)?/#) != nil { return .stop }
-        if said.contains(#/^no (?:worries|problem|thanks|thank you|matter|one|way|need to)\b/#) { return .none }
         if said.wholeMatch(of: #/(?:um+|uh+|er+|ah+|hmm+|oh|actually|sorry|oops|wait|hold on|hang on|excuse me|no|nope|i mean|i meant|instead|correction)/#) != nil { return .partial }
         let tail = said.replacing(#/^(?:(?:actually|sorry|oops|my mistake|my bad|excuse me|wait|hang on|hold on|no|nope|please|(?:can|could|would) you) )+/#, with: "")
-        if tail.contains(#/^(?:to interrupt|separate(?:ly)?|unrelated|another (?:thing|request|question)|new (?:task|question)|while you|also|what|why|how|who|when|where|tell me|explain|read (?:me|aloud)|the word|quote|say|type|dictate|do not|don't|never)\b/#) { return .none }
+        let starts = said.hasPrefix("no ") ? independent + reassurance : independent
+        if starts.contains(where: { tail == $0 || tail.hasPrefix($0 + " ") || tail.hasPrefix($0 + "'") }) { return .none }
+        if tail != said, starts.contains(where: { $0.hasPrefix(tail) }) || leads.contains(where: { $0.hasPrefix(tail) }) {
+            return .partial
+        }
         if tail.contains(#/^(?:i (?:mean|meant|wanted)|correction|scratch that|not that|the other|instead|make that|(?:change|switch|replace|correct) (?:it|that|this|(?:the|my) (?:selection|choice|target|one|answer|destination)))\b/#) { return .correction }
         if tail.contains(#/^(?:please )?(?:pick|use|choose|select|click|tap|switch to|change|make (?:it|that)|go with|try)\b/#),
            tail.contains(#/\b(?:instead|rather than|not the|the other)\b/#) || said.contains(#/^(?:sorry|oops|my mistake|my bad|excuse me)\b/#) { return .correction }

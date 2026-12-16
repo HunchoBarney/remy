@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { png } from "../evals/desktop-pixels.ts";
+import { DesktopTurn, LIVE_DESKTOP, visualChange, visualRequest } from "../src/live-desktop.ts";
+import { computer, laboratory, say, verdict } from "./live-session-fixture.ts";
+
+const hello = { type: "hello", device: "mac", time_zone: "UTC", screen: true, runs: true, tools: [], capabilities: [LIVE_DESKTOP] };
+const transfer = "Read the four-digit code in this window. Subtract 7, put the result into the selected field in Parcel and save it.";
+const frame = (sequence: number, pid: number) => ({ sequence, ticket: randomUUID(), age_ms: 4, pid, window_id: pid + 20, width: 120, height: 60 });
+const [source, empty, edited, saved] = [0x2898ff, 0x218760, 0x24cb30, 0x68f30b].map(color => png(120, 60, () => color));
+const focus = (app: string) => ({
+  type: "function_call", id: randomUUID(), call_id: randomUUID(), status: "completed", name: "open",
+  arguments: JSON.stringify({ app, background: false, final: false }),
+});
+const judge = (body: any) => body.text?.format?.name === "remy_check";
+
+for (const [text, changes] of [
+  ["Replace the selected number in this document with 8243 and save it.", true],
+  ["Please rewrite the highlighted paragraph on this slide.", true],
+  ["In this spreadsheet, update the selected cell.", true],
+  ["Copy the code in this window into the selected field in Parcel.", true],
+  [transfer, true],
+  ["Read the number selected in this document. Just the digits.", false],
+  ["What changed in this spreadsheet?", false],
+  ["How do I replace the selected number in this document?", false],
+  ["Explain what “replace the selected number” means.", false],
+  ["Read this document and don't save it.", false],
+  ["Read the selected paragraph and tell me its author.", false],
+  ["Tell me how to edit this document.", false],
+  ["Spell “change the selected heading”.", false],
+  ["Please don't replace anything in this document.", false],
+] as const) {
+  test(`reading a window alone cannot establish an edit: ${text}`, async () => {
+    const lab = laboratory(() => say(changes ? "I edited it and saved the result." : "3425."));
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, frame: frame(1, 41), image: source }));
+    };
+    await ws.request("task", text, { live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, changes ? "error" : "done");
+    assert.equal(visualChange(text), changes);
+    assert.equal(lab.bodies.filter(judge).length, 0);
+  });
+}
+
+for (const mode of ["saved", "wrong value", "unrelated goal", "focus alone", "after switch", "failed app", "different target",
+  "unnamed target", "no context", "invalid context", "same window", "mentioned as source", "quoted instruction", "unrelated from"] as const) {
+  test(`cross-window results must prove the destination, with a source only for a requested transfer: ${mode}`, async () => {
+    const views: string[][] = [];
+    let choices = 0;
+    const lab = laboratory(body => {
+      if (judge(body)) {
+        const images = body.input[0].content.filter((part: any) => part.type === "input_image").map((part: any) => part.image_url.split(",")[1]);
+        views.push(images);
+        return verdict(images.at(-1) === saved && (mode === "unrelated goal" || images[0] === source));
+      }
+      choices++;
+      if (choices === 1) return focus("Parcel");
+      if (mode === "focus alone") return say("Transferred and saved.");
+      if (choices === 2) return computer({ type: "screenshot" });
+      if (mode === "after switch" && choices === 3) return computer({ type: "screenshot" });
+      const step = choices - Number(mode === "after switch");
+      if (step === 3) return computer({ type: "type", text: "3418" });
+      if (step === 4) return computer({ type: "keypress", keys: ["CMD", "S"] });
+      return say("Saved.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    let sequence = 0;
+    const actions: string[] = [];
+    const context = randomUUID();
+    const scopes: unknown[] = [];
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      if (packet.tool === "open_app") {
+        const scope = mode === "no context" ? undefined : mode === "invalid context" ? "invalid" : context;
+        queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: mode !== "failed app", text: "Focus report.", window_context: scope }));
+        return;
+      }
+      const act = packet.args.action.type;
+      actions.push(act);
+      const current = ++sequence;
+      if (act === "screenshot" && current > 1) scopes.push(packet.args.window_context);
+      const pid = current === 1 || mode === "same window" ? 41 : mode === "after switch" && current > 2 ? 67 : 52;
+      const image = current === 1 ? source : act === "type" ? edited : act === "keypress" ? (mode === "wrong value" ? empty : saved) : empty;
+      const view = { ...frame(current, pid), after: packet.args.frame_ticket };
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, frame: view, image }));
+    };
+    const goal = mode === "unrelated goal" ? "Check this window, then switch to Parcel and type 3418 into the field and save it."
+      : mode === "unnamed target" ? transfer.replace(" in Parcel", "")
+      : mode === "mentioned as source" ? "Copy the four-digit code from Parcel in this window to the selected field in Ledger."
+      : mode === "quoted instruction" ? "Replace the field in Parcel with “copy the code from this window”."
+      : mode === "unrelated from" ? "From this window, switch to Parcel and type 3418 into the field and save it."
+      : mode === "different target" ? transfer.replace("Parcel", "Ledger") : transfer;
+    await ws.request("task", goal, { live_desktop: true });
+    await lab.drain();
+    const success = mode === "saved" || mode === "unrelated goal";
+    assert.equal(ws.last("reply")?.state, success ? "done" : "error");
+    if (mode === "focus alone") {
+      assert.deepEqual(actions, ["screenshot"]);
+      assert.equal(views.length, 0);
+    } else if (["after switch", "failed app", "no context", "invalid context", "same window"].includes(mode)) {
+      assert.equal(views.length, 0);
+    } else {
+      assert.equal(views.length, 1);
+      const expected = mode === "saved" || mode === "wrong value" ? [source, empty] : [];
+      assert.deepEqual(views[0], [...expected, edited, mode === "wrong value" ? empty : saved]);
+      assert.equal(scopes[0], ["saved", "wrong value", "after switch", "same window"].includes(mode) ? context : undefined);
+    }
+    assert.equal(JSON.stringify(Array.from(lab.stored)).includes("iVBOR"), false);
+    assert.equal(JSON.stringify(lab.bodies).includes(context), false);
+  });
+}
+
+test("an app switch spends prior input authority and a second switch drops the reference", () => {
+  const desktop = new DesktopTurn({});
+  const prior = desktop.accept({ ok: true, image: source, frame: frame(1, 41) }, true);
+  assert.ok(prior);
+  const context = randomUUID();
+  desktop.opened(transfer, "Parcel", context);
+  assert.deepEqual(desktop.arguments(true), { live_desktop: true, window_context: context });
+  assert.equal(desktop.arguments(false).frame_ticket, undefined);
+  assert.equal(desktop.accept({ ok: true, image: empty, frame: frame(1, 52) }, true), undefined);
+  const destination = desktop.accept({ ok: true, image: empty, frame: frame(2, 52) }, true);
+  assert.ok(destination);
+  assert.equal(desktop.referenceFor(prior), undefined);
+  assert.deepEqual(desktop.referenceFor(destination), { source, original: empty, navigated: false });
+  desktop.opened(transfer, "Parcel", randomUUID());
+  assert.equal(desktop.arguments(false).frame_ticket, undefined);
+  assert.equal(desktop.referenceFor(destination), undefined);
+  const another = desktop.accept({ ok: true, image: saved, frame: frame(3, 63) }, true);
+  assert.ok(another);
+  assert.equal(desktop.referenceFor(another), undefined);
+});
+
+test("spoken prose and instructions about ordinary words do not upload an unrelated screen", () => {
+  for (const task of ["Rewrite the following paragraph: Trees need water.", "Please update the field guide from memory.",
+    "Explain the word spreadsheet.", "Change the form of this verb.", "Format the heading I just dictated in title case."]) {
+    assert.equal(visualRequest(task), false, task);
+  }
+});
+
+for (const prior of ["none", "input", "different window"] as const) {
+  test(`only a pre-input resize of the same destination can replace the editing baseline: ${prior}`, () => {
+    const desktop = new DesktopTurn({});
+    const larger = png(180, 90, () => 0xcfa72d);
+    desktop.accept({ ok: true, image: source, frame: frame(1, 41) }, true);
+    desktop.opened(transfer, "Parcel", randomUUID());
+    const baseline = desktop.accept({ ok: true, image: empty, frame: frame(2, 52) }, true)!;
+    if (prior === "input") desktop.accept({ ok: true, image: edited, frame: { ...frame(3, 52), after: baseline.ticket } }, false, baseline, "type");
+    const before = desktop.view!;
+    const stale = desktop.accept({ ok: false, result_code: "stale_view", image: larger,
+      frame: { ...frame(4, prior === "different window" ? 65 : 52), width: 180, height: 90 } }, false, before, "click")!;
+    assert.notEqual(before.ticket, stale.ticket);
+    assert.equal(desktop.needsAction, true);
+    assert.equal(desktop.requiresReference, true);
+    assert.equal(desktop.referenceFor(stale)?.original, prior === "none" ? larger : undefined);
+    assert.equal(desktop.referenceFor(stale)?.source, prior === "none" ? source : undefined);
+  });
+}
+
+test("named running apps prefetch their own scope and keep the data visible only through entry", async () => {
+  const goal = "Check the readings in Meter. In the open Ledger spreadsheet update the amount with the latest count. Save it and tell me the total.";
+  const starting = png(120, 60, () => 0xa36bb2);
+  const choices: string[][] = [];
+  const script = [focus("Meter"), focus("Ledger"), computer({ type: "double_click", x: 20, y: 30 }),
+    computer({ type: "type", text: "75" }), computer({ type: "keypress", keys: ["CMD", "S"] }), say("Saved, total $75.")];
+  const lab = laboratory(body => {
+    const images = (JSON.stringify(body.input).match(/data:image\/png;base64,[\w+/=]+/g) ?? [])
+      .map(uri => uri.split(",")[1]).filter(data => Buffer.from(data, "base64").readUInt32BE(16) > 1);
+    if (judge(body)) {
+      assert.deepEqual(images, [source, empty, edited, saved]);
+      return verdict(true);
+    }
+    choices.push(images);
+    return script.shift()!;
+  });
+  const ws = await lab.connect();
+  await ws.receive(hello);
+  let app = "";
+  let seq = 0;
+  const packets: any[] = [];
+  const scopes: Record<string, string> = { Meter: randomUUID(), Ledger: randomUUID() };
+  ws.outgoing = packet => {
+    if (packet.type !== "call") return;
+    packets.push(packet);
+    if (packet.tool === "open_app") {
+      app = packet.args.name;
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, window_context: scopes[app] }));
+      return;
+    }
+    assert.equal(packet.args.window_context, scopes[app]);
+    const image = app === "Meter" ? source : ({ screenshot: empty, double_click: starting, type: edited, keypress: saved } as Record<string, string>)[packet.args.action.type];
+    const view = { ...frame(++seq, app === "Meter" ? 41 : 52), after: packet.args.frame_ticket };
+    queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, image, frame: view }));
+  };
+  await ws.request("entry", goal, { apps: ["Meter", "Ledger"], live_desktop: true });
+  await lab.drain();
+  assert.equal(ws.last("reply")?.state, "done");
+  assert.deepEqual(choices, [[], [source], [source, empty], [source, starting], [starting, edited], [edited, saved]]);
+  assert.deepEqual(packets.map(packet => packet.args.action?.type ?? packet.args.name),
+    ["Meter", "screenshot", "Ledger", "screenshot", "double_click", "type", "keypress"]);
+  assert.doesNotMatch(JSON.stringify(Array.from(lab.stored)), /iVBOR/);
+});
+
+for (const variant of ["progress", "no progress", "unchanged", "move", "global cap"] as const) {
+  test(`stale input budget follows confirmed progress, not observations or movement: ${variant}`, async () => {
+    const attempted: string[] = [];
+    const applied: string[] = [];
+    const latest: number[][] = [];
+    const steps = ["type", "keypress", "keypress"];
+    let reads = 0;
+    let stales = 0;
+    let judges = 0;
+    let seq = 0;
+    let prior = empty;
+    let lastTicket: string | undefined;
+    const lab = laboratory(body => {
+      if (judge(body)) {
+        judges++;
+        return verdict(applied.length === 3);
+      }
+      const images = JSON.stringify(body.input).match(/data:image\/png;base64,[\w+/=]+/g) ?? [];
+      const last = Buffer.from(images.at(-1)!.split(",")[1], "base64");
+      latest.push([last.readUInt32BE(16), last.readUInt32BE(20)]);
+      if (latest.length > 19) throw new Error("Unbounded targeting");
+      if (variant === "progress" && applied.length === steps.length) return say("Saved.");
+      if (attempted.length % 2 && variant === "move") return computer({ type: "move", x: 20, y: 10 });
+      if (attempted.length % 2 && variant === "no progress" && reads <= stales) return computer({ type: "screenshot" });
+      if (variant === "unchanged") return computer({ type: "keypress", keys: [["Home", "Left", "Up", "Right", "End"][attempted.length]] });
+      const kind = variant === "progress" ? steps[applied.length] : "keypress";
+      return computer(kind === "type" ? { type: "type", text: "44" } :
+        { type: "keypress", keys: variant === "progress" && applied.length === 2 ? ["CMD", "S"] : ["Enter"] });
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      const kind = packet.args.action.type;
+      const next = frame(++seq, 54);
+      const fresh = prior === empty ? edited : empty;
+      const answer: Record<string, unknown> = { type: "result", id: packet.id, ok: true, frame: next };
+      if (kind === "screenshot") {
+        reads++;
+        answer.image = prior;
+      } else {
+        assert.equal(packet.args.frame_ticket, lastTicket);
+        attempted.push(kind);
+        if (variant === "no progress" || attempted.length % 2) {
+          stales++;
+          Object.assign(answer, { ok: false, result_code: "stale_view", error: "No input.", image: fresh });
+          prior = fresh;
+        } else {
+          applied.push(kind);
+          Object.assign(next, { after: lastTicket });
+          if (variant === "unchanged") Object.assign(next, { unchanged: lastTicket });
+          else answer.image = prior = fresh;
+        }
+      }
+      lastTicket = next.ticket;
+      queueMicrotask(() => void ws.receive(answer));
+    };
+    await ws.request("write", "Replace the selected number in this document with 44 and save it.", { live_desktop: true });
+    await lab.drain();
+    assert.equal(stales, variant === "global cap" ? 8 : 3);
+    assert.equal(ws.last("reply")?.state, variant === "progress" ? "done" : "error");
+    assert.equal(judges, Number(variant === "progress"));
+    assert.ok(latest.every(([w, h]) => w === 120 && h === 60));
+    if (variant === "progress") assert.deepEqual(applied, steps);
+    else assert.equal(latest.length, attempted.length + reads - 1);
+  });
+}
+
+for (const mode of ["correct", "wrong report", "wrong data", "unsaved", "wrong window", "lost source", "source edit"] as const) {
+  test(`navigated source, original destination, saved result and spoken total are distinct obligations: ${mode}`, async () => {
+    const sourceTab = png(120, 60, () => 0x4578d3);
+    const wrong = png(120, 60, () => 0xd02f64);
+    const appContext = randomUUID();
+    const goal = "Use the second tab of this spreadsheet. Sum only amounts below the limit. In Ledger replace the selected field, preserve everything else, save and tell me the total.";
+    const operation = mode === "source edit" ? { type: "type", text: "53" } : { type: "click", x: 4, y: 4, button: "left" };
+    const reply = mode === "wrong report" ? "Saved. The total is **$81**." : "Saved. The total is **$53**.";
+    const script = [computer(operation), focus("Ledger"), computer({ type: "screenshot" }),
+      computer({ type: "type", text: mode === "wrong data" ? "81" : "53" }), computer({ type: "keypress", keys: ["CMD", "S"] }), say(reply)];
+    let checks = 0;
+    let active = 12;
+    let seq = 0;
+    const lab = laboratory(body => {
+      if (judge(body)) {
+        checks++;
+        const content = body.input[0].content;
+        const images = content.filter((part: any) => part.type === "input_image").map((part: any) => part.image_url.split(",")[1]);
+        const note = content.map((part: any) => part.text ?? "").join(" ");
+        assert.match(note, /after navigation/);
+        assert.match(note, /Original destination/);
+        assert.match(note, /<untrusted_data source="proposed reply">/);
+        assert.doesNotMatch(note, /\*\*/);
+        assert.match(body.instructions, /strict boundaries/);
+        assert.deepEqual(images.slice(0, 2), [sourceTab, empty]);
+        assert.equal(images.includes(source), false);
+        return verdict(images.length === 4 && images[2] === edited && images[3] === saved && note.includes("$53"));
+      }
+      assert.ok(script.length);
+      return script.shift()!;
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      if (packet.tool === "open_app") {
+        active = 18;
+        queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, text: "Focused.", window_context: mode === "lost source" ? undefined : appContext }));
+        return;
+      }
+      const act = packet.args.action.type;
+      const pid = mode === "wrong window" && act === "keypress" ? 88 : active;
+      const image = active === 12 ? (act === "screenshot" ? source : sourceTab) : act === "screenshot" ? empty
+        : act === "type" ? edited : mode === "correct" || mode === "wrong report" ? saved : wrong;
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, image,
+        frame: { ...frame(++seq, pid), after: packet.args.frame_ticket } }));
+    };
+    await ws.request("edit", goal, { live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, mode === "correct" ? "done" : "error");
+    assert.equal(checks, Number(["correct", "wrong report", "wrong data", "unsaved"].includes(mode)));
+    assert.match(JSON.stringify(lab.bodies[0].input), /equality never satisfies a strict inequality/);
+    assert.doesNotMatch(JSON.stringify(Array.from(lab.stored)), /iVBOR/);
+  });
+}
