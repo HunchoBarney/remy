@@ -166,6 +166,24 @@ struct LiveLinkTests {
         c.watch.stop()
     }
 
+    @Test func aTypedLiveTaskHoldsTheConversationOnlyWhileWorkAndGrantAreActive() {
+        let c = Connection()
+        c.hello([LiveWindow.capability])
+        #expect(c.link.beginDesktop(c.watch))
+        #expect(!c.link.hasDesktopWork)
+        for id in ["finished", "cancelled", "revoked"] {
+            c.link.recordRequest(id)
+            c.link.submit(id, ["type": "request", "via": "typed", "id": id, "text": "Read the chart in this window."])
+            #expect(c.link.hasDesktopWork)
+            switch id {
+            case "finished": c.link.handle(.object(["type": .string("reply"), "id": .string(id), "state": .string("done")]))
+            case "cancelled": c.link.stopRun(id)
+            default: c.watch.stop()
+            }
+            #expect(!c.link.hasDesktopWork)
+        }
+    }
+
     @Test func aLateReplyCannotSpeakForACancelledRun() {
         let c = Connection()
         var speech = 0

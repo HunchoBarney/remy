@@ -1308,7 +1308,8 @@ export function control(text: string, running: Addressable[], answering = false,
   const runs = running.map(steeringTask).sort((a, b) => b.started - a.started);
   if (!runs.length) return undefined;
   const said = text.trim().replace(/[.!?]+$/, "");
-  const correction = !answering && REDIRECT.test(said);
+  const correction = !answering && REDIRECT.test(said)
+    && !/^(?:no[,!.\s]+(?:worries|problem|thanks|thank you|need to|one)|(?:actually|wait)[,!.\s]+(?:separately|unrelated|while you|another question|new (?:task|question)|also|tell me|explain|what|where|why|how|who|when))\b/i.test(said);
   const command = !answering && !approval ? correctedCommand(said) : said;
   const negated = correction && NEGATED.exec(command);
   if (negated && STOP.test(negated[1])) return { kind: "keep" };

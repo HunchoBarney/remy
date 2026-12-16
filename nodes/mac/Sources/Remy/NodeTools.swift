@@ -267,6 +267,8 @@ final class NodeTools {
             args.removeValue(forKey: "frame_ticket")
             args.removeValue(forKey: "known_ticket")
             args.removeValue(forKey: "wait_for_change")
+            args.removeValue(forKey: "verify_after")
+            args.removeValue(forKey: "window_context")
         }
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }

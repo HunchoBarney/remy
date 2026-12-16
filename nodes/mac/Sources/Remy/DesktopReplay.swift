@@ -103,11 +103,12 @@ enum DesktopReplay {
             }
             brain.onRunEnded = { [weak self] in self?.voice.cancelRequest($0) }
             voice.desktopActive = { [weak self] in self?.brain.desktop?.authorized == true }
+            voice.holdOpen = { [weak self] in self?.brain.hasDesktopWork == true }
             voice.onLiveListening = { [weak self] in if !$0 { self?.brain.desktop?.stop() } }
             voice.onEndDesktop = { [weak self] in self?.brain.desktop?.stop() }
             voice.quietRoom = { [weak self] _ in self?.quiet == true }
-            voice.onSpeechDuringAction = { [weak self] in self?.brain.holdDesktopInput() }
-            voice.onStop = { [weak self] in self?.brain.stopSingleDesktopRun() }
+            voice.onInputHold = { [weak self] in self?.brain.holdDesktopInput($0) }
+            voice.onStop = { [weak self] in self?.brain.stopSingleDesktopRun() == true }
             voice.onInterrupt = { [weak self] in self?.brain.interruptVoice($0) == true }
             voice.onEarlyFocus = { [weak self] id, name in
                 guard let self, !Task.isCancelled, self.brain.desktop?.authorized == true, self.focus(name, id: id) else { return }

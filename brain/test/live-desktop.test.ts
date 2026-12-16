@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { DesktopTurn, LIVE_DESKTOP, desktopRequest, visualChange, visualRequest } from "../src/live-desktop.ts";
+import { openRequest } from "../src/open-item.ts";
+import { control } from "../src/runs.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY } from "../src/request-receipts.ts";
 import { stripReserved } from "../src/untrusted.ts";
 import { computer, laboratory, say, verdict } from "./live-session-fixture.ts";
@@ -25,11 +27,103 @@ test("only a final local request enables a screen session; model args cannot cho
   assert.equal(visualRequest("Change this document"), true);
   assert.equal(visualChange("Switch to Notes and select the title."), true);
   assert.equal(visualChange("How do I select the title?"), false);
-  assert.deepEqual(stripReserved({ live_desktop: true, frame_ticket: "borrowed", args: { known_ticket: "x", wait_for_change: true, color: "blue" } }), { args: { color: "blue" } });
+  assert.deepEqual(stripReserved({ live_desktop: true, frame_ticket: "borrowed", args: { known_ticket: "x", wait_for_change: true, verify_after: "x", window_context: "x", color: "blue" } }), { args: { color: "blue" } });
 });
+
+test("ordinary speech, quoted commands and explanations do not trigger a window upload", () => {
+  for (const prompt of ["What about the other one?", "That one.", "Tell me a story about a window.",
+    "What is this?", "Explain a menu.", "What does “click the icon” mean?",
+    "How do I select the button?", "Choose between coffee and tea.", "What is an app?"]) {
+    assert.equal(visualRequest(prompt), false, prompt);
+  }
+  const running = [{ id: "a", label: "Board", request: "Select the blue shape.", started: 1 }];
+  for (const prompt of ["No worries, John.", "No problem.", "Actually, separately, tell me a joke.", "Actually, what is a comet?"]) {
+    assert.equal(control(prompt, running), undefined, prompt);
+  }
+  assert.deepEqual(control("Actually, make it purple.", running), { kind: "redirect", run: "a" });
+  assert.deepEqual(control("Stop.", running), { kind: "stop", runs: ["a"] });
+});
+
+for (const variant of ["speech", "grounded", "changed", "different grant", "no context", "intervening", "expired"] as const) {
+  test(`ambiguous spoken references prefetch only in a recently grounded context: ${variant}`, async (t) => {
+    const lab = laboratory(() => say(lab.bodies.length === 1 ? "Pine." : "Otter."));
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const fields = { live_desktop: true, window_context: variant === "no context" ? undefined : randomUUID() };
+    const calls: any[] = [];
+    ws.outgoing = (packet) => {
+      if (packet.type !== "call") return;
+      calls.push(packet);
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, image: calls.length === 1 ? blue : green, frame: frame(1) }));
+    };
+    const first = variant === "speech"
+      ? "Falcon pairs with Pine, and Fir pairs with Otter. Which one goes with Falcon? Just the name."
+      : "Which label is beside Falcon in this window?";
+    await ws.request("first", first, fields);
+    await lab.drain();
+    assert.equal(calls.length, variant === "speech" ? 0 : 1);
+    if (variant === "expired") {
+      const expired = Date.now() + 20_000;
+      t.mock.method(Date, "now", () => expired);
+    }
+    if (variant === "intervening") {
+      await ws.request("unrelated", "What is the capital of Germany?", fields);
+      await lab.drain();
+    }
+    if (variant === "changed" || variant === "different grant") fields.window_context = randomUUID();
+    await ws.request("second", "What about the other one?", fields);
+    await lab.drain();
+    const grounded = variant === "grounded";
+    const current = JSON.stringify(lab.bodies.at(-1)?.input);
+    assert.equal(current.includes("data:image"), grounded);
+    assert.ok(!current.includes(blue));
+    assert.equal(calls.filter((c) => c.run === "second").length, Number(grounded));
+    if (grounded) {
+      assert.equal(calls[1].args.window_context, fields.window_context);
+      assert.equal(calls[1].args.known_ticket, undefined);
+      assert.ok(current.includes(green));
+    }
+    assert.doesNotMatch(JSON.stringify(Array.from(lab.stored)), /iVBORw0/);
+  });
+}
+
+test("exact item names, app names and titles stay literal when they contain a conjunction", () => {
+  for (const label of ["Point and Click", "Field and Stream", "Document called Maps and Select Views", "“Fixture and select the blue tile”"]) {
+    assert.equal(openRequest(`Open ${label}.`, ["Fixture"])?.label, label);
+  }
+  assert.equal(openRequest("Open Fixture.", ["Fixture"])?.launch, true);
+  assert.equal(openRequest("Open A and Click This.", ["A and Click This"])?.launch, true);
+});
+
+for (const phrase of ["Open Fixture and select", "Open Fixture and click", "Open Fixture and then select", "Switch to Fixture and select"]) {
+  test(`coordinated application navigation stays in the bound controller: ${phrase}`, async () => {
+    const lab = laboratory((body) => isJudge(body) ? verdict(true) : lab.bodies.length === 1 ? computer(click) : say("Selected."));
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      calls.push(packet);
+      const current = { ...frame(calls.length), after: packet.args.frame_ticket };
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, frame: current, image: calls.length === 1 ? blue : green }));
+    };
+    await ws.request("open", `${phrase} the blue tile.`, { apps: ["Fixture"], early_app: "Fixture", live_desktop: true });
+    await lab.drain();
+    assert.deepEqual(calls.map(c => [c.tool, c.args.action?.type, c.args.live_desktop]), [["computer", "screenshot", true], ["computer", "click", true]]);
+    assert.ok(calls[1].args.frame_ticket);
+    assert.match(JSON.stringify(lab.bodies[0].input), /already brought this running app forward/);
+    assert.doesNotMatch(JSON.stringify(lab.bodies[0].input), /outstanding goal is to open this exact/);
+    assert.equal(lab.bodies.filter(isJudge).length, 1);
+    assert.equal(ws.last("reply")?.state, "done");
+  });
+}
 
 test("frame cache refuses ambiguous evidence, wrong targets, old tickets, late images and replay", () => {
   const desktop = new DesktopTurn({});
+  for (const image of ["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="]) {
+    assert.equal(desktop.accept({ ok: true, image, frame: { ...frame(1), width: 1, height: 1 } }, true), undefined);
+  }
   const first = frame(1);
   const before = desktop.accept({ ok: true, image: red, frame: first }, true)!;
   assert.ok(before);
@@ -142,6 +236,7 @@ for (const mode of ["good", "batch", "stale", "wrong", "unchanged", "other-windo
     const passed = ["good", "stale", "batch"].includes(mode);
     assert.equal(ws.last("reply")?.state, passed ? "done" : "error");
     assert.equal(judges, passed || mode === "wrong" ? 1 : 0);
+    if (mode === "wrong" || mode === "other-window") assert.equal(calls.filter((c) => c.args.wait_for_change).length, 0);
     if (passed) {
       assert.equal(calls.length, mode === "stale" ? 3 : 2);
       assert.ok(JSON.stringify(lab.bodies.at(-1)?.input).includes(green));
@@ -154,7 +249,8 @@ for (const timing of ["no input", "first look unchanged", "loading", "reverted",
     const lab = laboratory((body) => {
       if (isJudge(body)) {
         if (timing === "malformed verdict") return say('{"achieved":true}');
-        return verdict(JSON.stringify(body.input).includes(green));
+        const achieved = JSON.stringify(body.input).includes(green);
+        return verdict(achieved, timing === "loading" && !achieved);
       }
       if (lab.bodies.length === 1 && timing !== "no input") return computer(click);
       if (lab.bodies.length === 2 && timing === "reverted") return computer({ type: "screenshot" });
@@ -188,11 +284,112 @@ for (const timing of ["no input", "first look unchanged", "loading", "reverted",
     if (good) {
       assert.equal(judges.length, timing === "loading" ? 2 : 1);
       assert.equal(calls.at(-1).args.wait_for_change, true);
+      assert.equal(calls.at(-1).args.verify_after, first.ticket);
+      assert.ok(judges[0].text.format.schema.required.includes("settling"));
       const evidence = JSON.stringify(judges.at(-1)?.input);
       assert.ok(evidence.indexOf(blue) >= 0 && evidence.indexOf(green) > evidence.indexOf(blue));
     } else if (timing !== "malformed verdict") assert.equal(judges.length, 0);
   });
 }
+
+for (const detail of ["stable", "reverted", "replaced", "different window"] as const) {
+  test(`an answer delayed inside the independent checker refreshes its exact evidence: ${detail}`, async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const lab = laboratory((body) => {
+      if (!isJudge(body)) return lab.bodies.length === 1 ? computer(click) : say("Selected.");
+      now += 755;
+      return verdict(true);
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const first = frame(1);
+    const calls: any[] = [];
+    ws.outgoing = c => {
+      if (c.type !== "call") return;
+      calls.push(c);
+      const current = calls.length === 1 ? first : { ...frame(calls.length), after: first.ticket };
+      if (calls.length > 2 && detail === "different window") current.window_id++;
+      const image = calls.length === 1 ? blue : calls.length === 2 || detail === "stable" ? green : detail === "reverted" ? blue : red;
+      queueMicrotask(() => void ws.receive({ type: "result", id: c.id, ok: true, frame: current, image }));
+    };
+    await ws.request("slow", goal, { live_desktop: true });
+    await lab.drain();
+    assert.equal(ws.last("reply")?.state, detail === "stable" ? "done" : "error");
+    assert.deepEqual(calls.map(c => c.args.action.type), ["screenshot", "click", "screenshot"]);
+    assert.equal(calls[2].args.verify_after, first.ticket);
+    assert.equal(calls[2].args.wait_for_change, undefined);
+    assert.equal(lab.bodies.filter(isJudge).length, 1);
+  });
+}
+
+for (const outcome of ["reverted", "different", "unchanged", "moved again", "wrong window"] as const) {
+  test(`a pointer move supersedes the earlier click image: ${outcome}`, { timeout: 5000 }, async () => {
+    const lab = laboratory((body) => {
+      if (isJudge(body)) return verdict(JSON.stringify(body.input).includes(green));
+      if (lab.bodies.length === 1) return computer(click);
+      if (lab.bodies.length === 2 || (outcome === "moved again" && lab.bodies.length === 3)) {
+        return computer({ type: "move", x: 28 + lab.bodies.length, y: 12 });
+      }
+      return say("Selected the blue tile.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    let previous: string | undefined, source: string | undefined;
+    ws.outgoing = (c) => {
+      if (c.type !== "call") return;
+      calls.push(c);
+      const action = c.args.action.type;
+      if (action !== "screenshot") source = c.args.frame_ticket;
+      const current: any = { ...frame(calls.length), after: source };
+      const result: any = { type: "result", id: c.id, ok: true, frame: current };
+      if (calls.length === 1) result.image = blue;
+      else if (action === "click") result.image = green;
+      else if (outcome === "unchanged" || (outcome === "moved again" && calls.length === 3)) current.unchanged = previous;
+      else result.image = outcome === "different" ? red : blue;
+      if (outcome === "wrong window" && calls.length >= 3) current.window_id++;
+      previous = current.ticket;
+      queueMicrotask(() => void ws.receive(result));
+    };
+    await ws.request("run", goal, { live_desktop: true });
+    await lab.drain();
+    const judges = lab.bodies.filter(isJudge);
+    assert.equal(ws.last("reply")?.state, outcome === "unchanged" ? "done" : "error");
+    assert.equal(calls.filter((c) => c.args.action.type === "click").length, 1);
+    assert.equal(calls.filter((c) => c.args.action.type === "move").length, outcome === "moved again" ? 2 : 1);
+    assert.equal(judges.length, outcome === "unchanged" || outcome === "different" ? 1 : 0);
+    if (judges.length) {
+      const images = judges[0].input[0].content.filter((item: any) => item.type === "input_image");
+      assert.deepEqual(images.map((image: any) => image.image_url.split(",")[1]), [blue, outcome === "different" ? red : green]);
+    }
+  });
+}
+
+test("a controller repeating an unobserved press gets a fresh look but never a second press", { timeout: 5000 }, async () => {
+  const lab = laboratory((body) => {
+    if (isJudge(body)) return verdict(true);
+    return lab.bodies.length <= 2 ? computer(click) : say("Selected.");
+  });
+  const ws = await lab.connect();
+  await ws.receive(hello);
+  const first = frame(1);
+  const calls: any[] = [];
+  ws.outgoing = (packet) => {
+    if (packet.type !== "call") return;
+    calls.push(packet);
+    const result = calls.length === 1 ? { frame: first, image: blue }
+      : calls.length === 2 ? { frame: { ...frame(2), after: first.ticket, unchanged: first.ticket } }
+      : { frame: { ...frame(calls.length), after: first.ticket }, image: green };
+    queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true, ...result }));
+  };
+  await ws.request("press", goal, { live_desktop: true });
+  await lab.drain();
+  assert.deepEqual(calls.map((c) => c.args.action.type), ["screenshot", "click", "screenshot"]);
+  assert.equal(calls[2].args.wait_for_change, true);
+  assert.match(JSON.stringify(lab.bodies[2].input), /repeat was withheld/);
+  assert.equal(ws.last("reply")?.state, "done");
+});
 
 test("a wait between inputs cannot bypass a new decision or send duplicate screenshots", { timeout: 5000 }, async () => {
   const lab = laboratory((body) => {
@@ -259,6 +456,112 @@ test("a corrected in-flight change requires a new inspection, never the old view
   assert.ok(JSON.stringify(lab.bodies.at(-1)?.input).includes(goal));
   assert.equal(ws.last("reply")?.state, "done");
 });
+
+for (const outcome of ["no input", "no grant", "changed", "wrong target"] as const) {
+  test(`a short correction still requires proof of the original visual change: ${outcome}`, { timeout: 6000 }, async () => {
+    const started = Promise.withResolvers<void>();
+    const lab = laboratory(async (body, signal) => {
+      if (isJudge(body)) return verdict(outcome === "changed");
+      if (lab.bodies.length === 1) {
+        started.resolve();
+        await delay(3000, undefined, { signal });
+      }
+      if (lab.bodies.length === 2 && (outcome === "changed" || outcome === "wrong target")) return computer(click);
+      return say("Selected the blue tile.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    ws.outgoing = (packet) => {
+      if (packet.type !== "call") return;
+      calls.push(packet);
+      const input = packet.args.action.type === "click";
+      queueMicrotask(() => void ws.receive({
+        type: "result", id: packet.id, ok: true,
+        frame: { ...frame(calls.length), after: packet.args.frame_ticket },
+        image: packet.run === "first" ? red : input ? green : blue,
+      }));
+    };
+    const original = "Select the red tile in the ribbon on the front window.";
+    await ws.request("first", original, { live_desktop: true });
+    await started.promise;
+    await ws.receive({ type: "stop", run: "first" });
+    await lab.drain();
+    await ws.request("second", "Actually, the blue one.", { revises: "first", live_desktop: outcome !== "no grant" });
+    await lab.drain();
+    const verification = lab.bodies.filter(isJudge);
+    const acted = outcome === "changed" || outcome === "wrong target";
+    assert.equal(ws.last("reply")?.state, outcome === "changed" ? "done" : "error");
+    assert.equal(verification.length, acted ? 1 : 0);
+    assert.equal(calls.length, outcome === "no grant" ? 1 : acted ? 3 : 2);
+    const next = JSON.stringify(lab.bodies[1].input);
+    assert.ok(next.includes(original));
+    assert.equal(next.includes(blue), outcome !== "no grant");
+    assert.ok(!next.includes(red));
+    if (acted) {
+      const checked = JSON.stringify(verification[0].input);
+      assert.ok(checked.includes(original) && checked.includes("Actually, the blue one."));
+      assert.ok(!checked.includes(red));
+      assert.equal(calls[2].args.approval, undefined);
+    }
+  });
+}
+
+for (const variant of ["mac", "windows", "receipt", "stop all", "other socket", "remote", "location", "passport", "typed", "expired"] as const) {
+  test(`a named interruption while Home reads node tools preserves only the local voice goal: ${variant}`, { timeout: 6000 }, async (t) => {
+    const reading = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const lab = laboratory(() => say("Which blue one?"));
+    const ws = await lab.connect();
+    const keyed = variant === "receipt";
+    const device = variant === "windows" ? { kind: "windows", name: "PC" } : "mac";
+    await ws.receive({ ...hello, device, capabilities: keyed ? receipt : [] });
+    const get = lab.storage.get;
+    lab.storage.get = async (key) => {
+      if (key.startsWith("nodeTools:")) {
+        lab.storage.get = get;
+        reading.resolve();
+        await release.promise;
+      }
+      return get(key);
+    };
+    const id = keyed ? randomUUID() : "delegation-1";
+    const fields = keyed ? { reserve: true } : variant === "windows" ? { final: undefined } : {};
+    const goal = "Find the indigo ribbon and adjust its border" +
+      (variant === "remote" ? " on my PC" : variant === "passport" ? " beside my passport" : "");
+    await ws.request(id, goal, { ...fields, ...(variant === "location" ? { place: null } : {}) });
+    await reading.promise;
+    const stop = keyed ? { type: "request.stop", request: id } : { type: "stop", run: variant === "stop all" ? undefined : id };
+    await ws.receive(stop);
+    let next = ws;
+    if (variant === "other socket") {
+      next = await lab.connect();
+      await next.receive({ ...hello, capabilities: [] });
+    }
+    if (variant === "expired") {
+      const expired = Date.now() + 20_000;
+      t.mock.method(Date, "now", () => expired);
+    }
+    await next.request(keyed ? randomUUID() : "delegation-2", "Actually, the blue one.", {
+      ...fields, revises: id, via: variant === "typed" ? "typed" : "voice",
+    });
+    release.resolve();
+    await lab.drain();
+    assert.equal(lab.bodies.length, 1);
+    const prompt = JSON.stringify(lab.bodies[0].input);
+    const carried = ["mac", "windows", "receipt"].includes(variant);
+    assert.equal(prompt.includes("indigo ribbon"), carried);
+    assert.equal(prompt.includes("A correction interrupted this previous goal"), carried);
+    assert.match(prompt, /Actually, the blue one/);
+    if (carried) assert.match(prompt, /not any prior permission/);
+    assert.doesNotMatch(JSON.stringify(ws.sent), /indigo ribbon/);
+    assert.equal(ws.last("call"), undefined);
+    if (!keyed) assert.equal(ws.sent.find((f) => f.type === "reply" && f.id === id)?.history, false);
+    await next.receive(stop);
+    await next.request(keyed ? randomUUID() : "delegation-3", "Actually, use purple.", { ...fields, revises: id });
+    await lab.drain();
+    assert.doesNotMatch(JSON.stringify(lab.bodies.at(-1)?.input), /A correction interrupted this previous goal/);
+  });
+}
 
 for (const variant of ["mac", "windows", "receipt", "wrong id", "another socket", "unregistered", "run id", "expired", "typed", "intervening"] as const) {
   test(`a correction carries only the interrupted local voice goal: ${variant}`, { timeout: 6000 }, async (t) => {

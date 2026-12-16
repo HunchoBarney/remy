@@ -88,6 +88,7 @@ final class BrainLink {
     private(set) var offersDesktop = false
     private(set) var desktop: LiveWindow?
     private var desktopRuns: Set<String> = []
+    var hasDesktopWork: Bool { desktop?.active == true && !desktopRuns.isEmpty }
     private var voiceRuns: Set<String> = []
     private var interrupted: (request: String, at: ContinuousClock.Instant)?
     private var earlyApp: [String: String] = [:]
@@ -211,12 +212,16 @@ final class BrainLink {
         earlyApp[id] = app
     }
 
-    func holdDesktopInput() {
-        if !desktopRuns.isEmpty { desktop?.holdInput() }
+    func holdDesktopInput(_ hold: Bool) {
+        if !hold { desktop?.releaseInput() }
+        else if !desktopRuns.isEmpty { desktop?.holdInput() }
     }
 
-    func stopSingleDesktopRun() {
-        if desktopRuns.count == 1, let run = desktopRuns.first { stopRun(run) }
+    @discardableResult
+    func stopSingleDesktopRun() -> Bool {
+        guard desktopRuns.count == 1, let run = desktopRuns.first else { return false }
+        stopRun(run)
+        return true
     }
 
     @discardableResult
@@ -431,9 +436,10 @@ final class BrainLink {
                 if let interrupted, .now - interrupted.at < .seconds(20), let text = message["text"] as? String,
                    DesktopSpeech.correction(text) { message["revises"] = interrupted.request }
             }
-            if normal, desktop?.authorized == true, voice || message["via"] as? String == "typed" {
+            if normal, let desktop, desktop.authorized, voice || message["via"] as? String == "typed" {
                 desktopRuns.insert(id)
                 message["live_desktop"] = true
+                message["window_context"] = desktop.context
                 message["early_app"] = earlyApp.removeValue(forKey: id)
             }
             interrupted = nil

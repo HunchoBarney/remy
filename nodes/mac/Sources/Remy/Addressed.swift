@@ -222,6 +222,8 @@ final class VoiceRequestQueue {
     private var admitted: Set<String> = []
     private var closedThrough: Int?
     private var lastSpokenThrough: Int?
+    private var clipped: LiveTranscriptDelta?
+    var awaitingCue: Bool { clipped != nil }
 
     /// A request is still waiting for the person to finish.
     var waiting: Bool { !pending.isEmpty }
@@ -240,30 +242,50 @@ final class VoiceRequestQueue {
 
     /// A transcript fragment: its request's (true), or (false) not yet anyone's, which stays room speech until Live
     /// delegates it. Words after a waiting request's delegation keep that request waiting a little for that delegation.
-    func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now, interruptible: Bool = false) -> Bool {
-        if let closedThrough, Addressed.belongs(delta, to: closedThrough) {
-            guard interruptible, pending.isEmpty, let lastSpokenThrough, delta.startMs >= lastSpokenThrough,
-                  DesktopSpeech.correction(delta.text) || DesktopSpeech.stop(delta.text) else { return true }
-            self.closedThrough = lastSpokenThrough - Addressed.settleMs
+    func consume(_ delta: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now, interruptible: Bool = false,
+                 update: ((VoiceRequest) -> Void)? = nil) -> Bool {
+        remainder(delta, at: now, interruptible: interruptible, update: update) == nil
+    }
+
+    func remainder(_ fragment: LiveTranscriptDelta, at now: ContinuousClock.Instant = .now, interruptible: Bool,
+                   update: ((VoiceRequest) -> Void)? = nil) -> LiveTranscriptDelta? {
+        var delta = fragment
+        if let closedThrough, Addressed.belongs(fragment, to: closedThrough) || clipped != nil {
+            let fenced = Addressed.belongs(fragment, to: closedThrough)
+            let prefix = clipped
+            clipped = nil
+            if interruptible, let lastSpokenThrough, fragment.startMs >= lastSpokenThrough {
+                if let prefix, fragment.startMs >= prefix.startMs, fragment.endMs > prefix.endMs,
+                   fragment.startMs - prefix.endMs <= Addressed.settleMs {
+                    delta = LiveTranscriptDelta(text: prefix.text + fragment.text, startMs: prefix.startMs, endMs: fragment.endMs)
+                }
+                if DesktopSpeech.interruption(delta.text) != .none {
+                    self.closedThrough = lastSpokenThrough - Addressed.settleMs
+                } else if fenced {
+                    if DesktopSpeech.cuePrefix(delta.text) { clipped = delta }
+                    return nil
+                } else { delta = fragment }
+            } else if fenced { return nil }
         }
         if let index = pending.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
-            if interruptible, pending.count == 1, delta.startMs >= pending[index].offsetMs,
-               DesktopSpeech.stop(delta.text), !pending[index].isDictation { return false }
+            if interruptible, pending.count == 1, !pending[index].fragments.isEmpty, delta.startMs >= pending[index].offsetMs,
+               DesktopSpeech.stop(delta.text), !pending[index].isDictation || (pending[index].screenCommand && DesktopSpeech.navigation(pending[index].split.request)) { return delta }
             if !cancelled.contains(pending[index].id) {
                 pending[index].fragments.append(delta)
                 pending[index].heardAt = now
+                if interruptible, !pending[index].superseded { update?(pending[index]) }
             }
-            return true
+            return nil
         }
         if let index = pending.firstIndex(where: { $0.continued.contains { Addressed.belongs(delta, to: $0.offsetMs) } }) {
             if !cancelled.contains(pending[index].id), let part = pending[index].continued.firstIndex(where: { Addressed.belongs(delta, to: $0.offsetMs) }) {
                 pending[index].continued[part].fragments.append(delta)
                 pending[index].heardAt = now
             }
-            return true
+            return nil
         }
         if let index = pending.lastIndex(where: { !cancelled.contains($0.id) && !$0.superseded }) { pending[index].tailAt = now }
-        return false
+        return delta
     }
 
     /// Live delegated again while a request still waited for the person to finish: taken in unless the words it has
@@ -295,6 +317,7 @@ final class VoiceRequestQueue {
         cancelled.removeAll()
         closedThrough = nil
         lastSpokenThrough = nil
+        clipped = nil
     }
 
     /// Sends request `id` once the person finished (`VoiceRequest.finished`). Returns when to ask again while it waits.
@@ -307,6 +330,7 @@ final class VoiceRequestQueue {
             return max(now + EndOfSpeech.recheck, pending[index].firstCheck)
         }
         let request = pending.remove(at: index)
+        clipped = nil
         closedThrough = max(closedThrough ?? request.offsetMs, request.continued.map(\.offsetMs).max() ?? request.offsetMs)
         lastSpokenThrough = max(lastSpokenThrough ?? 0, closedThrough ?? 0, request.heard.map(\.endMs).max() ?? 0)
         if cancelled.remove(id) == nil {

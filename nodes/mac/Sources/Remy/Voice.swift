@@ -57,8 +57,8 @@ final class Voice {
     var onLiveListening: ((Bool) -> Void)?
     var desktopActive: () -> Bool = { false }
     var onBargeIn: (() -> Void)?
-    var onSpeechDuringAction: (() -> Void)?
-    var onStop: (() -> Void)?
+    var onInputHold: ((Bool) -> Void)?
+    var onStop: (() -> Bool)?
     var onEndDesktop: (() -> Void)?
     var onInterrupt: ((String) -> Bool)?
     var onEarlyFocus: ((String, String) async -> Void)?
@@ -143,6 +143,7 @@ final class Voice {
     /// Connected in Standby but not hearing the room: only the wake word listens.
     private var gated = false
     private var requests = VoiceRequestQueue()
+    private var interruptedAt: Set<Int> = []
     private var desktopSpeech = DesktopSpeech()
     private var preparing: (id: String, task: Task<Void, Never>)?
     private var watchdog: Task<Void, Never>?
@@ -444,6 +445,7 @@ final class Voice {
         preparing?.task.cancel()
         preparing = nil
         desktopSpeech = DesktopSpeech()
+        interruptedAt.removeAll()
         for row in turns.cancelUnsent() { record(row) }
         requests.reset()
     }
@@ -735,8 +737,9 @@ final class Voice {
 
     private func updatePlayback() {
         guard let session, sessionReady, !gated, !awaitingConfirm, !pauseHold.holding, desktopActive() else { return }
-        let changed = desktopSpeech.playback(microphone.relay.timeline, now: ProcessInfo.processInfo.systemUptime)
-        if desktopSpeech.muted { onSpeechDuringAction?() }
+        let now = ProcessInfo.processInfo.systemUptime
+        let changed = desktopSpeech.playback(microphone.relay.timeline, now: now)
+        if let hold = desktopSpeech.holdInput(now: now, waiting: requests.preview != nil) { onInputHold?(hold) }
         guard let play = changed else { return }
         session.play(play)
         if !play {
@@ -757,26 +760,39 @@ final class Voice {
         })
     }
 
-    private func interruptIfNeeded(_ delta: LiveTranscriptDelta) {
+    private func interruptIfNeeded(_ fragments: [LiveTranscriptDelta], offsetMs: Int, liveSpoke: [Int], delegated: String? = nil) {
         guard sessionReady, !awaitingConfirm, !gated, !pauseHold.holding else { return }
-        let addressed = Addressed.request(heard, offsetMs: delta.endMs, liveSpoke: spoke)
+        let addressed = Addressed.request(fragments, offsetMs: offsetMs, liveSpoke: liveSpoke)
         let words = addressed.request
+        let intent = DesktopSpeech.interruption(words)
+        if desktopActive() {
+            desktopSpeech.heard(words.isEmpty ? .partial : intent, at: ProcessInfo.processInfo.systemUptime)
+            onInputHold?(true)
+        }
+        guard let start = addressed.startMs else { return }
         if desktopActive(), DesktopSpeech.sessionCommand(words) == false {
             onEndDesktop?()
             return
         }
-        guard DesktopSpeech.stop(words) || DesktopSpeech.correction(words) else { return }
-        if DesktopSpeech.stop(words), desktopActive() {
-            if let pending = requests.preview {
+        let stopping = intent == .stop
+        guard stopping || intent == .correction else { return }
+        if !interruptedAt.contains(start) {
+            if stopping, desktopActive(), let pending = requests.preview, pending.id != delegated {
                 cancelRequest(pending.id)
                 session?.send(LiveAppend(kind: .thinking, content: "Stopped before dispatch.", delegationID: pending.id))
+            } else if working.count == 1, let id = working.first {
+                guard stopping || LocalConsent.shared.openTokens.isEmpty, onInterrupt?(id) == true else { return }
+                cancelRequest(id)
+                session?.send(LiveAppend(kind: .thinking, content: "The person interrupted this request. A step in progress may still finish. Do not resume it or announce success.", delegationID: id))
+            } else {
+                guard stopping, working.isEmpty, desktopActive(), onStop?() == true else { return }
             }
-            if working.isEmpty { onStop?() }
+            interruptedAt.insert(start)
         }
-        guard LocalConsent.shared.openTokens.isEmpty || DesktopSpeech.stop(words) else { return }
-        guard working.count == 1, let id = working.first, onInterrupt?(id) == true else { return }
-        cancelRequest(id)
-        session?.send(LiveAppend(kind: .thinking, content: "The person interrupted this request. A step in progress may still finish. Do not resume it or announce success.", delegationID: id))
+        if stopping, let delegated {
+            cancelRequest(delegated)
+            session?.send(LiveAppend(kind: .thinking, content: "That stop was already handled. Do not stop another request.", delegationID: delegated))
+        }
     }
 
     private func receive(_ event: LiveSessionEvent) {
@@ -792,9 +808,12 @@ final class Voice {
                 confirmationWhenHeard[delta.startMs] = captureConfirmation?(began)
             }
             arrivedWhenHeard[delta.startMs] = now
-            if !requests.consume(delta, interruptible: desktopActive() || working.count == 1) {
+            let remainder = requests.remainder(delta, interruptible: desktopActive() || working.count == 1) { request in
+                self.interruptIfNeeded(request.fragments, offsetMs: request.offsetMs, liveSpoke: request.spokenThrough, delegated: request.id)
+            }
+            if let delta = remainder {
                 heard.append(delta)
-                interruptIfNeeded(delta)
+                interruptIfNeeded(heard, offsetMs: delta.endMs, liveSpoke: spoke)
                 guard session != nil else { return }
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
@@ -802,6 +821,9 @@ final class Voice {
                     ended(closing: session)
                     return
                 }
+            } else if requests.awaitingCue, desktopActive() {
+                desktopSpeech.heard(.partial, at: now)
+                onInputHold?(true)
             }
             prepareFirstStep()
             onState?(.listening)
@@ -849,6 +871,7 @@ final class Voice {
             if let wokeAt { Self.log.notice("live_delegated after=\(self.since(wokeAt), privacy: .public)s") }
             heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
             spoke.removeAll { $0 <= delegation.offsetMs }
+            interruptIfNeeded(mine, offsetMs: delegation.offsetMs, liveSpoke: request.spokenThrough, delegated: request.id)
             prepareFirstStep()
             Task { [weak self, weak session] in
                 do { try await Task.sleep(until: firstCheck, clock: .continuous) } catch { return }

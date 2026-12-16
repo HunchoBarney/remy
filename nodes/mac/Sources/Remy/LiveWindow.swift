@@ -23,7 +23,7 @@ struct WindowImage: Sendable {
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = size[kCGImagePropertyPixelWidth] as? Int, let h = size[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0, max(w, h) <= 1280, window.frame.width > 0, window.frame.height > 0,
+              w > 1, h > 1, max(w, h) <= 1280, window.frame.width > 0, window.frame.height > 0,
               abs(Double(w) * window.frame.height - Double(h) * window.frame.width) <= max(window.frame.width, window.frame.height) * 2 else { return nil }
         self.window = window
         self.png = png
@@ -85,6 +85,9 @@ final class LiveWindow {
     private let current: @MainActor () -> ObservedWindow?
     private let capture: Capture
     private let expires: ContinuousClock.Instant
+    let now: @MainActor () -> ContinuousClock.Instant
+    private var front: ObservedWindow?
+    private(set) var epoch = UUID()
     private var cycle: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
     private var sampling: Task<WindowImage?, Never>?
@@ -98,10 +101,12 @@ final class LiveWindow {
     var release: (() -> Void)?
 
     init(permitted: @escaping @MainActor () -> Bool, current: @escaping @MainActor () -> ObservedWindow?,
-         lifetime: Duration = .seconds(180), capture: @escaping Capture) {
+         lifetime: Duration = .seconds(180), now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+         capture: @escaping Capture) {
         self.permitted = permitted
         self.current = current
-        self.expires = .now + min(.seconds(180), lifetime)
+        self.now = now
+        self.expires = now() + min(.seconds(180), lifetime)
         self.capture = capture
     }
 
@@ -141,13 +146,13 @@ final class LiveWindow {
         callback?()
     }
 
-    func holdInput() { inputHold = .now + .milliseconds(1200) }
+    func holdInput() { if inputHold == nil { inputHold = now() } }
     func releaseInput() { inputHold = nil }
-    var acceptingInput: Bool { authorized && inputHold.map { .now >= $0 } != false }
+    var acceptingInput: Bool { authorized && inputHold == nil }
 
     func mayAct() async -> Bool {
-        while let until = inputHold, .now < until {
-            guard authorized else { return false }
+        while let since = inputHold {
+            guard authorized, now() - since < .seconds(8) else { return false }
             do { try await Task.sleep(for: .milliseconds(15)) } catch { return false }
         }
         return authorized
@@ -155,20 +160,34 @@ final class LiveWindow {
 
     var authorized: Bool {
         guard active, !Task.isCancelled else { return false }
-        guard .now < expires, permitted() else {
+        guard now() < expires, permitted() else {
             stop()
             return false
         }
         return true
     }
 
+    private func foreground() -> ObservedWindow? {
+        let window = current()
+        if front != window {
+            front = window
+            epoch = UUID()
+        }
+        return window
+    }
+
+    var context: String? {
+        guard authorized, foreground() != nil else { return nil }
+        return epoch.uuidString.lowercased()
+    }
+
     func stillShowing(_ image: WindowImage) -> Bool {
-        authorized && current() == image.window && image.fresh(at: .now)
+        authorized && foreground() == image.window && image.fresh(at: now())
             && (latest.map { $0.captured <= image.captured || $0.matches(image) } ?? true)
     }
 
     private func sample() async -> WindowImage? {
-        guard authorized, let window = current() else {
+        guard authorized, let window = foreground() else {
             latest = nil
             return nil
         }
@@ -178,10 +197,10 @@ final class LiveWindow {
             return image
         }
         let read = Task { [weak self] () -> WindowImage? in
-            guard let self, self.authorized, self.current() == window else { return nil }
+            guard let self, self.authorized, self.foreground() == window else { return nil }
             let image = try? await self.capture(window)
             self.samples += 1
-            guard let image, self.authorized, image.window == window, image.fresh(at: .now), self.current() == window else {
+            guard let image, self.authorized, image.window == window, image.fresh(at: self.now()), self.foreground() == window else {
                 self.failures += 1
                 self.latest = nil
                 return nil
@@ -198,15 +217,15 @@ final class LiveWindow {
 
     func observe(after: ContinuousClock.Instant? = nil, differentFrom previous: WindowImage? = nil,
                  within wait: Duration = .zero) async -> WindowImage? {
-        let deadline = ContinuousClock.now + wait
+        let deadline = now() + wait
         var staleRead = false
-        if let latest, stillShowing(latest), ContinuousClock.now - latest.captured <= .milliseconds(180),
+        if let latest, stillShowing(latest), now() - latest.captured <= .milliseconds(180),
            after.map({ latest.captured > $0 }) ?? true, previous?.matches(latest) != true { return latest }
         repeat {
             guard authorized else { return nil }
             if let image = await sample(), stillShowing(image) {
                 if let after, image.captured <= after {
-                    if staleRead && .now >= deadline {
+                    if staleRead && now() >= deadline {
                         if let latest, latest.captured <= after { self.latest = nil }
                         return nil
                     }
@@ -214,11 +233,11 @@ final class LiveWindow {
                     await Task.yield()
                     continue
                 }
-                if previous?.matches(image) != true || .now >= deadline { return image }
-            } else if .now >= deadline {
+                if previous?.matches(image) != true || now() >= deadline { return image }
+            } else if now() >= deadline {
                 return nil
             }
-            do { try await Task.sleep(for: .milliseconds(32)) } catch { return nil }
+            do { try await Task.sleep(for: min(.milliseconds(32), max(.zero, deadline - now()))) } catch { return nil }
         } while !Task.isCancelled
         return nil
     }
@@ -233,7 +252,7 @@ final class WindowControl {
 
     private let watch: LiveWindow
     private var presented: Presentation?
-    private var effect: (before: Presentation, at: ContinuousClock.Instant)?
+    private var effect: (before: Presentation, at: ContinuousClock.Instant, epoch: UUID)?
     private var sequence = 0
     private var revoked = false
     private var inFlight = false
@@ -248,21 +267,39 @@ final class WindowControl {
 
     private var live: Bool { !revoked && watch.authorized }
 
+    static func remainingWait(sinceInput elapsed: Duration) -> Duration {
+        min(.milliseconds(800), max(.zero, .milliseconds(950) - elapsed))
+    }
+
     func perform(_ args: [String: JSONValue], bind: LiveWindow.Capture,
                  act: @MainActor (JSONValue, WindowImage) async throws -> NodeResult) async throws -> NodeResult {
         guard !inFlight, live, let action = args["action"] else { return .failed("This screen session isn't available.") }
         inFlight = true
         defer { inFlight = false }
         if action["type"]?.string == "screenshot" {
+            let context = args["window_context"]?.string
+            if let context, context != watch.context { return .failed("That window is no longer active.") }
             let known = presented.flatMap { $0.ticket == args["known_ticket"]?.string ? $0 : nil }
             let wait = args["wait_for_change"]?.bool == true
-            let view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil,
-                                           within: wait ? .milliseconds(800) : .zero)
-            guard let view, live, watch.stillShowing(view) else {
+            var budget: Duration = wait ? .milliseconds(800) : .zero
+            if let source = args["verify_after"]?.string {
+                guard let effect, effect.before.ticket == source, known?.image.window == effect.before.image.window, effect.epoch == watch.epoch else {
+                    return .failed("The original window observation is no longer available.")
+                }
+                budget = min(budget, Self.remainingWait(sinceInput: watch.now() - effect.at))
+            }
+            let view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil, within: budget)
+            guard let view, live, watch.stillShowing(view), context == nil || context == watch.context else {
                 presented = nil
                 return .failed("No recent view of the active window is available.")
             }
-            if let prior = effect, prior.before.image.window != view.window || .now - prior.at > .seconds(5) { effect = nil }
+            if let prior = effect, prior.before.image.window != view.window || prior.epoch != watch.epoch {
+                effect = nil
+                if args["verify_after"] != nil {
+                    presented = nil
+                    return .failed("The original window changed before verification.")
+                }
+            }
             return present(view, reusing: known, after: effect?.before.ticket)
         }
         guard let before = presented, before.ticket == args["frame_ticket"]?.string, before.image.contains(action) else {
@@ -276,13 +313,14 @@ final class WindowControl {
         guard let bound, bound.matches(before.image), watch.stillShowing(bound), watch.acceptingInput else {
             return await staleView()
         }
+        let epoch = watch.epoch
         var result = try await act(action, bound)
         if !result.ok, result.resultCode == "stale_view", !result.unsure, result.effect == nil { return await staleView() }
         guard live, result.ok, !result.unsure, result.consent == nil, result.busy == nil else { return result }
-        let settled = ContinuousClock.now
-        effect = (before, settled)
+        let settled = watch.now()
+        effect = (before, settled, epoch)
         let post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
-        if let post, live, watch.stillShowing(post), post.window == bound.window {
+        if let post, live, watch.stillShowing(post), post.window == bound.window, epoch == watch.epoch {
             result = present(post, reusing: before, after: before.ticket, result: result)
         } else if post?.window != nil {
             effect = nil
@@ -292,7 +330,7 @@ final class WindowControl {
 
     private func staleView() async -> NodeResult {
         let result = NodeResult(ok: false, error: "The window changed. No input was sent.", resultCode: "stale_view")
-        guard live, let fresh = await watch.observe(after: .now), live, watch.stillShowing(fresh) else { return result }
+        guard live, let fresh = await watch.observe(after: watch.now()), live, watch.stillShowing(fresh) else { return result }
         return present(fresh, reusing: nil, result: result)
     }
 
@@ -304,7 +342,7 @@ final class WindowControl {
             "ticket": .string(ticket), "sequence": .number(Double(sequence)),
             "pid": .number(Double(image.window.pid)), "window_id": .number(Double(image.window.windowID)),
             "width": .number(Double(image.width)), "height": .number(Double(image.height)),
-            "age_ms": .number(Double((ContinuousClock.now - image.captured).milliseconds)),
+            "age_ms": .number(Double((watch.now() - image.captured).milliseconds)),
         ]
         if let after { wire["after"] = .string(after) }
         var result = result

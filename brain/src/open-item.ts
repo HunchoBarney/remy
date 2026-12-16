@@ -65,6 +65,9 @@ export function openRequest(text: string, apps: string[]): OpenRequest | undefin
       || /[,;]|\b(?:then|and (?:open|put|play|listen|read|write|type|send|close|delete|move|show|search|look|find|check|switch|go|fill|tile|center|minimi[sz]e|maximi[sz]e|resize|arrange|hide|quit))\b/i.test(label)
       || /(?:[a-z][\w+.-]*:\/\/|\bx-apple\.systempreferences:|\bwww\.)|^[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|edu|gov|dev|[a-z]{2})(?:[/?#].*)?$/i.test(label)) return;
   const app = label.replace(/^(?:the|my) /i, "");
+  const navigation = /^(.+?)\s+and\s+(?:please\s+)?(?:double[ -]?click|click|select|choose|tap|drag|drop|highlight|toggle|scroll)\s+(\S.+)$/i.exec(app);
+  if (navigation && !reportedApp(app, apps) && !/^(?:["“'‘]|(?:file|document|folder|page|tab|link|item|thread)\s)/i.test(app)
+    && (knownMacApp(navigation[1]) || reportedApp(navigation[1], apps) || /^(?:the|that|this|a|an|it)\b/i.test(navigation[2]))) return;
   const host = /\bin (.+)$/i.exec(app)?.[1];
   if (host && (knownMacApp(host) || reportedApp(host, apps))) return;
   const launch = Boolean(reportedApp(app, apps) || knownMacApp(app) || /^(?:(?:default |web )?browser|email|apple home|mission control|capy|cappy|cappie)$/i.test(app)

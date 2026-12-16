@@ -13,19 +13,29 @@ struct LiveDesktopTests {
         var front: ObservedWindow? = target
         var permitted = true
         var picture = blue
-        var delay = Duration.zero
+        var suspend = false
+        var reading: CheckedContinuation<Void, Never>?
+        var now = ContinuousClock.now
+        var renderAt: Int?
         var input = 0
         var reads = 0
         var at: ContinuousClock.Instant?
         func read(_ window: ObservedWindow) async throws -> WindowImage? {
             guard front == window else { return nil }
             reads += 1
-            let image = WindowImage(window: window, png: picture, captured: at ?? .now)
-            if delay > .zero { try await Task.sleep(for: delay) }
+            now += .milliseconds(32)
+            if reads == renderAt { picture = LiveDesktopTests.red }
+            let image = WindowImage(window: window, png: picture, captured: at ?? now)
+            if suspend { await withCheckedContinuation { reading = $0 } }
             return image
         }
+        func release() {
+            suspend = false
+            reading?.resume()
+            reading = nil
+        }
         func watch(_ lifetime: Duration = .seconds(180)) -> LiveWindow {
-            LiveWindow(permitted: { self.permitted }, current: { self.front }, lifetime: lifetime, capture: read)
+            LiveWindow(permitted: { self.permitted }, current: { self.front }, lifetime: lifetime, now: { self.now }, capture: read)
         }
         func perform(_ control: WindowControl, ticket: String? = nil, known: String? = nil,
                      x: Double = 12, wait: Bool = false, result: NodeResult = NodeResult(text: "Pressed."),
@@ -71,19 +81,22 @@ struct LiveDesktopTests {
 
     @Test func oneCaptureServesConcurrentReadersAndExpiresWithoutInput() async {
         let scene = Scene()
-        scene.delay = .milliseconds(30)
+        scene.suspend = true
         let watch = scene.watch()
         let first = Task { await watch.observe() }
         let second = Task { await watch.observe() }
+        while scene.reading == nil { await Task.yield() }
+        scene.release()
         #expect(await first.value?.png == Self.blue)
         #expect(await second.value?.png == Self.blue)
         #expect(scene.reads == 1)
         watch.stop()
-        let expiring = scene.watch(.milliseconds(120))
+        let expiring = LiveWindow(permitted: { true }, current: { Self.target }, lifetime: .milliseconds(120), capture: scene.read)
         var ends = 0
-        expiring.revoked = { ends += 1 }
-        expiring.start()
-        try? await Task.sleep(for: .milliseconds(180))
+        await withCheckedContinuation { resumed in
+            expiring.revoked = { ends += 1; resumed.resume() }
+            expiring.start()
+        }
         #expect(!expiring.active)
         #expect(expiring.latest == nil)
         expiring.stop()
@@ -96,23 +109,48 @@ struct LiveDesktopTests {
         #expect(await scene.watch().observe() == nil)
         #expect(scene.reads == 0)
         scene.permitted = true
-        scene.delay = .milliseconds(70)
+        scene.suspend = true
         let watch = scene.watch()
         let read = Task { await watch.observe() }
-        while scene.reads == 0 { await Task.yield() }
+        while scene.reading == nil { await Task.yield() }
         scene.permitted = false
+        scene.release()
         #expect(await read.value == nil)
         #expect(!watch.active)
         #expect(watch.latest == nil)
     }
 
+    @Test func conversationalFollowupCannotRevealAnotherWindowOrGrant() async throws {
+        let scene = Scene()
+        let watch = scene.watch()
+        let scope = try #require(watch.context)
+        let control = WindowControl(watch: watch)
+        let args: [String: JSONValue] = ["action": .object(["type": .string("screenshot")]), "window_context": .string(scope)]
+        let original = try await control.perform(args, bind: scene.read) { _, _ in .failed("Unexpected input.") }
+        #expect(original.image == Self.blue)
+        scene.front = ObservedWindow(pid: 76, windowID: 302, frame: Self.target.frame)
+        let unrelated = try await control.perform(args, bind: scene.read) { _, _ in .failed("Unexpected input.") }
+        #expect(!unrelated.ok)
+        #expect(unrelated.image == nil)
+        #expect(scene.reads == 1)
+        scene.front = Self.target
+        #expect(watch.context != scope)
+        watch.stop()
+        #expect(watch.context == nil)
+        let replacement = WindowControl(watch: scene.watch())
+        let next = try await replacement.perform(args, bind: scene.read) { _, _ in .failed("Unexpected input.") }
+        #expect(!next.ok)
+        #expect(next.image == nil)
+        #expect(scene.reads == 1)
+    }
+
     @Test func preDispatchSampleCannotBeReusedAsPostActionEvidence() async {
         let scene = Scene()
-        scene.at = .now
+        scene.at = scene.now
         let watch = scene.watch()
-        #expect(await watch.observe(after: .now) == nil)
+        #expect(await watch.observe(after: scene.now) == nil)
         #expect(scene.reads == 2)
-        scene.at = .now - .seconds(1)
+        scene.at = scene.now - .seconds(1)
         #expect(await watch.observe() == nil)
         #expect(watch.latest == nil)
     }
@@ -171,12 +209,9 @@ struct LiveDesktopTests {
         let ticket = try #require(initial.frame?["ticket"]?.string)
         let same = try await scene.perform(control, ticket: ticket)
         #expect(same.frame?["unchanged"] == .string(ticket))
-        let change = Task {
-            try? await Task.sleep(for: .milliseconds(55))
-            scene.picture = Self.red
-        }
+        scene.renderAt = scene.reads + 3
         let delayed = try await scene.perform(control, known: same.frame?["ticket"]?.string, wait: true)
-        await change.value
+        #expect(scene.reads == scene.renderAt)
         #expect(delayed.frame?["after"] == .string(ticket))
         #expect(delayed.image == Self.red)
         scene.front = ObservedWindow(pid: 80, windowID: 302, frame: Self.target.frame)
@@ -185,12 +220,71 @@ struct LiveDesktopTests {
         #expect(unrelated.frame?["pid"] == .number(80))
     }
 
+    @Test func verifierSharesTheOriginalInputDeadlineAndMustNameItsSource() async throws {
+        #expect(WindowControl.remainingWait(sinceInput: .zero) == .milliseconds(800))
+        #expect(WindowControl.remainingWait(sinceInput: .milliseconds(600)) == .milliseconds(350))
+        #expect(WindowControl.remainingWait(sinceInput: .seconds(1)) == .zero)
+        let scene = Scene()
+        let control = WindowControl(watch: scene.watch())
+        let initial = try await scene.perform(control)
+        let pressed = try await scene.perform(control, ticket: initial.frame?["ticket"]?.string) { scene.picture = Self.red }
+        let known = try #require(pressed.frame?["ticket"])
+        let reads = scene.reads
+        let invalid = try await control.perform([
+            "action": .object(["type": .string("screenshot")]), "known_ticket": known,
+            "verify_after": .string("another-control"), "wait_for_change": .bool(true),
+        ], bind: scene.read) { _, _ in .failed("Unexpected input.") }
+        #expect(!invalid.ok)
+        #expect(invalid.image == nil)
+        #expect(scene.reads == reads)
+        #expect(scene.input == 1)
+    }
+
+    @Test(arguments: ["same", "different", "away and back", "expired"])
+    func aSlowClaimRefreshesOnlyOnTheOriginalWindowAndActiveGrant(_ state: String) async throws {
+        let scene = Scene()
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
+        let first = try await scene.perform(control)
+        let original = try #require(first.frame?["ticket"]?.string)
+        let pressed = try await scene.perform(control, ticket: original) { scene.picture = Self.red }
+        let last = try #require(pressed.frame?["ticket"]?.string)
+        let reads = scene.reads
+        scene.now += .milliseconds(5550)
+        if state == "different" || state == "away and back" {
+            scene.front = ObservedWindow(pid: 76, windowID: 302, frame: Self.target.frame)
+            if state == "away and back" {
+                #expect(await watch.observe()?.window.windowID == 302)
+                scene.front = Self.target
+            }
+        }
+        if state == "expired" { scene.now += .seconds(180) }
+        let result = try await control.perform([
+            "action": .object(["type": .string("screenshot")]), "known_ticket": .string(last),
+            "verify_after": .string(original),
+        ], bind: scene.read) { _, _ in .failed("Unexpected input.") }
+        if state == "same" {
+            #expect(scene.reads > reads)
+            #expect(result.ok)
+            #expect(result.frame?["after"] == .string(original))
+            #expect(result.frame?["unchanged"] == .string(last))
+            #expect(result.frame?["age_ms"] == .number(0))
+            #expect(try await !scene.perform(control, ticket: original).ok)
+        } else {
+            #expect(!result.ok)
+            #expect(result.frame == nil)
+            #expect(result.image == nil)
+        }
+        #expect(scene.input == 1)
+    }
+
     @Test(arguments: [NodeResult.unsure("Unknown"), .failed("Refused"), NodeResult(ok: false, consent: "Allow?")])
     func uncertainAndBlockedEffectsNeverBecomeVisualProof(result: NodeResult) async throws {
         let scene = Scene()
         let control = WindowControl(watch: scene.watch())
         let first = try await scene.perform(control)
-        let attempted = try await scene.perform(control, ticket: first.frame?["ticket"]?.string, result: result) {
+        let ticket = try #require(first.frame?["ticket"]?.string)
+        let attempted = try await scene.perform(control, ticket: ticket, result: result) {
             scene.picture = Self.red
         }
         #expect(!attempted.ok)
@@ -205,16 +299,18 @@ struct LiveDesktopTests {
         let watch = scene.watch()
         let control = WindowControl(watch: watch)
         let first = try await scene.perform(control)
+        let ticket = try #require(first.frame?["ticket"]?.string)
         if timing == "queued" { watch.holdInput() }
-        scene.delay = .milliseconds(45)
-        let writing = Task { try await scene.perform(control, ticket: first.frame?["ticket"]?.string) }
-        if timing != "queued" { while scene.reads < 2 { await Task.yield() } }
+        scene.suspend = timing != "queued"
+        let writing = Task { try await scene.perform(control, ticket: ticket) }
+        if timing != "queued" { while scene.reading == nil { await Task.yield() } }
         switch timing {
         case "queued": writing.cancel()
         case "permission": scene.permitted = false
         case "speaking": watch.holdInput()
         default: control.invalidate()
         }
+        scene.release()
         let outcome = try await writing.value
         #expect(!outcome.ok)
         #expect(scene.input == 0)
@@ -251,6 +347,46 @@ struct LiveDesktopTests {
         #expect(DesktopSpeech.stop("Stop!"))
         #expect(!DesktopSpeech.stop("Don't stop."))
         #expect(DesktopSpeech.sessionCommand("Please provide steps to start a live screen session") == nil)
+    }
+
+    @Test func naturalRepairsDoNotTreatQuotedSpeechOrSeparateGoalsAsInterruptions() {
+        for text in ["Sorry, change the selection to Indigo.", "Uh, I meant number four.",
+                     "Use Forest instead of Rose.", "Choose Willow rather than Ash.", "Make that blue.",
+                     "My mistake, please pick the other photo.", "Oops, could you switch it to print view?",
+                     "No, the one on the left."] {
+            #expect(DesktopSpeech.interruption(text) == .correction)
+        }
+        for text in ["What does ‘choose Indigo instead’ mean?", "Type the word Stop.", "“Stop!”",
+                     "“Actually, use green”, she said.", "No need to worry.", "No thanks.",
+                     "Sorry to interrupt, what is the time?", "Actually, separately, tell a joke.",
+                     "Also select the other document.", "Please don't stop.", "Open Notes."] {
+            #expect(DesktopSpeech.interruption(text) == .none)
+        }
+        for text in ["Sorry,", "Um,", "Actually,", "Oh, I meant"] {
+            #expect(DesktopSpeech.interruption(text) == .partial)
+        }
+        #expect(DesktopSpeech.interruption("Uh, please stop that now.") == .stop)
+    }
+
+    @Test func elapsedTimeWithoutAnUnderstoodTranscriptDoesNotReleaseInput() async {
+        var speech = DesktopSpeech()
+        speech.heard(.partial, at: 3)
+        #expect(speech.holdInput(now: 5, waiting: false) == nil)
+        speech.heard(.none, at: 5)
+        #expect(speech.holdInput(now: 5.2, waiting: false) == nil)
+        #expect(speech.holdInput(now: 5.5, waiting: true) == nil)
+        #expect(speech.holdInput(now: 5.6, waiting: false) == false)
+        let scene = Scene()
+        let watch = scene.watch()
+        watch.holdInput()
+        scene.now += .seconds(2)
+        #expect(!watch.acceptingInput)
+        scene.now += .seconds(7)
+        #expect(await !watch.mayAct())
+        #expect(!watch.acceptingInput)
+        watch.releaseInput()
+        #expect(await watch.mayAct())
+        #expect(watch.acceptingInput)
     }
 
     @Test func onlySettledNavigationGetsTheShortScreenPath() {
@@ -297,6 +433,68 @@ struct LiveDesktopTests {
         #expect(!queue.consume(.init(text: "Actually", startMs: 540, endMs: 630), interruptible: true))
         #expect(!queue.consume(.init(text: " the next card.", startMs: 640, endMs: 760), interruptible: true))
         #expect(queue.consume(first, interruptible: true))
+    }
+
+    @Test(arguments: ["Stop.", "Actually, the blue one.", "Type the word stop."])
+    func aDelegationBeforeItsTranscriptExposesOnlyItsOwnAddressedWords(_ words: String) {
+        let queue = VoiceRequestQueue()
+        let first = LiveTranscriptDelta(text: "Select the red tile.", startMs: 0, endMs: 810)
+        #expect(queue.append(VoiceRequest(id: "A", offsetMs: 850, fragments: [first], spokenThrough: [], readyAt: .now)))
+        queue.dispatch("A", at: .now) { _, _, _ in }
+        #expect(queue.append(VoiceRequest(id: "B", offsetMs: 2150, fragments: [], spokenThrough: [], readyAt: .now)))
+        var received: [String] = []
+        #expect(queue.consume(first, interruptible: true, update: { received.append($0.split.request) }))
+        let delta = LiveTranscriptDelta(text: words, startMs: 1610, endMs: 2020)
+        #expect(queue.consume(delta, interruptible: true, update: { request in
+            received.append(request.split.request)
+            if DesktopSpeech.stop(request.split.request) { queue.cancel(request.id) }
+        }))
+        #expect(received == [words])
+        var sent: [String] = []
+        queue.dispatch("B", at: .now + .seconds(3)) { _, text, _ in sent.append(text) }
+        #expect(sent == (words == "Stop." ? [] : [words]))
+    }
+
+    @Test(arguments: [false, true])
+    func splitRepairWordsSurviveTheLastDelegationsTrailingInterval(delegatedFirst: Bool) throws {
+        for (first, second, last) in [("Act", "ually, ", "the blue one."), ("St", "op.", "")] {
+            let queue = VoiceRequestQueue()
+            let old = LiveTranscriptDelta(text: "Select the red tile.", startMs: 0, endMs: 900)
+            #expect(queue.append(VoiceRequest(id: "A", offsetMs: 1000, fragments: [old], spokenThrough: [], readyAt: .now)))
+            queue.dispatch("A", at: .now) { _, _, _ in }
+            if delegatedFirst {
+                #expect(queue.append(VoiceRequest(id: "B", offsetMs: 1700, fragments: [], spokenThrough: [], readyAt: .now)))
+            }
+            var heard: [LiveTranscriptDelta] = []
+            func receive(_ text: String, _ start: Int, _ end: Int) {
+                if let piece = queue.remainder(.init(text: text, startMs: start, endMs: end), interruptible: true) { heard.append(piece) }
+            }
+            receive(first, 1050, 1140)
+            #expect(queue.awaitingCue)
+            receive(second, 1150, 1285)
+            if !last.isEmpty { receive(last, 1320, 1640) }
+            #expect(!queue.awaitingCue)
+            let fragments = delegatedFirst ? try #require(queue.preview?.fragments) : heard
+            #expect(fragments.first?.startMs == 1050)
+            let words = Addressed.split(fragments, offsetMs: 1700, liveSpoke: []).request
+            #expect(words == first + second + last)
+            #expect(DesktopSpeech.interruption(words) == (last.isEmpty ? .stop : .correction))
+        }
+    }
+
+    @Test func clippedPrefixesNeverAttachToUnrelatedOrRepeatedSpeech() {
+        let queue = VoiceRequestQueue()
+        let old = LiveTranscriptDelta(text: "Select the red tile.", startMs: 0, endMs: 900)
+        #expect(queue.append(VoiceRequest(id: "A", offsetMs: 1000, fragments: [old], spokenThrough: [], readyAt: .now)))
+        queue.dispatch("A", at: .now) { _, _, _ in }
+        #expect(queue.consume(.init(text: "St", startMs: 1050, endMs: 1140), interruptible: true))
+        #expect(queue.consume(.init(text: "ill red.", startMs: 1150, endMs: 1280), interruptible: true))
+        #expect(!queue.awaitingCue)
+        #expect(queue.consume(.init(text: "Act", startMs: 1285, endMs: 1340), interruptible: true))
+        let next = LiveTranscriptDelta(text: "Open Mail.", startMs: 2100, endMs: 2450)
+        #expect(queue.remainder(next, interruptible: true) == next)
+        #expect(!queue.awaitingCue)
+        #expect(queue.consume(old, interruptible: true))
     }
 
     @Test func anImmediateStopCanCancelNavigationButNotSwallowDictatedWords() {

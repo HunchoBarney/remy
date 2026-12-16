@@ -4,22 +4,60 @@ import Foundation
 struct DesktopSpeech {
     private var prepared: Set<String> = []
     private(set) var muted = false
+    private var holding = false
+    private var transcriptAt: TimeInterval?
+    private var settledAt: TimeInterval?
+
+    enum Interruption { case stop, correction, partial, none }
 
     static func normalize(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" }.joined(separator: " ")
     }
 
-    static func correction(_ text: String) -> Bool {
-        let words = normalize(text)
-        if ["no worries", "no problem", "no thanks", "no thank you"].contains(where: { words == $0 || words.hasPrefix($0 + " ") }) { return false }
-        return ["actually", "no", "nope", "instead", "i meant", "not that", "the other", "wait", "hold on", "scratch that", "change that"]
-            .contains { words == $0 || words.hasPrefix($0 + " ") }
+    static func interruption(_ text: String) -> Interruption {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first, !"\"'“‘«".contains(first) else { return .none }
+        let words = normalize(trimmed)
+        let said = words.replacing(#/^(?:(?:um+|uh+|er+|ah+|hmm+|oh|okay|ok|please) )+/#, with: "")
+        if said.wholeMatch(of: #/(?:(?:sorry|actually|wait|no|please) )*(?:stop|cancel|never mind|nevermind)(?: that)?(?: now| please)?/#) != nil { return .stop }
+        if said.contains(#/^no (?:worries|problem|thanks|thank you|matter|one|way|need to)\b/#) { return .none }
+        if said.wholeMatch(of: #/(?:um+|uh+|er+|ah+|hmm+|oh|actually|sorry|oops|wait|hold on|hang on|excuse me|no|nope|i mean|i meant|instead|correction)/#) != nil { return .partial }
+        let tail = said.replacing(#/^(?:(?:actually|sorry|oops|my mistake|my bad|excuse me|wait|hang on|hold on|no|nope|please|(?:can|could|would) you) )+/#, with: "")
+        if tail.contains(#/^(?:to interrupt|separate(?:ly)?|unrelated|another (?:thing|request|question)|new (?:task|question)|while you|also|what|why|how|who|when|where|tell me|explain|read (?:me|aloud)|the word|quote|say|type|dictate|do not|don't|never)\b/#) { return .none }
+        if tail.contains(#/^(?:i (?:mean|meant|wanted)|correction|scratch that|not that|the other|instead|make that|(?:change|switch|replace|correct) (?:it|that|this|(?:the|my) (?:selection|choice|target|one|answer|destination)))\b/#) { return .correction }
+        if tail.contains(#/^(?:please )?(?:pick|use|choose|select|click|tap|switch to|change|make (?:it|that)|go with|try)\b/#),
+           tail.contains(#/\b(?:instead|rather than|not the|the other)\b/#) || said.contains(#/^(?:sorry|oops|my mistake|my bad|excuse me)\b/#) { return .correction }
+        if said.contains(#/^(?:actually|no|nope|wait|hold on|hang on)\b/#) { return .correction }
+        return .none
     }
 
-    static func stop(_ text: String) -> Bool {
-        ["stop", "stop now", "please stop", "stop please", "stop that", "cancel", "cancel that", "never mind", "nevermind"]
-            .contains(normalize(text))
+    static func correction(_ text: String) -> Bool { interruption(text) == .correction }
+    static func stop(_ text: String) -> Bool { interruption(text) == .stop }
+
+    static func cuePrefix(_ text: String) -> Bool {
+        guard text.utf8.count <= 40, let first = text.trimmingCharacters(in: .whitespacesAndNewlines).first,
+              !"\"'“‘«".contains(first) else { return false }
+        let prefix = normalize(text)
+        return !prefix.isEmpty && ["stop", "please stop", "cancel", "never mind", "nevermind", "actually", "sorry", "wait",
+                                  "no", "nope", "instead", "i mean", "i meant", "oops", "not that", "make that", "the other",
+                                  "hold on", "hang on", "change that", "scratch that", "correction"].contains { $0.hasPrefix(prefix) }
+    }
+
+    mutating func heard(_ intent: Interruption, at now: TimeInterval) {
+        holding = true
+        transcriptAt = now
+        settledAt = intent == .partial ? nil : now + Double(Addressed.settleMs) / 1000
+    }
+
+    mutating func holdInput(now: TimeInterval, waiting: Bool) -> Bool? {
+        if muted {
+            holding = true
+            return true
+        }
+        guard holding, !waiting, let settledAt, now >= settledAt else { return nil }
+        holding = false
+        return false
     }
 
     static func sessionCommand(_ text: String) -> Bool? {
@@ -58,6 +96,7 @@ struct DesktopSpeech {
         let age = now - run.upperBound
         let speaking = run.upperBound - run.lowerBound >= 0.04 && age < (muted ? 0.2 : 0.08)
         guard speaking != muted else { return nil }
+        if speaking, now - (transcriptAt ?? -.infinity) > 0.1 { settledAt = nil }
         muted = speaking
         return !speaking
     }

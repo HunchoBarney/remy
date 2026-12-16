@@ -151,6 +151,7 @@ export interface ForgetTarget { ids: number[]; about?: string }
 export class Turn {
   desktop?: DesktopTurn;
   requireObservation = false;
+  correctsVisualChange = false;
   location?: Location;
   /** Calendar events and reminders this email offer's press has added; the press is the one yes for them. */
   mailWrites = 0;
@@ -511,6 +512,10 @@ class RemoteComputer implements Computer {
     if (desktop?.batchUsed) return desktop.skipBatchTail();
     if (desktop?.exhausted) throw new Error("The window keeps changing. Stop using these coordinates.");
     if (desktop && !desktop.view) return desktop.requireView();
+    const previous = this.turn.macProof.write;
+    if (desktop && previous?.visual && previous.outcome === "unproven" && jcs(previous.args.action) === jcs(action)) {
+      return desktop.withholdRepeat();
+    }
     const result = await this.turn.call("computer", { action }, step);
     if (desktop && result.result_code === "stale_view" && !result.unsure) return;
     if (result.ok) return;

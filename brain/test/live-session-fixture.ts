@@ -24,7 +24,9 @@ export const computer = (action: Frame | Frame[]) => ({
   ...(Array.isArray(action) ? { actions: action } : { action }),
 });
 
-export const verdict = (achieved: boolean) => say(JSON.stringify({ achieved, evidence: achieved ? "Selection visible" : "Wrong selection" }));
+export const verdict = (achieved: boolean, settling = false) => say(JSON.stringify({
+  achieved, settling, evidence: achieved ? "Selection visible" : settling ? "Visible loading indicator" : "Wrong selection",
+}));
 
 export function laboratory(model: Model) {
   const stored = new Map<string, unknown>();
@@ -101,5 +103,5 @@ export function laboratory(model: Model) {
   async function drain() {
     while (work.length) await Promise.all(work.splice(0));
   }
-  return { home, bodies, stored, sql, connect, drain };
+  return { home, bodies, stored, storage, sql, connect, drain };
 }

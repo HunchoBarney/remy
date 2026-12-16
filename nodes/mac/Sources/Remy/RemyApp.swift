@@ -221,10 +221,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         voice.onRequest = { [weak self] id, text, aside, trust in self?.request(id: id, text: text, aside: aside, trust: trust) }
         voice.desktopActive = { [weak self] in self?.brain.desktop?.authorized == true }
         voice.onBargeIn = { [weak self] in self?.localSpeech.stop() }
-        voice.onSpeechDuringAction = { [weak self] in self?.brain.holdDesktopInput() }
+        voice.onInputHold = { [weak self] in self?.brain.holdDesktopInput($0) }
         voice.onStop = { [weak self] in
-            self?.brain.stopSingleDesktopRun()
-            self?.tools.stopScrolling()
+            guard let self else { return false }
+            let handled = self.brain.stopSingleDesktopRun() || self.tools.scrolling
+            self.tools.stopScrolling()
+            return handled
         }
         voice.onEndDesktop = { [weak self] in self?.brain.desktop?.stop() }
         voice.onInterrupt = { [weak self] id in
@@ -252,7 +254,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if case .keepScrolling = command { return false }
             return true
         }
-        voice.holdOpen = { [weak self] in self?.tools.scrolling ?? false }
+        voice.holdOpen = { [weak self] in self?.tools.scrolling == true || self?.brain.hasDesktopWork == true }
         voice.onState = { [weak self] state in
             guard let self else { return }
             if case .error = state, !self.voice.armed {
