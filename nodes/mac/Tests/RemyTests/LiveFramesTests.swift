@@ -88,11 +88,15 @@ struct LiveFramesTests {
             try await control.perform(["action": .object(["type": .string("screenshot")])], bind: driver) { _, _ in .failed("no input") }
         }
 
-        func press(_ control: WindowControl, _ ticket: String, kind: String = "click", before: (() -> Void)? = nil) async throws -> NodeResult {
+        func press(_ control: WindowControl, _ ticket: String, kind: String = "click", covered: Bool = false,
+                   before: (() -> Void)? = nil) async throws -> NodeResult {
             let action: JSONValue = kind == "type" ? .object(["type": .string("type"), "text": .string("seven")])
                 : kind == "drag" ? .object(["type": .string("drag"), "path": .array([.array([.number(4), .number(6)]), .array([.number(40), .number(6)])])])
                 : .object(["type": .string(kind), "x": .number(12), "y": .number(6)])
-            let input = VideoInput(reader: reader, watch: watch, granted: { true }, uncovered: { _, _ in true }, post: { _ in true })
+            let input = VideoInput(reader: reader, watch: watch, granted: { true }, uncovered: { _, _ in !covered }, post: { _ in
+                self.input += 1
+                return true
+            })
             return try await control.perform(["action": action, "frame_ticket": .string(ticket)], bind: driver, rebind: { source in
                 before?()
                 guard source.frame != nil else { return try await self.driver(source.window) }
@@ -100,6 +104,7 @@ struct LiveFramesTests {
             }, act: { _, image in
                 #expect(image.frame != nil)
                 if self.supersedeAtDispatch { self.video.show(LiveFramesTests.red) }
+                if kind != "type" { return await input.pointer(.click(.zero, count: 1, button: "left"), image: image, live: { true }) }
                 guard await input.cleared(image, live: { true }) else { return .stale }
                 self.input += 1
                 return NodeResult(text: "Pressed.")
@@ -138,6 +143,21 @@ struct LiveFramesTests {
         #expect(scene.driverReads == 0, "a video view never binds through the driver")
         if state == "no callback" { #expect(scene.video.captures >= 1, "a still window is proved by a one-shot capture of the same stream") }
         if state == "unavailable" { #expect(scene.video.waits == 0 && scene.video.captures == 0) }
+    }
+
+    @Test func aPointAnotherWindowCoversSendsNothingAndTheNextViewComesFromTheDriver() async throws {
+        let scene = Scene()
+        scene.video.show(Self.blue)
+        let control = WindowControl(watch: scene.watch)
+        let ticket = try #require(try await scene.look(control).frame?["ticket"]?.string)
+        let result = try await scene.press(control, ticket, covered: true)
+        #expect(result.resultCode == "stale_view")
+        #expect(scene.input == 0)
+        let reads = scene.driverReads
+        scene.video.now += .milliseconds(300)
+        let next = try await scene.look(control)
+        #expect(next.ok)
+        #expect(scene.driverReads > reads, "the view after a covered point is the driver's, before it is presented")
     }
 
     @Test func aFrameReplacedAfterItsBindingIsNotDispatched() async throws {

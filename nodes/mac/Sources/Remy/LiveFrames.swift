@@ -118,9 +118,12 @@ final class FrameReader {
         last = nil
     }
 
+    /// A frame proved current after `start`: the next callback when the stream is calling back, a one-shot capture at once
+    /// when it has been quiet for a frame (a still window sends none), or when no callback came in time.
     private func proven(after start: ContinuousClock.Instant) async -> LiveFrame? {
         guard frames.available else { return nil }
-        if let frame = await frames.currentFrame(after: start, within: Self.callbackWait) { return frame }
+        if frames.latestFrame(maxAge: Self.callbackWait) != nil,
+           let frame = await frames.currentFrame(after: start, within: Self.callbackWait) { return frame }
         return await frames.freshFrame()
     }
 
@@ -217,7 +220,11 @@ struct VideoInput {
     }
 
     func pointer(_ input: PointerInput, image: WindowImage, live: @MainActor () -> Bool) async -> NodeResult {
-        guard await cleared(image, live: live), input.points.allSatisfy({ uncovered($0, image.window) }) else { return .stale }
+        guard await cleared(image, live: live) else { return .stale }
+        guard input.points.allSatisfy({ uncovered($0, image.window) }) else {
+            reader.preferDriver()
+            return .stale
+        }
         guard post(input) else { return .failed("The input couldn't be sent.") }
         return NodeResult(text: input.report, effect: "unverifiable")
     }
