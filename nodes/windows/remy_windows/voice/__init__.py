@@ -10,6 +10,13 @@ _CORRECTION = re.compile(rf"(?:{'|'.join(_CUES)}|wait(?=[,!]))(?=$|[,.!:?\s])[,.
 _STOP = re.compile(rf"(?:(?:{'|'.join(_LEADS)})[, ]+)*(?:stop|cancel)"
                    r"(?:[, ]+(?:it|that|this|now|please|right now))?[.!?\s]*", re.I)
 _STARTS = _CUES + tuple(f"{lead} {verb}".strip() for lead in ("", *_LEADS) for verb in ("stop", "cancel"))
+_NEEDS_TARGET = re.compile(r"(?:\b(?:a|an|the|my|your|our|to|on|in|from|with|of|and|or|called|named|marked|labelled|labeled)|"
+                           r"^(?:please|can you|would you|could you)|"
+                           r"^(?:please )?(?:choose|select|pick|use|open|click|press|switch|move|change|make|go|take))$", re.I)
+_DESCRIPTION = re.compile(r"\b(?:a|an|the|my|your|our|this|that|another)\s+[\w'-]+$", re.I)
+_NEW_REQUEST = re.compile(r"(?:(?:hey )?remy|please|also|now|can you|could you|would you|"
+                          r"what|when|where|who|how|why|tell|show|open|close|start|find|search|set|type|check|"
+                          r"schedule|write|play|switch|shift|read|send|create|add|rename|delete|launch)\b", re.I)
 
 
 def is_stop(text: str) -> bool:
@@ -37,3 +44,27 @@ def is_correction(text: str) -> bool:
         return False
     rest = text[cue.end():]
     return bool(rest) and not re.match(r"(?:stop|cancel|thanks|thank you|problem|worries|yes|okay|ok)\b", rest, re.I)
+
+
+def needs_target(text: str) -> bool:
+    text = text.strip()
+    cue = _CORRECTION.match(text)
+    if not cue or is_rejection(text):
+        return False
+    rest = text[cue.end():].rstrip(" \t\r\n,;:.!?")
+    return not rest or bool(_NEEDS_TARGET.search(rest))
+
+
+def describing_target(text: str) -> bool:
+    return bool(_DESCRIPTION.search(text))
+
+
+def starts_new_turn(previous: str, delta: str) -> bool:
+    if not is_correction(previous) or not (word := delta.strip()):
+        return False
+    if word.casefold().startswith("instead of ") or word.casefold().rstrip(".!?") in ("please", "now", "instead"):
+        return False
+    if is_stop(word) or is_rejection(word) or is_correction(word):
+        return True
+    joined = previous[-1].isalnum() and delta[0].isalnum()
+    return (joined or not needs_target(previous)) and bool(_NEW_REQUEST.match(word))

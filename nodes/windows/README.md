@@ -119,7 +119,9 @@ Unsigned Remy installations still show the download page. A signed installation 
 
 The pill and every other voice window are in the node's process, so the guard that refuses agent input to Remy's own windows covers them. They have no text field and no button.
 
-Live can delegate before a transcript is complete. Late words can fill an unsent delegation, but never resubmit a sent one. The next delegation can correct an active request immediately. With a single active voice goal, a clear correction first stops the old run locally and tells the brain to stop it. A correction can carry `revises` with the exact prior request ID for up to 15 seconds on the same socket, once, for context only. This never carries approval or grants screen access. A bare delegated Stop with one outstanding goal ends that turn without creating a second task. The PC never initiates a launch or capture from transcript fragments.
+Live can delegate before a transcript is complete. With a single active voice goal, a clear delegated correction stops the old run locally and tells the brain to stop it immediately. The replacement can still collect trailing words: it submits at sentence end or after a short quiet interval (normally 220 ms, bounded by 600 ms from delegation). A second delegation with no new words doesn't erase the pending target. Recognizably incomplete corrections ask for the missing target instead of taking a step. Already submitted words are never replayed.
+
+A correction can carry `revises` with the exact prior request ID for up to 15 seconds on the same socket, once, for context only. This never carries approval or grants screen access. A bare delegated Stop with one outstanding goal ends that turn without creating a second task. The PC never initiates a launch or capture from transcript fragments.
 
 ### Voice and consent
 

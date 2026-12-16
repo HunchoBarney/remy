@@ -239,6 +239,133 @@ def test_neighboring_tokens_are_not_an_interruption(monkeypatch, prefix, tail):
     run(body())
 
 
+@pytest.mark.parametrize("prefix,events,expected", [
+    ("Actually, the", [(0.06, " blue one.")], "Actually, the blue one."),
+    ("Actually,", [(0.035, " the blue one."), (0.04, None)], "Actually, the blue one."),
+    ("Actually,", [(0.03, " the blue"), (0.06, " one.")], "Actually, the blue one."),
+    ("I meant the blue", [(0.045, " one"), (0.04, None)], "I meant the blue one"),
+    ("No, select the", [(0.22, " larger"), (0.04, None), (0.05, " card.")], "No, select the larger card."),
+    ("Actually, use bl", [(0.05, "ue"), (0.06, " instead")], "Actually, use blue instead"),
+    ("Actually, press", [(0.04, " Open.")], "Actually, press Open."),
+    ("Actually, the bl", [(0.35, "ue one.")], "Actually, the blue one."),
+    ("Actually, the blue", [(0.3, " one instead of red.")], "Actually, the blue one instead of red."),
+    ("I meant open the Power", [(0.08, "Point file.")], "I meant open the PowerPoint file."),
+    ("No, the row named", [(0.04, " Start.")], "No, the row named Start."),
+    ("Actually, choose gray", [(0.04, " please.")], "Actually, choose gray please."),
+])
+def test_pending_target_stays_with_its_delegation_until_settled(monkeypatch, prefix, events, expected):
+    async def body():
+        async with session("hold") as (brain, node, surface, desktop):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                transport = await talk(v)
+                say(v, "A", "choose red")
+                await brain.until(lambda: brain.messages("request"))
+                desktop.label = "Send"
+                old = await brain.call("computer", {"action": {"type": "click", "x": 1, "y": 2}}, run="A")
+                await brain.asking(old)
+                say(v, "B", prefix)
+                assert old not in node.calls and old in surface.closed and not v._submitted
+                for delay, fragment in events:
+                    await asyncio.sleep(delay)
+                    v._receive(live.Delegation("C") if fragment is None else live.InputTranscript(fragment))
+                await brain.until(lambda: len(brain.messages("request")) >= 2)
+                await asyncio.sleep(voice.TRAILING + 0.02)
+                assert brain.messages("stop") == [{"type": "stop", "run": "A"}]
+                assert brain.messages("request")[1:] == [
+                    {"type": "request", "id": "B", "text": expected, "via": "voice", "revises": "A"}]
+                assert v.working == {"B"} and not v.heard and v.view.issue is None
+                assert transport.relay.sending and not desktop.actions
+    run(body())
+
+
+@pytest.mark.parametrize("words", ["Actually, the", "I meant select", "Instead, move to the"])
+def test_missing_correction_target_asks_instead_of_sending_a_fragment(monkeypatch, words):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "A", "choose red")
+            say(v, "B", words)
+            assert stopped == ["A"]
+            await until(lambda: v.view.issue is recovery.EMPTY)
+            assert sent == [("A", "choose red")] and not v.working and not v.heard
+    run(body())
+
+
+@pytest.mark.parametrize("following", ["What's the weather?", "Open Calendar.", " show tomorrow's schedule"])
+@pytest.mark.parametrize("early", [False, True])
+def test_the_next_delegated_task_is_not_part_of_the_corrected_target(monkeypatch, following, early):
+    async def body():
+        async with session() as (brain, node, _, _):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                await talk(v)
+                say(v, "A", "choose red")
+                await brain.until(lambda: brain.messages("request"))
+                say(v, "B", "Actually,")
+                v._receive(live.InputTranscript(" the blue one"))
+                if early:
+                    v._receive(live.Delegation("C"))
+                v._receive(live.InputTranscript(following))
+                if not early:
+                    v._receive(live.Delegation("C"))
+                await brain.until(lambda: len(brain.messages("request")) >= 3)
+                assert [(m["id"], m["text"], m.get("revises")) for m in brain.messages("request")] == [
+                    ("A", "choose red", None), ("B", "Actually, the blue one", "A"), ("C", following.strip(), None)]
+                assert brain.messages("stop") == [{"type": "stop", "run": "A"}]
+                assert not v.heard and v.working == {"B", "C"}
+    run(body())
+
+
+def test_split_follow_up_waits_for_its_own_delegation(monkeypatch):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "A", "choose red")
+            say(v, "B", "Actually, select blue")
+            for delta in ("Op", "en", " Calendar."):
+                v._receive(live.InputTranscript(delta))
+            await until(lambda: len(sent) > 1)
+            assert sent == [("A", "choose red"), ("B", "Actually, select blue")]
+            assert v.heard == "Open Calendar."
+            v._receive(live.Delegation("C"))
+            assert sent[2:] == [("C", "Open Calendar.")] and stopped == ["A"]
+    run(body())
+
+
+def test_spoken_approval_cannot_be_joined_to_a_settling_correction(monkeypatch):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            transport = await talk(v)
+            say(v, "A", "choose red")
+            say(v, "B", "Actually, choose blue")
+            v.asking = lambda: True
+            say(v, "C", "Ye", "s, send it.")
+            assert sent == [("A", "choose red"), ("B", "Actually, choose blue")] and stopped == ["A"]
+            assert transport.sent[-1]["content"] == voice.TAP_NOTE and not v.heard
+    run(body())
+
+
+@pytest.mark.parametrize("words", ["Stop.", "No."])
+def test_pending_replacement_can_still_be_withdrawn_before_submission(monkeypatch, words):
+    async def body():
+        sent, stopped = [], []
+        async with local(monkeypatch, lambda *args: sent.append(args) or True, stop=stopped.append) as v:
+            await talk(v)
+            say(v, "A", "choose red")
+            say(v, "B", "Actually, the blue one")
+            say(v, "C", words)
+            await asyncio.sleep(0.2)
+            assert sent == [("A", "choose red")] and stopped == ["A"]
+            assert not v.working and not v.heard
+    run(body())
+
+
 def test_remote_stop_retires_only_the_matching_voice_work_and_ignores_a_late_answer(monkeypatch):
     async def body():
         async with session() as (brain, node, _, _):
