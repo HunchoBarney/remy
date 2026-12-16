@@ -942,16 +942,20 @@ final class NodeTools {
     static func makeWindowWatch() -> LiveWindow {
         let camera = NodeTools(run: AgentRun(id: UUID().uuidString, label: "Watch \(UUID().uuidString.prefix(8))", slot: 0))
         let events = WindowEvents()
+        let video = WindowVideo.make(permitted: { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() })
         let watch = LiveWindow(permitted: { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
                                current: {
                                    let surface = camera.activeWindow()
                                    events.follow(surface?.window.pid)
+                                   video?.follow(surface)
                                    return surface
                                },
                                capture: { target in try await camera.captureWindow(target, preview: true) })
         events.changed = { [weak watch] in watch?.wake() }
+        video?.changed = { [weak watch] in watch?.wake() }
         watch.release = {
             events.follow(nil)
+            video?.stop()
             camera.invalidate()
             Task { await camera.finishRun() }
         }
