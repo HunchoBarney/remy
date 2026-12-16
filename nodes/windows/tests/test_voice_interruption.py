@@ -401,6 +401,12 @@ def test_a_hold_or_stop_during_keyboard_revalidation_also_guards_restoring_focus
     ("The one I want is the red tile.", True),
     ("Select the red tile, please.", True),
     ("Could you select the red tile on this window?", True),
+    ("Pick the red one.", True),
+    ("Choose the red tile.", True),
+    ("Click the red one, please.", True),
+    ("I'd like the red tile picked.", True),
+    ("Pick the blue one.", False),
+    ("Open the red tile.", False),
     ("Select the red tile again.", False),
     ("Click the red tile one more time.", False),
     ("Wait, is that the red one?", False),
@@ -444,4 +450,50 @@ def test_restating_the_pending_goal_keeps_it_running_once(monkeypatch, order, wo
                 await until(lambda: any(m.get("content") == "Red selected." for m in transport.sent))
                 notes = [m for m in transport.sent if m.get("delegation_id") == "B"]
                 assert bool(notes) == joined and all(m["type"] == live.THINKING for m in notes)
+    run(body())
+
+
+@pytest.mark.parametrize("order", ["transcript", "delegated", "split"])
+@pytest.mark.parametrize("words,replaced", [
+    ("The one I want is the blue tile.", True),
+    ("It's the blue one that needs to be selected.", True),
+    ("I want the blue tile selected.", True),
+    ("The green tile is the one I'd like.", True),
+    ("Select the blue tile.", False),
+    ("I want the blue tile too.", False),
+    ("The one I want is not the blue tile.", False),
+    ("Is the blue tile the one I want?", False),
+    ("It's the blue one that needs to be opened.", False),
+])
+def test_naming_a_different_target_for_the_pending_goal_replaces_it(monkeypatch, order, words, replaced):
+    async def body():
+        async with session() as (brain, node, _, desktop):
+            await brain.until(lambda: node.state == "connected")
+            async with local(monkeypatch, node.request, stop=node.stop_runs) as v:
+                attach(node, v)
+                await talk(v)
+                speak(v, "A", "Select the red tile on this window.")
+                await brain.until(lambda: brain.messages("request"))
+                if order == "delegated":
+                    v._receive(live.Delegation("B"))
+                    await asyncio.sleep(.047)
+                    v._receive(live.InputTranscript(words))
+                elif order == "split":
+                    v._receive(live.InputTranscript(words[:9]))
+                    v._receive(live.Delegation("B"))
+                    await asyncio.sleep(.047)
+                    v._receive(live.InputTranscript(words[9:]))
+                else:
+                    speak(v, "B", words)
+                await brain.until(lambda: brain.messages("request", "B"))
+                expected = {"type": "request", "id": "B", "text": words, "via": "voice"}
+                if replaced:
+                    expected["revises"] = "A"
+                assert brain.messages("request")[1:] == [expected]
+                assert brain.messages("stop") == ([{"type": "stop", "run": "A"}] if replaced else [])
+                old = await brain.run_call("computer", CLICK, run="A")
+                if replaced:
+                    assert old["code"] == "stopped" and not desktop.actions
+                else:
+                    assert old["ok"] and desktop.actions == [("click", 10, 20, "left", 1)]
     run(body())

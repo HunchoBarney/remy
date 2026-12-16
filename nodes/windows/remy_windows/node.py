@@ -796,7 +796,7 @@ class Node:
             else:
                 ready.set()
 
-    def request(self, request_id: str, text: str) -> bool:
+    def request(self, request_id: str, text: str, *, revision: bool = False) -> bool:
         """A request the person spoke on this PC (asyncio thread). Its words
         never relax consent. False when there's no brain to send it to."""
         if self.ws is None or self.state != "connected":
@@ -806,7 +806,7 @@ class Node:
         message = {"type": "request", "id": request_id, "text": text, "via": "voice"}
         if self._revision:
             connection, previous, at = self._revision
-            if self.ws is connection and time.monotonic() - at < REVISION_S and is_correction(text):
+            if self.ws is connection and time.monotonic() - at < REVISION_S and (revision or is_correction(text)):
                 message["revises"] = previous
         self.forget_voice_context()
         ws = self.ws

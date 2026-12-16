@@ -148,42 +148,82 @@ def pending_choice(text: str) -> bool:
 _FUNCTION_WORDS = frozenset("""a an the this that these those it its it's that's there there's here is are was be been being am
 i i'm i'd i'll me my mine we we're our you you're your one ones thing to of on in at for with from by as please thanks
 thank kindly just really okay ok yeah yes so um uh hmm oh well hey remy sorry actually wait need needs needed want wants
-wanted like would could can will should must have has had get got make sure do does said""".split())
+wanted like would could can will should must have has had get got make sure do does said same""".split())
 _REPEAT_OR_NEW = frozenset("""again twice thrice more another also too additional extra then and or but plus both all every
 each after before next other else different instead rather not no never don't without except undo unselect deselect
 uncheck stop cancel""".split())
 _ACTIONS = frozenset("select click choose pick press open use tap highlight mark check".split())
+_SAME_ACTION = {"chosen": "select", "chose": "select", "choose": "select", "pick": "select", "click": "select",
+                "tap": "select", "press": "select", "mark": "highlight"}
+_TARGET = r"(?:the |that |this )?(?P<target>(?:[\w'-]+ ){0,2}?[\w'-]+)"
+_DONE = r"(?:selected|chosen|picked|clicked)"
+_SPECIFIES = tuple(re.compile(p) for p in (
+    rf"(?:the|which) one (?:that )?(?:i|we)(?:'d| would)? (?:really )?(?:want|wanted|need|needed|meant|mean|like|prefer|"
+    rf"asked for)(?: {_DONE})? (?:is|was) {_TARGET}",
+    rf"(?:it's|it is|it should be|that should be) {_TARGET}(?: (?:that|which) (?:needs|has|ought) to be {_DONE}| "
+    rf"(?:that )?(?:i|we) (?:want|wanted|need|meant|mean))?",
+    rf"(?:i|we)(?:'d| would)? (?:really )?(?:want|need|meant|mean|like|prefer) {_TARGET}(?: {_DONE})?",
+    rf"{_TARGET} (?:is|was) (?:the one|what) (?:i|we)(?:'d| would)? (?:want|wanted|need|meant|mean|like|prefer)",
+    rf"{_TARGET} (?:needs|has) to be {_DONE}"))
 
 
 def _words(text: str) -> list[str]:
     stems = []
     for word in re.findall(r"[a-z0-9']+", text.casefold().replace("’", "'")):
-        word = {"chosen": "choose", "chose": "choose"}.get(word, word)
+        word = _SAME_ACTION.get(word, word)
         if word.endswith("s") and not word.endswith(("ss", "'s")) and len(word) > 3:
             word = word[:-1]
         for suffix in ("ing", "ed"):
             if word.endswith(suffix) and len(word) - len(suffix) >= 3:
                 word = word[:-len(suffix)]
                 break
-        stems.append(word)
+        stems.append(_SAME_ACTION.get(word, word))
     return stems
+
+
+def _about_goal(goal: str, text: str) -> tuple[list[str], list[str]] | None:
+    said, wanted = _words(text), _words(goal)
+    if not said or any(w in _REPEAT_OR_NEW or w.endswith("n't") for w in said):
+        return None
+    if any(w in ("and", "or", "then", "plus", "both", "all", "every") for w in wanted) or "," in goal.strip(" .!?"):
+        return None
+    _, body = _parts(text)
+    if _INDEPENDENT.match(body) or _DICTATION.match(body):
+        return None
+    if text.rstrip().endswith("?") and not (body.split() or [""])[0] in _ACTIONS:
+        return None
+    return said, wanted
 
 
 def restates(goal: str, text: str) -> bool:
     """True when text asks for the single pending goal again and adds no word the goal doesn't already have:
-    no question, negation, repeat or added target. The caller keeps the goal running once instead."""
-    said, wanted = _words(text), _words(goal)
-    if not said or any(w in _REPEAT_OR_NEW or w.endswith("n't") for w in said):
+    no question, negation, repeat or added target. Select, pick, choose, click, tap and press count as one action.
+    The caller keeps the goal running once instead."""
+    if not (words := _about_goal(goal, text)):
         return False
-    if any(w in ("and", "or", "then", "plus", "both", "all", "every") for w in wanted) or "," in goal.strip(" .!?"):
-        return False
-    cue, body = _parts(text)
-    if _INDEPENDENT.match(body) or _DICTATION.match(body):
-        return False
-    if text.rstrip().endswith("?") and not (body.split() or [""])[0] in _ACTIONS:
-        return False
+    said, wanted = words
     content = {w for w in said if w not in _FUNCTION_WORDS}
     return bool(content) and content <= set(wanted) - _FUNCTION_WORDS and bool(content - _ACTIONS)
+
+
+def retargets(goal: str, text: str) -> bool:
+    """True when text states that the single pending goal's target is a different one of the same kind
+    ("The one I want is the blue tile." while selecting the red tile): a statement, not a new instruction,
+    with no question, negation, repeat or added task, and no other action than the goal's own.
+    The caller replaces the goal instead of running both."""
+    if not _about_goal(goal, text) or restates(goal, text):
+        return False
+    _, body = _parts(text)
+    body = re.sub(r",? (?:please|thanks|thank you)$", "", body.strip(" ,;:.!?"))
+    if not (match := next(filter(None, (p.fullmatch(body) for p in _SPECIFIES)), None)):
+        return False
+    action = next((w for w in _words(goal) if w in _ACTIONS), None)
+    if action is None or any(w in _ACTIONS and w != action for w in _words(body)):
+        return False
+    *named, head = _words(match["target"])
+    named = {w for w in named if w not in _FUNCTION_WORDS}
+    wanted = {w for w in _words(goal) if w not in _FUNCTION_WORDS} - _ACTIONS
+    return bool(named) and not named & _ACTIONS and (head == "one" or head in wanted) and bool(named - wanted)
 
 
 def starts_new_turn(previous: str, delta: str) -> bool:

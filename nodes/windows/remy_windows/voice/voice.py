@@ -36,7 +36,8 @@ import numpy as np
 from . import live, model, recovery
 from .audio import EARCONS, RATE, AudioCloseError, AudioEngine, CaptureError, microphone_blocked
 from .intent import (clear_revision, correction_prefix, describing_target, is_correction, is_rejection, is_stop,
-                     may_name_object, needs_target, partial_interrupt, pending_choice, restates, starts_new_turn)
+                     may_name_object, needs_target, partial_interrupt, pending_choice, restates, retargets,
+                     starts_new_turn)
 from .relay import InputRelay
 from .wake import SAMPLE_RATE, Confirmed, Hit, Recognizer, Unconfirmed, WakePhraseSpotter
 
@@ -764,13 +765,15 @@ class Voice:
             log.info("restatement_joined id=%s", flight["id"])
             self.reply(flight["id"], RESTATED_NOTE, quiet=True)
             return
-        if is_correction(text) and not flight.get("interrupted"):
+        revision = (not is_correction(text) and len(self._submitted) == 1 and not self._pending
+                    and retargets(self._goals.get(next(iter(self._submitted)), ""), text))
+        if (revision or is_correction(text)) and not flight.get("interrupted"):
             self._interrupt_single()
         self._release_hold()
         if flight is not self.in_flight:
             return
-        log.info("request id=%s chars=%d", flight["id"], len(text))
-        if self.request(flight["id"], text):
+        log.info("request id=%s chars=%d%s", flight["id"], len(text), " retarget" if revision else "")
+        if self.request(flight["id"], text, **({"revision": True} if revision else {})):
             flight["submitted"] = True
             self._submitted.add(flight["id"])
             self._goals[flight["id"]] = text
