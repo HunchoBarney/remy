@@ -154,9 +154,9 @@ each after before next other else different instead rather not no never don't wi
 uncheck stop cancel""".split())
 _ACTIONS = frozenset("select click choose pick press open use tap highlight mark check".split())
 _SAME_ACTION = {"chosen": "select", "chose": "select", "choose": "select", "pick": "select", "click": "select",
-                "tap": "select", "press": "select", "mark": "highlight"}
+                "tap": "select", "tapped": "select", "tapping": "select", "press": "select", "mark": "highlight"}
 _TARGET = r"(?:the |that |this )?(?P<target>(?:[\w'-]+ ){0,2}?[\w'-]+)"
-_DONE = r"(?:selected|chosen|picked|clicked)"
+_DONE = r"(?:selected|chosen|picked|clicked|tapped|pressed)"
 _SPECIFIES = tuple(re.compile(p) for p in (
     rf"(?:the|which) one (?:that )?(?:i|we)(?:'d| would)? (?:really )?(?:want|wanted|need|needed|meant|mean|like|prefer|"
     rf"asked for)(?: {_DONE})? (?:is|was) {_TARGET}",
