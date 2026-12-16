@@ -23,6 +23,14 @@ struct WindowFocus {
 
     var anchored: Bool { characters != nil && editable }
 
+    /// A reported insertion point is attested only when it is a thin bar inside the focused field's own frame: an editor
+    /// that reports its caret somewhere else (LibreOffice Calc's in-cell editor) or no frame at all gets no caret.
+    static func attested(_ caret: CGRect, in field: CGRect?) -> CGRect? {
+        guard let field, !field.isEmpty, caret.height > 0, caret.width >= 0, caret.width <= 8,
+              field.insetBy(dx: -2, dy: -2).contains(caret) else { return nil }
+        return caret
+    }
+
     func matches(_ other: WindowFocus) -> Bool {
         guard selection == other.selection, characters == other.characters, caret == other.caret else { return false }
         if let field, let next = other.field { return CFEqual(field, next) }
@@ -83,6 +91,19 @@ struct WindowImage: Sendable {
             }
         }
         return true
+    }
+
+    /// The bounding box of every pixel that differs from `other`, in image pixels; nil when nothing differs or it can't tell.
+    func changedBox(from other: WindowImage) -> CGRect? {
+        guard window == other.window, width == other.width, height == other.height, digest != other.digest,
+              let a = rgba(), let b = other.rgba() else { return nil }
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        for y in 0..<height {
+            for x in 0..<width where a[y * width + x] != b[y * width + x] {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        return maxX < 0 ? nil : CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
     }
 
     private func rgba() -> [UInt32]? {
@@ -162,6 +183,8 @@ final class LiveWindow {
     private(set) var samples = 0
     private(set) var changes = 0
     private(set) var failures = 0
+    /// When the window last changed other than by its attested caret blink.
+    private(set) var changedAt: ContinuousClock.Instant?
     private var inputHold: ContinuousClock.Instant?
     var revoked: (() -> Void)?
     var release: (() -> Void)?
@@ -271,7 +294,7 @@ final class LiveWindow {
         let sx = Double(image.width) / frame.width, sy = Double(image.height) / frame.height
         let box = CGRect(x: (caret.minX - frame.minX) * sx, y: (caret.minY - frame.minY) * sy,
                          width: max(1, caret.width * sx), height: caret.height * sy).integral
-        return box.intersects(CGRect(x: 0, y: 0, width: image.width, height: image.height)) ? box : nil
+        return CGRect(x: 0, y: 0, width: image.width, height: image.height).contains(box) ? box : nil
     }
 
     func currentTarget(_ image: WindowImage) -> Bool {
@@ -302,6 +325,7 @@ final class LiveWindow {
             image.stamp = stamp
             image.caret = self.caretBox(in: image)
             if self.latest?.matches(image) != true { self.changes += 1 }
+            if let last = self.latest, !image.matches(last), !image.caretExplains(last) { self.changedAt = image.captured }
             self.latest = image
             return image
         }
@@ -353,6 +377,8 @@ final class WindowControl {
     private var revoked = false
     private var inFlight = false
     private var waitedFor: WindowStamp?
+    /// The view presented after an input, and when that input went out: later redraws it caused can still be bound.
+    private var afterInput: (ticket: String, at: ContinuousClock.Instant)?
 
     init(watch: LiveWindow) { self.watch = watch }
 
@@ -389,7 +415,10 @@ final class WindowControl {
                 }
                 budget = min(budget, Self.remainingWait(sinceInput: watch.now() - effect.at))
             }
-            let view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil, within: budget)
+            var view = await watch.observe(after: effect?.at, differentFrom: wait ? known?.image : nil, within: budget)
+            if args["verify_after"] != nil, let first = view, let known, !first.matches(known.image), !first.caretExplains(known.image) {
+                view = await settle(first)
+            }
             guard let view, live, watch.stillShowing(view), context == nil || context == watch.context else {
                 presented = nil
                 return .failed("No recent view of the active window is available.")
@@ -401,15 +430,19 @@ final class WindowControl {
                     return .failed("The original window changed before verification.")
                 }
             }
-            return present(view, reusing: known, after: effect?.before.ticket)
+            let result = present(view, reusing: known, after: effect?.before.ticket)
+            if let effect, let ticket = presented?.ticket { afterInput = (ticket, effect.at) }
+            return result
         }
         guard let before = presented, before.ticket == args["frame_ticket"]?.string, before.image.contains(action) else {
             return .failed("Look again before using this window.")
         }
         presented = nil
         effect = nil
+        let input = afterInput.flatMap { $0.ticket == before.ticket ? $0.at : nil }
+        afterInput = nil
         guard await watch.mayAct(), live else { return .failed("This request was stopped.") }
-        let bound = try await binding(before.image, for: action, bind: bind)
+        let bound = try await binding(before.image, for: action, bind: bind, after: input)
         guard live else { return .failed("This request was stopped.") }
         guard let bound, watch.stillShowing(bound), watch.acceptingInput else { return await staleView(in: context) }
         waitedFor = nil
@@ -420,22 +453,24 @@ final class WindowControl {
         let settled = watch.now()
         effect = (before, settled, epoch)
         guard await watch.mayAct(), live else { return .unsure("A step was already sent. Check whether it went through.") }
-        var post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
-        if let first = post, Self.settles(action) { post = await settle(first) }
+        let post = await watch.observe(after: settled, differentFrom: before.image, within: .milliseconds(150))
         if let post, live, watch.stillShowing(post), post.window == bound.window, epoch == watch.epoch {
             result = present(post, reusing: before, after: before.ticket, result: result)
+            if let ticket = presented?.ticket { afterInput = (ticket, settled) }
         } else if post?.window != nil {
             effect = nil
         }
         return result
     }
 
-    private func binding(_ source: WindowImage, for action: JSONValue, bind: LiveWindow.Capture) async throws -> WindowImage? {
+    private func binding(_ source: WindowImage, for action: JSONValue, bind: LiveWindow.Capture,
+                         after input: ContinuousClock.Instant?) async throws -> WindowImage? {
         guard var first = try await bind(source.window), live else { return nil }
         first.stamp = source.stamp
         if first.matches(source) { return first }
         first.caret = watch.caretBox(in: first)
         if watch.currentTarget(first), first.caretExplains(source) { return first }
+        if let input, watch.currentTarget(first), watch.acceptingInput, redrawn(source, as: first, after: input, for: action) { return first }
         guard Self.textEdit(action), let stamp = source.stamp, stamp.anchored, waitedFor != stamp,
               watch.currentTarget(first), watch.acceptingInput else { return nil }
         waitedFor = stamp
@@ -459,23 +494,45 @@ final class WindowControl {
         return nil
     }
 
-    /// An input's own consequences (a toolbar reflecting a new selection, a modified marker, a save) can land just after
-    /// its first changed frame. The frame presented for the next decision is the one that stops changing: the next
-    /// sample, at least 90 ms later, matches it, or about 450 ms pass.
+    /// A redraw that the previous input caused after its view was presented (a toolbar showing the new selection, a modified
+    /// or saved marker) can be bound without another decision, but only when nothing else could have changed the target:
+    /// the same window, epoch and focus stamp (field, range, count and caret), every change the watch saw since landed within
+    /// 1.5 s of that input and the window has been steady since, the bound frame is what the watch last saw, a pointer target
+    /// lies outside everything that changed, and a text edit goes to an anchored field.
+    private func redrawn(_ source: WindowImage, as bound: WindowImage, after input: ContinuousClock.Instant, for action: JSONValue) -> Bool {
+        guard let changed = watch.changedAt, changed > source.captured, changed <= input + .milliseconds(1500),
+              watch.now() - changed >= .milliseconds(150), let latest = watch.latest, latest.window == bound.window,
+              latest.matches(bound) || bound.caretExplains(latest) else { return false }
+        if Self.textEdit(action) && source.stamp?.anchored != true { return false }
+        let points = Self.points(action)
+        if points.isEmpty { return ["type", "keypress"].contains(action["type"]?.string ?? "") }
+        guard let box = bound.changedBox(from: source)?.insetBy(dx: -6, dy: -6) else { return false }
+        return points.allSatisfy { !box.contains($0) }
+    }
+
+    private static func points(_ action: JSONValue) -> [CGPoint] {
+        func point(_ value: JSONValue) -> CGPoint? {
+            if let pair = value.array, pair.count == 2, let x = pair[0].double, let y = pair[1].double { return CGPoint(x: x, y: y) }
+            guard let x = value["x"]?.double, let y = value["y"]?.double else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        if action["type"]?.string == "drag" { return (action["path"]?.array ?? []).compactMap(point) }
+        return point(action).map { [$0] } ?? []
+    }
+
+    /// A verification read that found a changed frame presents the frame the window settles on: no change other than the
+    /// attested caret for 450 ms, sampled at least every 90 ms, for at most 1.2 s.
     private func settle(_ first: WindowImage) async -> WindowImage {
         var current = first
-        let until = watch.now() + .milliseconds(450)
-        while live, watch.now() < until {
+        var steadySince = watch.now()
+        let until = watch.now() + .milliseconds(1200)
+        while live, watch.now() < until, watch.now() - steadySince < .milliseconds(450) {
             do { try await Task.sleep(for: min(.milliseconds(90), until - watch.now())) } catch { break }
             guard live, let next = await watch.observe(after: current.captured), next.window == current.window else { break }
-            if next.matches(current) || next.caretExplains(current) { break }
+            if !next.matches(current) && !next.caretExplains(current) { steadySince = watch.now() }
             current = next
         }
         return current
-    }
-
-    private static func settles(_ action: JSONValue) -> Bool {
-        ["click", "double_click", "type", "keypress", "drag"].contains(action["type"]?.string ?? "")
     }
 
     private static func textEdit(_ action: JSONValue) -> Bool {

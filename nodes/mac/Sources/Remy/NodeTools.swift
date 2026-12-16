@@ -974,14 +974,20 @@ final class NodeTools {
         AXUIElementSetMessagingTimeout(field, 0.045)
         var fields: CFArray?
         let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute,
-                          kAXPlaceholderValueAttribute as String, kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]
+                          kAXPlaceholderValueAttribute as String, kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute,
+                          kAXPositionAttribute, kAXSizeAttribute]
         guard AXUIElementCopyMultipleAttributeValues(field, attributes as CFArray, [], &fields) == .success,
               let values = fields as? [Any], values.count == attributes.count, let role = values[0] as? String else { return nil }
         let label = values[2..<6].compactMap { $0 as? String }.joined(separator: " ")
         guard !DriveCandidates.isSecure(role: role + " " + (values[1] as? String ?? ""), label: label) else { return nil }
         let count = (values[7] as? NSNumber)?.intValue
         let selection = typingRange(values[6] as CFTypeRef)
-        return WindowFocus(field: field, selection: selection, characters: count, caret: selection.flatMap { $0.length == 0 ? caretBounds(field, at: $0.location) : nil })
+        var origin = CGPoint.zero, size = CGSize.zero
+        let framed = CFGetTypeID(values[8] as CFTypeRef) == AXValueGetTypeID() && CFGetTypeID(values[9] as CFTypeRef) == AXValueGetTypeID()
+            && AXValueGetValue(values[8] as! AXValue, .cgPoint, &origin) && AXValueGetValue(values[9] as! AXValue, .cgSize, &size)
+        let caret = selection.flatMap { $0.length == 0 ? caretBounds(field, at: $0.location) : nil }
+        return WindowFocus(field: field, selection: selection, characters: count,
+                           caret: caret.flatMap { WindowFocus.attested($0, in: framed ? CGRect(origin: origin, size: size) : nil) })
     }
 
     private static func caretBounds(_ field: AXUIElement, at location: Int) -> CGRect? {
@@ -991,7 +997,7 @@ final class NodeTools {
               AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &raw) == .success,
               let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var rect = CGRect.null
-        guard AXValueGetValue(raw as! AXValue, .cgRect, &rect), !rect.isNull, rect.height > 0, rect.width >= 0, rect.width <= 8 else { return nil }
+        guard AXValueGetValue(raw as! AXValue, .cgRect, &rect), !rect.isNull else { return nil }
         return rect
     }
 

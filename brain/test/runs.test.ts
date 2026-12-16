@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { control, declines, DEFAULT_LIMITS, restates, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
@@ -1016,9 +1016,20 @@ test("a noun after a leading location and a question cannot hide the sole active
   }
 });
 
+test("only a partial restatement of the same goal counts as already being done", () => {
+  const goal = "Select the red tile in this window.";
+  for (const text of ["Select the red tile, please.", "The one I want is the red tile.", "The red tile.", "It's the red tile in this window."]) assert.equal(restates(text, goal), true, text);
+  for (const text of ["Select the red tile again.", "Select the blue tile.", "Delete the red tile.", "Not the red tile.", "Select another red tile.",
+    "What is the red tile?", "Stop the red tile.", "Please."]) assert.equal(restates(text, goal), false, text);
+});
+
 test("a correction replaces the newest run", () => {
   assert.deepEqual(control("no, not that one, the walnut one", runs), { kind: "redirect", run: "inbox" });
   assert.deepEqual(control("actually make it 9 instead", runs), { kind: "redirect", run: "inbox" });
+  for (const aside of ["Wait, is that the red one?", "Actually, is that the right file?", "No, is that the red one?", "Wait, does it matter?",
+    "Hold on, are those saved?", "Actually, can it wait?", "Wait, do you see it?"]) assert.equal(control(aside, runs), undefined, aside);
+  for (const change of ["Wait, could you do the blue one?", "No, is it the blue one instead?", "Actually, could you use the blue one instead?",
+    "Wait, can you pick the blue one?", "No, the other one."]) assert.deepEqual(control(change, runs), { kind: "redirect", run: "inbox" }, change);
   assert.equal(control("no", runs), undefined);
 });
 

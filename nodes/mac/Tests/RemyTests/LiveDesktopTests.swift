@@ -375,6 +375,22 @@ struct LiveDesktopTests {
         }
     }
 
+    @Test(arguments: ["writer", "line end", "calc offset", "no frame", "wide", "flat", "straddles"])
+    func onlyACaretInsideItsOwnFieldIsAttested(_ state: String) {
+        let field = CGRect(x: 100, y: 200, width: 600, height: 400)
+        let caret: CGRect = switch state {
+        case "line end": CGRect(x: 699, y: 230, width: 1, height: 18)
+        case "calc offset": CGRect(x: 1667, y: 230, width: 2, height: 18)
+        case "wide": CGRect(x: 300, y: 230, width: 40, height: 18)
+        case "flat": CGRect(x: 300, y: 230, width: 2, height: 0)
+        case "straddles": CGRect(x: 300, y: 590, width: 2, height: 37)
+        default: CGRect(x: 300, y: 230, width: 2, height: 37)
+        }
+        let attested = WindowFocus.attested(caret, in: state == "no frame" ? nil : field)
+        #expect((attested == caret) == ["writer", "line end"].contains(state))
+        #expect((attested == nil) == !["writer", "line end"].contains(state))
+    }
+
     @Test(arguments: ["caret", "content"])
     func aCaretBlinkIsNotAChangeForAKnownView(_ state: String) async throws {
         let scene = Scene()
@@ -390,21 +406,38 @@ struct LiveDesktopTests {
         #expect((again.image == nil) == (state == "caret"))
     }
 
-    @Test func anInputPresentsTheFrameItsOwnConsequencesSettleOn() async throws {
+    @Test(arguments: ["late redraw", "anchored type", "save", "too late", "on target", "focus moved", "unseen", "unanchored type", "still changing"])
+    func onlyTheLastInputsOwnSteadyRedrawCanBeBoundWithoutAnotherLook(_ state: String) async throws {
         let scene = Scene()
-        let control = WindowControl(watch: scene.watch())
+        scene.picture = Self.red
+        if state == "anchored type" { scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 2), characters: 10) }
+        if state == "unanchored type" { scene.focus = WindowFocus(field: "body" as NSString, selection: NSRange(location: 3, length: 2)) }
+        let watch = scene.watch()
+        let control = WindowControl(watch: watch)
         let initial = try await scene.perform(control)
         let ticket = try #require(initial.frame?["ticket"]?.string)
-        let reads = scene.reads
-        scene.renderAt = reads + 3
-        let pressed = try await scene.perform(control, ticket: ticket) { scene.picture = Self.caret }
-        #expect(pressed.ok)
-        #expect(pressed.image == Self.red)
-        #expect(pressed.frame?["after"] == .string(ticket))
+        let pressed = try await scene.perform(control, ticket: ticket) { scene.picture = Self.blue }
+        #expect(pressed.image == Self.blue)
         let next = try #require(pressed.frame?["ticket"]?.string)
-        let again = try await scene.perform(control, ticket: next)
-        #expect(again.ok)
-        #expect(scene.input == 2)
+        if state == "too late" { scene.now += .seconds(2) }
+        scene.picture = Self.caret
+        if state != "unseen" { _ = await watch.observe(after: scene.now) }
+        if state == "focus moved" { scene.focus.selection = NSRange(location: 1, length: 0) }
+        if state != "still changing" { scene.now += .milliseconds(200) }
+        let action: JSONValue = switch state {
+        case "anchored type", "unanchored type": .object(["type": .string("type"), "text": .string("seven")])
+        case "save": .object(["type": .string("keypress"), "keys": .array([.string("cmd"), .string("s")])])
+        default: .object(["type": .string("click"), "x": .number(state == "on target" ? 36 : 12), "y": .number(6)])
+        }
+        let result = try await control.perform(["action": action, "frame_ticket": .string(next)], bind: scene.read) { _, image in
+            #expect(image.png == Self.caret)
+            scene.input += 1
+            return NodeResult(text: "Done.")
+        }
+        let bound = ["late redraw", "anchored type", "save"].contains(state)
+        #expect(result.ok == bound)
+        #expect(scene.input == (bound ? 2 : 1))
+        if !bound { #expect(result.resultCode == "stale_view") }
     }
 
     @Test(arguments: ["stale", "different", "denied", "held", "expired", "cancelled", "revoked", "range", "lost", "late", "newer preview"])
@@ -683,6 +716,17 @@ struct LiveDesktopTests {
         #expect(speech.holdInput(now: 4.4, waiting: false) == false)
         #expect(DesktopSpeech.interruption("Actually, select the blue tile.") == .correction)
         #expect(DesktopSpeech.interruption("Wait, stop.") == .stop)
+    }
+
+    @Test func anAsideQuestionKeepsTheTaskWhileARequestPhrasedAsAQuestionStillCorrects() {
+        for text in ["Wait, is that the red one?", "Actually, is that the right file?", "No, is that the red one?", "Wait, does it matter?",
+                     "Hold on, are those saved?", "Actually, can it wait?", "Wait, do you see it?"] {
+            #expect(DesktopSpeech.interruption(text, prior: "Select the red tile.") == .none, "\(text)")
+        }
+        for text in ["Could you use the blue one instead?", "Wait, could you do the blue one?", "No, the other one.", "Actually, select the blue tile.",
+                     "Wait, can you pick the blue one?", "No, is it the blue one instead?"] {
+            #expect(DesktopSpeech.interruption(text, prior: "Select the red tile.") == .correction, "\(text)")
+        }
     }
 
     @Test func contrastiveRestatementsCorrectOnlyTheActiveTarget() {

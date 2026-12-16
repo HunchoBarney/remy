@@ -37,12 +37,21 @@ struct DesktopSpeech {
         if tail != said || tail.hasPrefix("i "), starts.contains(where: { $0.hasPrefix(tail) }) || leads.contains(where: { $0.hasPrefix(tail) }) {
             return .partial
         }
+        if asks(tail, questioned: trimmed.hasSuffix("?")) { return .none }
         if !trimmed.hasSuffix("?"), let restatement = restatement(tail, prior: prior, ended: ".!".contains(trimmed.last ?? " ")) { return restatement }
         if tail.contains(#/^(?:i (?:mean|meant|wanted)|correction|scratch that|not that|the other|instead|make that|(?:change|switch|replace|correct) (?:it|that|this|(?:the|my) (?:selection|choice|target|one|answer|destination)))\b/#) { return .correction }
         if tail.contains(#/^(?:please )?(?:pick|use|choose|select|click|tap|switch to|change|make (?:it|that)|go with|try)\b/#),
            tail.contains(#/\b(?:instead|rather than|not the|the other)\b/#) || said.contains(#/^(?:sorry|oops|my mistake|my bad|excuse me)\b/#) { return .correction }
         if said.contains(#/^(?:actually|no|nope|wait|hold on|hang on)\b/#) { return .correction }
         return .none
+    }
+
+    /// An aside asked about the task ("Wait, is that the red one?", "Actually, does it matter?") rather than a change to it.
+    /// A request phrased as a question ("could you use the red one instead?") or naming an alternative still corrects.
+    static func asks(_ tail: String, questioned: Bool) -> Bool {
+        guard !tail.contains(#/\b(?:instead|rather|not the|the other)\b/#) else { return false }
+        if tail.contains(#/^(?:is|are|was|were|am|does|did|has|have|had|should|isn't|aren't|wasn't|weren't|doesn't|didn't|hasn't|haven't) (?:it|that|this|there|they|those|these|he|she|you|we|i|the|a|an|my|your|our|their|any)\b/#) { return true }
+        return questioned && tail.contains(#/^(?:do (?:you|i|we|they)|(?:can|could|will|would|shall|may|might) (?!you\b)\w)/#)
     }
 
     private static func restatement(_ words: String, prior: String?, ended: Bool) -> Interruption? {

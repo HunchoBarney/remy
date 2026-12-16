@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { png } from "../evals/desktop-pixels.ts";
 import { DesktopTurn, LIVE_DESKTOP, desktopRequest, visualChange, visualRequest } from "../src/live-desktop.ts";
 import { openRequest } from "../src/open-item.ts";
 import { control } from "../src/runs.ts";
@@ -316,7 +317,7 @@ for (const detail of ["stable", "reverted", "replaced", "different window"] as c
     const lab = laboratory((body) => {
       if (!isJudge(body)) return lab.bodies.length === 1 ? computer(click) : say("Selected.");
       now += 755;
-      return verdict(true);
+      return verdict(lastImage(body) === green);
     });
     const ws = await lab.connect();
     await ws.receive(hello);
@@ -336,13 +337,17 @@ for (const detail of ["stable", "reverted", "replaced", "different window"] as c
     assert.deepEqual(calls.map(c => c.args.action.type), ["screenshot", "click", "screenshot"]);
     assert.equal(calls[2].args.verify_after, first.ticket);
     assert.equal(calls[2].args.wait_for_change, undefined);
-    assert.equal(lab.bodies.filter(isJudge).length, 1);
+    assert.equal(lab.bodies.filter(isJudge).length, detail === "replaced" ? 2 : 1);
   });
 }
 
-for (const detail of ["stable", "reverted", "replaced", "different window", "unavailable"] as const) {
+const redrawn = png(64, 32, () => 0x88ff00);
+const lastImage = (body: any) => JSON.stringify(body.input).match(/data:image\/png;base64,([\w+/=]+)/g)?.at(-1)?.split(",")[1];
+
+for (const detail of ["stable", "reverted", "replaced", "redrawn", "different window", "unavailable"] as const) {
   test(`an instant checker still re-reads the window before a done reply: ${detail}`, async () => {
-    const lab = laboratory((body) => isJudge(body) ? verdict(true) : lab.bodies.length === 1 ? computer(click) : say("Selected."));
+    const lab = laboratory((body) => isJudge(body) ? verdict([green, redrawn].includes(lastImage(body)!))
+      : lab.bodies.length === 1 ? computer(click) : say("Selected."));
     const ws = await lab.connect();
     await ws.receive(hello);
     const first = frame(1);
@@ -356,6 +361,8 @@ for (const detail of ["stable", "reverted", "replaced", "different window", "una
       else if (calls.length === 2) result = { ok: true, frame: clicked = { ...frame(2), after: first.ticket }, image: green };
       else if (detail === "unavailable") result = { ok: false, error: "The original window observation is no longer available." };
       else if (detail === "stable") result = { ok: true, frame: { ...frame(calls.length), after: first.ticket, unchanged: clicked.ticket } };
+      else if (detail === "redrawn" && calls.length > 3) result = { ok: true, frame: { ...frame(calls.length), after: first.ticket, unchanged: c.args.known_ticket } };
+      else if (detail === "redrawn") result = { ok: true, frame: { ...frame(calls.length), after: first.ticket }, image: redrawn };
       else {
         const current = { ...frame(calls.length), after: first.ticket };
         if (detail === "different window") current.window_id++;
@@ -365,11 +372,11 @@ for (const detail of ["stable", "reverted", "replaced", "different window", "una
     };
     await ws.request("instant", goal, { live_desktop: true });
     await lab.drain();
-    assert.equal(ws.last("reply")?.state, detail === "stable" ? "done" : "error");
-    assert.deepEqual(calls.map(c => c.args.action.type), ["screenshot", "click", "screenshot"]);
+    assert.equal(ws.last("reply")?.state, detail === "stable" || detail === "redrawn" ? "done" : "error");
+    assert.deepEqual(calls.map(c => c.args.action.type), ["screenshot", "click", "screenshot", ...(detail === "redrawn" ? ["screenshot"] : [])]);
     assert.equal(calls[2].args.verify_after, first.ticket);
     assert.equal(calls[2].args.known_ticket, clicked.ticket);
-    assert.equal(lab.bodies.filter(isJudge).length, 1);
+    assert.equal(lab.bodies.filter(isJudge).length, detail === "replaced" || detail === "redrawn" ? 2 : 1);
   });
 }
 
@@ -557,6 +564,46 @@ for (const outcome of ["no input", "no grant", "changed", "wrong target"] as con
       assert.ok(!checked.includes(red));
       assert.equal(calls[2].args.approval, undefined);
     }
+  });
+}
+
+for (const second of ["Select the blue tile, please.", "The one I want is the blue tile.", "Select the blue tile again.", "Select the green tile.",
+  "What time is it?"] as const) {
+  test(`a pending same-scope restatement joins the running goal instead of starting another: ${second}`, { timeout: 6000 }, async () => {
+    const thinking = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const lab = laboratory(async (body) => {
+      if (isJudge(body)) return verdict(true);
+      const text = JSON.stringify(body.input);
+      if (text.includes(second) && !text.includes(goal)) return say("Separate answer.");
+      if (lab.bodies.filter(b => !isJudge(b)).length === 1) {
+        thinking.resolve();
+        await release.promise;
+        return computer(click);
+      }
+      return say("Selected.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const calls: any[] = [];
+    ws.outgoing = (packet) => {
+      if (packet.type !== "call") return;
+      calls.push(packet);
+      queueMicrotask(() => void ws.receive({ type: "result", id: packet.id, ok: true,
+        frame: { ...frame(calls.length), after: packet.args.frame_ticket ?? packet.args.verify_after },
+        image: calls.length === 1 ? blue : green }));
+    };
+    const first = ws.request("first", goal, { live_desktop: true });
+    await thinking.promise;
+    await ws.request("second", second, { live_desktop: true });
+    const joined = second.startsWith("Select the blue tile,") || second.startsWith("The one I want");
+    const replies = () => ws.sent.filter((f: any) => f.type === "reply" && f.id === "second");
+    release.resolve();
+    await first;
+    await lab.drain();
+    if (joined) assert.equal(replies().at(-1)?.text, "I'm already on that.");
+    assert.equal(ws.sent.findLast((f: any) => f.type === "reply" && f.id === "first")?.state, "done");
+    if (joined) assert.equal(calls.filter(c => c.args.action?.type === "click").length, 1);
+    else assert.notEqual(replies().at(-1)?.text, "I'm already on that.");
   });
 }
 
