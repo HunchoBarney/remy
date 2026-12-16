@@ -77,7 +77,7 @@ interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
   scope?: Scope;
-  visual?: { before: View; source: View; latest?: View };
+  visual?: { before: View; source: View; latest?: View; spent?: boolean };
   outcome?: "ambiguous" | "unproven" | "not-started";
   beforeConsent?: MacWrite;
 }
@@ -297,6 +297,7 @@ export class MacScreenProof {
       this.inFlight--;
       const isolated = exclusive && this.sequence === sequence;
       if (refresh && prior?.visual) {
+        if (prior.visual.spent) return;
         if (action === "move") {
           if (!before || !prior.looked || before !== prior.visual.latest) return observeEffect(prior);
           prior.visual.source = before;
@@ -311,6 +312,7 @@ export class MacScreenProof {
         write.settled = true;
         if (tool === "computer" && before && isolated && result?.ok === false && result.result_code === "stale_view"
           && !result.unsure && !result.busy && !result.consent && !result.effect) {
+          if (previous?.visual) previous.visual.spent = true;
           this.write = previous;
           return;
         }

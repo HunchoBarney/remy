@@ -392,3 +392,104 @@ for (const mode of ["correct", "wrong report", "wrong data", "unsaved", "wrong w
     assert.doesNotMatch(JSON.stringify(Array.from(lab.stored)), /iVBOR/);
   });
 }
+
+for (const mode of ["after activation", "after draft", "wrong value", "wrong claim", "unsaved", "refused save", "old source", "further switch",
+  "unrelated follow-up", "private", "revoked"] as const) {
+  test(`a correction keeps its goal's transfer scope, reacquiring the source under its own grant: ${mode}`, async () => {
+    const [pageA, pageB, pending, draft, selected, typed, wrong, saved, wrongSaved] = [0x2898ff, 0x3f6fd0, 0x218760, 0x7a1f9c, 0x555555, 0x24cb30, 0xd02f64, 0x68f30b, 0x9e1c3a]
+      .map(color => png(120, 60, () => color));
+    const original = "Edit this Ledger document from the manifest in Meter. Replace only PENDING with one line for Rook: Route: IDs | N units | $D.CC. Use only READY lots for that route, in displayed order, then total units and total cost (units times unit price). Keep other text intact, save and leave the manifest alone.";
+    const correction = "Correction: use Orca rather than Rook. Save using that route. Keep the other requirements."
+      + (mode === "private" ? " Put it beside my passport." : "");
+    const line = mode === "wrong value" ? "Orca: T62,W37 | 21 units | $56.10" : "Orca: T62,W37,W33 | 33 units | $89.03";
+    const draftPhase = mode === "after draft";
+    const a = [focus("Meter"), focus("Ledger"), ...(draftPhase ? [computer({ type: "double_click", x: 30, y: 20 }), computer({ type: "type", text: "Rook: A1 | 3 units | $9.00" })] : [])];
+    const read = mode === "old source" ? [] : [focus("Meter"), computer({ type: "screenshot" }), focus("Ledger"), computer({ type: "screenshot" }),
+      ...(mode === "further switch" ? [focus("Ledger"), computer({ type: "screenshot" })] : [])];
+    const entry = draftPhase
+      ? [computer({ type: "keypress", keys: ["Shift", "Home"] }), computer({ type: "type", text: line }), computer({ type: "screenshot" }), computer({ type: "type", text: line })]
+      : [computer({ type: "double_click", x: 30, y: 20 }), computer({ type: "type", text: line })];
+    const b = [...read, ...entry, ...(mode === "unsaved" ? [] : [computer({ type: "keypress", keys: ["CMD", "S"] })]),
+      ...(mode === "refused save" ? [computer({ type: "screenshot" })] : []),
+      say(`Saved the Orca line: 33 units, ${mode === "wrong claim" ? "$98.03" : "$89.03"}.`)];
+    const checks: { images: string[]; note: string }[] = [];
+    let phase = "a";
+    const lab = laboratory(body => {
+      if (judge(body)) {
+        const content = body.input[0].content;
+        const images = content.filter((part: any) => part.type === "input_image").map((part: any) => part.image_url.split(",")[1]);
+        const note = content.map((part: any) => part.text ?? "").join(" ");
+        checks.push({ images, note });
+        return verdict(images[0] === pageB && images.at(-1) === saved && note.includes("$89.03") && note.includes("Replace only PENDING"));
+      }
+      return (phase === "a" ? a : b).shift() ?? say("Okay.");
+    });
+    const ws = await lab.connect();
+    await ws.receive(hello);
+    const pids: Record<string, number> = { Meter: 41, Ledger: 52 };
+    let seq = 0, front = "Meter", document = pending, effect: { pid: number; ticket: string } | undefined, refusals = draftPhase ? 1 : 0;
+    const shown = new Map<string, string>();
+    const calls: { phase: string; packet: any }[] = [];
+    ws.outgoing = packet => {
+      if (packet.type !== "call") return;
+      calls.push({ phase, packet });
+      let result: any, interrupt = false;
+      if (packet.tool === "open_app") {
+        front = packet.args.name;
+        effect = undefined;
+        result = { type: "result", id: packet.id, ok: true, text: "Focused.", window_context: randomUUID() };
+        interrupt = phase === "a" && !draftPhase && front === "Ledger";
+      } else {
+        const act = packet.args.action.type;
+        const pid = pids[front];
+        const refused = phase === "b" && (act === "type" && refusals > 0 || act === "keypress" && mode === "refused save" && packet.args.action.keys[0] === "CMD");
+        if (act !== "screenshot") effect = undefined;
+        if (refused) refusals--;
+        else if (act === "double_click" || act === "keypress" && packet.args.action.keys[0] === "Shift") document = selected;
+        else if (act === "type") document = phase === "a" ? draft : packet.args.action.text === "Orca: T62,W37,W33 | 33 units | $89.03" ? typed : wrong;
+        else if (act === "keypress") document = document === typed ? saved : document === wrong ? wrongSaved : document;
+        const image = front === "Meter" ? (phase === "a" ? pageA : pageB) : document;
+        const ticket = randomUUID();
+        const after = refused ? undefined : act === "screenshot" ? packet.args.verify_after ?? (effect?.pid === pid ? effect.ticket : undefined) : packet.args.frame_ticket;
+        if (act !== "screenshot" && !refused) effect = { pid, ticket: packet.args.frame_ticket };
+        const unchanged = packet.args.known_ticket && shown.get(packet.args.known_ticket) === image;
+        shown.set(ticket, image);
+        result = { type: "result", id: packet.id, ok: !refused, ...(refused ? { error: "The window changed. No input was sent.", result_code: "stale_view" } : {}),
+          ...(unchanged ? {} : { image }),
+          frame: { ...frame(++seq, pid), ticket, ...(after && { after }), ...(unchanged && { unchanged: packet.args.known_ticket }) } };
+        interrupt = phase === "a" && draftPhase && act === "type";
+      }
+      queueMicrotask(async () => {
+        if (interrupt) await ws.receive({ type: "stop", run: "first" });
+        await ws.receive(result);
+      });
+    };
+    await ws.request("first", original, { apps: ["Meter", "Ledger"], live_desktop: true });
+    await lab.drain();
+    const asked = lab.bodies.length;
+    phase = "b";
+    await ws.request("second", correction, { apps: ["Meter", "Ledger"], live_desktop: mode !== "revoked",
+      ...(mode === "unrelated follow-up" ? {} : { revises: "first" }) });
+    await lab.drain();
+    const later = JSON.stringify(lab.bodies.slice(asked));
+    const success = mode === "after activation" || mode === "after draft";
+    assert.equal(ws.sent.find((f: any) => f.type === "reply" && f.id === "second")?.state, success ? "done" : "error");
+    assert.equal(later.includes(pageA), false);
+    const reads = calls.filter(call => call.phase === "b" && call.packet.tool === "computer");
+    if (mode === "private" || mode === "revoked") {
+      assert.ok(reads.every(call => call.packet.args.live_desktop === undefined && call.packet.args.window_context === undefined));
+      assert.equal(checks.length, 0);
+      return;
+    }
+    const evidence = mode === "old source" || mode === "unrelated follow-up" ? [] : [pageB, draftPhase ? draft : pending];
+    if (mode === "refused save" || mode === "further switch") assert.equal(checks.length, 0);
+    else {
+      assert.equal(checks.length, 1);
+      assert.deepEqual(checks[0].images.slice(0, -2), evidence);
+      assert.deepEqual(checks[0].images.slice(-2), mode === "unsaved" ? [selected, typed] : [mode === "wrong value" ? wrong : typed, mode === "wrong value" ? wrongSaved : saved]);
+      assert.match(checks[0].note, /Replace only PENDING/);
+    }
+    if (success) assert.equal(reads.at(-1)?.packet.args.verify_after, reads.at(-2)?.packet.args.frame_ticket);
+    assert.doesNotMatch(JSON.stringify(Array.from(lab.stored)), /iVBOR/);
+  });
+}

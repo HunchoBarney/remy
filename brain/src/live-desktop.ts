@@ -169,7 +169,8 @@ export class DesktopTurn {
   /** Decisions dropped because the window changed under them, and the views re-read for them. */
   readonly stream = { notices: 0, dropped: 0, refreshed: 0 };
 
-  constructor(readonly request: DesktopRequest) {}
+  /** `kept` is the earlier goal a correction keeps, in the person's own words: a switch's source evidence follows the goal as corrected. */
+  constructor(readonly request: DesktopRequest, private readonly kept?: string) {}
 
   input(image?: string, task = ""): AgentInputItem[] {
     const notes = [
@@ -199,12 +200,13 @@ export class DesktopTurn {
     this.openedApp = app;
     if (validReceiptID(context) && running.some(name => label(name) === label(app)) && names(request, app) && visualChange(request)) this.activation = context;
     if (!source) return;
-    const requested = requestedTransfer(request, app);
+    const goal = this.kept === undefined ? request : `${this.kept}\n${request}`;
+    const requested = requestedTransfer(goal, app);
     if (requested) this.requiresReference = true;
-    else if (!visualChange(request) || !namedDestination(request, app) || !namedSource(request, app, sourceApp, running) || !dependsOnSource(request)) return;
+    else if (!visualChange(goal) || !namedDestination(goal, app) || !namedSource(goal, app, sourceApp, running) || !dependsOnSource(goal)) return;
     if (!validReceiptID(context) || this.edited || this.needsAction) return;
-    if (source.after && (!/\b(?:tab|sheet|page|section|panel|scroll)\b/i.test(request) || !proof?.checkpointNavigation(source))) return;
-    this.transfer = { source: evidence(source), navigated: !!source.after, requested, asked: request, context };
+    if (source.after && (!/\b(?:tab|sheet|page|section|panel|scroll)\b/i.test(goal) || !proof?.checkpointNavigation(source))) return;
+    this.transfer = { source: evidence(source), navigated: !!source.after, requested, asked: goal, context };
   }
 
   async inspectOpened(turn: Turn) {

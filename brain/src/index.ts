@@ -180,7 +180,7 @@ type ClarificationPrompt = ClarificationSelection & {
 };
 type RequestContext = {
   desktop?: DesktopRequest;
-  revision?: { note: string; goal: string; inspect: boolean; visual: boolean };
+  revision?: { note: string; goal: string; text: string; inspect: boolean; visual: boolean };
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
   withdrawal?: {
@@ -5813,7 +5813,7 @@ export class Home extends DurableObject<Env> {
     const note = `A correction interrupted this previous goal: ${goal}. `
       + `Tool reports before interruption (not proof of success): ${untrusted("steps", prior.steps.join(", ") || "none")}. `
       + "Keep the rest of the goal, not any prior permission. An in-flight step may still finish. Inspect actual state first; never repeat a write that may have gone through.";
-    return { note, goal, inspect: prior.inspect, visual: prior.visual };
+    return { note, goal, text: text.slice(0, 800), inspect: prior.inspect, visual: prior.visual };
   }
 
   private steeringRuns(): Run[] {
@@ -6393,7 +6393,7 @@ export class Home extends DurableObject<Env> {
       turn.requireObservation = revision?.inspect === true || turn.correctsVisualChange;
       run.localVoice = { request: voice.request, turn: said.id, inspect: turn.requireObservation, visual: voice.visual };
     }
-    if (desktop && !remoteCloud && localRequest && !turn.openItem) turn.desktop = new DesktopTurn(desktop);
+    if (desktop && !remoteCloud && localRequest && !turn.openItem) turn.desktop = new DesktopTurn(desktop, revision?.text);
     const observing = turn.desktop ? initialView(turn).catch(() => undefined) : undefined;
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
