@@ -59,9 +59,11 @@ struct WindowImage: Sendable {
     let png: String
     let width: Int
     let height: Int
-    let digest: SHA256.Digest
-    let captured: ContinuousClock.Instant
+    private(set) var digest: SHA256.Digest
+    var captured: ContinuousClock.Instant
     var captureID: String?
+    /// The session video's frame this view is, or nil for the driver's capture. Views from the two never match.
+    var frame: LiveFrame?
     var stamp: WindowStamp?
     var caret: CGRect?
 
@@ -82,15 +84,32 @@ struct WindowImage: Sendable {
         self.captureID = captureID
     }
 
+    /// A view of the session's own video: its identity is the digest of the frame's own pixel rows, kept apart from a
+    /// driver capture's PNG digest, and it is fresh as of the last callback that proved the frame current.
+    init?(window: ObservedWindow, png: String, frame: LiveFrame, identity: Data) {
+        guard frame.window == window, !identity.isEmpty else { return nil }
+        self.init(window: window, png: png, captured: frame.verified)
+        self.frame = frame
+        var hash = SHA256()
+        hash.update(data: Data("remy.live-frame".utf8))
+        hash.update(data: identity)
+        digest = hash.finalize()
+    }
+
     func matches(_ other: WindowImage) -> Bool {
-        window == other.window && digest == other.digest
+        window == other.window && digest == other.digest && sameSource(other)
+    }
+
+    /// Both from the driver, or both from the same stream scope of the window video.
+    func sameSource(_ other: WindowImage) -> Bool {
+        (frame == nil && other.frame == nil) || (frame != nil && frame?.scope == other.frame?.scope)
     }
 
     /// Whether every pixel that differs from `other` lies inside this frame's native caret box: the same window, focus
     /// stamp and caret, so only the blinking insertion point can account for it.
     func caretExplains(_ other: WindowImage) -> Bool {
         guard window == other.window, let stamp, stamp.anchored, stamp == other.stamp, let caret, caret == other.caret,
-              width == other.width, height == other.height else { return false }
+              width == other.width, height == other.height, sameSource(other) else { return false }
         if digest == other.digest { return true }
         guard let a = rgba(), let b = other.rgba() else { return false }
         let box = caret.insetBy(dx: -2, dy: -2).intersection(CGRect(x: 0, y: 0, width: width, height: height))
@@ -106,7 +125,7 @@ struct WindowImage: Sendable {
     /// The bounding box of every pixel that differs from `other`, in image pixels; nil when nothing differs or it can't tell.
     func changedBox(from other: WindowImage) -> CGRect? {
         guard window == other.window, width == other.width, height == other.height, digest != other.digest,
-              let a = rgba(), let b = other.rgba() else { return nil }
+              sameSource(other), let a = rgba(), let b = other.rgba() else { return nil }
         var minX = width, minY = height, maxX = -1, maxY = -1
         for y in 0..<height {
             for x in 0..<width where a[y * width + x] != b[y * width + x] {
@@ -251,6 +270,8 @@ final class LiveWindow {
     static let wakeGap: Duration = .milliseconds(40)
     var revoked: (() -> Void)?
     var release: (() -> Void)?
+    /// The session video's views, when the person turned it on and it has a current frame; the driver otherwise.
+    var frames: FrameReader?
 
     init(permitted: @escaping @MainActor () -> Bool, current: @escaping @MainActor () -> Surface?,
          lifetime: Duration = .seconds(180), now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
@@ -489,8 +510,12 @@ final class LiveWindow {
                         if let latest, latest.captured <= after { self.latest = nil }
                         return nil
                     }
+                    if staleRead {
+                        do { try await Task.sleep(for: .milliseconds(8)) } catch { return nil }
+                    } else {
+                        await Task.yield()
+                    }
                     staleRead = true
-                    await Task.yield()
                     continue
                 }
                 if previous?.matches(image) != true || now() >= deadline { return image }
@@ -558,6 +583,7 @@ final class WindowControl {
     }
 
     func perform(_ args: [String: JSONValue], bind: LiveWindow.Capture,
+                 rebind: (@MainActor (WindowImage) async throws -> WindowImage?)? = nil,
                  act: @MainActor (JSONValue, WindowImage) async throws -> NodeResult) async throws -> NodeResult {
         guard !inFlight, live, let action = args["action"] else { return .failed("This screen session isn't available.") }
         inFlight = true
@@ -608,7 +634,11 @@ final class WindowControl {
         let input = afterInput.flatMap { $0.ticket == before.ticket ? $0.at : nil }
         afterInput = nil
         guard await watch.mayAct(), live else { return .failed("This request was stopped.") }
-        let bound = try await binding(attested(before.image), for: action, bind: bind, after: input)
+        let source = attested(before.image)
+        let bound = try await binding(source, for: action, bind: { window in
+            if let rebind { return try await rebind(source) }
+            return try await bind(window)
+        }, after: input)
         guard live else { return .failed("This request was stopped.") }
         guard let bound, watch.stillShowing(bound), watch.acceptingInput else { return await staleView(in: context) }
         waitedFor = nil

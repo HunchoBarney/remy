@@ -92,7 +92,7 @@ final class NodeTools {
     }
     /// The long edge of the screenshots the brain sees: small enough to keep a
     /// GPT-6.2 call near a few cents, sharp enough to read a page.
-    private static let screenshotEdge = 1280
+    static let screenshotEdge = 1280
 
     private var connection: CuaConnection?
     private let integrations = AppIntegrations.live
@@ -284,6 +284,14 @@ final class NodeTools {
                 return try await control.perform(args, bind: { [self] target in
                     try claim(target.pid)
                     return try await captureWindow(target, preview: false)
+                }, rebind: { [self] source in
+                    try claim(source.window.pid)
+                    guard source.frame != nil else { return try await captureWindow(source.window, preview: false) }
+                    guard let reader = liveWindow?.frames, Self.videoActions.contains(args["action"]?["type"]?.string ?? "") else {
+                        liveWindow?.frames?.preferDriver()
+                        return nil
+                    }
+                    return await reader.bind(source.window, after: .now)
                 }, act: { [self] action, image in
                     let target = image.window
                     guard !finished, !Task.isCancelled, liveWindow?.stillShowing(image) == true else { throw RunEnded() }
@@ -943,6 +951,7 @@ final class NodeTools {
         let camera = NodeTools(run: AgentRun(id: UUID().uuidString, label: "Watch \(UUID().uuidString.prefix(8))", slot: 0))
         let events = WindowEvents()
         let video = WindowVideo.make(permitted: { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() })
+        let reader = video?.liveFrames.map { FrameReader($0) }
         let watch = LiveWindow(permitted: { CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() },
                                current: {
                                    let surface = camera.activeWindow()
@@ -951,7 +960,11 @@ final class NodeTools {
                                    return surface
                                },
                                incidental: { window, area in NodeTools.chromeOnly(window, area) },
-                               capture: { target in try await camera.captureWindow(target, preview: true) })
+                               capture: { target in
+                                   if let reader, let image = await reader.look(target) { return image }
+                                   return try await camera.captureWindow(target, preview: true)
+                               })
+        watch.frames = reader
         events.changed = { [weak watch] in watch?.wake() }
         video?.changed = { [weak watch] in watch?.wake() }
         if let video { _ = watch.listen { [weak video] _ in video?.captured() } }
@@ -1103,6 +1116,25 @@ final class NodeTools {
         return rect
     }
 
+    /// The inputs a view of the session's video can carry: a pointer press Remy posts itself at the pixel's screen point,
+    /// and keys, which go to the focused field. Scrolls, drags and moves look again through the driver.
+    static let videoActions: Set<String> = ["click", "double_click", "type", "keypress"]
+
+    /// A press on a view the session's video showed, posted by Remy at the screen point of that pixel, only when the video
+    /// still shows that exact frame (proved by a callback after the binding), the window, focus and grant still hold and
+    /// nothing but that window lies over the point.
+    private func videoClick(_ x: Double, _ y: Double, count: Int, button: String, image: WindowImage) async -> NodeResult {
+        let stale = NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
+        guard let liveWindow, let reader = liveWindow.frames, liveWindow.stillShowing(image), liveWindow.acceptingInput,
+              await reader.still(image), !finished, !Task.isCancelled, liveWindow.stillShowing(image), liveWindow.acceptingInput,
+              CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else { return stale }
+        let frame = image.window.frame
+        let point = CGPoint(x: frame.minX + x * frame.width / Double(image.width), y: frame.minY + y * frame.height / Double(image.height))
+        guard NativePointer.uncovered(point, window: image.window) else { return stale }
+        guard NativePointer.click(point, count: count, button: button) else { return .failed("The click couldn't be sent.") }
+        return NodeResult(text: count > 1 ? "Double-clicked." : "Clicked.", effect: "unverifiable")
+    }
+
     private func captureWindow(_ window: ObservedWindow, preview: Bool) async throws -> WindowImage? {
         let driver = try await cua()
         guard !finished, !Task.isCancelled, let start = activeWindow(), start.window == window else { return nil }
@@ -1171,6 +1203,10 @@ final class NodeTools {
             let tool = kind == "double_click" ? "double_click" : "click"
             if let stop = await check(tool, ["window_id": .number(Double(shot.windowID)), "button": action["button"] ?? .string("left"), "x": .number(x), "y": .number(y)],
                                 label: label, pid: shot.pid, approval: approval, near: { hit.flatMap(Self.nearby) }, pressed: hit) { return stop }
+            if let bound = boundImage, bound.frame != nil {
+                let button = action["button"]?.string ?? "left"
+                return await videoClick(x, y, count: kind == "double_click" ? 2 : 1, button: ["right", "middle"].contains(button) ? button : "left", image: bound)
+            }
             var args = window.merging(["x": .number(x), "y": .number(y)]) { $1 }
             if let id = boundImage?.captureID { args["capture_id"] = .string(id) }
             if kind == "double_click" { args["count"] = .number(2) }
@@ -1706,10 +1742,24 @@ final class NodeTools {
             guard let liveWindow, liveWindow.stillShowing(boundImage), liveWindow.acceptingInput else {
                 return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
             }
+            if boundImage.frame != nil {
+                guard Self.videoActions.contains(Self.videoKind(tool)), let reader = liveWindow.frames, await reader.still(boundImage),
+                      liveWindow.stillShowing(boundImage), liveWindow.acceptingInput, !finished, !Task.isCancelled else {
+                    return NodeResult(ok: false, error: "The window changed before this input.", resultCode: "stale_view")
+                }
+            }
         }
         let result = try await boundedCall(connection, tool, args)
         let text = result.content.compactMap { $0["text"]?.string }.joined(separator: "\n")
         return NodeResult(text: String(text.prefix(4000)), effect: result.structured["effect"]?.string)
+    }
+
+    private static func videoKind(_ tool: String) -> String {
+        switch tool {
+        case "type_text": "type"
+        case "press_key", "hotkey": "keypress"
+        default: tool
+        }
     }
 
     private func boundedCall(_ driver: CuaConnection, _ tool: String, _ args: [String: JSONValue]) async throws -> CuaToolResult {
