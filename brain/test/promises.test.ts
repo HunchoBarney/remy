@@ -111,7 +111,7 @@ test("in the feed a promise due today comes right after what's due and says so; 
   const today: Extract = async (said) => said.map(() => ({ promise: "Send Sam the Q4 deck", due: "2026-11-25" }));
   const feed = new Feed(memorySql(), () => {}, () => WED);
   const { items } = await feed.get(["gmail"], run, undefined, TZ, true, today);
-  assert.deepEqual(items.map((item) => [item.id, item.kind, item.chip, item.why, item.rank]), [["gmail:promise:m1", "promised", "said today", "You said you would today", 0]]);
+  assert.deepEqual(items.map((item) => [item.id, item.kind, item.chip, item.why, item.rank]), [["gmail:promise:m1", "promised", "said today", "You told Sam “I'll send the deck today”", 0]]);
   assert.equal(feed.item("gmail:promise:m1")?.ref?.thread, "t1");
   const ranked = arrange([
     { id: "a", app: "gmail", kind: "reply", title: "x", at: WED - HOUR },
@@ -119,7 +119,7 @@ test("in the feed a promise due today comes right after what's due and says so; 
     { id: "c", app: "linear", kind: "due", title: "z", at: WED - DAY, due_at: WED + HOUR },
   ], WED, TZ);
   assert.deepEqual(ranked.sort((x, y) => x.rank! - y.rank!).map((item) => item.id), ["c", "b", "a"]);
-  assert.equal(why({ id: "b", app: "gmail", kind: "promised", title: "y", at: WED - 3 * DAY, due_at: WED - DAY }, WED, TZ), "You said you'd do it by Tue");
+  assert.equal(why({ id: "b", app: "gmail", kind: "promised", title: "y", at: WED - 3 * DAY, due_at: WED - DAY }, WED, TZ), "You said you'd do it yesterday");
   const broken = new Feed(memorySql(), () => {}, () => WED);
   const failing: Extract = async () => { throw new Error("model down"); };
   const inbox = async (tool: string, args: any) => (tool === "GMAIL_FETCH_EMAILS" && String(args.query).startsWith("in:inbox")

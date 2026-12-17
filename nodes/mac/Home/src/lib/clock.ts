@@ -12,6 +12,11 @@ export function setHour(hour: number | null) {
   offset = target.getTime() - Date.now()
 }
 
+/** Pins the clock to `at`, for a preview scene written at a fixed moment. */
+export function setNow(at: number) {
+  offset = at - Date.now()
+}
+
 export type Daypart = "morning" | "midday" | "evening"
 
 export function daypart(ms = clock()): Daypart {

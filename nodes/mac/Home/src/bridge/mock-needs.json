@@ -1,0 +1,446 @@
+{
+ "now": 1796940000000,
+ "items": [
+  {
+   "id": "gmail:alex",
+   "app": "gmail",
+   "kind": "reply",
+   "from": {
+    "name": "Alex Chen",
+    "handle": "alex@northwind.example",
+    "id": "alex@northwind.example"
+   },
+   "title": "Friday design sync",
+   "snippet": "Hey Karan, Does 3 pm Friday work for you? I can book the big room & order lunch. Thanks! Alex",
+   "at": -10800000,
+   "url": "https://mail.google.com",
+   "why": "Asks “Does 3 pm Friday work for you?”",
+   "quote": "Does 3 pm Friday work for you?",
+   "lines": [
+    "Does 3 pm Friday work for you?"
+   ],
+   "yes": {
+    "kind": "reply",
+    "label": "Reply to Alex"
+   },
+   "chip": "waiting 3 h",
+   "rank": 10
+  },
+  {
+   "id": "gmail:dana",
+   "app": "gmail",
+   "kind": "reply",
+   "from": {
+    "name": "Dana Whitfield",
+    "handle": "dana@whitfield-properties.example",
+    "id": "dana@whitfield-properties.example"
+   },
+   "title": "Lease renewal for 2026",
+   "snippet": "Hi Karan, Attached is the renewal for 2026. Rent goes to $3,150/month from February. Please sign by Monday so I can file it with the…",
+   "at": -93600000,
+   "url": "https://mail.google.com",
+   "why": "Asks “Please sign by Monday so I can file it with the county.”",
+   "quote": "Please sign by Monday so I can file it with the county.",
+   "lines": [
+    "Rent goes to $3,150/month from February.",
+    "Please sign by Monday so I can file it with the county."
+   ],
+   "due_at": 381599000,
+   "yes": {
+    "kind": "reply",
+    "label": "Reply to Dana"
+   },
+   "chip": "$3,150 · due Mon",
+   "rank": 5
+  },
+  {
+   "id": "gmail:marco",
+   "app": "gmail",
+   "kind": "reply",
+   "from": {
+    "name": "Marco Ruiz",
+    "handle": "marco@ruizplumbing.example",
+    "id": "marco@ruizplumbing.example"
+   },
+   "title": "Invoice #2291 – kitchen sink repair",
+   "snippet": "Hi Karan, invoice #2291 for the kitchen sink repair is attached. Total is $480.00. Could you pay by Dec 15? Venmo or check is fine. Marco…",
+   "at": -18000000,
+   "url": "https://mail.google.com",
+   "why": "Asks “Could you pay by Dec 15?”",
+   "quote": "Could you pay by Dec 15?",
+   "lines": [
+    "Total is $480.00.",
+    "Could you pay by Dec 15?"
+   ],
+   "due_at": 467999000,
+   "yes": {
+    "kind": "reply",
+    "label": "Reply to Marco"
+   },
+   "chip": "$480.00 · due Tue",
+   "rank": 8
+  },
+  {
+   "id": "gmail:priya",
+   "app": "gmail",
+   "kind": "reply",
+   "reply_expected": false,
+   "from": {
+    "name": "Priya Raman",
+    "handle": "priya@northwind.example",
+    "id": "priya@northwind.example"
+   },
+   "title": "Q4 numbers",
+   "snippet": "FYI, Q4 numbers are in the board deck now. Slide 14 has the churn breakdown you asked about last week.",
+   "at": -7200000,
+   "url": "https://mail.google.com",
+   "why": "“FYI, Q4 numbers are in the board deck now.”",
+   "quote": "FYI, Q4 numbers are in the board deck now.",
+   "lines": [
+    "FYI, Q4 numbers are in the board deck now."
+   ],
+   "yes": {
+    "kind": "done",
+    "label": "Mark read"
+   },
+   "chip": "waiting 2 h",
+   "rank": 11
+  },
+  {
+   "id": "gmail:worst",
+   "app": "gmail",
+   "kind": "reply",
+   "from": {
+    "name": "jonathan.featherstonehaugh-whittington@northwind-industries-holdings.example",
+    "handle": "jonathan.featherstonehaugh-whittington@northwind-industries-holdings.example",
+    "id": "jonathan.featherstonehaugh-whittington@northwind-industries-holdings.example"
+   },
+   "title": "Northwind Industries Holdings — Q4 reconciliation & board pack (v12 FINAL final) — action needed",
+   "snippet": "Hi all, Following up on the thread below — we still don't have sign-off on the reconciliation for Northwind Industries Holdings&#x",
+   "at": -3000000,
+   "url": "https://mail.google.com",
+   "why": "Asks “Could you approve the variance on tab 3 by EOD tomorrow so finance can lock the numbers before the audit committee meets?”",
+   "quote": "Could you approve the variance on tab 3 by EOD tomorrow so finance can lock the numbers before the audit committee meets?",
+   "lines": [
+    "Could you approve the variance on tab 3 by EOD tomorrow so finance can lock the numbers before the audit committee meets?"
+   ],
+   "due_at": 122399000,
+   "yes": {
+    "kind": "reply",
+    "label": "Reply"
+   },
+   "chip": "due tomorrow",
+   "rank": 12
+  },
+  {
+   "id": "gmail:empty",
+   "app": "gmail",
+   "kind": "reply",
+   "from": {
+    "name": "Sam Lee",
+    "handle": "sam@northwind.example",
+    "id": "sam@northwind.example"
+   },
+   "title": "No subject",
+   "at": -14400000,
+   "url": "https://mail.google.com",
+   "why": "Unread for 4 hours",
+   "yes": {
+    "kind": "reply",
+    "label": "Reply to Sam"
+   },
+   "chip": "waiting 4 h",
+   "rank": 9
+  },
+  {
+   "id": "gmail:wang",
+   "app": "gmail",
+   "kind": "reply",
+   "from": {
+    "name": "王小明",
+    "handle": "xiaoming@example.cn",
+    "id": "xiaoming@example.cn"
+   },
+   "title": "下周的会议时间",
+   "snippet": "下周二下午三点可以吗？我们需要确认一下预算。",
+   "at": -25200000,
+   "url": "https://mail.google.com",
+   "why": "Asks “下周二下午三点可以吗？”",
+   "quote": "下周二下午三点可以吗？",
+   "lines": [
+    "下周二下午三点可以吗？"
+   ],
+   "yes": {
+    "kind": "reply",
+    "label": "Reply to 王小明"
+   },
+   "chip": "waiting 7 h",
+   "rank": 7
+  },
+  {
+   "id": "outlook:lin",
+   "app": "outlook",
+   "kind": "reply",
+   "from": {
+    "name": "Lin Okafor",
+    "handle": "lin@contoso.example",
+    "id": "lin@contoso.example"
+   },
+   "title": "Offsite venue",
+   "snippet": "We have two options for the offsite. Can you pick one by Monday? The Presidio has the better room but costs $1,200 more.",
+   "at": -32400000,
+   "why": "Asks “Can you pick one by Monday?”",
+   "quote": "Can you pick one by Monday?",
+   "lines": [
+    "Can you pick one by Monday?",
+    "The Presidio has the better room but costs $1,200 more."
+   ],
+   "due_at": 381599000,
+   "yes": {
+    "kind": "open",
+    "label": "Reply in Outlook"
+   },
+   "chip": "$1,200 · due Mon",
+   "rank": 6
+  },
+  {
+   "id": "slack:D02:1",
+   "app": "slack",
+   "kind": "mention",
+   "from": {
+    "name": "Sam Lee",
+    "handle": "U02SAM",
+    "id": "U02SAM"
+   },
+   "title": "Direct message",
+   "snippet": "did the pricing page copy land? Legal wants a look by Wednesday.",
+   "at": -4800000,
+   "url": "https://northwind.slack.com/archives/D02/p1",
+   "why": "Asks “Did the pricing page copy land?”",
+   "quote": "Did the pricing page copy land?",
+   "lines": [
+    "did the pricing page copy land?",
+    "Legal wants a look by Wednesday."
+   ],
+   "due_at": 554399000,
+   "yes": {
+    "kind": "reply",
+    "label": "Reply to Sam"
+   },
+   "chip": "due Wed",
+   "rank": 3
+  },
+  {
+   "id": "slack:C08:2",
+   "app": "slack",
+   "kind": "mention",
+   "from": {
+    "name": "Maya Patel",
+    "handle": "U03MAYA",
+    "id": "U03MAYA"
+   },
+   "title": "#remy-launch",
+   "snippet": "@you can we move the launch review to Thursday? REM-230 is still open",
+   "at": -3000000,
+   "url": "https://northwind.slack.com/archives/C08/p2",
+   "why": "Asks “Can we move the launch review to Thursday?”",
+   "quote": "Can we move the launch review to Thursday?",
+   "lines": [
+    "@you can we move the launch review to Thursday?"
+   ],
+   "yes": {
+    "kind": "reply",
+    "label": "Reply in #remy-launch"
+   },
+   "chip": "waiting 50 m",
+   "rank": 4
+  },
+  {
+   "id": "github:41",
+   "app": "github",
+   "kind": "review",
+   "from": {
+    "name": "maya-dev",
+    "handle": "maya-dev",
+    "id": "maya-dev"
+   },
+   "title": "Per-user homes and billing",
+   "snippet": "hunchobarney/remy",
+   "at": -7200000,
+   "url": "https://github.com/hunchobarney/remy/pull/41",
+   "why": "Wants your review on hunchobarney/remy",
+   "yes": {
+    "kind": "open",
+    "label": "Review in GitHub"
+   },
+   "chip": "waiting 2 h",
+   "bundle": true,
+   "rank": 13
+  },
+  {
+   "id": "linear:REM-230",
+   "app": "linear",
+   "kind": "assigned",
+   "title": "REM-230 Fix the sign-in loop on Fire TV",
+   "snippet": "Todo",
+   "at": -72000000,
+   "url": "https://linear.app/remy/issue/REM-230",
+   "why": "Assigned to you yesterday · Todo",
+   "yes": {
+    "kind": "open",
+    "label": "Open in Linear"
+   },
+   "chip": "assigned 20 h",
+   "bundle": true,
+   "rank": 15
+  },
+  {
+   "id": "linear:REM-212",
+   "app": "linear",
+   "kind": "due",
+   "title": "REM-212 Ship the Home window prototype",
+   "snippet": "In Progress",
+   "at": -518400000,
+   "due_at": 35999000,
+   "url": "https://linear.app/remy/issue/REM-212",
+   "why": "Due today · In Progress",
+   "yes": {
+    "kind": "open",
+    "label": "Open in Linear"
+   },
+   "chip": "due today",
+   "rank": 1
+  },
+  {
+   "id": "linear:REM-199",
+   "app": "linear",
+   "kind": "due",
+   "title": "REM-199 Renew the Apple developer certificate",
+   "snippet": "Todo",
+   "at": -1728000000,
+   "due_at": -223201000,
+   "url": "https://linear.app/remy/issue/REM-199",
+   "why": "Overdue since Mon, Dec 7 · Todo",
+   "yes": {
+    "kind": "open",
+    "label": "Open in Linear"
+   },
+   "chip": "overdue 2 d",
+   "rank": 0
+  },
+  {
+   "id": "googlecalendar:qp",
+   "app": "googlecalendar",
+   "kind": "invite",
+   "from": {
+    "name": "Sam Lee",
+    "handle": "sam@northwind.example",
+    "id": "sam@northwind.example"
+   },
+   "title": "Quarterly planning",
+   "at": -18000000,
+   "due_at": 590400000,
+   "clash": "Standup",
+   "url": "https://calendar.google.com",
+   "why": "Invite for Thu, Dec 17, 10 AM · overlaps Standup",
+   "yes": {
+    "kind": "rsvp",
+    "label": "Accept invite"
+   },
+   "chip": "Dec 17, 10 AM",
+   "rank": 14
+  },
+  {
+   "id": "googlecalendar:offsite",
+   "app": "googlecalendar",
+   "kind": "invite",
+   "from": {
+    "name": "Lin Okafor",
+    "handle": "lin@contoso.example",
+    "id": "lin@contoso.example"
+   },
+   "title": "Team offsite & dinner",
+   "at": -108000000,
+   "due_at": 640800000,
+   "all_day": true,
+   "url": "https://calendar.google.com",
+   "why": "Invite for Fri, Dec 18 (all day)",
+   "yes": {
+    "kind": "rsvp",
+    "label": "Accept invite"
+   },
+   "chip": "Dec 18, all day",
+   "rank": 16
+  },
+  {
+   "id": "gmail:jordan",
+   "app": "gmail",
+   "kind": "waiting",
+   "from": {
+    "name": "Jordan Park",
+    "handle": "jordan@parklegal.example",
+    "id": "jordan@parklegal.example"
+   },
+   "title": "Contract redlines",
+   "snippet": "Hi Jordan, attaching the redlines from legal. Can you confirm the indemnity change by Friday? Happy to jump on a call.",
+   "at": -345600000,
+   "sent_at": -345600000,
+   "url": "https://mail.google.com",
+   "why": "You asked “Can you confirm the indemnity change by Friday?” 4 days ago",
+   "quote": "Can you confirm the indemnity change by Friday?",
+   "lines": [
+    "Can you confirm the indemnity change by Friday?"
+   ],
+   "yes": {
+    "kind": "nudge",
+    "label": "Nudge Jordan"
+   },
+   "chip": "no reply 4 d",
+   "rank": 17
+  },
+  {
+   "id": "gmail:promise:m9",
+   "app": "gmail",
+   "kind": "promised",
+   "from": {
+    "name": "Sam Lee",
+    "handle": "sam@northwind.example",
+    "id": "sam@northwind.example"
+   },
+   "title": "Send Sam the Q4 deck",
+   "snippet": "You: “I'll send you the Q4 deck today once finance signs off.”",
+   "at": -108000000,
+   "sent_at": -108000000,
+   "due_at": 35999000,
+   "url": "https://mail.google.com",
+   "why": "You told Sam “I'll send you the Q4 deck today once finance signs off.”",
+   "quote": "I'll send you the Q4 deck today once finance signs off.",
+   "lines": [
+    "I'll send you the Q4 deck today once finance signs off."
+   ],
+   "yes": {
+    "kind": "follow_up",
+    "label": "Write to Sam"
+   },
+   "chip": "said today",
+   "rank": 2
+  }
+ ],
+ "bodies": {
+  "gmail:alex": "Hey Karan,\n\nDoes 3 pm Friday work for you? I can book the big room &amp; order lunch.\n\nThanks!\nAlex",
+  "gmail:dana": "Hi Karan,\nAttached is the renewal for 2026. Rent goes to $3,150/month from February. Please sign by Monday so I can file it with the county.\nBest,\nDana",
+  "gmail:marco": "Hi Karan, invoice #2291 for the kitchen sink repair is attached. Total is $480.00. Could you pay by Dec 15? Venmo or check is fine.\n\nMarco\nRuiz Plumbing",
+  "gmail:priya": "FYI, Q4 numbers are in the board deck now. Slide 14 has the churn breakdown you asked about last week.",
+  "gmail:worst": "Hi all,\r\n\r\nFollowing up on the thread below &mdash; we still don&#39;t have sign-off on the reconciliation for Northwind Industries Holdings&#x27; Q4 board pack (v12). <b>Could you approve the variance on tab 3 by EOD tomorrow</b> so finance can lock the numbers before the audit committee meets? Supercalifragilisticexpialidociousreconciliationnumbersthatneverend.\r\n\r\nOn Tue, Dec 8, 2026 at 9:14 AM Someone wrote:\r\n> earlier text",
+  "gmail:wang": "下周二下午三点可以吗？我们需要确认一下预算。",
+  "outlook:lin": "We have two options for the offsite. Can you pick one by Monday? The Presidio has the better room but costs $1,200 more.",
+  "slack:D02:1": "did the pricing page copy land? Legal wants a look by Wednesday.",
+  "slack:C08:2": "<@U01KARAN> can we move the launch review to Thursday? <https://linear.app/remy/issue/REM-230|REM-230> is still open",
+  "github:41": "hunchobarney/remy",
+  "linear:REM-230": "Todo",
+  "linear:REM-212": "In Progress",
+  "linear:REM-199": "Todo",
+  "gmail:jordan": "Hi Jordan, attaching the redlines from legal. Can you confirm the indemnity change by Friday? Happy to jump on a call.",
+  "gmail:promise:m9": "You: “I'll send you the Q4 deck today once finance signs off.”"
+ }
+}

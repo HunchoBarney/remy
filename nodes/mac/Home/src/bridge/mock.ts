@@ -2,6 +2,7 @@ import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
+import { needsDetail, needsScene } from "./mock-needs"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
@@ -642,6 +643,9 @@ export class MockBrain implements Bridge {
     if (mailScene) {
       this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
     }
+    if (typeof location !== "undefined" && new URLSearchParams(location.search).has("needs")) {
+      this.data = needsScene(this.data)
+    }
     this.scanScene = scanScene
     this.scan = undefined
     if (scanScene) {
@@ -1085,6 +1089,11 @@ export class MockBrain implements Bridge {
         d.feed = d.feed.filter((f) => f.app !== message.slug)
         this.emit({ type: "feed", items: d.feed }, 200)
         return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
+      case "feed.detail": {
+        const item = d.feed.find((f) => f.id === message.item)
+        const found = item && needsDetail(item)
+        return found && this.emit({ type: "feed.detail", id: message.id, item: { ...item, ...found } }, 300)
+      }
       case "feed.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
         return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
