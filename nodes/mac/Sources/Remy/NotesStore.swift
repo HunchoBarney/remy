@@ -42,6 +42,10 @@ actor NotesStore {
     private let root: URL
     private let files = FileManager.default
 
+    static func defaultRoot(in applicationSupport: URL) -> URL {
+        applicationSupport.appending(path: "Remy Notes", directoryHint: .isDirectory)
+    }
+
     init(root: URL) {
         self.root = root
     }

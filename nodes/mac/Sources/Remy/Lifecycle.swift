@@ -100,7 +100,7 @@ enum Uninstaller {
         let confirm = NSAlert()
         confirm.alertStyle = .critical
         confirm.messageText = "Remove Remy from this Mac?"
-        confirm.informativeText = "Remy quits and moves to the Trash. Its settings, saved sign-in tokens and logs are deleted, and it stops opening at login. This can't be undone."
+        confirm.informativeText = "Remy quits and moves to the Trash. Its settings, saved sign-in tokens and logs are deleted, and it stops opening at login. This can't be undone.\n\nYour notes, including trashed notes and saved versions, stay on this Mac."
         let remove = confirm.addButton(withTitle: "Remove Remy")
         remove.hasDestructiveAction = true
         remove.keyEquivalent = ""

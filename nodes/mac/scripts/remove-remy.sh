@@ -1,5 +1,5 @@
 #!/bin/bash
-# Removes Remy and everything it keeps on this Mac:
+# Removes Remy and its settings from this Mac, but keeps local notes:
 #   - Open at Login (SMAppService) and Remy's Keychain items, through the
 #     app's own `--remove-remy` mode (it created them, so no prompt), which
 #     also moves the app to the Trash;
@@ -84,6 +84,7 @@ if [ "$assume_yes" != 1 ]; then
     echo "This removes Remy from this Mac: its settings, saved sign-in tokens, logs"
     echo "and Open at Login.${app:+ The app ($app) moves to the Trash.}"
     echo "It can't be undone."
+    echo "Your notes, including trashed notes and saved versions, stay on this Mac."
     read -r -p "Remove Remy? [y/N] " answer
     case "$answer" in y|Y|yes|YES) ;; *) echo "Nothing removed."; exit 1 ;; esac
 fi

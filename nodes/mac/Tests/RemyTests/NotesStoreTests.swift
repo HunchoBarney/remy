@@ -44,6 +44,13 @@ struct NotesStoreTests {
         try await send(JSONEncoder().encode(["op": "history", "id": id]), as: account)
     }
 
+    @Test func defaultNotebookIsASiblingOfCurrentAndLegacyRemovalTargets() {
+        let support = root.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        let notebook = NotesStore.defaultRoot(in: support).standardizedFileURL
+        #expect(notebook.deletingLastPathComponent().path == support.standardizedFileURL.path)
+        #expect(!["remy", "jarvis"].contains(notebook.lastPathComponent.lowercased()))
+    }
+
     @Test func savesAndReopensWithTrashAndRecoverableRevisions() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let draft = Document()

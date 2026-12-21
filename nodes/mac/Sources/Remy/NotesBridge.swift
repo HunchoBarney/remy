@@ -10,7 +10,7 @@ final class NotesBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     weak var webView: WKWebView?
     var identity: () -> Identity? = { nil }
-    private let store = NotesStore(root: URL.applicationSupportDirectory.appending(path: "Remy/Notes", directoryHint: .isDirectory))
+    private let store = NotesStore(root: NotesStore.defaultRoot(in: .applicationSupportDirectory))
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
