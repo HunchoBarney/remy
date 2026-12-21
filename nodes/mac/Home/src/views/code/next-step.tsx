@@ -1,0 +1,75 @@
+import { FileDiff, FlaskConical, GitPullRequest, SquareTerminal } from "lucide-react"
+import type { CodeClient } from "@/bridge/code"
+import { Button } from "@/components/ui/button"
+import { Counts } from "./changes-pane"
+import { count, isActive, nextStep, useActions, useCode, useFolder, useOffline, useRequest, useThread, type Pane } from "./parts"
+import { MergeButton } from "./pull-request-pane"
+import { useCleanUp } from "./task-menu"
+import { testWords } from "./tests-pane"
+import "./harness.css"
+
+const busyWords: Record<string, string> = {
+  commit: "Committing…", push: "Pushing…", openPullRequest: "Opening pull request…", merge: "Merging…",
+  removeWorkspace: "Cleaning up…", restoreWorkspace: "Restoring…",
+}
+const checkWords = { none: "", pending: " · Checks running", passing: " · Checks passed", failing: " · Checks failed" }
+
+/** Where the work stands, and the one obvious thing to do next. */
+export function NextStepBar({ client, threadId, pane, show }: {
+  client: CodeClient; threadId: string; pane?: Pane; show: (pane: Pane, opener: HTMLElement) => void
+}) {
+  const thread = useThread(client, threadId)
+  const folder = useFolder(client, thread?.folderId)
+  const github = useCode(client, s => s.github)
+  const offline = useOffline(client)
+  const actions = useActions(client)
+  const cleanUp = useCleanUp(client, threadId)
+  const key = `${threadId}:work`, reading = `${threadId}:changes`
+  const active = !!thread && isActive(thread)
+  useRequest(client, reading, { type: "changes", threadId }, {
+    needed: !!thread && !active && !thread.workspaceMissing, have: Boolean(thread?.changes), about: `${thread?.turnId}:${thread?.status}`,
+  })
+  if (!thread) return null
+  const { changes, tests, pullRequest: pr } = thread
+  const files = changes?.files ?? []
+  const size = thread.size ?? (changes && {
+    files: files.length, additions: files.reduce((n, f) => n + (f.additions ?? 0), 0), deletions: files.reduce((n, f) => n + (f.deletions ?? 0), 0),
+  })
+  const step = thread.readOnly ? undefined : nextStep(thread, folder, github)
+  const busy = actions.pending(key) || Boolean(thread.busy)
+  const error = actions.error(key) ?? actions.error(`${threadId}:watch`) ?? actions.error("github")
+  const push = async () => {
+    if (await actions.run(key, { type: "push", threadId })) void actions.run(reading, { type: "changes", threadId })
+  }
+  const act = (opener: HTMLElement) => {
+    if (step?.kind === "show") show(step.pane, opener)
+    else if (step?.kind === "push") void push()
+    else if (step?.kind === "restore") void actions.run(key, { type: "restoreWorkspace", threadId })
+    else if (step?.kind === "connectGitHub") void actions.run("github", { type: "connectGitHub" })
+    else if (step?.kind === "fix") void actions.run(`${threadId}:watch`, { type: "watch", threadId, autoFix: true })
+    else if (step?.kind === "cleanUp") void cleanUp.remove()
+  }
+  const chip = (name: Pane, icon: React.ReactNode, label: React.ReactNode, bad?: boolean) => (
+    <Button size="sm" variant="ghost" data-pane={name} aria-pressed={pane === name} className={`gap-1.5 px-2 font-normal aria-pressed:bg-accent ${bad ? "text-destructive" : ""}`}
+      onClick={e => show(name, e.currentTarget)}>{icon}{label}</Button>
+  )
+  return (
+    <div className="mb-1" role="group" aria-label="Results">
+      {error && <p role="alert" className="mb-1 px-1 text-small wrap-anywhere text-destructive">{error}</p>}
+      <div className="flex min-h-8 flex-wrap items-center gap-x-0.5 gap-y-1">
+        {chip("Changes", <FileDiff />, size?.files ? <>{count(size.files, "file")} <Counts {...size} /></> : "Changes")}
+        {chip("Tests", <FlaskConical />, tests ? testWords[tests.state] : "Tests", tests?.state === "failed")}
+        {chip("Pull request", <GitPullRequest />, pr ? `#${pr.number}${pr.state === "merged" ? " · Merged" : pr.state === "closed" ? " · Closed" : checkWords[pr.checks.state]}` : "Pull request",
+          pr?.checks.state === "failing" && pr.state === "open")}
+        {chip("Terminal", <SquareTerminal />, "Terminal")}
+        <span className="ml-auto flex items-center gap-1">
+          {busy ? <span role="status" className="px-1 text-small text-muted-foreground">{busyWords[thread.busy ?? ""] ?? "Working…"}</span> :
+            step?.kind === "merge" ? <MergeButton primary client={client} threadId={threadId} /> :
+            step && !(step.kind === "show" && step.pane === pane) &&
+              <Button size="sm" disabled={offline || actions.pending(`${threadId}:watch`) || actions.pending("github")} onClick={e => { if (e.detail < 2) act(e.currentTarget) }}>{step.label}</Button>}
+        </span>
+      </div>
+      {cleanUp.dialog}
+    </div>
+  )
+}
