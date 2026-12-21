@@ -196,7 +196,7 @@ export type NodeIn =
   /** The drive to an event's place from this Mac, or why there isn't one: Location off or no fix yet, a place Maps can't find, or Maps failing. */
   | ({ type: "travel"; id?: string; event: string } & Omit<Travel, "at" | "place" | "start">)
 
-export type Inbound = BrainIn | NodeIn | MailAnswer
+export type Inbound = BrainIn | NodeIn | Exclude<MailAnswer, { type: "ok" }>
 
 export type BrainOut =
   | { type: "bots.get"; id: string }
