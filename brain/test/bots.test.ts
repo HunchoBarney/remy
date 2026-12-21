@@ -108,7 +108,7 @@ test("daily triggers ask before any read, edits cannot change a pending grant, a
   const { ctx, sql, store, change, work } = fixture();
   let calls = 0;
   ctx.answer = async () => { calls++; return "Review due tomorrow."; };
-  change({ op: "save", bot: { ...draft, trigger: "daily", time: 0 } });
+  change({ op: "save", bot: { ...draft, trigger: "daily" } });
   const last = store.snapshot().bots.at(-1)!;
   change({ op: "visit" });
   change({ op: "visit" });
@@ -129,7 +129,7 @@ test("daily triggers ask before any read, edits cannot change a pending grant, a
 
 test("requiring approval for a run holds even a source-free scheduled job before model usage", () => {
   const { change, store, work } = fixture();
-  change({ op: "save", bot: { ...draft, tasks: "off", trigger: "daily", time: 0, confirmRun: true } });
+  change({ op: "save", bot: { ...draft, tasks: "off", trigger: "daily", confirmRun: true } });
   change({ op: "visit" });
   assert.equal(work.length, 0);
   assert.equal(store.snapshot().history[0].state, "waiting");
@@ -234,7 +234,7 @@ function scheduled(env: Record<string, unknown> = {}, link: Record<string, unkno
     },
     waitUntil: (p: Promise<unknown>) => work.push(p),
   } as never, {
-    MODEL: "test", KEYS_TOKEN: "test-only", KEYS_URL: "https://keys.example.test",
+    MODEL: "test", KEYS_TOKEN: "test-only", KEYS_URL: "https://keys.example.test", BOT_SCHEDULES: "on",
     DIRECTORY: { idFromName: String, get: () => ({ spendCharge: async () => {}, home: async () => "owner" }) },
     KEYS: { fetch: async (request: Request) => {
       if (new URL(request.url).pathname !== "/v1/responses") return Response.json({});
@@ -371,12 +371,51 @@ test("store: daily schedules follow the local zone, skip paused bots, and wait f
   assert.equal(store.nextDue(Date.now(), LA), at("2026-12-22T06:30:00"), "the next turn is tomorrow");
 });
 
-test("a daily time outside the day is refused, and bots saved before schedules default to 8:00", () => {
+test("a daily time outside the day is refused, and a bot saved before schedules stays visit-only", () => {
   const { change, sql } = fixture();
   for (const time of [-1, 1440, 7.5]) assert.throws(() => change({ op: "save", bot: { ...draft, trigger: "daily", time } }));
   sql.exec("INSERT OR REPLACE INTO bot_work (id,data) VALUES (1,?)", JSON.stringify({
     bots: [{ id: "old", version: 1, paused: false, name: "Old", avatar: 0, instructions: "x", trigger: "daily", tasks: "off", calendar: "off" }],
     history: [], revision: 1, visits: {}, waitingNodes: {}, waitingConnections: {}, tracking: false,
   }));
-  assert.equal(new Bots(sql).nextDue(at("2026-12-21T00:00:00"), LA), at("2026-12-21T08:00:00"));
+  const restored = new Bots(sql);
+  assert.equal(restored.nextDue(at("2026-12-21T00:00:00"), LA), undefined);
+  assert.deepEqual(restored.due(at("2026-12-21T00:00:00"), LA, true), []);
+  assert.deepEqual(restored.due(at("2026-12-21T00:00:00"), LA).map((b) => b.id), ["old"], "a visit still starts it, at any hour");
+});
+
+test("the alarm leaves untimed bots to a visit, and saving without a time takes a bot off the schedule", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, alarms, calls } = scheduled();
+  const saved = await send({ op: "save", bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily" } });
+  const bot = saved.bots.find((b: { name: string }) => b.name === "Visit only");
+  assert.equal(bot.time, undefined);
+  await alarm();
+  assert.equal(calls.length, 0);
+  assert.equal((await send()).history.length, 0);
+  const timed = (await send({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily", time: 10 * 60 } }))
+    .bots.find((b: { id: string }) => b.id === bot.id);
+  assert.equal(timed.time, 600);
+  assert.equal(alarms.at(-1), at("2026-12-21T10:00:00"));
+  const cleared = (await send({ op: "save", edit: bot.id, version: timed.version, bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily" } }))
+    .bots.find((b: { id: string }) => b.id === bot.id);
+  assert.equal(cleared.time, undefined);
+  t.mock.timers.setTime(at("2026-12-21T10:00:00"));
+  await alarm();
+  assert.equal(calls.length, 0, "an edit without a time undoes the schedule");
+  await send({ op: "visit" });
+  assert.equal(calls.length, 1, "a visit runs it as before");
+});
+
+test("with BOT_SCHEDULES unset the alarm starts nothing and sets no bot wake; a visit after the time still runs it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:30:00") });
+  const { send, alarm, alarms, calls } = scheduled({ BOT_SCHEDULES: undefined });
+  await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } });
+  assert.ok(!alarms.includes(at("2026-12-21T08:00:00")));
+  t.mock.timers.setTime(at("2026-12-21T08:00:00"));
+  await alarm();
+  assert.equal(calls.length, 0);
+  assert.equal((await send()).history.length, 0);
+  await send({ op: "visit" });
+  assert.equal(calls.length, 1);
 });

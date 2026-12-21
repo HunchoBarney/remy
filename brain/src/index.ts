@@ -123,6 +123,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
+  /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
+  BOT_SCHEDULES?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
   /** Screens (src/screens.ts): "on" turns them on, and "staging" only where ENVIRONMENT is "staging"; unset is off. Every session still needs a yes on the sending device. */
@@ -2397,6 +2399,7 @@ export class Home extends DurableObject<Env> {
 
   /** The connected Mac that runs this home's daily bots while Home is closed, if one is online and negotiated bots. */
   private botMac(): WebSocket | undefined {
+    if (this.env.BOT_SCHEDULES !== "on") return undefined;
     return this.ctx.getWebSockets().find((ws) => {
       const link = attached(ws);
       return link.kind === "mac" && link.bots === true && !!link.home && !!link.node && !!link.conn && this.mayApprove(ws)
@@ -2413,13 +2416,13 @@ export class Home extends DurableObject<Env> {
     if (!ws) return;
     const { home, install, node, conn, timeZone } = attached(ws);
     const zone = timeZoneOf(timeZone) ?? "America/Los_Angeles";
-    if (!home || !node || !this.bots.due(Date.now(), zone).length) return;
+    if (!home || !node || !this.bots.due(Date.now(), zone, true).length) return;
     const live = this.botLive(ws);
     const refuse = () => { throw new Refusal("Reconnect this Mac to use bots."); };
     try {
       const limit = runLimit(await this.tier(home), this.env.RUN_LIMITS);
       if (!live() || !(await this.admitted(ws, true)) || !live()) return;
-      this.bots.change({ op: "visit" }, {
+      this.bots.scheduled({
         node, conn, live, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
         wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, live), resolve: refuse, track: refuse,
       });
