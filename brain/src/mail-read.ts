@@ -297,6 +297,18 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
     ...sorted(raws) });
 }
 
+/** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
+export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[] }> {
+  const raws = (await threadMessages(run, thread, signal)).filter((raw) => !gmailLabels(raw).has("TRASH"));
+  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []) };
+}
+
+/** The words of his latest sent mail, all of it or only to one address, newest first. */
+export async function sentWords(run: MailRun, max: number, to?: string, signal?: AbortSignal): Promise<string[]> {
+  const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent${to ? ` to:${to}` : ""}`, max_results: max, include_payload: false, verbose: true }, signal) as Raw | null;
+  return list(data?.messages).filter((raw) => gmailLabels(raw).has("SENT")).map((raw) => text(raw.messageText)).map((said) => HTML.test(said) ? htmlText(said) : said).filter((said) => said.trim());
+}
+
 /** Gmail's draft id for each draft message, which its message id can't stand in for. */
 export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<string, string>> {
   const data = await run("GMAIL_LIST_DRAFTS", { max_results: 100, verbose: false }, signal) as Raw | null;
