@@ -1,9 +1,9 @@
-import { useId, useState } from "react"
+import { useId, useLayoutEffect, useRef, useState } from "react"
 import { ArrowUp, ShieldQuestion, Square, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeQuestion, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { EngineControl, Offline, SignIn } from "./engine-control"
-import { draftsFor, isActive, useActions, useCode, useDraft, useOffline, useThread } from "./parts"
+import { draftsFor, isActive, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
 import "./harness.css"
 
 type Approval = NonNullable<CodeThread["approval"]>
@@ -68,7 +68,7 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
       if (complete && !pending && !offline) reply({ type: "answerQuestion", threadId: thread.id, approvalId: approval.id, answers })
     }}>
       <h3 className="flex items-center gap-2 font-semibold"><ShieldQuestion className="size-5 text-event-yellow" />{titles[approval.kind]}</h3>
-      <div className="my-2 max-h-[38vh] overflow-y-auto">
+      <div className="my-2 max-h-[clamp(96px,100vh_-_430px,38vh)] overflow-y-auto">
         {questions.length ? questions.map(question =>
           <Question key={question.id} question={question} value={answers[question.id] ?? []}
             change={value => setAnswers(all => ({ ...all, [question.id]: value }))} />) :
@@ -109,7 +109,7 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
 }
 
 /** Always here while a task is open: write to it, steer it, queue for later, stop it, and answer what it asks. */
-export function Composer({ client, threadId }: { client: CodeClient; threadId: string }) {
+export function Composer({ client, threadId, focus }: { client: CodeClient; threadId: string; focus?: boolean }) {
   const thread = useThread(client, threadId)
   const codex = useCode(client, s => s.codex)
   const model = useCode(client, s => s.models?.find(m => m.id === thread?.model)?.name)
@@ -117,6 +117,9 @@ export function Composer({ client, threadId }: { client: CodeClient; threadId: s
   const actions = useActions(client)
   const draft = `thread:${threadId}`
   const [text, setText] = useDraft(client, draft)
+  const box = useRef<HTMLDivElement>(null)
+  useKeepFocus(box, "textarea")
+  useLayoutEffect(() => { if (focus) box.current?.querySelector("textarea")?.focus({ preventScroll: true }) }, [focus])
   if (!thread) return null
   const active = isActive(thread)
   const started = active && thread.status !== "starting" && !thread.waitingFor
@@ -133,7 +136,7 @@ export function Composer({ client, threadId }: { client: CodeClient; threadId: s
   const usual = started ? "steer" : "queue"
   const error = actions.error(key) ?? actions.error(stopKey)
   return (
-    <div className="code-controls">
+    <div ref={box} className="code-controls">
       <Offline client={client} />
       <NeedsYou client={client} threadId={threadId} />
       <Queue client={client} thread={thread} />

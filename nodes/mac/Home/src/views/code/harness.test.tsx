@@ -64,6 +64,23 @@ it("opens one side pane at a time, and Escape returns to what opened it", async 
   expect(document.activeElement?.getAttribute("data-pane")).toBe("Changes")
 })
 
+it("keeps the keyboard's place when a control goes away", async () => {
+  mount()
+  await v.click("New task")
+  v.field("Task").focus()
+  v.on("send", () => v.push({ threads: [task, { ...task, id: "new", status: "waiting", approval: { id: "a", kind: "command", detail: "npm ci" } }] }))
+  await v.type("Task", "Fix it")
+  await v.key("Task", { key: "Enter" })
+  expect(document.activeElement).toBe(v.field("Message"))
+  v.button("Allow once").focus()
+  await act(async () => v.change({ status: "completed", approval: undefined }, "new"))
+  expect(document.activeElement).toBe(v.field("Message"))
+  v.button("Commit").focus()
+  await act(async () => v.change({ changes: { ...task.changes!, uncommitted: 0, ahead: 1 } }, "new"))
+  expect(v.button("Pull request")).toBeDefined()
+  expect(document.activeElement).not.toBe(document.body)
+})
+
 it("lists a task's agents with it, not among the projects, and comes back from one", async () => {
   mount({ threads: [task, { ...task, id: "child", parentId: "cart", title: "Write the tests", status: "running" }] })
   expect(v.el.querySelector("nav")?.textContent).not.toContain("Write the tests")

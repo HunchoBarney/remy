@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { Check, CircleAlert, CircleDashed, ExternalLink, GitMerge, Minus } from "lucide-react"
 import type { CodeClient, CodeComment, CodePullRequest, CodeThread } from "@/bridge/code"
 import {
@@ -10,7 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Switch } from "@/components/ui/switch"
 import { ago } from "@/lib/format"
 import { Prose } from "./conversation"
-import { count, isActive, shortCommit, useActions, useCode, useDraft, useFolder, useOffline, useRequest, useThread, webLink } from "./parts"
+import { count, isActive, shortCommit, useActions, useCode, useDraft, useFolder, useKeepFocus, useOffline, useRequest, useThread, webLink } from "./parts"
 import "./harness.css"
 
 const states = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" }
@@ -118,7 +118,14 @@ function Comment({ comment }: { comment: CodeComment }) {
 }
 
 /** A task's pull request: opening it, its checks and review, fixing what fails, and merging. */
-export function PullRequest({ client, threadId }: { client: CodeClient; threadId: string }) {
+export function PullRequest(props: { client: CodeClient; threadId: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  useThread(props.client, props.threadId)
+  useKeepFocus(box, "[role=switch], a, button")
+  return <div ref={box}><Contents {...props} /></div>
+}
+
+function Contents({ client, threadId }: { client: CodeClient; threadId: string }) {
   const thread = useThread(client, threadId)
   const folder = useFolder(client, thread?.folderId)
   const connected = useCode(client, s => s.github?.state === "connected")

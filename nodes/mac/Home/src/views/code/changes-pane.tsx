@@ -1,10 +1,10 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { ChevronRight } from "lucide-react"
 import type { CodeClient, CodeFile } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DiffView } from "./diff-view"
-import { count, isActive, shortCommit, useActions, useDraft, useFolder, useOffline, useRequest, useThread } from "./parts"
+import { count, isActive, shortCommit, useActions, useDraft, useFolder, useKeepFocus, useOffline, useRequest, useThread } from "./parts"
 import "./harness.css"
 
 const FILES = 200
@@ -71,6 +71,8 @@ export function Changes({ client, threadId }: { client: CodeClient; threadId: st
   const [message, setMessage] = useDraft(client, `commit:${threadId}`, thread?.title ?? "")
   const key = `${threadId}:changes`, work = `${threadId}:work`
   const active = !!thread && isActive(thread)
+  const box = useRef<HTMLDivElement>(null)
+  useKeepFocus(box, "button")
   useRequest(client, key, { type: "changes", threadId }, {
     needed: !!thread && !active && !thread.workspaceMissing, have: Boolean(thread?.changes), about: `${thread?.turnId}:${thread?.status}`,
   })
@@ -100,7 +102,7 @@ export function Changes({ client, threadId }: { client: CodeClient; threadId: st
     }
   }
   return (
-    <div>
+    <div ref={box}>
       {failed}
       {uncommitted > 0 && !active && !thread.readOnly && <form className="mb-4" onSubmit={e => { e.preventDefault(); void commit() }}>
         <textarea aria-label="Commit message" rows={2} className="code-field resize-none" value={message} readOnly={busy} onChange={e => setMessage(e.target.value)} />

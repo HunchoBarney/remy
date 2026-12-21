@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "bench": "node bench/open.mjs",
-    "bench:load": "node bench/load.mjs"
+    "bench:load": "node bench/load.mjs",
+    "bench:code": "node bench/code.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",

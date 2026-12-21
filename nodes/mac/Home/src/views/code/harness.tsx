@@ -17,7 +17,7 @@ import "./workspace.css"
 import "./harness.css"
 
 const panes = { Changes, Tests, "Pull request": PullRequest, Terminal: TaskTerminal }
-type Place = { folderId?: string; threadId?: string }
+type Place = { folderId?: string; threadId?: string; write?: boolean }
 
 const TaskList = memo(Projects)
 /** The list redraws when a task appears, moves or changes state, not on each word one of them writes. */
@@ -98,7 +98,7 @@ export function Harness({ client }: { client: CodeClient }) {
   return (
     <div ref={root} className="code-view h-full text-body" onKeyDown={e => {
       if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || !e.currentTarget.contains(e.target as Node)) return
-      if (!(e.target as Element).closest("[data-terminal]")) setPane(undefined)
+      if (!(e.target as Element).closest(".xterm")) setPane(undefined)
     }}>
       <div className="code-layout" data-review={pane} data-empty={!listed.folders.length || undefined}>
         {!!listed.folders.length && <TaskList state={listed} folder={folder} thread={listed.threads.find(t => t.id === (parent ?? place.threadId))}
@@ -117,14 +117,14 @@ export function Harness({ client }: { client: CodeClient }) {
           </div>
           {thread && <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-small text-muted-foreground">
             <span className="flex min-w-0 max-w-full items-center gap-1.5" title={folder?.path}><Folder className="size-4 shrink-0" /><span className="truncate">{folder?.name}</span></span>
-            {thread.branch && <span className="flex min-w-0 max-w-full items-center gap-1.5" title={thread.branch}><GitBranch className="size-4 shrink-0" /><span className="truncate">{thread.branch}</span></span>}
+            {thread.branch && <span className="flex min-w-0 max-w-72 items-center gap-1.5" title={thread.branch}><GitBranch className="size-4 shrink-0" /><span className="truncate">{thread.branch}</span></span>}
             <span role="status" className="min-w-0"><TaskStatus state={taskState(thread)} /></span>
           </div>}
           {place.threadId ? <>
             <Conversation key={place.threadId} client={client} threadId={place.threadId} openThread={threadId => go({ threadId })} />
             <NextStepBar key={`next:${place.threadId}`} client={client} threadId={place.threadId} pane={pane} show={show} />
-            <Composer key={`composer:${place.threadId}`} client={client} threadId={place.threadId} />
-          </> : <StartTask client={client} folderId={folderId} pick={id => go({ folderId: id })} started={threadId => go({ threadId })} />}
+            <Composer key={`composer:${place.threadId}`} client={client} threadId={place.threadId} focus={place.write} />
+          </> : <StartTask client={client} folderId={folderId} pick={id => go({ folderId: id })} started={threadId => go({ threadId, write: true })} />}
         </section>
         {Shown && place.threadId && <aside className="code-review" aria-label={pane}>
           <header className="mb-4 flex items-center justify-between">

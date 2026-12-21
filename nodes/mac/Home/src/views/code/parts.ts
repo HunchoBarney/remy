@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react"
 import type { CodeClient, CodeCommand, CodeFolder, CodeKept, CodeSnapshot, CodeThread } from "@/bridge/code"
 
 /** Reads one stable part of the snapshot, so a task that streams doesn't redraw the others. */
@@ -120,6 +120,24 @@ export function useRequest(client: CodeClient, key: string, command: CodeCommand
     asked.current = id
     void actionsFor(client).run(key, latest.current)
   }, [client, key, about, needed, have, offline])
+}
+
+/** Keeps the keyboard's place: when the control he was on goes away, focus moves to the first match of `next`. */
+export function useKeepFocus(box: RefObject<HTMLElement | null>, next: string) {
+  const last = useRef<HTMLElement>(undefined)
+  const mounted = useRef<HTMLElement>(undefined)
+  useLayoutEffect(() => {
+    const node = box.current
+    if (!node || mounted.current === node) return
+    mounted.current = node
+    node.addEventListener("focusin", event => { last.current = event.target as HTMLElement })
+    node.addEventListener("focusout", event => { if (event.relatedTarget) last.current = undefined })
+  })
+  useLayoutEffect(() => {
+    if (!last.current || last.current.isConnected || document.activeElement !== document.body) return
+    last.current = undefined
+    box.current?.querySelector<HTMLElement>(next)?.focus({ preventScroll: true })
+  })
 }
 
 export const isActive = (thread: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(thread.status)
