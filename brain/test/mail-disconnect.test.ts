@@ -65,6 +65,23 @@ test("a cached Gmail result is retired even if it was ready before a connected s
   assert.ok(feed.item(reply.items[0].id, true));
 });
 
+test("an inactive Gmail detail retires that mailbox's running feed read but keeps its drafts", async () => {
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => now);
+  const first = mail("a");
+  const slow = Promise.withResolvers<void>();
+  const second = mail("b", slow.promise);
+  const warm = await inbox(feed, [first]);
+  feed.keepDraft(feed.item(warm.items[0].id, true) as Kept, "Draft for a");
+  const request = inbox(feed, [first, second]);
+  feed.retireGmail(first.key);
+  slow.resolve();
+  const reply = await request;
+  assert.deepEqual(reply.items.map(item => item.id), [`gmail:${second.key}:question`]);
+  assert.equal(feed.item(warm.items[0].id, true), undefined);
+  assert.deepEqual(sql.exec("SELECT draft FROM feed_drafts").toArray().map(row => row.draft), ["Draft for a"]);
+});
+
 test("reconnecting does not join a retired read or let that read overwrite a new result", async () => {
   const feed = new Feed(memorySql(), () => {}, () => now);
   const slow = Promise.withResolvers<void>();

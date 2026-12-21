@@ -1049,6 +1049,12 @@ export class Feed {
     catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
   }
 
+  /** A detail found this mailbox inactive: reads already running for it can't publish and its cache goes; kept drafts stay. */
+  retireGmail(key: string): void {
+    this.retire("gmail", key);
+    this.invalidateGmail(key);
+  }
+
   async invalidateGmailAfterRead(): Promise<void> {
     const key = feedKey("gmail");
     await Promise.all([...Array.from(this.readingMail.values(), ({ work }) => work),
