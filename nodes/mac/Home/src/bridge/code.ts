@@ -46,10 +46,12 @@ type Request = { command: CodeCommand; revision: number; turnId?: string }
 type Post = (request: Request) => Promise<CodeSnapshot & { rejection?: string }>
 type Home = { state: object; subscribe(listener: () => void): () => void }
 
+const nativeCode = () => (window.webkit?.messageHandlers as { remyCode?: { postMessage: Post } } | undefined)?.remyCode
+
 function nativePost(request: Request) {
-  const handlers = window.webkit?.messageHandlers as { remyCode?: { postMessage: Post } } | undefined
-  if (!handlers?.remyCode) throw new Error("Code isn’t connected on this Mac.")
-  return handlers.remyCode.postMessage(request)
+  const handler = nativeCode()
+  if (!handler) throw new Error("Code isn’t connected on this Mac.")
+  return handler.postMessage(request)
 }
 
 const disconnected: CodeSnapshot = {
@@ -71,6 +73,7 @@ export class LocalCode implements CodeClient {
   }
 
   getSnapshot = () => this.state
+  connected = () => this.post !== nativePost || Boolean(nativeCode())
   bindHome(home: Home) {
     const sync = () => {
       const generation = "homeGeneration" in home.state ? home.state.homeGeneration : undefined

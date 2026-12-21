@@ -12,7 +12,7 @@ import { Chat } from "./chat"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
 
-it("hands only the selected Chat message to a draft, without sending it", async () => {
+it("offers Use in Code only when this Mac connects Code, and hands only the selected message to a draft", async () => {
   const send = vi.fn()
   const code = vi.spyOn(codeClient, "send")
   const openCode = vi.fn()
@@ -29,6 +29,11 @@ it("hands only the selected Chat message to a draft, without sending it", async 
       push({ type: "turn", turn: { id: "1", who: "you", conversation: "t", at: 1, text: "Private draft" } })
       push({ type: "turn", turn: { id: "2", who: "remy", conversation: "t", at: 2, text: "Fix this" } })
     })
+    expect(el.textContent).not.toContain("Use in Code")
+    Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage: vi.fn() } } } })
+    await act(async () => root.render(
+      <TooltipProvider><RemyProvider client={client}><Chat openCode={openCode} /></RemyProvider></TooltipProvider>,
+    ))
     const actions = [...el.querySelectorAll("button")].filter(b => b.textContent === "Use in Code")
     expect(actions).toHaveLength(2)
     send.mockClear()
@@ -38,6 +43,7 @@ it("hands only the selected Chat message to a draft, without sending it", async 
     expect(send).not.toHaveBeenCalled()
     expect(code).not.toHaveBeenCalled()
   } finally {
+    Reflect.deleteProperty(window, "webkit")
     act(() => root.unmount())
     client.dispose()
     code.mockRestore()
