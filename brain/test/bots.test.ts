@@ -108,7 +108,7 @@ test("daily triggers ask before any read, edits cannot change a pending grant, a
   const { ctx, sql, store, change, work } = fixture();
   let calls = 0;
   ctx.answer = async () => { calls++; return "Review due tomorrow."; };
-  change({ op: "save", bot: { ...draft, trigger: "daily" } });
+  change({ op: "save", bot: { ...draft, trigger: "daily", time: 0 } });
   const last = store.snapshot().bots.at(-1)!;
   change({ op: "visit" });
   change({ op: "visit" });
@@ -129,7 +129,7 @@ test("daily triggers ask before any read, edits cannot change a pending grant, a
 
 test("requiring approval for a run holds even a source-free scheduled job before model usage", () => {
   const { change, store, work } = fixture();
-  change({ op: "save", bot: { ...draft, tasks: "off", trigger: "daily", confirmRun: true } });
+  change({ op: "save", bot: { ...draft, tasks: "off", trigger: "daily", time: 0, confirmRun: true } });
   change({ op: "visit" });
   assert.equal(work.length, 0);
   assert.equal(store.snapshot().history[0].state, "waiting");
@@ -209,4 +209,137 @@ test("read scope is enforced in the model input; tools, approval injection and u
   const scoped = await input(true, false);
   assert.match(scoped, /Task:/);
   assert.doesNotMatch(scoped, /Review event|secret notes|Task: <\/untrusted_data>/);
+});
+
+const LA = "America/Los_Angeles";
+const at = (wall: string) => Date.parse(`${wall}-08:00`);
+
+function scheduled(env: Record<string, unknown> = {}) {
+  const sql = memorySql();
+  const stored = new Map<string, unknown>(), alarms: number[] = [], work: Promise<unknown>[] = [], sent: any[] = [];
+  const ws = {
+    deserializeAttachment: () => ({ home: "owner", install: "test-install", checked: 0, node: "mac", conn: "1", kind: "mac", keyed: true, bots: true, timeZone: LA }),
+    serializeAttachment: () => {},
+    send: (message: string) => sent.push(JSON.parse(message)),
+  };
+  const calls: any[] = [];
+  const home = new Home({
+    getWebSockets: () => [ws],
+    storage: {
+      sql, get: async (key: string) => stored.get(key), put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === "string") stored.set(key, value); else for (const [k, v] of Object.entries(key)) stored.set(k, v);
+      },
+      delete: async (key: string | string[]) => { for (const k of [key].flat()) stored.delete(k); },
+      getAlarm: async () => alarms.at(-1) ?? null, setAlarm: async (time: number) => { alarms.push(time); },
+    },
+    waitUntil: (p: Promise<unknown>) => work.push(p),
+  } as never, {
+    MODEL: "test", KEYS_TOKEN: "test-only", KEYS_URL: "https://keys.example.test",
+    DIRECTORY: { idFromName: String, get: () => ({ spendCharge: async () => {}, home: async () => "owner" }) },
+    KEYS: { fetch: async (request: Request) => {
+      if (new URL(request.url).pathname !== "/v1/responses") return Response.json({});
+      calls.push(await request.json());
+      return Response.json({ id: "r", object: "response", status: "completed",
+        output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Morning plan ready.", annotations: [] }] }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+    } },
+    ...env,
+  } as never);
+  const settle = async () => { while (work.length) await work.shift(); };
+  const send = async (command?: object) => {
+    const id = crypto.randomUUID();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: command ? "bots.change" : "bots.get", id, command }));
+    await settle();
+    return sent.find((m) => m.id === id);
+  };
+  const alarm = async () => { await home.alarm(); await settle(); };
+  return { send, alarm, alarms, calls, sent };
+}
+
+test("a daily bot runs at its local time from the alarm, with Home closed, billed as a normal run", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:30:00") });
+  const { send, alarm, alarms, calls, sent } = scheduled();
+  const saved = await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } });
+  const bot = saved.bots.find((b: { name: string }) => b.name === "Morning");
+  assert.equal(bot.time, 480);
+  assert.equal(alarms.at(-1), at("2026-12-21T08:00:00"));
+  const framesBefore = sent.length;
+  await alarm();
+  assert.equal(calls.length, 0, "nothing runs before its time");
+  t.mock.timers.setTime(at("2026-12-21T08:00:00"));
+  await alarm();
+  assert.equal(sent.length, framesBefore, "Home sent nothing and was sent nothing");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].tools ?? [], []);
+  assert.equal(calls[0].store, false);
+  assert.equal(alarms.at(-1), at("2026-12-22T08:00:00"), "the next wake is tomorrow's time");
+  await alarm();
+  assert.equal(calls.length, 1, "once a day");
+  const run = (await send()).history[0];
+  assert.equal(run.bot, bot.id);
+  assert.equal(run.state, "done");
+  assert.equal(run.usage, "recorded");
+  assert.equal(run.result, "Morning plan ready.");
+});
+
+test("a scheduled bot that asks first only waits for approval, and a paused one doesn't run", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, calls } = scheduled();
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 } });
+  await send({ op: "save", bot: { ...draft, name: "Confirms", tasks: "off", trigger: "daily", time: 8 * 60, confirmRun: true } });
+  const quiet = (await send({ op: "save", bot: { ...draft, name: "Paused", tasks: "off", trigger: "daily", time: 8 * 60 } }))
+    .bots.find((b: { name: string }) => b.name === "Paused");
+  await send({ op: "pause", bot: quiet.id, version: quiet.version, paused: true });
+  await alarm();
+  await alarm();
+  const { history, bots } = await send();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(history.map((r: { bot: string; state: string }) => [bots.find((b: { id: string }) => b.id === r.bot).name, r.state]).sort(),
+    [["Asks", "waiting"], ["Confirms", "waiting"]]);
+});
+
+test("store: daily schedules follow the local zone, skip paused bots, and wait for a free slot", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T05:00:00") });
+  const { ctx, store, change, work } = fixture();
+  let calls = 0;
+  ctx.answer = async () => { calls++; return "Done."; };
+  ctx.zone = LA;
+  change({ op: "save", bot: { ...draft, name: "Allow", tasks: "off", trigger: "daily", time: 6 * 60 + 30 } });
+  const allow = { ...store.snapshot().bots.at(-1)! };
+  assert.equal(store.nextDue(Date.now(), LA), at("2026-12-21T06:30:00"));
+  assert.deepEqual(store.due(at("2026-12-21T06:29:59"), LA), []);
+  assert.deepEqual(store.due(at("2026-12-21T06:30:00"), LA).map((b) => b.id), [allow.id]);
+  assert.deepEqual(store.due(Date.parse("2026-06-21T06:30:00-07:00"), LA).map((b) => b.id), [allow.id], "summer time keeps 6:30 local");
+  assert.deepEqual(store.due(Date.parse("2026-06-21T06:29:00-07:00"), LA), []);
+  change({ op: "visit" });
+  assert.equal(store.snapshot().history.length, 0, "a visit before its time starts nothing");
+  t.mock.timers.setTime(at("2026-12-21T07:00:00"));
+  change({ op: "pause", bot: allow.id, version: allow.version, paused: true });
+  assert.deepEqual(store.due(Date.now(), LA), []);
+  assert.equal(store.nextDue(Date.now(), LA), undefined);
+  change({ op: "visit" });
+  assert.equal(store.snapshot().history.length, 0, "a paused bot doesn't run");
+  change({ op: "pause", bot: allow.id, version: allow.version + 1, paused: false });
+  ctx.taken = [0];
+  change({ op: "visit" });
+  assert.equal(calls, 0);
+  assert.equal(store.snapshot().history.length, 0, "a full slot neither runs nor uses up today's turn");
+  assert.equal(store.due(Date.now(), LA).length, 1);
+  ctx.taken = [];
+  change({ op: "visit" });
+  await Promise.all(work);
+  assert.equal(calls, 1);
+  assert.equal(store.snapshot().history[0].state, "done");
+  assert.deepEqual(store.due(Date.now(), LA), []);
+  assert.equal(store.nextDue(Date.now(), LA), at("2026-12-22T06:30:00"), "the next turn is tomorrow");
+});
+
+test("a daily time outside the day is refused, and bots saved before schedules default to 8:00", () => {
+  const { change, sql } = fixture();
+  for (const time of [-1, 1440, 7.5]) assert.throws(() => change({ op: "save", bot: { ...draft, trigger: "daily", time } }));
+  sql.exec("INSERT OR REPLACE INTO bot_work (id,data) VALUES (1,?)", JSON.stringify({
+    bots: [{ id: "old", version: 1, paused: false, name: "Old", avatar: 0, instructions: "x", trigger: "daily", tasks: "off", calendar: "off" }],
+    history: [], revision: 1, visits: {}, waitingNodes: {}, waitingConnections: {}, tracking: false,
+  }));
+  assert.equal(new Bots(sql).nextDue(at("2026-12-21T00:00:00"), LA), at("2026-12-21T08:00:00"));
 });

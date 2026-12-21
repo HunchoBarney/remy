@@ -2,12 +2,14 @@ import { Agent, OpenAIResponsesModel, Runner } from "@openai/agents";
 import type OpenAI from "openai";
 import { z } from "zod";
 import type { Bot, BotRun, BotSnapshot } from "./bot-contract.ts";
-import { type Calendar, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
+import { type Calendar, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
 import type { Tasks } from "./tasks.ts";
 import type { Sql } from "./memory.ts";
 import { freeSlot } from "./runs.ts";
 import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 
+/** A daily bot's local time, in minutes after midnight, when its draft names none: 8:00. */
+export const DAILY_TIME = 8 * 60;
 const id = z.string().min(1).max(64);
 const version = z.number().int().nonnegative();
 const access = z.enum(["off", "ask", "allow"]);
@@ -16,6 +18,7 @@ const draft = z.strictObject({
   avatar: z.number().int().min(0).max(5),
   instructions: z.string().trim().min(1).max(2000),
   trigger: z.enum(["manual", "daily"]),
+  time: z.number().int().min(0).max(1439).default(DAILY_TIME),
   confirmRun: z.boolean().default(false),
   tasks: access, calendar: access,
 });
@@ -45,6 +48,10 @@ interface Context {
   track: (item: string) => void;
 }
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
+const dueOn = (bot: Bot, day: string, zone: string) => {
+  const minutes = bot.time ?? DAILY_TIME;
+  return instant(`${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`, zone);
+};
 const changed = () => new Refusal("That bot changed. Refresh and check its settings.");
 
 export class Bots {
@@ -86,6 +93,29 @@ export class Bots {
 
   get slots() { return [...this.jobs.values()].map((j) => j.slot); }
 
+  private busy(bot: Bot) {
+    return this.state.history.find((r) => r.bot === bot.id && (active(r) || this.jobs.has(r.id)));
+  }
+
+  /** The daily bots whose local time has come today and that haven't started today: not paused, not already working. */
+  due(now: number, zone: string): Bot[] {
+    const today = localDay(now, zone);
+    return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
+      && dueOn(bot, today, zone) <= now && !this.busy(bot));
+  }
+
+  /** When the next daily bot comes due: today's time for one that hasn't started today (possibly already past), else tomorrow's. */
+  nextDue(now: number, zone: string): number | undefined {
+    const today = localDay(now, zone);
+    let next: number | undefined;
+    for (const bot of this.state.bots) {
+      if (bot.paused || bot.trigger !== "daily") continue;
+      const at = this.state.visits[bot.id] === today ? dueOn(bot, nextDay(today), zone) : dueOn(bot, today, zone);
+      if (next === undefined || at < next) next = at;
+    }
+    return next;
+  }
+
   wipe() {
     this.wiped = true;
     this.stopNode();
@@ -118,7 +148,7 @@ export class Bots {
       if (!bot || v !== bot.version) throw changed();
       return bot;
     };
-    const busy = (bot: Bot) => history.find((r) => r.bot === bot.id && (active(r) || this.jobs.has(r.id)));
+    const busy = (bot: Bot) => this.busy(bot);
     switch (cmd.op) {
       case "tracking":
         if (cmd.revision !== this.state.revision) throw changed();
@@ -167,10 +197,11 @@ export class Bots {
         return this.queue(bot, ctx, cmd.request);
       }
       case "visit": {
-        const today = localDay(Date.now(), ctx.zone);
-        for (const bot of bots) {
-          if (bot.paused || bot.trigger !== "daily" || visits[bot.id] === today || busy(bot)) continue;
-          if (ctx.taken.length + this.jobs.size >= ctx.limit) break;
+        const now = Date.now();
+        const today = localDay(now, ctx.zone);
+        for (const bot of this.due(now, ctx.zone)) {
+          const ask = bot.confirmRun || bot.tasks === "ask" || bot.calendar === "ask";
+          if (!ask && ctx.taken.length + this.jobs.size >= ctx.limit) continue;
           visits[bot.id] = today;
           this.queue(bot, ctx);
         }

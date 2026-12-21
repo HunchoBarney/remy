@@ -4,6 +4,8 @@ export interface BotDraft {
   avatar: number;
   instructions: string;
   trigger: "manual" | "daily";
+  /** A daily bot's local time in minutes after midnight; 8:00 when absent. */
+  time?: number;
   confirmRun?: boolean;
   tasks: BotAccess;
   calendar: BotAccess;
