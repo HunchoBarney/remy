@@ -46,7 +46,8 @@ export const SLACK = [
   [4.5, "nina", "offsite-2027", "C0OFF", "<@U0ME> do we have a headcount for the offsite yet?"],
 ]
 
-export async function makeWorld(now = Date.now()) {
+/** `mailbox`: "usual" is about 13 emails a day and 500 old ones; "huge" keeps every old one, more than Remy reads in one go. */
+export async function makeWorld(now = Date.now(), mailbox = "usual") {
   const require = createRequire(join(realpathSync(join(repo, "brain/node_modules/wrangler")), "package.json"))
   const out = join(cache, "world.mjs")
   mkdirSync(cache, { recursive: true })
@@ -56,8 +57,9 @@ export async function makeWorld(now = Date.now()) {
   const people = /priya|jordan|maya|alex|dana|greg|linda|sam@ortiz|karan/i
   world.gmail.all = world.gmail.all.filter((mail) => !(people.test(mail.sender) && mail.at > now - 12 * DAY) && !/kalshi|cars\.com/.test(mail.from) && !mail.labelIds.includes("SENT"))
   for (const mail of world.gmail.all) if (mail.at > now) mail.at = now - (mail.at - now) % (6 * HOUR) - 60_000, mail.messageTimestamp = new Date(mail.at).toISOString()
-  let recent = 0
-  world.gmail.all = world.gmail.all.filter((mail) => mail.at < now - 15 * DAY || recent++ % 5 === 0)
+  let recent = 0, older = 0
+  const every = mailbox === "huge" ? 1 : Math.ceil(world.gmail.all.filter((mail) => mail.at < now - 15 * DAY).length / 500)
+  world.gmail.all = world.gmail.all.filter((mail) => mail.at < now - 15 * DAY ? older++ % every === 0 : recent++ % 5 === 0)
   let id = 0x3f0
   const thread = new Map()
   const add = (hours, sender, to, subject, body, labels) => {

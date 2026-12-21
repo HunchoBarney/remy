@@ -521,6 +521,7 @@ export class Mac {
       if (this.sent.has(id) || (receipt.run && receipt.stopping)) this.lose(id)
       else if (!receipt.run) this.forget(id)
     }
+    for (const id of [...this.sent.keys()]) if (!this.receipts.has(id) && !this.held.has(id)) this.settle(id, "Remy lost its connection before it could confirm the result. Check what happened before trying again.")
     if (was) for (const id of this.confirms.keys()) this.send({ type: "confirm.cleared", id, outcome: "expired" })
     this.confirms.clear()
   }

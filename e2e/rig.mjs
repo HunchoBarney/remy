@@ -22,12 +22,12 @@ export function buildHome() {
 }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, model: modelOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
-  const services = await makeServices({ model, log: (line) => log("net " + line) })
+  const services = await makeServices({ model, mailbox, log: (line) => log("net " + line) })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
   const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...brainVars }, keysVars })

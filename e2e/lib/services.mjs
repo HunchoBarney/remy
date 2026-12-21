@@ -4,8 +4,8 @@ const NAMES = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
 
-export async function makeServices({ model, now = Date.now(), log = () => {} }) {
-  const { world, CATALOG } = await makeWorld(now)
+export async function makeServices({ model, now = Date.now(), mailbox, log = () => {} }) {
+  const { world, CATALOG } = await makeWorld(now, mailbox)
   const rows = []
   const links = new Map()
   const calls = []
@@ -24,6 +24,19 @@ export async function makeServices({ model, now = Date.now(), log = () => {} }) 
     return { id: messageId, threadId: threadId ?? messageId, labelIds: ["SENT"] }
   }
 
+  /** A new email arriving now. */
+  state.deliver = ({ from, subject, body, labels = ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"] }) => {
+    const messageId = "19new" + (++made).toString(16).padStart(6, "0")
+    const at = Date.now()
+    const one = { messageId, threadId: messageId, sender: from, to: ME.email, subject, labelIds: labels, messageTimestamp: new Date(at).toISOString(), at, body, from: /<([^>]+)>/.exec(from)?.[1] ?? from, curated: true }
+    world.gmail.all.unshift(one)
+    world.gmail.inbox.unshift(one)
+    return one
+  }
+
+  const said = []
+  const slackIn = (channel) => [...SLACK.filter(([, , , id]) => id === channel).map(([hours, who, , , text]) => ({ type: "message", user: "U0" + who.toUpperCase(), text, ts: ((now - hours * 3_600_000) / 1000).toFixed(6) })), ...said.filter((one) => one.channel === channel)].sort((a, b) => b.ts - a.ts)
+
   const own = {
     SLACK_WHO_AM_I: () => ({ data: { user_id: "U0ME", user: "sam" } }),
     SLACK_SEARCH_MESSAGES: ({ query = "" }) => {
@@ -31,6 +44,14 @@ export async function makeServices({ model, now = Date.now(), log = () => {} }) 
       const matches = SLACK.filter(([, , , , text]) => words.every((word) => text.toLowerCase().includes(word)))
         .map(([hours, who, channel, id, text]) => ({ ts: ((now - hours * 3_600_000) / 1000).toFixed(6), user: "U0" + who.toUpperCase(), username: who, text, channel: { id, name: channel }, permalink: "https://acme.slack.com/archives/" + id + "/p" + Math.round((now - hours * 3_600_000) * 1000) }))
       return { messages: { matches, total: matches.length } }
+    },
+    SLACK_FETCH_CONVERSATION_HISTORY: ({ channel }) => ({ messages: slackIn(channel) }),
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: ({ channel }) => ({ messages: slackIn(channel) }),
+    SLACK_SEND_MESSAGE: ({ channel, markdown_text, text }) => {
+      const sent = { type: "message", user: "U0ME", text: markdown_text ?? text, ts: (Date.now() / 1000).toFixed(6) }
+      said.push({ channel, ...sent })
+      state.outbox.push({ to: channel, body: sent.text, at: Date.now() })
+      return { ok: true, channel, ts: sent.ts, message: sent }
     },
     GOOGLECALENDAR_EVENTS_LIST: async (args) => {
       if (!["primary", undefined, ME.email].includes(args.calendarId)) return { items: [] }
