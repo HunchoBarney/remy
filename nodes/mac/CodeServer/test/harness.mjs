@@ -2,7 +2,7 @@
 // T3 server and a fake `codex` that replays T3's recorded Codex transcripts.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,8 @@ export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** A throwaway account: base dir, HOME and a git working copy. Never the real home. */
 export const makeScratch = () => {
-  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-code-server-"));
+  // Canonical, so paths match what Codex reports on macOS, where the temp dir sits behind /var -> /private/var.
+  const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-code-server-")));
   const scratch = { root, base: join(root, "base"), home: join(root, "home"), roots: join(root, "copies") };
   scratch.workspace = join(scratch.roots, "copy-1");
   for (const dir of [scratch.base, scratch.home, scratch.workspace]) mkdirSync(dir, { recursive: true });
