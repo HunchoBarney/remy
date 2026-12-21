@@ -224,8 +224,8 @@ final class AppVoiceTests: XCTestCase {
     }
 
     func testVoiceMessagesPointAtTheButtonWithoutHeyRemy() {
-        guard case .error(let wake) = Voice.stateAfterLiveClosed(.connectionLost, listening: true),
-              case .error(let button) = Voice.stateAfterLiveClosed(.connectionLost, listening: true, wakes: false) else { return XCTFail("no error") }
+        guard case .error(let wake?) = Voice.stateAfterLiveClosed(.connectionLost, listening: true),
+              case .error(let button?) = Voice.stateAfterLiveClosed(.connectionLost, listening: true, wakes: false) else { return XCTFail("no error") }
         XCTAssertTrue(wake.contains("Hey Remy"))
         XCTAssertFalse(button.contains("Hey Remy"))
         XCTAssertFalse(AppVoice.instructions.contains("Hey Remy"))
