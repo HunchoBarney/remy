@@ -1073,6 +1073,7 @@ export class RemyClient {
     const s = this.state
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
+    if (target === "load-feed") this.followFeed([], ["feed"])
     this.set({
       errors: { ...s.errors, [target]: error },
       ...(target === "load-earlier" ? { loadingHistory: false } : {}),

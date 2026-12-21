@@ -55,3 +55,23 @@ it("tries a failed app three more times and then leaves it alone", () => {
   vi.advanceTimersByTime(24 * 3_600_000)
   expect(asked()).toHaveLength(before + 3)
 })
+
+it("tries again when nothing could be read at all, and stops after the same three tries", () => {
+  const { client, receive, asked, answer } = open()
+  const refused = () => receive({ type: "error", id: asked().at(-1)!.id, error: "Couldn't check Gmail. Try again.", checks: [{ slug: "gmail", key, status: "failed", checked_at: 1 }] })
+  refused()
+  const before = asked().length
+  vi.advanceTimersByTime(35_000)
+  expect(asked()).toHaveLength(before + 1)
+  answer({ items: [question] })
+  expect(client.state).toMatchObject({ feed: [question], errors: {} })
+  const settled = asked().length
+  client.refreshFeed()
+  for (const wait of [0, 35_000, 120_000, 600_000]) {
+    vi.advanceTimersByTime(wait)
+    refused()
+  }
+  expect(asked()).toHaveLength(settled + 4)
+  vi.advanceTimersByTime(24 * 3_600_000)
+  expect(asked()).toHaveLength(settled + 4)
+})
