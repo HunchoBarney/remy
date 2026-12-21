@@ -1,11 +1,21 @@
-import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useSyncExternalStore, type ReactNode } from "react"
 import type { RemyClient, RemyState } from "./bridge/client"
+import { openDetail } from "./lib/detail"
 
 const ClientContext = createContext<RemyClient | null>(null)
 
 export function RemyProvider({ client, children }: { client: RemyClient; children: ReactNode }) {
   const generation = () => client.state.homeGeneration
-  const home = useSyncExternalStore(client.subscribe, generation, generation)
+  const subscribe = useCallback((notify: () => void) => {
+    let previous = client.state.homeGeneration
+    return client.subscribe(() => {
+      if (previous === client.state.homeGeneration) return
+      previous = client.state.homeGeneration
+      openDetail(null)
+      notify()
+    })
+  }, [client])
+  const home = useSyncExternalStore(subscribe, generation, generation)
   return <ClientContext.Provider key={home} value={client}>{children}</ClientContext.Provider>
 }
 
