@@ -108,8 +108,8 @@ function fixture(t: TestContext, enabled = true, clarification = false) {
     while (work.length) await Promise.all(work.splice(0));
   };
   const access = () => home as any;
-  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false, appOnly }: {
-    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean; appOnly?: boolean;
+  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false, appOnly, hello }: {
+    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean; appOnly?: boolean; hello?: Record<string, unknown>;
   } = {}) => {
     const response = await home.fetch(new Request("https://home.test", { headers: {
       Upgrade: "websocket", "x-remy-billing": token, "x-remy-home": hooks.bound,
@@ -118,7 +118,7 @@ function fixture(t: TestContext, enabled = true, clarification = false) {
     assert.equal(response.status, 101);
     const socket = sockets.at(-1)!;
     const advertised = [...(offered ? [CAP] : []), ...capabilities];
-    await frame(socket, "hello", { device: { kind, name: kind }, tools, runs, appOnly, ...(advertised.length ? { capabilities: advertised } : {}) });
+    await frame(socket, "hello", hello ?? { device: { kind, name: kind }, tools, runs, appOnly, ...(advertised.length ? { capabilities: advertised } : {}) });
     return socket;
   };
   const restart = () => { home = new Home(ctx as never, env as never); };
@@ -5956,6 +5956,243 @@ test("KAR-556: app-only reconnect keeps typed receipts and Stop without re-enabl
   assert.equal(models(), 1);
   assert.ok(tools.includes("recall") && !tools.includes("click") && !tools.includes("open"));
   assert.ok(!ws.last("call") && !next.last("call"));
+});
+
+function droppedMac(t: TestContext, receipts = true) {
+  const f = fixture(t, receipts);
+  const held = Promise.withResolvers<string>();
+  const asked = Promise.withResolvers<void>();
+  f.hooks.model = async (req) => {
+    asked.resolve();
+    const text = await Promise.race([held.promise, new Promise<string>((_, reject) => req.signal.addEventListener("abort", () => reject(req.signal.reason)))]);
+    return modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }]);
+  };
+  const mac = (token = "mac-1", appOnly = true) => f.connect(token, { kind: "mac", appOnly, runs: true, tools: [] });
+  const request = crypto.randomUUID();
+  const ask = async (ws: Socket) => {
+    await f.frame(ws, "request.reserve", { request });
+    await f.frame(ws, "request", { id: request, text: "Plan tomorrow", via: "typed" });
+    await asked.promise;
+    return receipt(ws).run as string;
+  };
+  const drop = (ws: Socket) => {
+    ws.readyState = 3;
+    f.access().dropped(ws);
+  };
+  const said = () => f.access().transcript.page({ limit: 20 }).turns.filter((turn: any) => turn.who === "remy").map((turn: any) => turn.text);
+  return { ...f, held, asked: asked.promise, mac, request, ask, drop, said };
+}
+
+test("an answer that finished while the Mac was offline is given once to that Mac when it asks", async (t) => {
+  const { frame, drain, held, mac, request, ask, drop, said } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  drop(ws);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.equal(ws.last("reply"), undefined);
+  const other = await mac("mac-2");
+  await frame(other, "request.status", { request });
+  assert.equal(receipt(other).state, "unknown");
+  assert.equal(other.last("reply"), undefined);
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  assert.deepEqual(back.sent.slice(-3).map((message) => message.type), ["request.receipt", "turn", "reply"]);
+  assert.deepEqual(receipt(back), { type: "request.receipt", request, run, state: "accepted" });
+  assert.equal(back.last("turn")!.turn.text, "Lunch with Jordan at noon.");
+  assert.equal(back.last("reply")!.id, run);
+  assert.equal(back.last("reply")!.text, "Lunch with Jordan at noon.");
+  await frame(back, "request.result_ack", { request, run });
+  assert.equal(receipt(back).result_acknowledged, true);
+  const again = await mac();
+  await frame(again, "request.status", { request });
+  assert.equal(receipt(again).state, "completed");
+  assert.equal(again.last("reply"), undefined);
+  assert.deepEqual(said(), ["Lunch with Jordan at noon."]);
+});
+
+test("a request still running when the Mac comes back answers on the new connection", async (t) => {
+  const { frame, drain, held, mac, request, ask, drop } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  assert.deepEqual(receipt(back), { type: "request.receipt", request, run, state: "accepted" });
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.deepEqual(back.sent.filter((message) => message.type === "reply").map(({ id, text, state }) => ({ id, text, state })), [{ id: run, text: "Lunch with Jordan at noon.", state: "done" }]);
+});
+
+test("an answer written to a connection that was already dead is given again on the next one", async (t) => {
+  const { frame, drain, held, mac, request, ask } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.equal(ws.last("reply")!.id, run);
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "completed", "the connection that got it isn't told twice");
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  assert.equal(back.last("reply")!.text, "Lunch with Jordan at noon.");
+});
+
+for (const how of ["its receipt", "Stop everything"]) test(`Stop from the new connection still stops a request that outlived the old one (${how})`, async (t) => {
+  const { frame, drain, held, mac, request, ask, drop, said } = droppedMac(t);
+  const ws = await mac();
+  await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, how === "its receipt" ? "request.stop" : "stop", how === "its receipt" ? { request } : {});
+  await drain();
+  held.resolve("Too late.");
+  assert.equal(back.last("reply")!.text, "Okay, I stopped. Check any steps already sent before trying again.");
+  assert.equal(said().length, 1);
+  const again = await mac();
+  await frame(again, "request.status", { request });
+  assert.equal(receipt(again).stop_requested, true);
+  assert.equal(again.last("reply"), undefined);
+});
+
+/** What the shipped 0.2.0 Mac app says when it connects (nodes/mac at mac-v0.2.0, BrainLink.hello). */
+const MAC_0_2_0 = { device: "mac", appOnly: true, runs: true, time_zone: "America/Los_Angeles", remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
+  capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress"] };
+
+function plainMac(t: TestContext) {
+  const f = droppedMac(t, false);
+  const mac = (token = "mac-1") => f.connect(token, { hello: MAC_0_2_0 });
+  const id = crypto.randomUUID().toUpperCase();
+  const ask = async (ws: Socket) => {
+    await f.frame(ws, "request", { id, text: "Plan tomorrow", via: "typed", receipt: true });
+    await f.asked;
+  };
+  return { ...f, mac, id, ask };
+}
+
+test("the 0.2.0 Mac app, without receipts, finds the answer in Chat after a drop, whenever it was finished", async (t) => {
+  for (const when of ["before", "after"]) await t.test(`finished ${when} it reconnected`, async (t) => {
+    const { frame, drain, held, mac, ask, id, drop, said } = plainMac(t);
+    const ws = await mac();
+    assert.ok(!ws.last("features")!.types.includes(CAP));
+    await ask(ws);
+    assert.deepEqual(ws.last("ok"), { type: "ok", id });
+    drop(ws);
+    if (when === "before") { held.resolve("Lunch with Jordan at noon."); await drain(); }
+    const back = await mac();
+    if (when === "after") {
+      held.resolve("Lunch with Jordan at noon.");
+      await drain();
+      assert.equal(back.last("turn")!.turn.text, "Lunch with Jordan at noon.");
+      assert.deepEqual(back.sent.filter((message) => message.type === "reply").map((message) => [message.id, message.text]), [[id, "Lunch with Jordan at noon."]]);
+    }
+    await frame(back, "history.get", { id: "load", limit: 20 });
+    await drain();
+    assert.deepEqual(back.last("history")!.turns.map((turn: any) => turn.text), ["Plan tomorrow", "Lunch with Jordan at noon."]);
+    assert.deepEqual(said(), ["Lunch with Jordan at noon."]);
+  });
+});
+
+test("without receipts, a Mac that asks for a request's answer after a drop hears it, that it still runs, or that it is unknown", async (t) => {
+  const { frame, drain, held, mac, ask, id, drop } = plainMac(t);
+  const ws = await mac();
+  assert.ok(ws.last("features")!.types.includes("request.resume.v1"));
+  await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.resume", { id });
+  assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id, state: "running" });
+  const other = await mac("mac-2");
+  await frame(other, "request.resume", { id });
+  assert.deepEqual(other.last("request.resumed"), { type: "request.resumed", id, state: "unknown" });
+  drop(back);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  await frame(other, "request.resume", { id });
+  assert.equal(other.last("reply"), undefined);
+  const again = await mac();
+  await frame(again, "request.resume", { id });
+  assert.deepEqual(again.sent.slice(-2).map((message) => [message.type, message.text ?? message.turn.text]), [["turn", "Lunch with Jordan at noon."], ["reply", "Lunch with Jordan at noon."]]);
+});
+
+test("without receipts, Stop from the new connection stops a request that outlived the old one", async (t) => {
+  for (const fields of [{}, { run: true }]) await t.test("run" in fields ? "by its id" : "everything", async (t) => {
+    const { frame, drain, mac, ask, id, drop } = plainMac(t);
+    const ws = await mac();
+    await ask(ws);
+    drop(ws);
+    const back = await mac();
+    await frame(back, "stop", "run" in fields ? { run: id } : {});
+    await drain();
+    assert.equal(back.last("reply")!.id, id);
+    assert.equal(back.last("reply")!.text, "Okay, I stopped.");
+  });
+});
+
+test("a run its connection ended never says he stopped it", async (t) => {
+  for (const appOnly of [true, false]) {
+    await t.test(appOnly ? "an app-only Mac away past the cap" : "a Mac Remy controls", async (t) => {
+      const { access, drain, mac, ask, drop, said } = droppedMac(t);
+      access().alone = 5;
+      const ws = await mac("mac-1", appOnly);
+      await ask(ws);
+      drop(ws);
+      await drain().catch(() => {});
+      assert.deepEqual(said(), ["Your Mac lost its connection to Remy, so I didn't finish that. Check what already happened before asking again."]);
+    });
+  }
+});
+
+test("a question that came up while the Mac was offline is asked when it returns", async (t) => {
+  const f = await mailFixture(t, undefined, [PIPELINE]);
+  const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const ws = await mac();
+  const request = crypto.randomUUID();
+  const model = f.hooks.model;
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  f.hooks.model = async (req) => { asked.resolve(); await held.promise; return model(req); };
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text: "Email Ada", via: "typed" });
+  await asked.promise;
+  ws.readyState = 3;
+  f.access().dropped(ws);
+  held.resolve();
+  await f.drain();
+  const back = await mac();
+  await f.frame(back, "request.status", { request });
+  assert.equal(receipt(back).state, "accepted");
+  assert.equal(back.last("reply")!.state, "confirm");
+  const card = back.last("confirm")!;
+  assert.equal(card.run, receipt(back).run);
+  assert.deepEqual(f.sent, []);
+  await f.frame(back, "confirm.answer", { id: card.id, yes: true, source: "tap" });
+  await f.drain();
+  assert.deepEqual(f.sent, ["Ada@example.test"]);
+});
+
+test("a send he approved finishes and is recorded though the connection dropped meanwhile", async (t) => {
+  const sending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const f = await mailFixture(t, async () => { sending.resolve(); await release.promise; }, [PIPELINE]);
+  const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const ws = await mac();
+  const request = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text: "Email Ada", via: "typed" });
+  await f.drain();
+  const approving = f.frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, yes: true, source: "tap" });
+  await sending.promise;
+  ws.readyState = 3;
+  f.access().dropped(ws);
+  const back = await mac();
+  release.resolve();
+  await approving;
+  await f.drain();
+  assert.deepEqual(f.sent, ["Ada@example.test"]);
+  assert.equal(back.last("turn")!.turn.text, "Done.");
+  await f.frame(back, "request.status", { request });
+  assert.equal(receipt(back).outcome, "done");
 });
 
 test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {

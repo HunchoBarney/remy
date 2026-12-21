@@ -100,7 +100,7 @@ export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "uns
 /** A file ready to send: `key` is where Composio holds the bytes, which go there from the Mac and never through the brain. */
 export interface MailUpload { key: string; name: string; mime: string; size: number }
 export interface MailCompose {
-  /** Made by Home once per message, so sending the frame twice can't send the mail twice. */
+  /** Made by Home once per message, so sending the frame twice can't send the mail twice. A message he took back with Undo needs a new one; one that failed keeps its own. */
   key: string;
   account: string;
   to: string[];
@@ -115,6 +115,8 @@ export interface MailCompose {
   files?: MailUpload[];
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
+  /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
+  draft_files?: true;
 }
 /** held: Undo works until `due`. unsure: Gmail never answered, so it may have sent; sending again is his call. */
 export type MailOutState = "held" | "sending" | "sent" | "failed" | "unsure";
@@ -131,6 +133,8 @@ export interface MailOut {
   error?: string;
   /** What he wrote, while it can still be edited: held, failed or unsure. */
   compose?: MailCompose;
+  /** `compose` was left out to keep the answer small: ask for it with mail.outbox.item. */
+  more?: true;
 }
 
 export interface MailEventDraft { title: string; start?: number; end?: number; all_day?: boolean; place?: string; notes?: string; guests?: string[] }
@@ -152,6 +156,7 @@ export type MailRequest =
   | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
   | { type: "mail.unsend"; id: string; key: string }
   | { type: "mail.outbox"; id: string }
+  | { type: "mail.outbox.item"; id: string; key: string }
   | { type: "mail.outbox.clear"; id: string; key: string }
   | { type: "mail.draft.save"; id: string; compose: MailCompose }
   | { type: "mail.draft.discard"; id: string; account: string; draft: string }
@@ -172,6 +177,7 @@ export type MailAnswer =
   | { type: "ok"; id: string }
   /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
   | { type: "mail.outbox"; id?: string; items: MailOut[] }
+  | { type: "mail.outbox.item"; id: string; item: MailOut }
   | { type: "mail.draft"; id: string; draft: string }
   | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
   | ({ type: "mail.help"; id: string } & MailHelp);

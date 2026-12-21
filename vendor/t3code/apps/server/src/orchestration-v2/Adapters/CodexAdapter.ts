@@ -1737,6 +1737,11 @@ export const CODEX_THREAD_CONFIG = {
   // Tool calls stop waiting on the detailed reasoning summary. Codex applies it only to its
   // built-in OpenAI provider and sends each summary section whole, not as token deltas.
   "features.concurrent_reasoning_summaries": true,
+  // Remy: the PATH of the agent's own commands. T3 and Codex run beside a Git that stays out of
+  // task folders; the agent's commands run in the sandbox and get the person's Git.
+  ...(process.env.REMY_AGENT_PATH
+    ? { "shell_environment_policy.set.PATH": process.env.REMY_AGENT_PATH }
+    : {}),
 } as const;
 
 // Codex compacts beside the turn and swaps the result in at a step boundary, keeping what came

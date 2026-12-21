@@ -5,6 +5,7 @@ import type { MailAnswer, MailPage, MailRequest, MailThread } from "../src/mail-
 import { MailDesk } from "../src/mail-desk.ts";
 import { addresses, FRAME_BYTES, headerText, htmlText, jsonBytes } from "../src/mail-read.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
+import { memorySql } from "./sqlite.ts";
 
 const work = await connectionKey("gmail", "ca_work");
 const home = await connectionKey("gmail", "ca_home");
@@ -20,7 +21,7 @@ function setup(readMs = 1000) {
       get: async () => undefined, put: async () => {},
       accounts: { get: async (key) => storage.get(`session:${key}`), put: async (key, id) => { if (id) await storage.put(`session:${key}`, id); else await storage.delete(`session:${key}`); } },
     }, composio.fetch as typeof fetch);
-    return new MailDesk({ apps: async () => apps, storage, fetch: composio.fetch as typeof fetch, readMs });
+    return new MailDesk({ apps: async () => apps, storage, sql: memorySql(), push: () => {}, wake: () => {}, fetch: composio.fetch as typeof fetch, readMs });
   };
   const desk = wake();
   const ask = async (message: Record<string, unknown>, on = desk): Promise<any[]> => {

@@ -92,15 +92,15 @@ const HTML = /<(?:!doctype|html|body|head|div|table|p|br|span|a|img)\b[^>]*>/i;
 /** One line, without the invisible padding newsletters put after their preview text. */
 const line = (value: string, max: number) => unescape(value).replace(/[\p{Cc}\p{Default_Ignorable_Code_Point}\s]+/gu, " ").trim().slice(0, max);
 
-const messageId = (raw: Raw) => [raw.messageId, raw.message_id, raw.id].find(gmailId);
-const threadId = (raw: Raw) => [raw.threadId, raw.thread_id].find(gmailId);
+export const messageId = (raw: Raw) => [raw.messageId, raw.message_id, raw.id].find(gmailId);
+export const threadId = (raw: Raw) => [raw.threadId, raw.thread_id].find(gmailId);
 
 function header(raw: Raw, name: string): string | undefined {
   const headers = list(raw.payload?.headers ?? raw.headers);
   return headers.find((one) => text(one.name).toLowerCase() === name)?.value;
 }
 
-const at = (raw: Raw) => when(raw.messageTimestamp ?? raw.internalDate) || when(header(raw, "date"));
+export const messageAt = (raw: Raw) => when(raw.messageTimestamp ?? raw.internalDate) || when(header(raw, "date"));
 const subject = (raw: Raw) => headerText(raw.subject ?? raw.preview?.subject ?? header(raw, "subject")).slice(0, 500);
 const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
@@ -178,7 +178,7 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
   return {
     id, from: { ...from, ...(labels.includes("SENT") || labels.includes("DRAFT") ? { you: true as const } : {}) }, to: recipients(raw, "to"), cc: recipients(raw, "cc"),
     ...(bcc.length ? { bcc } : {}), ...(reply.length && reply.some(({ email }) => email.toLowerCase() !== from.email.toLowerCase()) ? { reply_to: reply } : {}),
-    at: at(raw), labels, snippet: snippet(raw), files: body.files,
+    at: messageAt(raw), labels, snippet: snippet(raw), files: body.files,
     ...(body.html !== undefined ? { html: body.html.slice(0, BODY_CHARS) } : {}), ...(body.text !== undefined ? { text: body.text.slice(0, BODY_CHARS) } : {}),
     ...(Object.keys(body.inline).length ? { inline: body.inline } : {}), ...(clipped ? { clipped: true as const } : {}),
     ...(labels.includes("DRAFT") ? { draft: "" } : {}),
@@ -238,7 +238,7 @@ export async function mailPage(run: MailRun, account: string, view: MailView, cu
 }
 
 function row(id: string, account: string, raws: Raw[]): MailRow {
-  const messages = raws.sort((a, b) => at(a) - at(b));
+  const messages = raws.sort((a, b) => messageAt(a) - messageAt(b));
   const newest = messages[messages.length - 1];
   const labels = new Set(messages.flatMap((raw) => [...gmailLabels(raw)]));
   const people = new Map<string, MailRow["people"][number]>();
@@ -253,7 +253,7 @@ function row(id: string, account: string, raws: Raw[]): MailRow {
     for (const one of messages.flatMap((raw) => recipients(raw, "to")).slice(0, 20)) people.set(`to:${one.email.toLowerCase()}`, { ...one, to: true });
   }
   return {
-    id, account, subject: subject(messages[0]) || subject(newest), people: [...people.values()], snippet: snippet(newest), at: at(newest),
+    id, account, subject: subject(messages[0]) || subject(newest), people: [...people.values()], snippet: snippet(newest), at: messageAt(newest),
     unread: labels.has("UNREAD"), starred: labels.has("STARRED"), labels: [...labels], messages: messages.map((raw) => messageId(raw)!),
     ...(messages.some((raw) => attached(raw).length) ? { files: true as const } : {}), ...(labels.has("DRAFT") ? { draft: true as const } : {}),
     ...sorted(messages),
@@ -271,6 +271,13 @@ const answered = (data: unknown): Raw | undefined => {
   const value = data as Raw | null | undefined;
   return [value, value?.message, value?.response_data, value?.data].find((one) => one && typeof one === "object" && messageId(one));
 };
+
+/** What a message is called, for telling its forward apart from other mail to the same person. */
+export async function mailSubject(run: MailRun, id: string): Promise<string> {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "metadata" }));
+  if (!raw) throw new Error("Gmail did not return that message");
+  return subject(raw);
+}
 
 /** One message with its whole body. */
 export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
@@ -303,7 +310,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
     if (!cursor || seen.has(cursor)) break;
     seen.add(cursor);
   }
-  return [...found.values()].sort((a, b) => at(a) - at(b));
+  return [...found.values()].sort((a, b) => messageAt(a) - messageAt(b));
 }
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
@@ -324,6 +331,20 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
   return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => [...gmailLabels(raw)]))], messages: kept,
     ...sorted(raws) });
+}
+
+/** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
+export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[] }> {
+  const all = await threadMessages(run, thread, signal);
+  const kept = all.filter((raw) => !gmailLabels(raw).has("TRASH"));
+  const raws = kept.length ? kept : all;
+  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []) };
+}
+
+/** The words of his latest sent mail, all of it or only to one address, newest first. */
+export async function sentWords(run: MailRun, max: number, to?: string, signal?: AbortSignal): Promise<string[]> {
+  const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent${to ? ` to:${to}` : ""}`, max_results: max, include_payload: false, verbose: true }, signal) as Raw | null;
+  return list(data?.messages).filter((raw) => gmailLabels(raw).has("SENT")).map((raw) => text(raw.messageText)).map((said) => HTML.test(said) ? htmlText(said) : said).filter((said) => said.trim());
 }
 
 /** Gmail's draft id for each draft message, which its message id can't stand in for. */
@@ -349,11 +370,19 @@ function mailLabels(data: unknown): MailLabel[] {
 
 /** One mailbox: its labels with what's unread, and who he is there. Only the labels have to answer. */
 export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal): Promise<MailAccount> {
-  const [labels, sendAs, profile] = await Promise.all([
+  const [labels, me] = await Promise.all([
     run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(mailLabels).catch(async (error) => {
       if (signal?.aborted) throw error;
       return mailLabels(await run("GMAIL_LIST_LABELS", {}, signal));
     }),
+    mailSender(run, signal),
+  ]);
+  return { key, labels, ...me };
+}
+
+/** Who mail sent from this mailbox comes from. */
+export async function mailSender(run: MailRun, signal?: AbortSignal): Promise<Pick<MailAccount, "address" | "name" | "signature">> {
+  const [sendAs, profile] = await Promise.all([
     run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
     run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
   ]);
@@ -362,7 +391,7 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
   const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
   const name = headerText(me?.displayName);
   const signature = htmlText(text(me?.signature)).slice(0, 2000);
-  return { key, labels, ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+  return { ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
 }
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */
