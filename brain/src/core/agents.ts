@@ -239,7 +239,7 @@ export class Agents {
   private opening({ run, text }: Job): unknown[] {
     const { store } = this.hub;
     const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
-    const own = said.map((body) => body.from === "me" && body.text === text).lastIndexOf(true);
+    const own = said.map((body) => body.text === text).lastIndexOf(true);
     if (own >= 0) said.splice(own, 1);
     const before = said.slice(-HISTORY).map(({ from, name, text }) => from === "agent" ? { role: "assistant", content: short(text) }
       : from === "me" ? { role: "user", content: short(text) } : developer(`${name ?? "Someone else"} said:\n${quoted(short(text))}`));
@@ -248,7 +248,7 @@ export class Agents {
     const { about: open } = store.need("thread", run.thread);
     const about = [
       open ? this.looking(open) : "",
-      issue ? `This work is for issue ${issue.id}: ${issue.title}\n${store.body(issue.id)}` : "",
+      issue ? `This work is for issue ${issue.id}: ${issue.title}\n${store.body(issue.id)}${issue.links.length ? `\nLinked: ${JSON.stringify(issue.links)}` : ""}` : "",
       project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
     ].filter(Boolean).join("\n\n");

@@ -6,6 +6,7 @@ import { type Bulk, isBulk } from "../bulk.ts";
 import type { Request } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
+import { WORK_GUIDE } from "../tools/work.ts";
 import { UNTRUSTED_GUIDE } from "../untrusted.ts";
 import type { Ask, Body, Done, Job, Reply, ToolCall } from "./agents.ts";
 import { may } from "./grants.ts";
@@ -35,7 +36,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const parsed = (args: string): any => { try { return JSON.parse(args) ?? {}; } catch { return {}; } };
 
 /** Reads and the brain's own lists: running one twice changes nothing. */
-const REPEATABLE = new Set(["recall", "look", "check_work"]);
+const REPEATABLE = new Set(["recall", "look"]);
 
 function actionTitle({ tool, arguments: args }: AppAction): string {
   const to = [args.recipient_email ?? args.to ?? []].flat().join(", ");
@@ -51,6 +52,7 @@ const YES: [RegExp, string][] = [[/SEND|REPLY|FORWARD/, "Send"], [/DELETE|TRASH|
 /** The word on the yes button; "Approve" when none fits. */
 const yes = (action: AppAction) => { const tool = String(isBulk(action) ? action.arguments.tool : action.tool); return YES.find(([test]) => test.test(tool))?.[1]; };
 
+const LABELS: Record<string, string> = { recipient_email: "To", extra_recipients: "Also to", cc: "Cc", bcc: "Bcc", body: "Message", message_body: "Message", summary: "Title", start_datetime: "Starts", end_datetime: "Ends", attendees: "Guests" };
 /** All of what a yes does, each part in full. */
 function details(action: AppAction): Request["details"] {
   if (isBulk(action)) {
@@ -59,8 +61,11 @@ function details(action: AppAction): Request["details"] {
     return [{ label: "What changes", value: `${ids?.length ?? 0} ${noun}` },
       ...(groups?.length ? groups.map((group, n) => ({ label: group.label || `Group ${n + 1}`, value: `${group.ids.length} ${noun}: ${how(group.args)}` })) : [{ label: "How", value: how() }])];
   }
-  return Object.entries(action.arguments).filter(([, value]) => value !== undefined && value !== null && value !== "")
-    .map(([key, value]) => ({ label: capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
+  const given = action.arguments;
+  /** The conversation a reply goes to and "me" tell him nothing the address doesn't. */
+  const plain = (key: string) => (key === "thread_id" && Boolean(given.recipient_email)) || (key === "user_id" && given[key] === "me");
+  return Object.entries(given).filter(([key, value]) => value !== undefined && value !== null && value !== "" && !plain(key))
+    .map(([key, value]) => ({ label: LABELS[key] ?? capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
 }
 
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
@@ -141,6 +146,12 @@ export function body(home: Home): Body {
         if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
         return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
       }
+      if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part: any) => part?.title).join(", ")}`; }
+      if (name === "tell_work") return "Wrote to a helper";
+      if (name === "stop_work") return "Stopped a helper";
+      if (name === "ask_him") return "Asked him";
+      if (name === "look") return given.id ? `Read ${given.id.length < 20 ? given.id : `a ${given.kind}`}` : `Looked at his ${given.kind === "agent" ? "bots" : `${given.kind}s`}`;
+      if (given.change?.op) { const [kind, verb] = String(given.change.op).split("."); return `${capital(verb)} ${kind === "agent" ? "bot" : kind}${given.change[kind]?.title ?? given.change[kind]?.name ? `: ${given.change[kind].title ?? given.change[kind].name}` : typeof given.change[kind] === "string" && given.change[kind].length < 20 ? ` ${given.change[kind]}` : ""}`; }
       return given.title ? `${capital(words(name))}: ${String(given.title).slice(0, 120)}` : capital(words(name));
     },
 
@@ -153,7 +164,7 @@ export function body(home: Home): Body {
         "You work in the background and he reads what you write in this thread, so be brief and plain: the result first, then only what he must know. Say what you did, what you couldn't do and why. Never report something as done unless a tool's result shows it.",
         "Use only your tools. Call several at once when they don't depend on each other. Read before you change anything. When a tool stops for his yes, he sees the exact change; the answer reaches you later, so don't ask in words as well. If something important is unclear and you can't find it out, ask him with ask_him. Otherwise choose sensibly and say what you chose.",
         readOnly ? "This work is read only: don't change anything." : "",
-        UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "",
+        UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "",
         agent.instructions ? `${remy ? "What he wants from you" : "Your instructions from him"}:\n${agent.instructions}` : "",
         `It was ${new Date(run.created_at).toLocaleString("en-US", { timeZone: home.timeZone(), dateStyle: "full", timeStyle: "short" })} (${home.timeZone()}) when this work started.`,
       ].filter(Boolean).join("\n\n");
