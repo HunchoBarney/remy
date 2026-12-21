@@ -38,6 +38,8 @@ rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the a
 rig.fault("backend.composio.dev", { status: 503, times: 1 })
 await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
 rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Call at 4?", body: "Can you join?" })
+await startRig({ talk: true })                     // the talk button; press it, then:
+await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and what would be read back
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
 await me.click("Connect Gmail"); await me.signInPage("allow")
