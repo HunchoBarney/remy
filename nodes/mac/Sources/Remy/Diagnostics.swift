@@ -94,12 +94,14 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
         try report(includeContents: includeContents, reports: storedReports(at: diagnostics), entries: logs())
             .write(to: folder.appending(path: "report.txt"), atomically: true, encoding: .utf8)
-        for name in ["connections.jsonl", "connections.1.jsonl"] + (includeContents ? ["requests.jsonl", "requests.1.jsonl"] : []) {
-            let source = requests.appending(path: name)
-            do {
-                try manager.copyItem(at: source, to: folder.appending(path: name))
-            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-                continue
+        if includeContents {
+            for name in ["requests.jsonl", "requests.1.jsonl"] {
+                let source = requests.appending(path: name)
+                do {
+                    try manager.copyItem(at: source, to: folder.appending(path: name))
+                } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                    continue
+                }
             }
         }
         let zip = staging.appending(path: "Remy Logs.zip")
@@ -161,7 +163,7 @@ struct DiagnosticsExportOptionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("The ZIP includes Remy and macOS versions, log timestamps and categories, when and why Remy lost its connection, which apps you tried to connect, and a count of diagnostic reports. Nothing is sent.")
+            Text("The ZIP includes Remy and macOS versions, log timestamps and categories, and a count of diagnostic reports. Nothing is sent.")
                 .foregroundStyle(.secondary)
             Toggle("Include request history and full diagnostic logs", isOn: $options.includeContents)
                 .toggleStyle(.checkbox)

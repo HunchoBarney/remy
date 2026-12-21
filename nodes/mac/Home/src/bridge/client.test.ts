@@ -132,17 +132,6 @@ describe("RemyClient", () => {
     expect(client.state.errors["connect-gmail"]).toBeUndefined()
   })
 
-  it("asks the Mac to reconnect now on Try again, instead of redrawing Home", () => {
-    const { client, push, outbound } = harness()
-    push({ type: "connection", state: "online" })
-    push({ type: "connection", state: "connecting", retry_at: Date.now() + 30_000 })
-    expect(client.state).toMatchObject({ connection: "offline", retryAt: Date.now() + 30_000 })
-    const before = outbound.length
-    client.reconnect()
-    expect(outbound.slice(before).map((m) => m.type)).toEqual(["reconnect"])
-    expect(client.state.retryAt).toBe(Date.now())
-  })
-
   it("says Connecting, not Offline, through a slow first connection that hasn't failed", () => {
     const { client, push } = harness()
     push({ type: "connection", state: "connecting" })

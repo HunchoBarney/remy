@@ -465,12 +465,6 @@ export class RemyClient {
     }, CONNECT_MS)
   }
 
-  /** Try again while Remy's servers are out of reach: the Mac connects now and starts its waits over. */
-  reconnect() {
-    this.set({ retryAt: Date.now() })
-    this.send({ type: "reconnect" })
-  }
-
   /** Asks for a fresh code to add a device with; the answer replaces the last one. */
   linkDevice() {
     if (this.state.connection !== "online" || !this.state.features.includes("devices.link")) return

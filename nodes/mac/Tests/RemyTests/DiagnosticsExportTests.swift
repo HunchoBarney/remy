@@ -13,7 +13,6 @@ final class DiagnosticsExportTests: XCTestCase {
         try fm.createDirectory(at: requests, withIntermediateDirectories: true)
         try fm.createDirectory(at: diagnostics, withIntermediateDirectories: true)
         try "request-fixture".write(to: requests.appending(path: "requests.jsonl"), atomically: true, encoding: .utf8)
-        try "connection-fixture".write(to: requests.appending(path: "connections.jsonl"), atomically: true, encoding: .utf8)
         try "diagnostic-fixture".write(to: diagnostics.appending(path: "diagnostic-1.json"), atomically: true, encoding: .utf8)
         let zip = root.appending(path: "Chosen destination.zip")
         var composed = 0
@@ -31,7 +30,6 @@ final class DiagnosticsExportTests: XCTestCase {
         XCTAssertFalse(report.contains("diagnostic-fixture"))
         XCTAssertFalse(report.contains("message-fixture"))
         XCTAssertFalse(try unzip(zip).contains("requests.jsonl"))
-        XCTAssertEqual(try unzip(zip, entry: "Remy Logs/connections.jsonl"), "connection-fixture")
         XCTAssertEqual(composed, 0)
 
         try Diagnostics.writeArchive(to: zip, includeContents: true, diagnostics: diagnostics, requests: requests, logs: { logs })
