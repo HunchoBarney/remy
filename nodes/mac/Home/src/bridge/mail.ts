@@ -1199,6 +1199,10 @@ export class MailDesk {
   /** Opens a reply under the conversation, or changes who the open one goes to. His words stay. */
   answer(thread: MailThread, kind: "reply" | "all", message = lastWritten(thread)) {
     if (!message) return
+    if (kind === "all" && message.hidden) {
+      void this.body(thread.account, message.id).then((whole) => { if (!whole.hidden) this.answer(thread, kind, whole) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t read who it went to", { description: error.message }) })
+      return
+    }
     const people = replyPeople(message, kind === "all", this.mine)
     const open = this.replyIn(thread)
     const key = open?.key ?? newKey()
@@ -1213,9 +1217,9 @@ export class MailDesk {
     return key
   }
 
-  /** Opens a draft Gmail has: under its conversation, or by itself when nothing else is in it. */
+  /** Opens a draft Gmail has: under its conversation, or by itself when nothing else is in it. One with files stays in Gmail, since sending it from here would leave them behind. */
   resume(thread: MailThread, message: MailMessage, text = message.text ?? "") {
-    if (!message.draft || Object.values(this.state.composers).some((composer) => composer.draft === message.draft) || this.state.outbox.some((out) => out.compose?.draft === message.draft)) return
+    if (!message.draft || message.files.length || Object.values(this.state.composers).some((composer) => composer.draft === message.draft) || this.state.outbox.some((out) => out.compose?.draft === message.draft)) return
     const key = newKey()
     const alone = thread.messages.every((one) => one.draft !== undefined)
     this.composer(key, {

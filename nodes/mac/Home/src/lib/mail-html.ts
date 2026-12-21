@@ -140,7 +140,7 @@ function space(img: Element) {
   const width = Math.round(size("width") ?? 240)
   const height = Math.round(size("height") ?? Math.min(80, width / 3))
   const bytes = [width & 255, width >> 8, height & 255, height >> 8]
-  return "data:image/gif;base64," + btoa("GIF89a" + String.fromCharCode(...bytes) + "\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x01D\0;")
+  return "data:image/gif;base64," + btoa("GIF89a" + String.fromCharCode(...bytes) + "\x80\0\0\0\0\0\0\0\0!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x01D\0;")
 }
 
 const QUOTES = '.gmail_quote_container, .gmail_quote, .yahoo_quoted, .protonmail_quote, .moz-cite-prefix, blockquote[type="cite"], #appendonsend, #divRplyFwdMsg'

@@ -2,6 +2,8 @@ import { isNative } from "@/bridge/native"
 import { openCompose } from "@/lib/mail"
 import { webLink } from "@/lib/mail-html"
 
+export const openInGmail = (thread: string, address = "") => openLink(`https://mail.google.com/mail/?authuser=${encodeURIComponent(address)}#all/${encodeURIComponent(thread)}`)
+
 /** Opens a page or a file in his browser. On the Mac the page never leaves: the window passes the address on. */
 export function openLink(url: string) {
   const href = webLink(url)
