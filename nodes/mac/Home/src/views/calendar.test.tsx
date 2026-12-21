@@ -177,7 +177,7 @@ it("does not write when the selected calendar changed before the click was handl
   const hold = button("Hold")!
   act(() => {
     client.refreshCalendar()
-    push({ ...reads().at(-1)!, type: "calendar", calendars: [{ ...work, id: "other" }], events: [] })
+    push({ ...reads().at(-1)!, type: "calendar", calendars: [{ ...work, id: "other" }], events: [], incomplete: [] })
     hold.click()
   })
   expect(creates()).toHaveLength(0)
@@ -198,14 +198,16 @@ it("does not show the previous account's Hold receipt after switching accounts",
   push({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
   act(() => button("Hold")!.click())
   push({ type: "settings", settings: { epoch: "second", hotkey: "", apps: [] } })
-  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true } }) })
+  const { id } = creates()[0]
+  await act(async () => { push({ type: "ok", id, made: { verified: true, undo: true, request: id } }) })
   expect(toast.success).not.toHaveBeenCalled()
 })
 
 it("does not claim a Hold on an unverified result or a timeout, or repeat it on reconnection", async () => {
   const { button, creates, push, reads, answer, el } = open([])
   act(() => button("Hold")!.click())
-  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: false, undo: false } }) })
+  const { id } = creates()[0]
+  await act(async () => { push({ type: "ok", id, made: { verified: false, undo: false, request: id } }) })
   expect(toast).toHaveBeenCalledWith(expect.stringContaining("Not confirmed"))
   answer(reads().at(-1)!, [])
   act(() => button("Hold")!.click())
