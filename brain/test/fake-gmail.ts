@@ -135,6 +135,9 @@ export class FakeComposio {
   fault?: (tool: string, account: string, args: Args) => Fault | undefined;
   delay?: (tool: string, account: string) => Promise<void> | undefined;
 
+  storage = "s3";
+  refuseFiles?: number;
+
   constructor(readonly user = "owner") {}
 
   connect(id: string, mailbox: FakeMailbox): FakeMailbox {
@@ -152,6 +155,11 @@ export class FakeComposio {
     this.requests.push(`${init?.method ?? "GET"} ${path.replace(/session\/[^/]+/, "session/*")}`);
     if (url.hostname === "files.example.com") return new Response(new Uint8Array([1, 2, 3]));
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    if (path === "/files/upload/request") {
+      const { toolkit_slug, tool_slug, filename } = JSON.parse(String(init?.body));
+      if (this.refuseFiles) return Response.json({ error: { message: "no" } }, { status: this.refuseFiles });
+      return Response.json({ id: "f", key: `requests/${toolkit_slug}/${tool_slug}/${++this.made}-${filename}`, new_presigned_url: "https://files.example.com/put", metadata: { storage_backend: this.storage } });
+    }
     if (path === "/connected_accounts") {
       return Response.json({ items: [...this.mailboxes.keys()].map((id) => ({ id, user_id: this.user, toolkit: { slug: "gmail" }, status: "ACTIVE" })), next_cursor: null });
     }

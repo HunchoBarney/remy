@@ -236,3 +236,21 @@ test("saving while he types keeps one draft, survives it being deleted elsewhere
   assert.equal((await save("late")).error, "It's already on its way");
   assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 2);
 });
+
+test("a file gets somewhere to go, and what's sent carries it", async () => {
+  const { composio, other, ask, send, rest } = setup();
+  const file = { type: "mail.upload", account: home, name: "../Deck final.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1000 };
+  const put = await ask(file);
+  assert.deepEqual([put.type, put.url, put.headers], ["mail.upload", "https://files.example.com/put", undefined]);
+  assert.match(put.key, /^requests\/gmail\/GMAIL_SEND_EMAIL\/\d+-\.\. Deck final\.pdf$/);
+  await send({ account: home, files: [{ key: put.key, name: "Deck final.pdf", mime: "application/pdf", size: 1000 }] });
+  assert.equal((await rest())[0].state, "sent");
+  assert.deepEqual(other.messages[0].files, [{ id: put.key, name: "Deck final.pdf", mime: "application/pdf" }]);
+  composio.storage = "azure_blob_storage";
+  assert.deepEqual((await ask(file)).headers, { "x-ms-blob-type": "BlockBlob" });
+  const before = composio.requests.length;
+  for (const wrong of [{ size: 21 * 1024 * 1024 }, { size: -1 }, { md5: "x" }, { mime: "pdf" }, { name: 4 }, { account: "nope" }]) assert.equal((await ask({ ...file, ...wrong })).type, "error");
+  assert.equal(composio.requests.length, before);
+  composio.refuseFiles = 503;
+  assert.equal((await ask(file)).error, "Gmail didn't answer");
+});

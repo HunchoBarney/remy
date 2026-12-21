@@ -6,7 +6,9 @@ import { addresses, gmailId, type MailRun, messageAt, messageId, threadId, threa
 
 const RECIPIENTS_MAX = 100;
 const TEXT_MAX = 400_000;
-const FILES_MAX_BYTES = 20 * 1024 * 1024;
+export const FILES_MAX_BYTES = 20 * 1024 * 1024;
+const TOO_BIG = "Gmail takes up to 20 MB of files";
+const MIME = /^[\w.+-]+\/[\w.+-]+$/;
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. */
 const SLACK_MS = 2 * 60_000;
 type Raw = Record<string, any>;
@@ -25,11 +27,19 @@ function uploads(value: unknown): MailUpload[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Refusal("Those files can't be sent");
   const files = value.map((file): MailUpload => {
-    if (typeof file?.key !== "string" || !file.key || typeof file.name !== "string" || !/^[\w.+-]+\/[\w.+-]+$/.test(file.mime) || !Number.isSafeInteger(file.size) || file.size < 0) throw new Refusal("Those files can't be sent");
+    if (typeof file?.key !== "string" || !file.key || typeof file.name !== "string" || !MIME.test(file.mime) || !Number.isSafeInteger(file.size) || file.size < 0) throw new Refusal("Those files can't be sent");
     return { key: file.key, name: file.name.slice(0, 255), mime: file.mime, size: file.size };
   });
-  if (files.reduce((sum, file) => sum + file.size, 0) > FILES_MAX_BYTES) throw new Refusal("Those files are over Gmail's 20 MB limit");
+  if (files.reduce((sum, file) => sum + file.size, 0) > FILES_MAX_BYTES) throw new Refusal(TOO_BIG);
   return files;
+}
+
+/** A file he's about to attach, checked before it has anywhere to go. */
+export function fileOf(value: { name?: unknown; mime?: unknown; md5?: unknown; size?: unknown }) {
+  const { name, mime, md5, size } = value;
+  if (typeof name !== "string" || typeof mime !== "string" || !MIME.test(mime) || typeof md5 !== "string" || !/^[0-9a-f]{32}$/.test(md5) || !Number.isSafeInteger(size) || (size as number) < 0) throw new Refusal("That file can't be attached");
+  if ((size as number) > FILES_MAX_BYTES) throw new Refusal(TOO_BIG);
+  return { name: name.replace(/[\p{Cc}/\\]+/gu, " ").trim().slice(-255) || "file", mime, md5 };
 }
 
 /** What Home sent, checked field by field: a draft may be unfinished, a message on its way out may not. */

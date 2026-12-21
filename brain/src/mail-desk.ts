@@ -6,7 +6,7 @@ import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView 
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import { gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, sentWords } from "./mail-read.ts";
-import { changeOf, changeThread, composeOf, deliver, saveDraft, sentCopy } from "./mail-send.ts";
+import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import type { Sql } from "./memory.ts";
 
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
@@ -33,6 +33,7 @@ const isMailRead = (message: { type: string }): message is MailRead => (MAIL_REA
 interface Mailboxes {
   activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]>;
   execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: AccountRoute): Promise<unknown>;
+  upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
 }
 export interface MailHost {
   apps(): Promise<Mailboxes | undefined>;
@@ -336,6 +337,13 @@ export class MailDesk {
           if (!(error instanceof ComposioError) || error.status !== 404) throw error;
         });
         return send({ type: "ok", id });
+      }
+      case "mail.upload": {
+        const file = fileOf(message);
+        const { app } = await this.route(message.account);
+        const apps = await this.host.apps();
+        if (!apps) throw new Refusal("Cloud apps aren't available");
+        return send({ type: "mail.upload", id, ...await apps.upload("GMAIL_SEND_EMAIL", { app, ...file }) });
       }
       default:
         throw new Refusal("Mail can't do that yet");
