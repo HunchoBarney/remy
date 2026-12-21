@@ -237,8 +237,8 @@ type Inbound =
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
-  | { type: "calendar.get"; id: string; from: number; to: number }
-  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
@@ -3593,28 +3593,39 @@ export class Home extends DurableObject<Env> {
         if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google);
-        await this.ctx.storage.put("calendarRange", { from, to });
+        const checkToday = message.check_today === true;
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, checkToday);
+        if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
+        if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
       case "calendar.create":
       case "calendar.update": {
         const card = message.type === "calendar.create" && message.dedupe === true;
-        const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+        const manual = card && message.recheck === true && typeof message.manual_key === "string" && message.manual_key.startsWith("manual:")
+          ? message.manual_key.slice(0, 200) : undefined;
+        const key = manual ?? (card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined);
+        const recheck = key && message.recheck === true;
         const prior = key ? this.undos.receipt(key) : undefined;
         if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your calendar before adding it again.");
-        if (prior) return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), made: prior });
-        if (key) this.undos.claim(key);
+        if (prior && !recheck) return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), made: prior });
+        if (prior && prior.verified !== true) throw new Refusal("Not confirmed. Check your calendar before adding it again.");
+        const claim = key && recheck ? () => {
+          const current = this.undos.receipt(key);
+          if (current === "pending" || current?.activity !== prior?.activity) throw new Refusal("Another request is adding this event. Check your calendar.");
+          this.undos.claim(key);
+        } : undefined;
+        if (key && !recheck) this.undos.claim(key);
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card, google, card) : await this.calendar.update(apps, run, message.event, timeZone, google);
+          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google);
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
         if (card && undo) this.undos.card(item.id, { ...madeEvent(message.event), row });
         const made = { activity: item.id, ...(item.existing ? { existing: true as const } : {}), verified: item.verified === true, undo };
         if (key) this.undos.keepReceipt(key, made);
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made } : {}) });
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), ...(message.type === "calendar.create" ? { made: recheck ? { ...made, request: message.id } : made } : {}) });
         return send({ type: "activity", item });
       }
       case "calendar.delete": {

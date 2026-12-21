@@ -120,14 +120,13 @@ function Starters({ go }: { go: (view: View) => void }) {
 }
 
 function useDay() {
-  const { confirms, agenda, loaded, apps, calendar, connection, travel, errors, feed, stale } = useRemyState()
+  const { confirms, agenda, loaded, apps, calendar, connection, travel, feed, stale } = useRemyState()
   const next = useNextEvent()
   const hidden = new Set(calendar?.calendars.filter((c) => !c.shown).map((c) => c.id))
   const visible = agenda.filter((item) => !item.calendar || !hidden.has(item.calendar))
   const connected = apps.some((a) => a.status === "connected")
   const needsConnect = connection !== "offline" && loaded.apps && stale.apps === undefined && !connected && confirms.length === 0 && feed.length === 0
-  const ready = connection === "online" && stale.calendar === undefined && calendar && !calendar.loading && !errors["load-calendar"] && calendar.from <= next.now && calendar.to >= next.now
-  const { minutes, departure, until } = dayWindow(ready ? next.left : [], travel, next.now)
+  const { minutes, departure, until } = dayWindow(next.ready && calendar?.incomplete?.length === 0 ? next.left : [], travel, next.now)
   return { agenda: visible, needsConnect, next, minutes, departure, until }
 }
 

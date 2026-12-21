@@ -9,7 +9,7 @@ import type { CalEvent } from "@/bridge/types"
 import { drivable, leaveFor } from "@/lib/day-strip"
 import { ago, clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
-import { href } from "@/lib/calendar-adapt"
+import { href, todaySchedule } from "@/lib/calendar-adapt"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
@@ -21,18 +21,21 @@ export { drivable, leaveFor }
 
 /** The event that matters next: the one in progress, else the first one still to start today. */
 export function useNextEvent() {
-  const { calendar } = useRemyState()
+  const client = useClient()
+  const state = useRemyState()
   const [now, setNow] = useState(clock())
   useEffect(() => {
-    const timer = setInterval(() => setNow(clock()), 15_000)
-    return () => clearInterval(timer)
-  }, [])
-  const midnight = new Date(now); midnight.setHours(24, 0, 0, 0)
-  const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
-  const left = (calendar?.events ?? []).filter((e) => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < midnight.getTime()).sort((a, b) => a.start - b.start)
-  const event = left.find((e) => e.start >= now - 10 * 60_000) ?? left[0]
-  const color = (calendar?.calendars ?? []).find((c) => c.id === event?.calendar)?.color ?? "#507EEC"
-  return { event, now, color, left }
+    const tick = () => {
+      const time = clock()
+      setNow(time)
+      if (client.state.calendar && client.state.calendar.from !== new Date(time).setHours(0, 0, 0, 0)) client.refreshCalendar()
+    }
+    tick()
+    const timer = setInterval(tick, 15_000)
+    window.addEventListener("focus", tick)
+    return () => { clearInterval(timer); window.removeEventListener("focus", tick) }
+  }, [client])
+  return todaySchedule(state, now)
 }
 
 const MIN = 60_000
@@ -86,11 +89,12 @@ export function NextUp() {
 export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
   const client = useClient()
   const { features } = useRemyState()
-  const { event: e, now, color } = next
-  const leave = useLeave(e, now)
+  const { event: e, now, color, ready } = next
+  const travel = useLeave(e, now)
+  const leave = ready ? travel : undefined
   const you = e?.attendees?.find((p) => p.you)
   const others = e?.attendees?.filter((p) => !p.you) ?? []
-  const soon = e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
+  const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
   const leaveLine = e && leave ? `Leave by ${timeOf(leave.at)} for ${e.title}${leave.minutes ? ` (${leave.minutes} min)` : ""}` : undefined
   return (

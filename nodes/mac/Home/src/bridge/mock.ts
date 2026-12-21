@@ -482,17 +482,18 @@ export class MockBrain implements Bridge {
   private cardMade = new Map<string, string>()
 
   /** A card's calendar add, answered the way each half answers it: the Mac with its event id, the brain with an activity id. */
-  private cardEvent(id: string, fields: NewEvent) {
+  private cardEvent(id: string, fields: NewEvent, recheck = false) {
     const d = this.data
     const mac = fields.calendar.startsWith("mac:")
-    const same = d.events.find((e) => e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
-    if (same) return this.emit({ type: "ok", id, made: { ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
+    const same = d.events.find((e) => e.calendar === fields.calendar && e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
+    const receipt = recheck ? { request: id } : {}
+    if (same) return this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
     const event: CalEvent = { ...fields, id: `${mac ? "mac:" : ""}ev-${clock()}-${Math.random().toString(36).slice(2, 6)}` }
     d.events = [...d.events, event]
     const activity = `a-${event.id}`
     this.cardMade.set(activity, event.id)
     this.addActivity({ id: activity, at: clock(), app: mac ? "Calendar" : "Remy", text: `Added “${event.title}”`, undoable: false, verified: true })
-    this.emit({ type: "ok", id, made: { ...(mac ? { id: event.id } : {}), activity, verified: true, undo: true } }, 220)
+    this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: event.id } : {}), activity, verified: true, undo: !recheck || fields.calendar === "remy" } }, 220)
     this.emitCalendar(undefined, 0)
   }
 
@@ -509,9 +510,10 @@ export class MockBrain implements Bridge {
     this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
   }
 
-  private emitCalendar(id?: string, delay = 260) {
+  private emitCalendar(id?: string, delay = 260, checkToday = false) {
     const { from, to } = this.calRange
-    this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to) }, delay)
+    const calendars = checkToday ? this.data.calendars.map(c => ({ ...c, manual: true })) : this.data.calendars
+    this.emit({ type: "calendar", id, from, to, calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }) }, delay)
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
@@ -1022,12 +1024,12 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
       case "calendar.get":
         this.calRange = { from: message.from, to: message.to }
-        return this.emitCalendar(message.id, 320)
+        return this.emitCalendar(message.id, 320, message.check_today)
       case "calendar.show":
         d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
         return this.emitCalendar(message.id, 80)
       case "calendar.create": {
-        if (message.dedupe) return this.cardEvent(message.id, message.event)
+        if (message.dedupe) return this.cardEvent(message.id, message.event, message.recheck)
         const event: CalEvent = { ...message.event, id: `${message.event.calendar.startsWith("mac:") ? "mac:" : ""}ev-${clock()}` }
         d.events = [...d.events, event]
         this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: false, verified: true })

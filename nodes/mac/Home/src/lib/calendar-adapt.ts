@@ -1,5 +1,7 @@
 import type { AgendaItem, CalEvent, CalendarSource, EventDeletion, NewEvent } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
+import type { RemyState } from "@/bridge/client"
+import { cardRef } from "@/lib/card-apply"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
 
@@ -27,6 +29,52 @@ export function conferenceProvider(url: string) {
 }
 
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
+
+export function calendarAdd(event: NewEvent, epoch?: string) {
+  const key = `manual:${cardRef(event.calendar)}:${event.start}:${cardRef(event.title.trim().toLowerCase())}`
+  return { type: "calendar.create", event, dedupe: true, epoch,
+    ...(!event.calendar.startsWith("mac:") && { key, recheck: true as const, manual_key: key }) } as const
+}
+
+export function todaySchedule({ calendar, connection, errors, stale }: RemyState, now: number) {
+  const start = new Date(now).setHours(0, 0, 0, 0)
+  const end = new Date(now).setHours(24, 0, 0, 0)
+  const covered = calendar && calendar.from === start && calendar.to >= end
+  const ready = !!covered && !!calendar.checkedAt && !calendar.loading && connection === "online" &&
+    stale.calendar === undefined && !errors["load-calendar"]
+  const holdIssue = !calendar?.checkedAt || now - calendar.checkedAt >= 5 * 60_000
+    ? "Refresh today before holding time."
+    : calendar.conflicting ? "Calendar views disagree. Refresh before holding time."
+    : !Array.isArray(calendar.incomplete) ? "Today’s coverage isn’t confirmed."
+    : calendar.incomplete.length ? `Couldn’t check all events in ${calendar.incomplete.join(", ")}.` : undefined
+  const sources = covered ? calendar.calendars.filter(c => c.shown) : []
+  const shown = new Set(sources.map(c => c.id))
+  const left = covered ? calendar.events.filter(e => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < end)
+    .sort((a, b) => a.start - b.start) : []
+  const event = left.find(e => e.start >= now - 10 * 60_000) ?? left[0]
+  const color = sources.find(c => c.id === event?.calendar)?.color ?? "#507EEC"
+  return { now, ready, event, color, left, sources, holdIssue }
+}
+
+const MINUTE = 60_000
+const quarter = (time: number) => Math.ceil(time / (15 * MINUTE)) * 15 * MINUTE
+
+export function focusGaps({ now, ready, left, holdIssue }: ReturnType<typeof todaySchedule>) {
+  const gaps: { start: number; end: number; limit: number; until: string }[] = []
+  if (!ready || holdIssue) return gaps
+  let cursor = quarter(Math.max(now, new Date(now).setHours(9, 0, 0, 0)))
+  const close = new Date(now).setHours(18, 0, 0, 0)
+  const add = (limit: number, until: string) => {
+    if (limit - cursor >= 30 * MINUTE) gaps.push({ start: cursor, end: Math.min(limit, cursor + 120 * MINUTE), limit, until })
+  }
+  for (const e of left) {
+    if (e.start >= close) break
+    add(e.start, e.title)
+    cursor = Math.max(cursor, quarter(e.end))
+  }
+  add(close, "")
+  return gaps.slice(0, 3)
+}
 
 export const canEditEventDescription = (id: string) => !id.startsWith("outlook:")
 
