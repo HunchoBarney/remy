@@ -11,8 +11,8 @@ import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
 import { Line } from "./thread"
 
-const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle }
-const offers: Record<About["kind"] | "area", string[]> = {
+const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle, area: MessageCircle }
+const offers: Record<About["kind"], string[]> = {
   mail: ["Draft a reply", "Put the date in my calendar", "Make it a to-do"],
   thread: ["Catch me up on this", "What’s left?"],
   issue: ["Split it up", "Start on it"],
@@ -72,7 +72,7 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
           {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
         </div>
       )}
-      <div className="shrink-0 p-2.5 pt-1"><Ask key={key + (thread ?? "")} place={"dock:" + key} thread={thread} agent="remy" about={about ?? { kind: "event", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
+      <div className="shrink-0 p-2.5 pt-1"><Ask key={key + (thread ?? "")} place={"dock:" + key} thread={thread} agent="remy" about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
     </aside>
   )
 }

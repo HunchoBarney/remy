@@ -1,6 +1,6 @@
 import { CircleDot, Folder, GitPullRequest, Layers, SquarePen } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { live } from "@/work/model"
+import { closed as over, live } from "@/work/model"
 import { useWork } from "@/work/store"
 import { Pick } from "../bits"
 import { projectChoice } from "../nav"
@@ -19,7 +19,7 @@ export function CodeSide({ route }: { route: Route }) {
   const project = useProject()
   const mine = <T extends { project?: string }>(items: T[]) => items.filter((i) => i.project && (!project || i.project === project.id))
   const threads = mine(work.threads)
-  const open = mine(work.issues).filter((i) => i.state !== "done")
+  const open = mine(work.issues).filter((i) => !over(i))
   const pulls = threads.filter((t) => t.pull?.state === "open" || t.pull?.state === "draft")
   const shown = project ? [project] : work.projects.filter((p) => threads.some((t) => t.project === p.id))
   return (

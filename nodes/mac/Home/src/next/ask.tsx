@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowUp, CircleDot, Folder, GitBranch, Square, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import type { About, Agent, Thread, Work } from "@/work/model"
+import { closed, type About, type Agent, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 
@@ -53,7 +53,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const matches = mention && !thread ? [
     ...work.agents.map((a) => ({ key: "a" + a.id, label: a.name, hint: a.role, icon: <Face agent={a} size={18} />, pick: { agent: a.id } as Partial<Kept> })),
     ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: { project: p.id } as Partial<Kept> })),
-    ...work.issues.filter((i) => i.state !== "done").map((i) => ({ key: "i" + i.id, label: i.title, hint: i.key, icon: <IssueGlyph state={i.state} />, pick: { issue: i.id, ...(i.project && { project: i.project }) } as Partial<Kept> })),
+    ...work.issues.filter((i) => !closed(i)).map((i) => ({ key: "i" + i.id, label: i.title, hint: i.key, icon: <IssueGlyph state={i.state} />, pick: { issue: i.id, ...(i.project && { project: i.project }) } as Partial<Kept> })),
   ].filter((m) => (m.label + " " + m.hint).toLowerCase().includes(mention.query.toLowerCase())).slice(0, 7) : []
   const choose = (pick: Partial<Kept>) => {
     if (!mention) return
