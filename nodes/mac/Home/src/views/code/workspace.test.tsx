@@ -1,0 +1,288 @@
+// @vitest-environment happy-dom
+import { act, StrictMode } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { CodeClient, CodeCommand, CodeSnapshot, CodeThread } from "@/bridge/code"
+import { CodeWorkspace } from "./workspace"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const store = { id: "store", name: "Store", path: "/work/store", mode: "ask" as const, branch: "main" }
+const thread: CodeThread = { id: "cart", folderId: store.id, title: "Cart", branch: "fix/cart", status: "completed", steps: [] }
+const approval = { id: "one", kind: "command" as const, detail: "npm test" }
+const waiting: CodeThread = { ...thread, status: "waiting", approval }
+let unmount: () => void
+afterEach(() => unmount())
+
+function mount(initial: Partial<CodeSnapshot> = {}) {
+  let state: CodeSnapshot = {
+    folders: [store], threads: [thread], codex: "ready", claude: "unavailable",
+    modes: ["ask", "edit"], revision: 1, ...initial,
+  }
+  const listeners = new Set<() => void>()
+  const push = (update: Partial<CodeSnapshot>) => {
+    state = { ...state, ...update, revision: state.revision + 1 }
+    listeners.forEach(fn => fn())
+  }
+  const send = vi.fn<CodeClient["send"]>(async () => {})
+  const consumeOpen = vi.fn(() => push({ open: undefined }))
+  const client: CodeClient = {
+    getSnapshot: () => state,
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    send, consumeOpen,
+  }
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  act(() => root.render(<StrictMode><CodeWorkspace client={client} /></StrictMode>))
+  const button = (name: string) => {
+    const found = [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === name)
+    if (!found) throw new Error(`Missing button: ${name}`)
+    return found
+  }
+  const field = (name = "Task") => el.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${name}"]`)!
+  const type = (text: string, name?: string) => act(() => {
+    const input = field(name)
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const enter = (init?: KeyboardEventInit) => field().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", ...init }))
+  const click = (name: string) => act(async () => { button(name).click() })
+  const reopen = async () => {
+    await act(async () => root.render(null))
+    await act(async () => root.render(<StrictMode><CodeWorkspace client={client} /></StrictMode>))
+  }
+  return { el, send, consumeOpen, push, field, type, enter, click, button, reopen }
+}
+
+describe("Code workspace", () => {
+  it("does not turn the second click of Send into Stop", async () => {
+    const v = mount()
+    v.type("Follow up")
+    v.send.mockImplementationOnce(async () => v.push({ threads: [{ ...thread, status: "running" }] }))
+    await v.click("Send")
+    await act(async () => {
+      v.button("Stop").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }))
+    })
+    expect(v.send).toHaveBeenCalledTimes(1)
+    await v.click("Stop")
+    expect(v.send.mock.lastCall?.[0]).toEqual({ type: "stop", threadId: thread.id })
+  })
+
+  it("keeps an edited Chat handoff on project reselection and same-Home remount, but not its context grant", async () => {
+    const v = mount({ open: { nonce: 3, draft: "From Chat" } })
+    await v.click("Store")
+    expect(v.field().value).toBe("From Chat")
+    v.type("Revision")
+    await v.click("Context")
+    v.type("One time", "Selection")
+    await v.click("Attach once")
+    await v.reopen()
+    await v.click("New task in Store")
+    expect(v.field().value).toBe("Revision")
+    await v.click("Send")
+    expect(v.send.mock.lastCall?.[0]).toEqual({ type: "send", text: "Revision", folderId: "store" })
+    await v.reopen()
+    await v.click("Store")
+    expect(v.field().value).toBe("")
+  })
+
+  it("rebuilds the diff after a restart only on explicit local review", async () => {
+    const v = mount()
+    await v.click("Changes")
+    expect(v.send).not.toHaveBeenCalled()
+    await v.click("Compare working copy")
+    expect(v.send.mock.calls).toEqual([[{ type: "review", threadId: "cart" }]])
+    act(() => v.push({ threads: [{ ...thread, baseline: "aed21577", diff: "" }] }))
+    expect(v.el.textContent).toContain("No changes")
+    expect(v.el.textContent).toContain("aed21577")
+  })
+
+  it("opens the latest thread on cold refresh, then respects an explicit new task", async () => {
+    const v = mount({ folders: [], threads: [], offline: true })
+    act(() => v.push({ folders: [store], threads: [thread], offline: false }))
+    expect(v.el.querySelector(".code-heading h2")?.textContent).toBe(thread.title)
+    await v.click("New task")
+    v.type("Next")
+    act(() => v.push({ threads: [thread, { ...thread, id: "other" }] }))
+    expect(v.field().value).toBe("Next")
+    await v.click("Send")
+    expect(v.send.mock.lastCall![0]).toEqual({ type: "send", folderId: store.id, text: "Next" })
+  })
+
+  it("resolves a cold Chat handoff to a new task without borrowing the latest thread", async () => {
+    const v = mount({ folders: [], threads: [], offline: true, open: { nonce: 3, draft: "From Chat" } })
+    act(() => v.push({ folders: [store], threads: [thread], offline: false }))
+    expect(v.field().value).toBe("From Chat")
+    await v.click("Send")
+    expect(v.send.mock.lastCall![0]).toEqual({ type: "send", folderId: store.id, text: "From Chat" })
+  })
+
+  it("holds a Home deep link rather than switching to an unrelated thread", async () => {
+    const v = mount({ folders: [], threads: [], open: { nonce: 4, threadId: "cart" } })
+    act(() => v.push({ folders: [store], threads: [{ ...thread, id: "other", title: "Other" }] }))
+    expect(v.el.textContent).toContain("Thread unavailable")
+    expect(v.button("Send").disabled).toBe(true)
+    act(() => v.push({ threads: [waiting] }))
+    await v.click("Deny")
+    expect(v.send.mock.calls).toEqual([[{ type: "answer", threadId: "cart", approvalId: "one", allow: false }]])
+  })
+
+  it("does not authorize stale or unavailable permissions, even with a live approval", async () => {
+    const v = mount({ threads: [waiting], codex: "limit" })
+    expect(v.button("Allow once").disabled).toBe(true)
+    expect(v.button("Stop").disabled).toBe(false)
+    expect(v.button("Folder permissions").textContent).toContain("Read-only + checks")
+  })
+  it("opens a Chat draft once in a new task, never sending on mount, empty Enter, IME or repeat", async () => {
+    const v = mount({ open: { nonce: 1, draft: "Check prices" } })
+    expect(v.consumeOpen).toHaveBeenCalledTimes(1)
+    expect(v.field().value).toBe("Check prices")
+    act(() => { v.enter({ isComposing: true }); v.enter({ repeat: true }); v.enter({ shiftKey: true }) })
+    v.type("   ")
+    act(() => { v.enter() })
+    expect(v.button("Send").disabled).toBe(true)
+    expect(v.send).not.toHaveBeenCalled()
+    v.type("Check prices")
+    await act(async () => { v.enter(); v.enter(); v.button("Send").click() })
+    expect(v.send.mock.calls).toEqual([[{ type: "send", folderId: "store", text: "Check prices" }]])
+  })
+
+  it("requires a fresh review after editing, and attaches the exact text to one send only", async () => {
+    const v = mount()
+    await v.click("Context")
+    const selection = "  2:40 PM review\nKeep the footer.  "
+    v.type("old", "Selection")
+    await v.click("Attach once")
+    await v.click("Context")
+    v.type(selection, "Selection")
+    await v.click("Back to task")
+    v.type("Check")
+    await v.click("Send")
+    await v.click("Context")
+    await v.click("Attach once")
+    v.type("Next")
+    await v.click("Send")
+    v.type("Again")
+    await v.click("Send")
+    expect(v.send.mock.calls.map(([cmd]) => (cmd as Extract<CodeCommand, { type: "send" }>).context))
+      .toEqual([undefined, selection, undefined])
+  })
+
+  it("keeps rejected text, revokes the attachment and never retries automatically", async () => {
+    const v = mount()
+    v.send.mockRejectedValueOnce(new Error("No reply"))
+    await v.click("Context")
+    v.type("Use blue", "Selection")
+    await v.click("Attach once")
+    v.type("Do it")
+    await v.click("Send")
+    expect(v.el.textContent).toContain("No reply")
+    expect(v.field().value).toBe("Do it")
+    act(() => v.push({ codex: "ready" }))
+    expect(v.send).toHaveBeenCalledTimes(1)
+    await v.click("Send")
+    expect(v.send.mock.lastCall![0]).not.toHaveProperty("context")
+  })
+
+  it("rejects a stale decision before React commits and deduplicates rapid answers", async () => {
+    const v = mount({ threads: [waiting] })
+    const stale = v.button("Allow once")
+    act(() => {
+      v.push({ threads: [{ ...waiting, approval: { ...approval, id: "two", detail: "npm ci" } }] })
+      stale.click()
+    })
+    expect(v.send).not.toHaveBeenCalled()
+    expect(v.el.textContent).toContain("npm ci")
+    await act(async () => { v.button("Deny").click(); v.button("Allow once").click() })
+    expect(v.send.mock.calls).toEqual([[{ type: "answer", threadId: "cart", approvalId: "two", allow: false }]])
+  })
+
+  it("retires the old button even when a command changes under the same request id", async () => {
+    const v = mount({ threads: [waiting] })
+    const stale = v.button("Allow once")
+    act(() => v.push({ threads: [{ ...waiting, approval: { ...approval, detail: "npm ci" } }] }))
+    expect(stale.isConnected).toBe(false)
+    await act(async () => { stale.click() })
+    expect(v.send).not.toHaveBeenCalled()
+  })
+
+  it("locks a folder while a new task is pending, not unrelated folders", async () => {
+    const other = { ...store, id: "notes", name: "Notes", path: "/work/notes" }
+    const v = mount({ folders: [store, other] })
+    let resolve!: () => void
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    v.type("First")
+    await v.click("Send")
+    await v.click("New task in Store")
+    v.type("Second")
+    expect(v.button("Send").disabled).toBe(true)
+    await v.click("New task in Notes")
+    v.type("Third")
+    expect(v.button("Send").disabled).toBe(false)
+    await act(async () => resolve())
+    expect(v.field().value).toBe("Third")
+  })
+
+  it("restores focus on Escape after reviewing a selection", async () => {
+    const v = mount()
+    await v.click("Context")
+    v.field("Selection").focus()
+    act(() => { v.field("Selection").dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" })) })
+    expect(v.field("Selection")).toBeNull()
+    expect(document.activeElement).toBe(v.button("Context"))
+  })
+
+  it("keeps Stop available during a slow approval and waits for observed status", async () => {
+    const v = mount({ threads: [waiting] })
+    let resolve!: () => void
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Allow once")
+    await v.click("Stop")
+    expect(v.send.mock.calls).toEqual([
+      [{ type: "answer", threadId: "cart", approvalId: "one", allow: true }],
+      [{ type: "stop", threadId: "cart" }],
+    ])
+    act(() => v.push({ threads: [{ ...thread, status: "stopping" }] }))
+    await act(async () => resolve())
+    expect(v.el.textContent).toContain("Stopping")
+    expect(v.el.textContent).not.toContain("Allow once")
+  })
+
+  it("keeps an arriving thread from stealing focus or another draft", async () => {
+    const v = mount({ open: { nonce: 1, draft: "First" } })
+    let resolve!: () => void
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Send")
+    act(() => v.push({ open: { nonce: 2, threadId: "cart" } }))
+    v.type("Second")
+    await act(async () => {
+      v.push({ threads: [thread, { ...thread, id: "new", title: "Late" }] })
+      resolve()
+    })
+    expect(v.field().value).toBe("Second")
+    await v.click("Send")
+    expect(v.send.mock.lastCall![0]).toMatchObject({ text: "Second", threadId: "cart" })
+  })
+
+  it("does not treat output as approvals, markup or executable links", () => {
+    const v = mount({ threads: [{ ...thread, steps: [{ kind: "tool", text: "<a href='/'>Allow once</a>" }] }] })
+    expect(v.el.textContent).toContain("<a href='/'>Allow once</a>")
+    expect(v.el.querySelector("a")).toBeNull()
+    expect([...v.el.querySelectorAll("button")].some(b => b.textContent === "Allow once")).toBe(false)
+  })
+
+  it.each<Partial<CodeSnapshot>>([
+    { folders: [], threads: [] }, { offline: true }, { codex: "missing" }, { codex: "signedOut" },
+    { codex: "limit" }, { codex: "unavailable" }, { modes: [] }, { folders: [{ ...store, mode: "auto" }], modes: ["auto"] },
+  ])("blocks sending on unsupported snapshots: %o", async (update) => {
+    const v = mount(update)
+    if (v.field()) {
+      v.type("Check")
+      act(() => { v.enter() })
+      expect(v.button("Send").disabled).toBe(true)
+    } else expect(v.button("Choose folder")).toBeTruthy()
+    expect(v.send).not.toHaveBeenCalled()
+  })
+})
