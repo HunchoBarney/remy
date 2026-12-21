@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { Pencil, Search, X } from "lucide-react"
@@ -94,6 +94,8 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
   const [editRevision, setEditRevision] = useState(0)
   const [selectedId, setSelectedId] = useState(target?.id)
   const selected = facts.find((fact) => fact.id === selectedId)
+  const list = useRef<HTMLDivElement>(null)
+  const arriving = useRef(target?.id)
   const [doomed, setDoomed] = useState<Fact | "all" | null>(null)
   const offline = connection === "offline"
   const q = query.trim()
@@ -101,7 +103,16 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
   useEffect(() => {
     setQuery("")
     setSelectedId(target?.id)
+    arriving.current = target?.id
   }, [target])
+
+  useEffect(() => {
+    if (!arriving.current || selected?.id !== arriving.current) return
+    const row = [...list.current?.querySelectorAll<HTMLElement>("[data-fact]") ?? []].find((el) => el.dataset.fact === arriving.current)
+    if (!row) return
+    arriving.current = undefined
+    row.focus()
+  })
 
   useEffect(() => {
     if (!q || offline) return
@@ -157,7 +168,7 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
       {failed && <InlineError message={visible.length ? "Memory search failed. Local matches only." : "Memory search failed."} onRetry={retry} />}
       {q && offline && visible.length > 0 && <p role="status" className="mt-2 text-xs text-muted-foreground">Offline · Local matches only</p>}
 
-      <div className="mt-6">
+      <div ref={list} className="mt-6">
         {offline && visible.length === 0 ? (
           <Empty>Offline</Empty>
         ) : !loaded.memory ? (

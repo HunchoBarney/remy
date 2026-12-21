@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ContactSearch } from "@/components/contact-search"
+import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
@@ -206,12 +207,11 @@ const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
 
 function NoteResults({ query, select }: { query: string; select: (id: string) => void }) {
   const { notes } = useNotebook()
-  const matches = matchingNotes(notes, query).slice(0, 6)
-  return matches.length > 0 && <CommandGroup heading="Notes on this Mac">
-    {matches.map(note => <CommandItem key={note.id} value={`note ${note.id} ${query}`} onSelect={() => select(note.id)}>
+  return <PaletteGroup heading="Notes on this Mac" items={matchingNotes(notes, query)}>
+    {note => <CommandItem key={note.id} value={`note ${note.id} ${query}`} onSelect={() => select(note.id)}>
       <NotebookText /><span className="truncate">{noteTitle(note)}</span>
-    </CommandItem>)}
-  </CommandGroup>
+    </CommandItem>}
+  </PaletteGroup>
 }
 
 export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
@@ -406,33 +406,27 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
           {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
-          {memories.length > 0 && (
-            <CommandGroup heading="Memory">
-              {memories.map((fact) => (
-                <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
-                  <NotebookText /><span className="truncate">{fact.text}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          )}
-          {conversations.size > 0 && (
-            <CommandGroup heading="Chat">
-              {[...conversations.values()].reverse().map((turn) => (
-                <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
-                  <MessageCircle /><span className="truncate">{turn.text}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          )}
-          {threads.length > 0 && (
-            <CommandGroup heading="Inbox">
-              {threads.map((item) => (
-                <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
-                  <Inbox /><span className="truncate">{item.title}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          )}
+          <PaletteGroup heading="Memory" items={memories}>
+            {(fact) => (
+              <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
+                <NotebookText /><span className="truncate">{fact.text}</span>
+              </CommandItem>
+            )}
+          </PaletteGroup>
+          <PaletteGroup heading="Chat" items={[...conversations.values()].reverse()}>
+            {(turn) => (
+              <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
+                <MessageCircle /><span className="truncate">{turn.text}</span>
+              </CommandItem>
+            )}
+          </PaletteGroup>
+          <PaletteGroup heading="Inbox" items={threads}>
+            {(item) => (
+              <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
+                <Inbox /><span className="truncate">{item.title}</span>
+              </CommandItem>
+            )}
+          </PaletteGroup>
           {palette && !!query.trim() && <NoteResults query={query} select={id => run(() => {
             setMemoryTarget({ tab: "notes", id })
             setView("memory")
