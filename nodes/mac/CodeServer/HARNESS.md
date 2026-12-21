@@ -58,6 +58,16 @@ Requests:
 - `workspace.remove {threadId, discard:Bool?}` → `{removed:Bool, branchDeleted:Bool, kept:{reason:"uncommitted"|"unmerged"|"running", detail}?}`. Without `discard`, anything not committed and reachable from another branch or a remote is kept. The branch is deleted only when its commits are reachable elsewhere, even with `discard`.
 - `workspace.restore {threadId}` → `{path, branch}` puts back a worktree whose folder is gone, from its branch.
 
+- Event `changes.updated {threadId, files, additions, deletions}` after a turn, commit or restore, so a list can show each task's size without asking.
+
+### Terminal
+
+The person's own shell in the task's worktree. It is his, not the agent's: it runs outside the sandbox with his normal shell, and no agent can read it or type into it.
+
+- `terminal.open {threadId, cols, rows, terminalId:String?}` → `{terminalId, history, running:Bool}`. Without `terminalId` a new one starts; with it the same one reattaches.
+- `terminal.write {terminalId, data}`, `terminal.resize {terminalId, cols, rows}`, `terminal.close {terminalId}` → `{}`.
+- Events `terminal.output {terminalId, data}` and `terminal.exited {terminalId, exitCode:Int?}`.
+
 ### Tests
 
 - `checks.run {threadId, scope:"affected"|"all", commandId}` → `{runId}`, then `checks.output {runId, text}` and `checks.finished {runId, threadId, outcome:"passed"|"failed"|"stopped"|"noCommand", exitCode:Int?, command, ms, scopeUsed:"affected"|"all", why}`. Runs in the task's sandbox, without network.
@@ -65,8 +75,9 @@ Requests:
 
 ### GitHub
 
-- `github.token {host, token:String?, expiresAt:String?, login:String?}` → `{}`. Swift gives the helper a short-lived token, held in memory only and never written to disk, a log, a prompt or an agent's environment. Null forgets it.
-- Event `github.needed {host, repository, reason:"missing"|"expiring"|"refused"}`: Swift fetches one and sends `github.token`. At most one is outstanding per host.
+- `github.token {host, repository, token:String?, expiresAt:String?, login:String?, error:String?, detail:String?}` → `{}`. Swift gives the helper a short-lived token for one repository (`owner/name`), held in memory only and never written to disk, a log, a prompt or an agent's environment. A null token forgets it; `error` and `detail` say why there is none.
+- Event `github.needed {host, repository, reason:"missing"|"expiring"|"refused", needs:["workflows"|"rerun"]?}`: Swift fetches one and sends `github.token`. At most one is outstanding per host and repository. `needs` widens that one token: `workflows` only when a push touches `.github/workflows`, `rerun` to run failed jobs again.
+- `github.changed {host, repository, number:Int?, head:String?}` → `{}`: Swift passes on the Brain's hint and the helper re-reads that pull request if it is watched. After a reconnect Swift sends it once per repository without `number` or `head`.
 - Without a usable token these reply `authRequired` with `reason:"github"`.
 - `pr.open {threadId, title, body, draft:Bool?, base:String?, commandId}` → `PullRequest`. Returns the branch's open pull request if there is one.
 - `pr.get {threadId}` → `{pullRequest:PullRequest?}`. `PullRequest = {number, url, title, state:"open"|"draft"|"merged"|"closed", head, base, mergeable:"yes"|"conflicts"|"blocked"|"unknown", checks:{state:"none"|"pending"|"passing"|"failing", items:[{name, state, url:String?}]}, review:"none"|"approved"|"changesRequested"|"pending", unresolved:Int}`.
@@ -79,10 +90,10 @@ Requests:
 
 Every field and command here is optional and additive to `nodes/mac/Home/src/bridge/code.ts`. The page shows harness controls only when `snapshot.harness` is true.
 
-- `CodeSnapshot` adds `harness?: boolean`, `models?: {id, name, efforts: string[], defaultEffort?: string}[]`, `defaultModel?: string`, `github?: {state: "connected" | "signedOut" | "unavailable", login?: string}`.
+- `CodeSnapshot` adds `harness?: boolean`, `models?: {id, name, efforts: string[], defaultEffort?: string}[]`, `defaultModel?: string`, `github?: {state: "connected" | "signedOut" | "unavailable", login?: string, detail?: string}`.
 - `CodeFolder` adds `project?: Project` (above, without `setup`), `setup?: Setup`, `problem?: {reason: string, detail: string, repositories?: string[]}`.
-- `CodeThread` adds `parentId?`, `createdAt?`, `updatedAt?`, `model?`, `effort?`, `mode?`, `base?`, `path?`, `loaded?: boolean` (its conversation has been read), `more?: boolean` (older items exist), `waitingFor?: {position: number, why: "memory" | "limit"}`, `queue?: {turnId, text}[]`, `setup?: {stage, status, detail?}[]`, `questions?: Question[]`, `changes?: Changes` (the `changes.status` reply), `diffs?: Record<path, {diff: string, next?: number}>`, `pullRequest?: PullRequest`, `comments?: Comment[]`, `watching?: {autoFix: boolean}`, `fixing?: {turnId, reason}`, `tests?: {runId, state: "running" | "passed" | "failed" | "stopped" | "noCommand", command?, output?, ms?, scopeUsed?, why?}`, `workspaceMissing?: boolean`, `busy?: string` (the action under way, such as `commit`).
+- `CodeThread` adds `parentId?`, `createdAt?`, `updatedAt?`, `model?`, `effort?`, `mode?`, `base?`, `path?`, `loaded?: boolean` (its conversation has been read), `more?: boolean` (older items exist), `waitingFor?: {position: number, why: "memory" | "limit"}`, `queue?: {turnId, text}[]`, `setup?: {stage, status, detail?}[]`, `questions?: Question[]`, `changes?: Changes` (the `changes.status` reply), `diffs?: Record<path, {diff: string, next?: number}>`, `pullRequest?: PullRequest`, `comments?: Comment[]`, `watching?: {autoFix: boolean}`, `fixing?: {turnId, reason}`, `tests?: {runId, state: "running" | "passed" | "failed" | "stopped" | "noCommand", command?, output?, ms?, scopeUsed?, why?}`, `size?: {files: number, additions: number, deletions: number}`, `terminals?: {id: string, running: boolean}[]`, `workspaceMissing?: boolean`, `busy?: string` (the action under way, such as `commit`).
 - `send` adds `base?`, `startFromOrigin?`, `includeUncommitted?`, `model?`, `effort?`, `mode?`.
-- New commands: `message {threadId, text, delivery}`, `unqueue {threadId, turnId}`, `answerQuestion {threadId, approvalId, answers}`, `open {threadId}`, `older {threadId}`, `changes {threadId}`, `diff {threadId, path?, offset?}`, `test {threadId, scope}`, `stopTest {threadId}`, `commit {threadId, message, paths?}`, `push {threadId}`, `openPullRequest {threadId, title, body, draft?}`, `pullRequest {threadId}`, `comments {threadId}`, `watch {threadId, autoFix}`, `merge {threadId, method?, expectedHead}`, `removeWorkspace {threadId, discard?}`, `restoreWorkspace {threadId}`, `saveSetup {folderId, install?, test?}`, `branches {folderId, query?}` (answers in `CodeFolder.branches`), `removeFolder {folderId}`, `connectGitHub`.
+- New commands: `message {threadId, text, delivery}`, `unqueue {threadId, turnId}`, `answerQuestion {threadId, approvalId, answers}`, `open {threadId}`, `older {threadId}`, `changes {threadId}`, `diff {threadId, path?, offset?}`, `test {threadId, scope}`, `stopTest {threadId}`, `commit {threadId, message, paths?}`, `push {threadId}`, `openPullRequest {threadId, title, body, draft?}`, `pullRequest {threadId}`, `comments {threadId}`, `watch {threadId, autoFix}`, `merge {threadId, method?, expectedHead}`, `removeWorkspace {threadId, discard?}`, `restoreWorkspace {threadId}`, `saveSetup {folderId, install?, test?}`, `branches {folderId, query?}` (answers in `CodeFolder.branches`), `removeFolder {folderId}`, `connectGitHub`, `terminalOpen {threadId, cols, rows, terminalId?}`, `terminalWrite {terminalId, data}`, `terminalResize {terminalId, cols, rows}`, `terminalClose {terminalId}`. Terminal output arrives as `remy:code-terminal` window events `{terminalId, data?, exitCode?}`, not in the snapshot.
 - With the harness on, a command is stale only when the thread or folder it names changed underneath it (its `turnId`, approval or `expectedHead`), never because another task streamed. Swift mints each `commandId`.
 - What asks first, once, in the page's own confirm and never a second native sheet: saving a setup command, discarding unmerged work, merging. A command leaving the sandbox keeps its approval. Commit, push and opening a pull request on the task's own branch don't ask.
