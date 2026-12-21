@@ -55,7 +55,8 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
   const key = `${thread.id}:answer`
   const pending = actions.pending(key) || actions.pending(`${thread.id}:stop`)
   const questions = approval.kind === "question" ? thread.questions ?? [] : []
-  const complete = questions.length > 0 && questions.every(q => answers[q.id]?.some(answer => answer.trim()))
+  const answered = questions.filter(q => answers[q.id]?.some(answer => answer.trim())).length
+  const complete = questions.length > 0 && answered === questions.length
   const reply = (command: CodeCommand) => {
     if (!stillAsked(client, thread, approval)) return
     void actions.run(key, command)
@@ -75,10 +76,11 @@ function Request({ client, thread, approval }: { client: CodeClient; thread: Cod
           <pre tabIndex={0} className="font-mono text-small wrap-anywhere whitespace-pre-wrap outline-ring">{approval.detail}</pre>}
       </div>
       {error && <p role="alert" className="mb-2 wrap-anywhere text-destructive">{error}</p>}
-      <div className="flex gap-2" onKeyDown={e => { if (e.repeat) e.preventDefault() }}>
+      <div className="flex items-center gap-2" onKeyDown={e => { if (e.repeat) e.preventDefault() }}>
         <Button type="button" variant="outline" disabled={pending || offline} onClick={() => decide(false)}>
           {approval.kind === "question" ? "Skip" : "Deny"}</Button>
         {questions.length > 0 && <Button type="submit" disabled={!complete || pending || offline}>Answer</Button>}
+        {questions.length > 1 && !complete && <span className="text-small text-muted-foreground">{answered} of {questions.length} answered</span>}
         {approval.kind !== "question" && <Button type="button" disabled={pending || offline || codex !== "ready"}
           onClick={e => { if (e.detail < 2) decide(true) }}>Allow once</Button>}
       </div>

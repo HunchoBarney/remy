@@ -106,6 +106,7 @@ it("answers a question with an option, several, or his own words", async () => {
   const boxes = [...v.el.querySelectorAll<HTMLInputElement>("input[type=radio], input[type=checkbox]")]
   expect(v.button("Answer").disabled).toBe(true)
   await act(async () => { boxes[0].click() })
+  expect(v.text()).toContain("1 of 2 answered")
   await act(async () => { boxes[2].click() })
   await act(async () => { boxes[3].click() })
   await v.type("Another answer", "Neither")
