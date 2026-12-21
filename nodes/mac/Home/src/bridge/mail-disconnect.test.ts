@@ -1,0 +1,99 @@
+import { expect, it } from "vitest"
+import { RemyClient } from "./client"
+import type { Inbound, Outbound } from "./types"
+
+const gmail = { slug: "gmail", name: "Gmail", status: "connected" } as const
+const outlook = { ...gmail, slug: "outlook", name: "Outlook" }
+const rows = ["gmail", "gmail", "outlook"].map((app, i) => ({
+  id: `${app}:${"abc"[i].repeat(64)}:message`, app, at: 1, title: `Subject ${i}`,
+  name: `Contact ${i}`, handle: `sender${i}@example.test`, kind: "waiting" as const,
+}))
+const threads = rows.map(({ id, title, at }) => ({ id: `case-${id}`, title, item: id, at, detail: title }))
+
+function setup() {
+  let push: (message: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: message => sent.push(message), subscribe: fn => { push = fn; return () => {} } })
+  client.start()
+  push({ type: "connection", state: "online" })
+  push({ type: "features", types: ["bots.v1"] })
+  push({ type: "apps", apps: [gmail, outlook] })
+  const feed = () => ({
+    type: "feed" as const, id: sent.filter(m => m.type === "feed.get").at(-1)!.id, items: rows,
+    contacts: rows, waitingOn: threads, botRevision: 1,
+  })
+  push(feed())
+  const visible = (start: number) => {
+    expect(client.state.waitingOn).toEqual(threads.slice(start))
+    expect(client.contacts.snapshot().work).toEqual(rows.slice(start))
+    expect(client.state.feed).toEqual(rows.slice(start))
+  }
+  visible(0)
+  return { push, sent, client, feed, visible }
+}
+
+it("drops disconnected subjects and contacts before a failed refresh, including pending details, feeds and bot replies", async () => {
+  const { push, sent, client, feed, visible } = setup()
+  const pending = client.bots()
+  const request = sent.at(-1)!.id
+  client.setReplyDraft(rows[0].id, "Private edit")
+  client.loadFeedDetail(rows[0].id)
+  const detail = sent.at(-1)!.id
+  client.refreshFeed()
+  const late = feed()
+  push({ type: "apps", apps: [outlook] })
+  visible(2)
+  expect(client.state.replyEdits).toEqual({})
+  push({ type: "error", id: detail, error: "That item has gone; refresh the feed." })
+  expect(client.state.unavailableFeedDetails).toEqual({})
+  push(late)
+  push({ type: "bots", id: request, revision: 2, tracking: true, bots: [], history: [], waitingOn: threads })
+  await pending
+  client.refreshFeed()
+  push({ type: "error", id: feed().id, error: "Refresh failed" })
+  visible(2)
+  client.dispose()
+})
+
+it("retires just one Gmail mailbox and blocks delayed rows for it, including after a failed refresh", () => {
+  const { push, client, feed, visible } = setup()
+  client.refreshFeed()
+  const removed = { slug: "gmail", mailKey: "a".repeat(64) }
+  const changed = { type: "apps" as const, apps: [{ ...gmail, account: "Remaining" }, outlook], removed }
+  push(changed)
+  visible(1)
+  push(feed())
+  visible(1)
+  client.refreshFeed()
+  push({ type: "error", id: feed().id, error: "No response" })
+  push({ ...feed(), id: undefined })
+  visible(1)
+  client.dispose()
+})
+
+it("applies confirmed retirement without an inventory response or successful refresh", () => {
+  const { push, client, feed, visible } = setup()
+  client.refreshFeed()
+  const retired = { type: "apps" as const, removed: { slug: "gmail" } }
+  push(retired as unknown as Inbound)
+  expect(client.state.apps).toEqual([outlook])
+  visible(2)
+  push({ type: "error", id: feed().id, error: "No response" })
+  client.refreshFeed()
+  push(feed())
+  visible(2)
+  client.dispose()
+})
+
+it("does not let a pre-unlink inventory response enable an old feed after confirmed retirement", () => {
+  const { push, sent, client, feed, visible } = setup()
+  client.loadApps()
+  const pending = sent.at(-1)!.id
+  push({ type: "apps", removed: { slug: "gmail" } } as unknown as Inbound)
+  push({ type: "apps", id: pending, apps: [gmail, outlook] })
+  client.refreshFeed()
+  push(feed())
+  visible(2)
+  expect(client.state.apps).toEqual([outlook])
+  client.dispose()
+})

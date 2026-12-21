@@ -46,7 +46,7 @@ function fixture() {
       usage: { input_tokens: 100, output_tokens: 100, total_tokens: 200 } }));
     while (work.length) await work.shift();
   };
-  return { ws, attachment, internals, sockets, run, stop, home, started, spend, dispatched, reply, charges, finish, calls: () => calls };
+  return { ws, attachment, internals, sockets, run, stop, send, sent, home, started, spend, dispatched, reply, charges, finish, calls: () => calls };
 }
 
 test("no request still waiting for admission survives Stop, socket replacement or close", async () => {
@@ -149,4 +149,43 @@ test("a disconnected device cannot commit a late result or keep an approval", as
   await f.home.installSignedOut("mac");
   await f.finish();
   assert.deepEqual(f.internals.bots.snapshot().history.map(r => [r.state, r.result]), [["stopped", undefined], ["stopped", undefined]]);
+});
+
+test("a Gmail unlink retires the in-flight inventory and notifies both Macs even if relisting fails", async () => {
+  const f = fixture();
+  const other: unknown[] = [];
+  f.sockets.push({ ...f.ws, deserializeAttachment: () => ({ ...f.attachment, node: "other", conn: "2" }),
+    send: (data: string) => other.push(JSON.parse(data)) });
+  const inventory = Promise.withResolvers<void>();
+  const inside = f.home as unknown as {
+    apps: () => Promise<unknown>;
+    cloudReads: (home: string, checkCalendar: boolean) => Promise<{ gmail: { allowed?: () => boolean }[] }>;
+  };
+  inside.apps = async () => ({
+    activeAccounts: async () => { await inventory.promise; return [{ app: "gmail", id: "old" }]; },
+    disconnect: async () => {},
+    list: async () => { throw new Error("listing failed"); },
+  });
+  const pending = inside.cloudReads("test", false);
+  await f.send({ type: "apps.disconnect", slug: "gmail" });
+  await f.finish();
+  inventory.resolve();
+  const { gmail } = await pending;
+  assert.equal(gmail[0].allowed?.(), false);
+  for (const frames of [f.sent, other]) {
+    assert.ok(frames.some((m: any) => m.type === "apps" && m.removed?.slug === "gmail" && !m.apps));
+  }
+});
+
+test("unlinking Gmail does not retire a connected Outlook mailbox from the refreshed inventory", async () => {
+  const f = fixture();
+  Object.assign(f.attachment, { scanProgress: true });
+  Object.assign(f.home, {
+    apps: async () => ({ disconnect: async () => {}, list: async () => [] }),
+    outlookMailEnabled: () => true,
+    outlookSources: async () => [{ app: "outlook" }],
+  });
+  await f.send({ type: "apps.disconnect", slug: "gmail", id: "unlink" });
+  await f.finish();
+  assert.deepEqual(f.sent.at(-1), { type: "apps", id: "unlink", apps: [{ slug: "outlook", name: "Outlook", status: "connected" }] });
 });

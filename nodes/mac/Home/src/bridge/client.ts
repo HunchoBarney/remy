@@ -535,7 +535,36 @@ export class RemyClient {
   private waiting(waitingOn?: WaitingOn[], revision?: number) {
     if (!waitingOn || revision === undefined || revision < this.waitingRevision) return {}
     this.waitingRevision = revision
-    return { waitingOn }
+    return { waitingOn: waitingOn.filter(row => !row.item || this.contacts.mailVisible(row.item)) }
+  }
+
+  private inventory(message: Extract<Inbound, { type: "apps" }> & { removed?: { slug: string; mailKey?: string } }) {
+    const s = this.state
+    const { removed } = message
+    const next = "apps" in message && Array.isArray(message.apps) ? message.apps : undefined
+    if (!next && !removed) return
+    if (removed) this.cancelReads("load-apps")
+    this.contacts.inventory(s.apps, next, removed)
+    const visible = (id: string) => this.contacts.mailVisible(id)
+    for (const [id, item] of this.feedDetailPreviews) {
+      if (visible(item.id)) continue
+      this.pending.delete(id)
+      this.feedDetailPreviews.delete(id)
+    }
+    const feed = s.feed.filter(item => visible(item.id))
+    const suggestions = s.suggestions.filter(item => visible(item.id))
+    this.set({
+      apps: next ?? s.apps.filter(app => removed?.mailKey || app.slug !== removed?.slug),
+      loaded: { ...s.loaded, apps: s.loaded.apps || !!next },
+      feed, suggestions,
+      waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
+      replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
+      unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
+    })
+    if (removed || feed.length !== s.feed.length || suggestions.length !== s.suggestions.length) {
+      clearSnapshot()
+      this.save()
+    }
   }
 
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
@@ -1267,11 +1296,11 @@ export class RemyClient {
           loading: !confirmed && (s.calendar?.loading ?? true) } })
       }
       case "suggestion":
-        if (!message.suggestion) return
+        if (!message.suggestion || !this.contacts.mailVisible(message.suggestion.id)) return
         return this.set({ suggestions: [...s.suggestions.filter((x) => x.id !== message.suggestion.id), message.suggestion], suggestionsUsed: s.suggestionsUsed + (message.suggestion.kind === "brief" || s.suggestions.some((x) => x.id === message.suggestion.id) ? 0 : 1) })
       case "suggestions":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ suggestions: list(message.suggestions, s.suggestions), suggestionsUsed: message.used ?? 0 })
+        return this.set({ suggestions: list(message.suggestions, s.suggestions).filter(row => this.contacts.mailVisible(row.id)), suggestionsUsed: message.used ?? 0 })
       case "features": {
         const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
@@ -1380,8 +1409,7 @@ export class RemyClient {
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
-        if (Array.isArray(message.apps)) this.contacts.inventory(s.apps, message.apps)
-        this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
+        this.inventory(message)
         if (s.scan) this.scanStatus()
         return
       case "device.state":
@@ -1402,7 +1430,7 @@ export class RemyClient {
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
         const requested = message.id && this.pending.get(message.id) === "load-feed"
-        if (requested && Array.isArray(message.items)) this.contacts.update(message.contacts, s.loaded.apps && !s.stale.apps ? s.apps : undefined)
+        if (requested && Array.isArray(message.items)) this.contacts.update(message.contacts)
         if (message.id) this.pending.delete(message.id)
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
@@ -1413,7 +1441,7 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
-        const feed = this.feedWithReceipts(list(message.items, s.feed))
+        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {
           for (const { id, at } of feed) {

@@ -142,6 +142,7 @@ export type BrainIn =
   | { type: "error"; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[] }
+  | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string; key?: string } }
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }

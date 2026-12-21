@@ -3221,9 +3221,16 @@ export class Home extends DurableObject<Env> {
           if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
           this.feed.invalidate(String(message.slug ?? ""));
           this.followups.disconnect(String(message.slug ?? ""));
+          if (home && (message.slug === "gmail" || message.slug === "outlook")) {
+            const removed = JSON.stringify({ type: "apps", removed: { slug: message.slug } });
+            for (const socket of this.ctx.getWebSockets()) {
+              if (attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, removed);
+            }
+          }
           this.calendar.invalidate(String(message.slug ?? ""));
           this.tasks.invalidate(String(message.slug ?? ""), true);
-          return send({ type: "apps", id: message.id, apps: apps ? await apps.list() : [] });
+          const outlook = attached(ws).scanProgress && message.slug !== "outlook" ? await this.outlookSources(home) : [];
+          return send({ type: "apps", id: message.id, apps: this.withOutlookMailStatus(ws, apps ? await apps.list() : [], outlook.length > 0) });
         } finally {
           release?.();
         }
@@ -3293,6 +3300,7 @@ export class Home extends DurableObject<Env> {
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       }
       case "feed.detail": {
+        const current = this.feed.current();
         const item = this.feed.item(String(message.item ?? ""), true);
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const outlook = item.app === "outlook";
@@ -3321,11 +3329,13 @@ export class Home extends DurableObject<Env> {
           }
           run = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
         }
+        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         const detail = await this.feed.detail(item, run, timeZone).catch((error) => {
           console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
           throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
         });
         if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
       }
@@ -4094,18 +4104,24 @@ export class Home extends DurableObject<Env> {
     preferredCalendar?: string, requireSelectedCalendar = false): Promise<{
     apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
   }> {
+    const current = this.feed.current();
     const client = await this.apps(home, true, canDispatch);
     if (!client) return { apps: [], feedApps: [], gmail: [] };
     const [active, outlook] = await Promise.all([client.activeAccounts(signal, requireSelectedCalendar),
       requireSelectedCalendar ? [] : this.outlookSources(home, signal, canDispatch)]);
     const calendars = active.filter(({ app }) => app === "googlecalendar");
     const mailboxes = active.filter(({ app }) => app === "gmail");
-    const gmail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => ({
-      app: "gmail",
-      account: id, key: await sha256(id), multi: active.filter((account) => account.app === app).length > 1,
-      run: (tool: string, args: Record<string, unknown>, deadline?: AbortSignal) =>
-        client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, { app, id }),
-    })));
+    const gmail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => {
+      const key = await sha256(id);
+      const allowed = () => !this.wiped && current(`gmail:${key}:`);
+      return {
+        app: "gmail", account: id, key, multi: mailboxes.length > 1, allowed,
+        run: (tool, args, deadline) => {
+          if (!allowed()) throw new Refusal("That Gmail connection changed. Refresh Inbox.");
+          return client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, { app, id });
+        },
+      };
+    }));
     const defaultId = checkCalendar && calendars.length
       ? await client.connectedAccount("googlecalendar", signal).catch(() => undefined) : undefined;
     const selected = calendars.find(({ id }) => id === defaultId);
