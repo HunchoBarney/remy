@@ -21,17 +21,31 @@ export function retryableLazy<P extends object>(load: () => Promise<{ default: C
   }
 }
 
-/** Keeps the shell and sidebar when the open view can't load or render, with a Retry that loads it again. */
-export class ViewBoundary extends Component<{ children: ReactNode }, { error: boolean }> {
+function reloadFailed() {
+  failed.forEach((reset) => reset())
+  failed.clear()
+}
+
+/**
+ * Keeps the shell and sidebar when the open view can't load or render, with a Retry that loads it again. Each view
+ * mounts its own boundary, so opening a view whose chunk failed earlier tries it once more before showing the row.
+ * `onRetry` gets focus somewhere stable before the Retry button goes away.
+ */
+export class ViewBoundary extends Component<{ children: ReactNode; onRetry?: () => void }, { error: boolean }> {
   state = { error: false }
+
+  constructor(props: { children: ReactNode; onRetry?: () => void }) {
+    super(props)
+    reloadFailed()
+  }
 
   static getDerivedStateFromError() {
     return { error: true }
   }
 
   retry = () => {
-    failed.forEach((reset) => reset())
-    failed.clear()
+    this.props.onRetry?.()
+    reloadFailed()
     this.setState({ error: false })
   }
 
