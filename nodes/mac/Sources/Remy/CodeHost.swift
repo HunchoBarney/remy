@@ -67,7 +67,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             present: { [weak self] copy in
                 guard let self else { throw CodeError.unavailable }
                 try await self.present(copy, generation)
-            }
+            },
+            terminal: { @MainActor [weak self] in (self?.terminal?.state ?? .unavailable, self?.terminal?.workspace) }
         )
         self.sessions = sessions
         self.account = account
