@@ -171,7 +171,7 @@ export class Runners {
       }
       if (command.op === "start") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
-      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner });
+      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: true });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
     });
   }
@@ -206,6 +206,7 @@ export class Runners {
           const from = store.need("thread", above!.thread);
           work.createThread({ id: thread, title, agent: above!.agent, project: from.project, parent: from.id, runner, read_only: from.read_only });
         } else if (above ? place.id !== above.thread && place.parent !== above.thread : place.workspace?.runner !== runner || place.state === "stopped" || place.archived) refuse();
+        if (work.activeRuns(thread).some((other) => other.sent && other.runner !== runner)) refuse();
         const run = work.startRun(thread, { title, parent, runner, begun: id, agent: above?.agent, issue: above?.issue });
         if (reason) store.set("run", run, { reason });
       });
@@ -288,6 +289,7 @@ export class Runners {
       }
       case "workspace": {
         const { type: _, ...workspace } = report;
+        if (store.all("run", { thread: run.thread }).some((other) => other.runner !== run.runner && other.started_at && other.created_at > run.created_at)) return;
         return void store.set("thread", store.need("thread", run.thread), { workspace: { runner: run.runner!, ...workspace } });
       }
       case "usage": return void store.set("run", run, { usage: report.usage });
@@ -314,7 +316,8 @@ export class Runners {
       const plans = queued.map((run) => {
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
-        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : !runner ? "Waiting for a device to run it."
+        const agent = store.need("agent", run.agent);
+        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : !runner ? "Waiting for a device to run it."
           : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel ? `Waiting for other work on ${runner.name} to finish.` : undefined;
         threads.add(run.thread);
         if (!wait) busy.set(run.runner!, taken + 1);

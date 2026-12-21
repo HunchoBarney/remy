@@ -1,21 +1,26 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { createInstallAdmin, type InstallRef, type InstallTier, type MemberPlan } from "./admin.ts";
-import { type AlertDelivery, createApp, type CrashStore, type MeteredSession, type RateLimiter } from "./app.ts";
+import { type AlertDelivery, createApp, type CrashStore, type MeteredSession, type PhoneSession, type RateLimiter, upstreamFailure } from "./app.ts";
 import { type BillingAccountClient, billingUnavailable, createBillingAccount, createBillingRoutes, stripeClient, stripeWebhook } from "./billing.ts";
 import { loadBetaFallbackUntil, loadStripeBilling } from "./billing-state.ts";
 import { type Config, configuredPause, loadConfig, loadPlans } from "./config.ts";
-import { type Alert, Ledger, type LedgerClient, type PcJoinCommand, type PcJoinInput, type PcJoinOutcome, type Sql } from "./ledger.ts";
-import { Meter, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
+import { type Alert, type Denial, Ledger, type LedgerClient, type PcJoinCommand, type PcJoinInput, type PcJoinOutcome, type Sql } from "./ledger.ts";
+import { Meter, type MeterHost, type MeterState, type SidebandHandlers, type SidebandSocket } from "./meter.ts";
+import { PhoneCall, type PhoneRecord, type PhoneStorage } from "./phone.ts";
 
 interface Env {
   LEDGER: DurableObjectNamespace;
   LIVE_METER: DurableObjectNamespace;
+  PHONE_CALLS?: DurableObjectNamespace;
   BILLING_ACCOUNTS?: DurableObjectNamespace;
   CRASH_REPORTS?: CrashStore;
   IP_LIMITER?: RateLimiter;
   ALERTS?: { send(message: { to: string; from: string; subject: string; text: string }): Promise<unknown> };
   [name: string]: unknown;
 }
+
+/** Carries an admitted `PhoneSession` to its object, which only this Worker can reach. */
+const PHONE_SESSION = "x-remy-phone-session";
 
 const ledgerOf = (env: Env) => env.LEDGER.get(env.LEDGER.idFromName("ledger")) as unknown as LedgerClient;
 const sqlOf = (ctx: DurableObjectState): Sql => ({
@@ -185,6 +190,37 @@ async function attachSideband(config: Config, sessionID: string, handlers: Sideb
   return socket;
 }
 
+/** A meter that reports to the ledger and keeps its state in its object's storage. */
+function ledgerMeter(
+  config: Config, storage: Pick<PhoneStorage, "put">, session: MeteredSession & { enrolledAt?: number },
+  host: Pick<MeterHost, "attach" | "wakeAt"> & { ledger: Pick<LedgerClient, "addLiveUsage" | "endLiveSession"> }, state?: MeterState,
+): Meter {
+  const { ledger, attach, wakeAt } = host;
+  return new Meter({
+    ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds, startedAt: session.enrolledAt,
+  }, {
+    now: Date.now,
+    attach,
+    report: (usage) => ledger.addLiveUsage({
+      installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
+      anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
+    }),
+    wakeAt,
+    save: async (state) => {
+      await storage.put("state", state);
+      if (!state.done) return;
+      await ledger.endLiveSession({
+        sessionID: session.sessionID,
+        unresolved: state.terminal?.unresolved ? {
+          installID: session.installID, budget: session.budget, observedAt: state.terminal.observedAt ?? Date.now(),
+          recordedAt: Date.now(), seconds: state.billed.weighted, cents: state.billed.cents,
+        } : undefined,
+      });
+      await storage.put("completed", true);
+    },
+  }, state);
+}
+
 /**
  * Meters one GPT-Live session, one object per session id. It holds the
  * sideband socket, reports usage to the ledger and wakes on alarms to
@@ -217,30 +253,73 @@ export class LiveMeter extends DurableObject<Env> {
     const session = (await storage.get("session")) as (MeteredSession & { enrolledAt?: number }) | undefined;
     if (!session) return undefined;
     const config = loadConfig(this.env);
-    this.meter = new Meter({
-      ...config.metering, unattachedCents: config.prices.liveSessionCents, maxSeconds: session.maxSeconds, startedAt: session.enrolledAt,
-    }, {
-      now: Date.now,
+    this.meter = ledgerMeter(config, storage, session, {
+      ledger: ledgerOf(this.env),
       attach: (handlers) => attachSideband(config, session.sessionID, handlers),
-      report: (usage) => ledgerOf(this.env).addLiveUsage({
-        installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
-        anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
-      }),
       wakeAt: (at) => storage.setAlarm(at ?? Date.now() + 60_000),
-      save: async (state) => {
-        await storage.put("state", state);
-        if (!state.done) return;
-        await ledgerOf(this.env).endLiveSession({
-          sessionID: session.sessionID,
-          unresolved: state.terminal?.unresolved ? {
-            installID: session.installID, budget: session.budget, observedAt: state.terminal.observedAt ?? Date.now(),
-            recordedAt: Date.now(), seconds: state.billed.weighted, cents: state.billed.cents,
-          } : undefined,
-        });
-        await storage.put("completed", true);
-      },
     }, (await storage.get("state")) as MeterState | undefined);
     return this.meter;
+  }
+}
+
+/**
+ * Opens a primary Live WebSocket with the owner's key. No session exists
+ * until `session.start` is sent on it. The timeout is cancelled once OpenAI
+ * answers: a signal that fires later would cut the open socket.
+ */
+async function openLiveSocket(config: Config): Promise<WorkerWebSocket | Denial> {
+  const handshake = new AbortController();
+  const timeout = setTimeout(() => handshake.abort(), 5_000);
+  try {
+    const response = await fetch(`${config.openAIBaseURL}/v1/live/sessions`, {
+      headers: { Upgrade: "websocket", Authorization: `Bearer ${config.openAIKey}` },
+      signal: handshake.signal,
+    });
+    return response.webSocket ?? upstreamFailure(response.status);
+  } catch {
+    return { status: 502, code: "upstream_error", message: "The model provider couldn't be reached." };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Holds one phone call's two sockets, one object per admitted slot (see
+ * `PhoneCall`). Mid-call writes skip the output gate, which would hold audio
+ * back until each one is confirmed. Losing the last of them in a crash
+ * only bills up to the one before.
+ */
+export class PhoneLive extends DurableObject<Env> {
+  private call?: PhoneCall;
+
+  async fetch(request: Request): Promise<Response> {
+    const session = JSON.parse(decodeURIComponent(request.headers.get(PHONE_SESSION) ?? "")) as PhoneSession;
+    await this.ctx.storage.put("session", session);
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.call = this.load(session);
+    await this.call.open(server);
+    return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+  }
+
+  async alarm() {
+    const session = (await this.ctx.storage.get("session")) as PhoneRecord | undefined;
+    if (session) await (this.call ??= this.load(session)).alarm();
+  }
+
+  private load(session: PhoneRecord): PhoneCall {
+    const config = loadConfig(this.env);
+    const { storage } = this.ctx;
+    const relaxed: PhoneStorage = {
+      get: (key) => storage.get(key),
+      put: (key, value) => storage.put(key, value, { allowUnconfirmed: true }),
+      setAlarm: (at) => storage.setAlarm(at, { allowUnconfirmed: true }),
+      deleteAll: () => storage.deleteAll(),
+    };
+    return new PhoneCall(session, {
+      config, storage: relaxed, ledger: ledgerOf(this.env),
+      connect: () => openLiveSocket(config),
+      meter: (metered, host, state) => ledgerMeter(config, relaxed, metered, host, state),
+    });
   }
 }
 
@@ -317,6 +396,11 @@ export default {
         const meter = env.LIVE_METER.get(env.LIVE_METER.idFromName(session.sessionID)) as unknown as LiveMeter;
         return meter.start(session);
       },
+      openPhone: env.PHONE_CALLS && ((session) => {
+        const phones = env.PHONE_CALLS!;
+        return (phones.get(phones.idFromName(session.slot)) as { fetch(request: Request): Promise<Response> }).fetch(
+          new Request("https://phone/", { headers: { Upgrade: "websocket", [PHONE_SESSION]: encodeURIComponent(JSON.stringify(session)) } }));
+      }),
     });
     return app.fetch(request, env, ctx as never);
   },
