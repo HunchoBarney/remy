@@ -122,7 +122,12 @@ const view = (label, act) => async (page, measure) => {
 const scenarios = {
   "idle-visible": async (_page, measure) => ({ idle: await measure("idle") }),
   "idle-blurred": async (page, measure) => { await page.evaluate(() => __load.set("blurred")); return { idle: await measure("idle") } },
-  "idle-hidden": async (page, measure) => { await page.evaluate(() => __load.set("hidden")); await page.waitForTimeout(1000); return { idle: await measure("idle") } },
+  "idle-hidden": async (page, measure) => {
+    await page.evaluate(() => __load.set("hidden"))
+    // Past the 15 s answer timers of the requests Home sent on opening (client.ts ANSWER_MS): those are one-offs.
+    await page.waitForTimeout(Math.max(1000, 16_000 - settleMs))
+    return { idle: await measure("idle") }
+  },
   "idle-reduce-motion": async (_page, measure) => ({ idle: await measure("idle") }),
   "home": async (page, measure) => ({ active: await measure("active", () => wheel(page, windowMs - 500, "main .overflow-y-auto, .overflow-y-auto")), settled: await measure("settled") }),
   "chat": view("Chat", async (page) => {
