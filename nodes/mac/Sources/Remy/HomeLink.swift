@@ -121,6 +121,7 @@ final class HomeLink {
         self.eventKit = eventKit ?? HomeEventKit(defaults: defaults)
         window.onMessage = { [weak self] message in self?.receive(message) }
         window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
+        window.notes.identity = { [weak self] in self?.notesIdentity() }
     }
 
     // MARK: the saved Home
@@ -177,7 +178,17 @@ final class HomeLink {
     /// another account is forgotten before it could show.
     func savedHome(account: String) {
         if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
+        _ = savedHomeKey()
         defaults.set(account, forKey: Self.savedHomeAccountName)
+    }
+
+    func notesIdentity() -> NotesBridge.Identity? {
+        guard held?() != true, let account = defaults.string(forKey: Self.savedHomeAccountName), !account.isEmpty,
+              let token = localSignIn(), !token.isEmpty,
+              defaults.string(forKey: Self.savedHomeSignInName) == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined()
+        else { return nil }
+        let key = Self.accountKey(account)
+        return .init(account: key, session: homeEpoch + ":" + key)
     }
 
     #if DEBUG
@@ -403,6 +414,14 @@ final class HomeLink {
             }
             guard allowed else { return window.send(["type": "error", "id": id, "error": "That setting isn't available in this version of Remy."]) }
         }
+        if type == "memory.remember" {
+            guard let identity = notesIdentity(), identity.session == message["session"] as? String,
+                  features?.contains(type) == true, let text = message["text"] as? String, (1...500).contains(text.utf16.count)
+            else { return window.send(["type": "error", "id": id, "error": "Memory is unavailable."]) }
+            return forward(["type": type, "id": id, "text": text]) { [weak self] in
+                self?.window.send(["type": "error", "id": id, "error": "Remy couldn't confirm the save. Check Memory before trying again."])
+            }
+        }
         if type == "history.delete", let conversation = message["conversation"] as? String, conversation.hasPrefix("mac-local-") {
             let turns = sessionChat.first(where: { $0.conversation == conversation })?.turns ?? []
             sessionChat.removeAll { $0.conversation == conversation }
@@ -474,7 +493,7 @@ final class HomeLink {
                     if brain.appOnly { return }
                     ok(id)
                     forgetHome()
-                    window.close()
+                    window.closeForSignOut()
                 case .ownerHome:
                     window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
                 case .failed:
@@ -731,6 +750,7 @@ final class HomeLink {
         ]
         if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
+        if window.webView != nil { settings["notes_session"] = notesIdentity()?.session }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
         if var native = native?() {
             native.account = signedIn

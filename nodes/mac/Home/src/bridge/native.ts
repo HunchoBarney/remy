@@ -3,7 +3,7 @@ import type { Bridge, Inbound, Outbound } from "./types"
 declare global {
   interface Window {
     remyAppOnly?: boolean
-    webkit?: { messageHandlers?: { remy?: { postMessage(message: unknown): void } } }
+    webkit?: { messageHandlers?: { remy?: { postMessage(message: unknown): void }; remyNotes?: { postMessage(message: {session: string; request: import("./notes").NotesRequest}): Promise<import("./notes").NotesReply> } } }
     remy?: { receive(message: Inbound): void }
   }
 }

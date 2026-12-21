@@ -29,12 +29,13 @@ import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
 import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
+import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
 /** Views first paint never needs load on their own, then once the page is idle, so opening one never waits. */
 const later = {
   calendar: () => import("@/views/calendar").then((m) => ({ default: m.CalendarView })),
   devices: () => import("@/views/devices").then((m) => ({ default: m.DevicesView })),
-  memory: () => import("@/views/memory").then((m) => ({ default: m.Memory })),
+  memory: () => import("@/views/notes").then((m) => ({ default: m.NotesView })),
 }
 const CalendarView = lazy(later.calendar)
 const DevicesView = lazy(later.devices)
@@ -198,11 +199,31 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
 
 const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
 
+function NoteResults({ query, select }: { query: string; select: (id: string) => void }) {
+  const { notes } = useNotebook()
+  const matches = matchingNotes(notes, query).slice(0, 6)
+  return matches.length > 0 && <CommandGroup heading="Notes on this Mac">
+    {matches.map(note => <CommandItem key={note.id} value={`note ${note.id} ${query}`} onSelect={() => select(note.id)}>
+      <NotebookText /><span className="truncate">{noteTitle(note)}</span>
+    </CommandItem>)}
+  </CommandGroup>
+}
+
 export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
   const client = useClient()
   const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
-  const [view, setView] = useState<View>("home")
+  const [view, setView] = useState<View>(() => !native && new URLSearchParams(location.search).get("gallery") === "notes" ? "memory" : "home")
+  const [memoryTarget, setMemoryTarget] = useState<{ tab?: "notes"; id: string; query?: string }>()
+  useEffect(() => {
+    const lookup = (event: Event) => {
+      event.preventDefault()
+      setMemoryTarget({ tab: "notes", id: "", query: (event as CustomEvent<string>).detail })
+      setView("memory")
+    }
+    window.addEventListener("remy:find-note", lookup)
+    return () => window.removeEventListener("remy:find-note", lookup)
+  }, [])
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
   const sidebar = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
@@ -218,7 +239,6 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const [query, setQuery] = useState("")
   const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
   const sidebarButton = useRef<HTMLButtonElement>(null)
-  const [memoryTarget, setMemoryTarget] = useState<{ id: string }>()
   const [chatTarget, setChatTarget] = useState<{ id: string }>()
   useEffect(() => {
     if (view !== "memory") setMemoryTarget(undefined)
@@ -406,6 +426,10 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               ))}
             </CommandGroup>
           )}
+          {palette && !!query.trim() && <NoteResults query={query} select={id => run(() => {
+            setMemoryTarget({ tab: "notes", id })
+            setView("memory")
+          })} />}
           <CommandGroup heading="Go to">
             {nav.map(({ view: v, label, icon: Icon }, i) => (
               <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>

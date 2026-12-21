@@ -37,10 +37,10 @@ export const SECRETS = /\b(passwords?|passcodes?|pins?|(?:pin|door|gate|garage|a
 export const FACT_KINDS = ["preference", "person", "place", "routine", "note"] as const;
 export type FactKind = (typeof FACT_KINDS)[number];
 
-export interface Fact { id: number; kind: FactKind; text: string; at: number }
+export interface Fact { id: number; kind: FactKind; text: string; at: number; fromNote?: true }
 
 /** One entry on the Memory page: a fact saved with remember (`fact-<id>`), or something learned from conversations (the store's own id). */
-export interface MemoryItem { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
+export interface MemoryItem { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: true }
 
 export const saved = (fact: Fact): MemoryItem => ({ ...fact, id: `fact-${fact.id}`, source: "saved" });
 
@@ -64,16 +64,23 @@ export function keywords(text: string): Set<string> {
     .map((word) => (word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word)));
 }
 
-const row = (r: Record<string, unknown>): Fact => ({ id: Number(r.id), kind: r.kind as FactKind, text: String(r.text), at: Number(r.at) });
+const row = (r: Record<string, unknown>): Fact => ({
+  id: Number(r.id), kind: r.kind as FactKind, text: String(r.text), at: Number(r.at), ...(r.from_note ? { fromNote: true } : {}),
+});
 
 /** Memory in the home Durable Object's SQLite: one `facts` table. */
 export class SqlMemory implements Memory {
   constructor(readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
+    try {
+      sql.exec("ALTER TABLE facts ADD COLUMN from_note INTEGER NOT NULL DEFAULT 0");
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
   }
 
   private all(): Fact[] {
-    return this.sql.exec("SELECT id, kind, text, at FROM facts ORDER BY at DESC, id DESC").toArray().map(row);
+    return this.sql.exec("SELECT id, kind, text, at, from_note FROM facts ORDER BY at DESC, id DESC").toArray().map(row);
   }
 
   async recall(query: string, limit: number): Promise<Fact[]> {
@@ -86,16 +93,20 @@ export class SqlMemory implements Memory {
       .map(({ fact }) => fact);
   }
 
-  async remember(text: string, kind: FactKind, replaces: number[] = []): Promise<Fact> {
+  async remember(text: string, kind: FactKind, replaces: number[] = [], options?: { fromNote: true }): Promise<Fact> {
     const clean = text.trim().replace(/\s+/g, " ");
-    const same = this.all().find((fact) => fact.text.toLowerCase() === clean.toLowerCase());
+    const facts = this.all();
+    const same = facts.find((fact) => fact.text.toLowerCase() === clean.toLowerCase());
+    const fromNote = options?.fromNote || same?.fromNote || facts.some((fact) => fact.fromNote && replaces.includes(fact.id));
     for (const id of replaces) if (id !== same?.id) this.sql.exec("DELETE FROM facts WHERE id = ?", id);
     const at = this.now();
     if (same) {
-      this.sql.exec("UPDATE facts SET kind = ?, at = ? WHERE id = ?", kind, at, same.id);
-      return { ...same, kind, at };
+      if (options?.fromNote) kind = same.kind;
+      const [updated] = this.sql.exec("UPDATE facts SET kind = ?, at = ?, from_note = ? WHERE id = ? RETURNING id, kind, text, at, from_note", kind, at, Number(fromNote), same.id)
+        .toArray().map(row);
+      return updated;
     }
-    const [inserted] = this.sql.exec("INSERT INTO facts (kind, text, at) VALUES (?, ?, ?) RETURNING id, kind, text, at", kind, clean, at)
+    const [inserted] = this.sql.exec("INSERT INTO facts (kind, text, at, from_note) VALUES (?, ?, ?, ?) RETURNING id, kind, text, at, from_note", kind, clean, at, Number(fromNote))
       .toArray().map(row);
     return inserted;
   }

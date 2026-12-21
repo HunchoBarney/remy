@@ -26,7 +26,7 @@ const groups: { kind: FactKind; label: string }[] = [
 
 const factDrafts = homeCache(() => new Map<string, string>())
 
-function FactRow({ fact, onForget, onSaved }: { fact: Fact; onForget: (fact: Fact) => void; onSaved: () => void }) {
+function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget: (fact: Fact) => void; onSaved: () => void; onMakeNote?: (text: string) => void }) {
   const client = useClient()
   const { errors, writing, homeGeneration } = useRemyState()
   const [editing, setEditing] = useState(false)
@@ -55,7 +55,7 @@ function FactRow({ fact, onForget, onSaved }: { fact: Fact; onForget: (fact: Fac
     }
   }
   return (
-    <div className="group rounded-lg px-2.5 py-2 transition-colors duration-150 hover:bg-muted/60">
+    <div data-fact={fact.id} tabIndex={-1} className="group rounded-lg px-2.5 py-2 transition-colors duration-150 focus:bg-muted/70 hover:bg-muted/60">
       {editing ? (
         <Input
           autoFocus
@@ -73,8 +73,9 @@ function FactRow({ fact, onForget, onSaved }: { fact: Fact; onForget: (fact: Fac
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <p className="text-[13px] leading-[18px] text-pretty wrap-anywhere">{fact.text}</p>
-            <p className="mt-0.5 text-[11px] text-faint">{ago(fact.at)}</p>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">{fact.fromNote ? "From note" : fact.source === "learned" ? "Learned" : "Saved"} · {ago(fact.at)}</p>
           </div>
+          {onMakeNote && <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground" onClick={() => onMakeNote(fact.text)}>Make a note</Button>}
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
             <Button size="icon-xs" variant="ghost" aria-label={`Edit “${fact.text}”`} disabled={writing[target]} onClick={() => { setDraft(attempted ?? fact.text); setEditing(true) }}><Pencil /></Button>
             <Button size="icon-xs" variant="ghost" aria-label={`Forget “${fact.text}”`} disabled={writing[target]} onClick={() => onForget(fact)}><X /></Button>
@@ -86,7 +87,7 @@ function FactRow({ fact, onForget, onSaved }: { fact: Fact; onForget: (fact: Fac
   )
 }
 
-export function Memory({ target }: { target?: { id: string } }) {
+export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => void; target?: { id: string } } = {}) {
   const client = useClient()
   const { facts, memorySearch, learning, loaded, errors, connection, writing, homeGeneration } = useRemyState()
   const [query, setQuery] = useState("")
@@ -130,18 +131,19 @@ export function Memory({ target }: { target?: { id: string } }) {
     if (!doomed || client.state.homeGeneration !== homeGeneration || client.state.writing["memory-forget"]) return
     const result = await client.write({ type: "memory.forget", ids: doomed === "all" ? "all" : [doomed.id] }, "memory-forget", "memory")
     if (client.state.homeGeneration !== homeGeneration) return
-    if (doomed === "all" && result?.forgotten !== undefined) toast.success("Saved memory and chat history deleted")
-    else if (result?.forgotten) toast.success("Memory deleted")
+    const later = result?.pending ? " Removing from long-term memory…" : ""
+    if (doomed === "all" && result?.forgotten !== undefined) toast.success(`Saved memory and chat history deleted here.${later}`)
+    else if (result?.forgotten) toast.success(`Forgotten here.${later}`)
   }
 
   return (
     <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-10">
 
-      <div className="mt-5 flex items-start gap-3 rounded-[14px] border bg-card p-3.5">
+      <div className="mt-4 flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <label htmlFor="learning" className="text-[13px] font-medium">Learn from conversations</label>
           <p className="mt-0.5 text-[12px] leading-[17px] text-muted-foreground">
-            {learning ? "Remy saves facts it hears, like a preference or a name. You can always see them here." : "Paused. Remy won't save anything new, but it still uses what's below."}
+            {learning ? "Remy can save preferences and names it hears." : "Paused. You can still save facts yourself."}
           </p>
           <InlineError message={errors.learning} onDismiss={() => client.clearError("learning")} />
         </div>
@@ -178,7 +180,7 @@ export function Memory({ target }: { target?: { id: string } }) {
                     <AnimatePresence initial={false}>
                       {items.map((fact) => (
                         <motion.div layout key={fact.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring}>
-                          <FactRow fact={fact} onForget={setDoomed} onSaved={() => setEditRevision((n) => n + 1)} />
+                          <FactRow fact={fact} onForget={setDoomed} onMakeNote={onMakeNote} onSaved={() => setEditRevision((n) => n + 1)} />
                         </motion.div>
                       ))}
                     </AnimatePresence>
@@ -202,7 +204,7 @@ export function Memory({ target }: { target?: { id: string } }) {
             <AlertDialogTitle>{doomed === "all" ? "Forget everything?" : "Forget this memory?"}</AlertDialogTitle>
             <AlertDialogDescription>{doomed === "all"
               ? "Deletes your saved memories and saved chat history."
-              : "Deletes this memory and may remove entire saved chat messages that mention it."}</AlertDialogDescription>
+              : "Deletes this memory and may remove entire saved chat messages that mention it."} Notes on this Mac stay intact.</AlertDialogDescription>
           </AlertDialogHeader>
           {doomed && doomed !== "all" && <p className="text-body break-words">{doomed.text}</p>}
           <AlertDialogFooter>

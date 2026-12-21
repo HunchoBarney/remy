@@ -346,8 +346,8 @@ function Privacy({ go }: { go?: (view: View) => void }) {
         </Row>
       </Group>
       <Group title="This Mac">
-        <Row label="Remove Remy from this Mac" hint="Quits Remy and deletes it and its settings from this Mac. Your home, memory and apps stay in your account.">
-          <Confirm label="Remove…" title="Remove Remy from this Mac?" text="Remy quits and deletes itself and its settings from this Mac. Your home, memory and connected apps stay in your account." action="Remove Remy" onConfirm={() => client.send({ type: "remy.remove" }, "settings")} />
+        <Row label="Remove Remy from this Mac" hint="Removes the app and its settings. Your notes stay on this Mac.">
+          <Confirm label="Remove…" title="Remove Remy from this Mac?" text="Remy quits and moves to the Trash. Its settings, saved sign-in tokens and logs are deleted. Your notes, including trashed notes and saved versions, stay on this Mac. Your home, memory and connected apps stay in your account." action="Remove Remy" onConfirm={() => client.send({ type: "remy.remove" }, "settings")} />
         </Row>
       </Group>
     </>

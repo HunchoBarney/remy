@@ -11,7 +11,13 @@
     "bench": "node bench/open.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@floating-ui/react-dom": "^2.1.9",
+    "@lezer/markdown": "^1.8.3",
     "@meteocons/svg-static": "^0.1.0",
     "@number-flow/react": "^0.6.2",
     "border-beam": "^1.4.1",
@@ -19,6 +25,7 @@
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
     "cn": "^0.5.2",
+    "d3-force": "^3.0.1",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.79.0",
     "motion": "^14.14.0",
@@ -36,6 +43,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/d3-force": "^3.0.10",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.1",
     "@types/react-dom": "^19.3.0",

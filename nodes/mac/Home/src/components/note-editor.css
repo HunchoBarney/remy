@@ -1,0 +1,89 @@
+.note-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.note-editor .cm-editor .cm-scroller {
+  overflow: visible;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.6;
+  letter-spacing: -0.01em;
+}
+
+.note-editor .cm-content {
+  min-height: 200px;
+  padding: 0;
+  caret-color: var(--ring);
+}
+
+.note-editor .cm-line {
+  padding: 0;
+}
+
+.note-editor .cm-line.note-task {
+  padding-left: 25px;
+  text-indent: -25px;
+}
+
+.note-editor [role="toolbar"] button {
+  width: 28px;
+  height: 28px;
+}
+
+.note-editor [role="toolbar"] button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.75;
+}
+
+.note-editor .note-heading {
+  font: 600 19px/1.6 var(--font-heading);
+  letter-spacing: -0.025em;
+}
+
+.note-editor .note-bold { font-weight: 650; }
+.note-editor .note-italic { font-style: italic; }
+.note-editor .note-bullet { color: var(--muted-foreground); }
+.note-editor .note-done { color: var(--muted-foreground); text-decoration: line-through; }
+.note-editor .note-link { color: var(--event-blue); text-decoration: underline; text-underline-offset: 3px; }
+.dark .note-editor .note-link { color: var(--ring); }
+.note-editor .note-code { font: 13px/1.6 var(--font-mono); background: var(--muted); }
+
+.note-editor .note-check {
+  appearance: none;
+  vertical-align: -2px;
+  width: 16px;
+  height: 16px;
+  margin-right: 5px;
+  border-radius: 50%;
+  border: 1px solid var(--muted-foreground);
+}
+
+.note-editor .note-check:checked {
+  background: var(--ring);
+  border-color: var(--ring);
+}
+
+.note-editor .note-check:checked::after {
+  content: "";
+  display: block;
+  margin: 1px 0 0 5px;
+  width: 5px;
+  height: 9px;
+  border: solid white;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.note-editor .note-photo {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: var(--radius-control);
+  vertical-align: middle;
+}
+
+.note-editor .cm-line:has(.note-photo ~ .note-photo) .note-photo {
+  max-width: calc(33.333% - 6px);
+  margin-right: 5px;
+}

@@ -26,6 +26,19 @@ test("remembers facts across store instances on the same database", async () => 
   assert.deepEqual((await again.recall("", 10)).map((f) => f.text), ["His sister is Priya."]);
 });
 
+test("upgrading a home keeps ordinary saved notes distinct from explicitly selected excerpts", async () => {
+  const sql = memorySql();
+  sql.exec("CREATE TABLE facts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
+  sql.exec("INSERT INTO facts (kind, text, at) VALUES ('note', 'Saved manually', 1), ('preference', 'Green tiles', 2)");
+  const memory = new SqlMemory(sql, () => 3);
+  const excerpt = await memory.remember("  green   tiles ", "note", [], { fromNote: true });
+  assert.equal(excerpt.id, 2);
+  assert.deepEqual(await new SqlMemory(sql).list("", 10), [
+    { id: "fact-2", kind: "preference", text: "Green tiles", at: 3, source: "saved", fromNote: true },
+    { id: "fact-1", kind: "note", text: "Saved manually", at: 1, source: "saved" },
+  ]);
+});
+
 test("recall puts facts that share words with the request first, then the newest", async () => {
   const memory = store();
   await memory.remember("He lives in Fremont, California.", "place");
