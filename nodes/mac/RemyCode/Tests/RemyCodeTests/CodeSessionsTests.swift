@@ -177,6 +177,73 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
     #expect(await runner.starts.isEmpty)
 }
 
+@Test(.timeLimit(.minutes(1))) func closeJoinsReviewAndBlocksReuse() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let reviewing = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+    let order = AsyncStream<String>.makeStream()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready,
+                                   pick: { trial.project }, confirm: { _ in false }, makeRunner: { runner },
+                                   createWorkspace: { try Workspace.create(for: $0, in: $1) },
+                                   compare: { _ in
+        await withCheckedContinuation { reviewing.continuation.yield($0) }
+        order.continuation.yield("review finished")
+        return "late patch"
+    })
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Review"], revision: picked.revision))
+    _ = try await waitFor(.running, in: sessions)
+    await runner.emit(.finished(.completed))
+    let done = try await waitFor(.completed, in: sessions)
+    let id = try #require(done.threads.first?.id)
+    let review = Task { try await sessions.perform(request(["type": "review", "threadId": id], revision: done.revision)) }
+    let gate = try #require(await reviewing.stream.first(where: { _ in true }))
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "send", "folderId": folder, "threadId": id, "text": "Overlap"],
+                                           revision: done.revision))
+    }
+    let close = Task {
+        let stopped = await sessions.close()
+        order.continuation.yield("closed")
+        return stopped
+    }
+    while (try? await sessions.perform(request(["type": "refresh"], revision: 0))) != nil { await Task.yield() }
+    gate.resume()
+    #expect(await close.value)
+    await #expect(throws: (any Error).self) { try await review.value }
+    #expect(await order.stream.first(where: { _ in true }) == "review finished")
+    #expect(await sessions.snapshot.threads.first?.diff == nil)
+}
+
+@Test func ambiguousIndexWriteKeepsOwnershipUntilRetry() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let sessions = try trial.make(runner)
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    let storage = trial.directory.appending(path: trial.account.uuidString)
+    let index = storage.appending(path: "sessions.json")
+    let moved = storage.appending(path: "paused.json")
+    try FileManager.default.moveItem(at: index, to: moved)
+    try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "No index"], revision: picked.revision))
+    let failed = await sessions.updates.first(where: { $0.threads.first?.error != nil })
+    #expect(failed?.threads.first?.status == .stopping)
+    #expect(await runner.starts.isEmpty)
+    #expect(await !sessions.close())
+    let copies = storage.appending(path: "workspaces")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: copies.path).count == 1)
+    try FileManager.default.removeItem(at: index)
+    try FileManager.default.moveItem(at: moved, to: index)
+    #expect(await sessions.close())
+    let reopened = try trial.make(runner)
+    #expect(await reopened.snapshot.threads.first?.status == .interrupted)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: copies.path).count == 1)
+}
+
 @Test func unadoptedCopyCleanupRejectsDirectoryReplacement() throws {
     let trial = try Fixture()
     defer { try? FileManager.default.removeItem(at: trial.directory) }

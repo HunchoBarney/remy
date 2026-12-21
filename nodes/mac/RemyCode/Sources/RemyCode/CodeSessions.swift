@@ -8,6 +8,7 @@ public actor CodeSessions {
     private struct Turn {
         let id: String
         var preparation: Task<Workspace, Error>?
+        var pendingAdoption: SessionStore.Session?
         var runner: (any CodexRunning)?
         var requests: [CodexApproval] = []
         var answering = false
@@ -15,9 +16,12 @@ public actor CodeSessions {
 
     private var store: SessionStore
     private var turns: [String: Turn] = [:]
+    private var reviews: [String: Task<String, Error>] = [:]
+    private var inspecting: Task<ProjectFolder, Error>?
     private var closed = false
     private let makeRunner: MakeRunner
     private let createWorkspace: @Sendable (ProjectFolder, URL) async throws -> Workspace
+    private let compare: @Sendable (Workspace) async throws -> String
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -38,12 +42,14 @@ public actor CodeSessions {
         directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
         editingEnabled: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
-        createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace
+        createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace,
+        compare: @escaping @Sendable (Workspace) async throws -> String = { try $0.patch() }
     ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
         self.makeRunner = makeRunner
         self.createWorkspace = createWorkspace
+        self.compare = compare
         self.pick = pick
         self.confirm = confirm
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -83,10 +89,14 @@ public actor CodeSessions {
         switch request.command {
         case .chooseFolder:
             guard let root = await pick(), !closed else { throw CodeError.cancelled }
+            guard inspecting == nil else { throw CodeError.stale }
+            let inspection = Task.detached { try ProjectFolder.pick(root) }
+            inspecting = inspection
+            defer { inspecting = nil }
             let folder: ProjectFolder
-            do { folder = try await Task.detached { try ProjectFolder.pick(root) }.value }
+            do { folder = try await inspection.value }
             catch { throw CodeError.folder }
-            guard !closed else { throw CodeError.cancelled }
+            guard !closed, !inspection.isCancelled else { throw CodeError.cancelled }
             try store.add(folder)
             snapshot.folders = store.folders
             for i in snapshot.folders.indices where !snapshot.modes.contains(snapshot.folders[i].mode) {
@@ -107,18 +117,22 @@ public actor CodeSessions {
         case .send(let folder, let id, let text, let context):
             try begin(folderId: folder, id: id, text: text, context: context)
         case .review(let id):
+            guard reviews[id] == nil, turns[id] == nil else { throw CodeError.stale }
             guard let session = store.session(id), !session.status.active,
                   session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.copies.standardizedFileURL.path
             else { throw CodeError.folder }
+            let review = Task.detached { [compare] in try await compare(session.workspace) }
+            reviews[id] = review
+            defer { reviews[id] = nil }
             let patch: String
-            do { patch = try await Task.detached { try session.workspace.patch() }.value }
+            do { patch = try await review.value }
             catch { throw CodeError.folder }
-            guard !closed, let i = position(id), !snapshot.threads[i].status.active,
+            guard !closed, !review.isCancelled, let i = position(id), !snapshot.threads[i].status.active,
                   snapshot.threads[i].turnId == session.turnId else { throw CodeError.stale }
             snapshot.threads[i].diff = patch
             snapshot.threads[i].baseline = String(session.workspace.baseline.prefix(8))
         case .forget(let id):
-            guard let i = position(id), !snapshot.threads[i].status.active else { throw CodeError.stale }
+            guard reviews[id] == nil, let i = position(id), !snapshot.threads[i].status.active else { throw CodeError.stale }
             try store.forget(id)
             snapshot.threads.remove(at: i)
         default: throw CodeError.invalid
@@ -136,7 +150,7 @@ public actor CodeSessions {
         let i: Int
         if let id {
             if session?.status.active == true && turns[id] == nil { throw CodeError.unconfirmed }
-            guard let index = position(id), snapshot.threads[index].folderId == folderId,
+            guard reviews[id] == nil, let index = position(id), snapshot.threads[index].folderId == folderId,
                   !snapshot.threads[index].status.active, session?.folderId == folderId,
                   session?.providerId != nil else { throw CodeError.stale }
             i = index
@@ -171,10 +185,20 @@ public actor CodeSessions {
                 let workspace = try await preparation.value
                 guard !closed, turns[sessionId]?.id == turnId, let index = position(sessionId),
                       snapshot.threads[index].status == .starting else { return }
-                turns[sessionId]?.preparation = nil
                 snapshot.threads[index].branch = workspace.branch
-                try store.save(.init(id: sessionId, folderId: folderId, workspace: workspace,
-                                     providerId: session?.providerId, status: .starting, turnId: turnId))
+                let record = SessionStore.Session(id: sessionId, folderId: folderId, workspace: workspace,
+                                                  providerId: session?.providerId, status: .starting, turnId: turnId)
+                do { try store.save(record) }
+                catch {
+                    turns[sessionId]?.pendingAdoption = record
+                    snapshot.threads[index].status = .stopping
+                    snapshot.threads[index].context = nil
+                    snapshot.threads[index].error = CodeError.storage.localizedDescription
+                    snapshot.offline = true
+                    publish()
+                    return
+                }
+                turns[sessionId]?.preparation = nil
                 guard !snapshot.offline, snapshot.codex == .ready else { throw CodeError.unavailable }
                 let runner = try makeRunner()
                 turns[sessionId]?.runner = runner
@@ -270,7 +294,15 @@ public actor CodeSessions {
         snapshot.threads[i].status = .stopping
         publish()
         let verified: Bool
-        if let preparation = turn.preparation {
+        if var record = turn.pendingAdoption {
+            record.status = .interrupted
+            do { try store.save(record) }
+            catch { return false }
+            turns[id] = nil
+            snapshot.threads[i].ingest(.finished(.stopped))
+            publish()
+            return true
+        } else if let preparation = turn.preparation {
             preparation.cancel()
             let result = await preparation.result
             guard turns[id]?.id == turn.id else { return true }
@@ -294,10 +326,16 @@ public actor CodeSessions {
 
     public func stopAll() async -> Bool {
         let ids = Array(turns.keys)
+        let pending = Array(reviews.values)
+        let inspection = inspecting
+        inspection?.cancel()
+        for review in pending { review.cancel() }
         await withTaskGroup(of: Bool.self) { group in
             for id in ids { group.addTask { await self.stop(id) } }
         }
-        return turns.isEmpty
+        _ = await inspection?.result
+        for review in pending { _ = await review.result }
+        return turns.isEmpty && reviews.values.allSatisfy(\.isCancelled) && inspecting?.isCancelled != false
     }
 
     public func close() async -> Bool {
