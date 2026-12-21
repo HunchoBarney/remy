@@ -59,9 +59,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     /// Sends the window's attention when it changes, once the page has said hello. Only for the page in this window:
     /// the off-display harness stage is left to WebKit.
-    func updateAttention(appActive: Bool = NSApp.isActive) {
+    func updateAttention(appActive: Bool? = nil) {
         guard pageReady, let webView, let window, webView.window === window else { return }
-        let now = Attention(key: window.isKeyWindow, appActive: appActive, ordered: window.isVisible,
+        let now = Attention(key: window.isKeyWindow, appActive: appActive ?? NSApp.isActive, ordered: window.isVisible,
                             occlusionVisible: window.occlusionState.contains(.visible), miniaturized: window.isMiniaturized)
         guard now != sentAttention else { return }
         sentAttention = now
