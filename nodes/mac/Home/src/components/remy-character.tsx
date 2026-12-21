@@ -96,12 +96,15 @@ function blinkEyes(el: SVGPathElement | null, cy: number) {
   ], { duration: 200 })
 }
 
-/** The idle glance: the eyes slide sideways by `x` in 240 ms, as a Web Animation, and stay there. */
+/**
+ * The idle glance: the eyes slide sideways by `x` in 240 ms, as a Web Animation, and stay there. It starts from where
+ * the eyes are now, so a glance cut short by a state change turns back without a jump.
+ */
 function glanceTo(el: SVGGElement | null, x: number) {
   if (!el) return
-  const from = el.style.transform || "translateX(0px)"
   const to = `translateX(${x}px)`
-  if (from === to) return
+  if ((el.style.transform || "translateX(0px)") === to) return
+  const from = getComputedStyle(el).transform
   el.style.transform = to
   el.animate?.([{ transform: from }, { transform: to }], { duration: 240, easing: "cubic-bezier(0.77, 0, 0.175, 1)" })
 }
