@@ -3,6 +3,7 @@ import { toast } from "sonner"
 import contract from "../../../../../brain/src/mail-contract.ts?raw"
 import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
 import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
+import { ready } from "@/lib/mail-compose"
 import { mailKey } from "@/lib/mail-rows"
 import { MailDesk } from "./mail"
 import type { ConnectedApp, Inbound } from "./types"
@@ -490,6 +491,136 @@ describe("writing", () => {
   })
 })
 
+describe("files", () => {
+  class Reader {
+    result = ""
+    error = null
+    onload?: () => void
+    readAsDataURL(file: File) { this.result = "data:" + file.type + ";base64,AAAA" + file.name; queueMicrotask(() => this.onload?.()) }
+  }
+  beforeEach(() => { vi.stubGlobal("FileReader", Reader) })
+  const file = (name: string, size = 10, type = "application/pdf") => ({ name, size, type }) as File
+  const reply = async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
+    const attaches = () => t.sent.filter((message) => (message.type as string) === "mail.attach")
+    return { ...t, key, attaches, writer: () => t.desk.snapshot().composers[key], names: () => t.desk.snapshot().composers[key]?.files?.map((one) => one.name) }
+  }
+
+  it("sends only once every file is there, and with what the Mac was given for each", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Deck.pdf"), file("notes", 5, "text/plain; charset=utf-8")])
+    await flush()
+    expect(t.attaches()).toMatchObject([{ account: "work", name: "Deck.pdf", mime: "application/pdf", data: "AAAADeck.pdf" }, { mime: "text/plain" }])
+    const [first, second] = t.attaches()
+    t.say({ type: "mail.attach.sent", id: first.id, sent: 4 })
+    expect(t.writer().files![0].sent).toBe(4)
+    t.say({ type: "mail.attached", id: first.id, key: "k1" })
+    await flush()
+    expect(ready(t.writer())).toBe(false)
+    t.say({ type: "error", id: second.id, error: "The file didn't go through" })
+    await flush()
+    expect(ready(t.writer())).toBe(false)
+    expect(t.writer().files![1]).toMatchObject({ error: "The file didn't go through" })
+    void t.desk.upload(t.writer().files![1].id)
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[2].id, key: "k2" })
+    await flush()
+    expect(ready(t.writer())).toBe(true)
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose.files).toEqual([{ key: "k1", name: "Deck.pdf", mime: "application/pdf", size: 10 }, { key: "k2", name: "notes", mime: "text/plain", size: 5 }])
+  })
+
+  it("takes 20 MB in all, and stops one he removes", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("big", 15 * 1024 * 1024), file("also big", 6 * 1024 * 1024), file("small", 1024)])
+    await flush()
+    expect(t.names()).toEqual(["big", "small"])
+    expect(t.writer().trouble).toBe("Gmail takes up to 20 MB of files")
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    await flush()
+    expect(t.names()).toEqual(["small"])
+    expect(t.sent.at(-1)).toMatchObject({ type: "mail.attach.stop", id: t.attaches()[0].id })
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "late" })
+    expect(t.names()).toEqual(["small"])
+  })
+
+  it("gives up on a file nobody takes, and leaves one on its way to the Mac", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("waiting"), file("slow")])
+    await flush()
+    t.say({ type: "mail.attach.sent", id: t.attaches()[1].id, sent: 0 })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(t.writer().files!.map((one) => one.error)).toEqual(["Gmail didn't answer", undefined])
+    expect(t.sent.at(-1)).toMatchObject({ type: "mail.attach.stop", id: t.attaches()[0].id })
+    t.say({ type: "mail.attached", id: t.attaches()[1].id, key: "k" })
+    await flush()
+    expect(t.writer().files![1].key).toBe("k")
+  })
+
+  it("saves a reply closed while its file is still going only once the file is in it", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Deck.pdf")])
+    await flush()
+    t.desk.close(t.key)
+    expect(t.count("mail.draft.save")).toBe(0)
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    expect(t.last("mail.draft.save").compose.files).toMatchObject([{ key: "k1" }])
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.writer()).toBeUndefined()
+  })
+
+  it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
+    const t = await reply()
+    t.desk.close(t.key)
+    const draft = { ...thread("a").messages[0], id: "a-2", draft: "d9", to: [{ name: "", email: "ana@example.com" }], text: "See attached", files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }] }
+    const whole = { ...thread("a"), messages: [...thread("a").messages, draft] }
+    const writer = () => t.desk.replyIn({ account: "work", id: "a" })!
+    t.desk.resume(whole, draft)
+    t.desk.attach(writer().key, [file("more")])
+    expect(writer()).toMatchObject({ kept: [{ name: "Lease.pdf" }] })
+    expect(writer().files).toBeUndefined()
+    t.desk.discard(writer().key)
+    const { onClick } = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    await vi.advanceTimersByTimeAsync(3_000)
+    onClick()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    t.desk.submit(writer().key)
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true })
+    expect(t.last("mail.send").compose.files).toBeUndefined()
+  })
+})
+
+it("reads his words again when the brain left them out, before opening a message that didn't go", async () => {
+  const t = setup(["work"])
+  void t.desk.loadOutbox()
+  const failed: MailOut = { key: "old-message", account: "work", state: "failed", to: ["ana@example.com"], subject: "Plans", at: NOW, more: true }
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [failed] })
+  await flush()
+  t.desk.reopen("old-message")
+  expect(t.desk.snapshot().composers).toEqual({})
+  t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose: { key: "old-message", account: "work", to: ["ana@example.com"], subject: "Plans", text: "All of it" } } })
+  await flush()
+  expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ key: "old-message", text: "All of it" }])
+})
+
+it("reads everyone on a long message before replying to all of them", async () => {
+  const t = setup(["work"])
+  const message = { ...thread("a").messages[0], more: true as const, hidden: 40, cc: [] }
+  t.desk.answer({ ...thread("a"), messages: [message] }, "all")
+  expect(t.desk.snapshot().composers).toEqual({})
+  t.say({ type: "mail.body", id: t.last("mail.body").id, message: { ...message, more: undefined, hidden: undefined, cc: [{ name: "Bo", email: "bo@example.com" }] } })
+  await flush()
+  expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ kind: "all", to: ["ana@example.com"], cc: ["bo@example.com"] }])
+})
+
 describe("leaving", () => {
   it("drops a removed mailbox at once, with its open conversation, and ignores what it says later", async () => {
     const t = setup()
@@ -555,7 +686,7 @@ it("the Mac relays every message Mail sends, and stays quiet about the ones Home
     const from = homeLink.indexOf(name + ": Set<String> = [")
     return new Set([...homeLink.slice(from, homeLink.indexOf("]", from)).matchAll(/"([a-z.]+)"/g)].map((match) => match[1]))
   }
-  expect(sent).toHaveLength(14)
+  expect(sent).toHaveLength(15)
   expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
   expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
 })

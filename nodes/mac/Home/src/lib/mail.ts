@@ -6,6 +6,15 @@ export type {
   MailOutState, MailPage, MailRequest, MailRow, MailSort, MailTaskDraft, MailThread, MailUpload, MailView,
 } from "../../../../../brain/src/mail-contract"
 
+/** Files between Mail and the Mac, which takes one's bytes to where the brain says. The page is never told the address. */
+export type MailFileOut =
+  | { type: "mail.attach"; id: string; account: string; name: string; mime: string; /** The bytes in base64. */ data: string }
+  | { type: "mail.attach.stop"; id: string }
+  | { type: "mail.save"; id: string; name: string; data: string }
+export type MailFileIn =
+  | { type: "mail.attach.sent"; id: string; sent: number }
+  | { type: "mail.attached"; id: string; key: string }
+
 /** A conversation handed to another part of Remy, such as a new issue or a bot. */
 export interface MailWork { account: string; thread: string; title: string }
 export interface MailHandOff { onIssue?: (mail: MailWork) => void; onGive?: (mail: MailWork) => void }

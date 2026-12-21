@@ -1,5 +1,6 @@
 import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
 import type { MailAnswer, MailRequest } from "../../../../../brain/src/mail-contract"
+import type { MailFileIn, MailFileOut } from "@/lib/mail"
 export type { Bot, BotAccess, BotDraft, BotRun, BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
 
 export type Via = "voice" | "typed"
@@ -196,7 +197,7 @@ export type NodeIn =
   /** The drive to an event's place from this Mac, or why there isn't one: Location off or no fix yet, a place Maps can't find, or Maps failing. */
   | ({ type: "travel"; id?: string; event: string } & Omit<Travel, "at" | "place" | "start">)
 
-export type Inbound = BrainIn | NodeIn | Exclude<MailAnswer, { type: "ok" }>
+export type Inbound = BrainIn | NodeIn | Exclude<MailAnswer, { type: "ok" }> | MailFileIn
 
 export type BrainOut =
   | { type: "bots.get"; id: string }
@@ -284,7 +285,7 @@ export type NodeOut =
   | { type: "window.drag"; id: string }
   | { type: "feedback.send"; id: string; text: string }
 
-export type Outbound = BrainOut | NodeOut | MailRequest
+export type Outbound = BrainOut | NodeOut | MailRequest | MailFileOut
 
 export interface Bridge {
   send(message: Outbound): void

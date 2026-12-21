@@ -1,5 +1,5 @@
 import type { Composer } from "@/bridge/mail"
-import type { MailAddress, MailCompose, MailMessage, MailThread } from "./mail"
+import type { MailAddress, MailCompose, MailMessage, MailThread, MailUpload } from "./mail"
 
 const ADDRESS = /^[^\s@<>,;"]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}]{2,}$/u
 export const isAddress = (value: string) => ADDRESS.test(value.trim())
@@ -45,18 +45,25 @@ export const forwardSubject = (subject: string) => /^\s*fwd?\s*:/i.test(subject)
 
 export const newKey = () => crypto.randomUUID()
 
+/** Gmail's limit for everything attached to one message. */
+export const FILES_MAX = 20 * 1024 * 1024
+const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).flatMap(({ key, name, mime, size }) => key ? [{ key, name, mime, size }] : [])
+export const filesOf = (files: MailUpload[] = []) => files.map((file) => ({ ...file, id: newKey() }))
+export const uploading = (composer: Composer) => (composer.files ?? []).some((file) => !file.key && !file.error)
+
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
   ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
+  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
 
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true,
+  subject: compose.subject, text: compose.text, thread: compose.thread, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
 })
 
 /** Whether there's anything in it worth keeping. */
-export const written = (composer: Composer) => composer.text.trim() !== "" || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
-export const ready = (composer: Composer) => composer.to.length > 0 && (composer.kind === "forward" || composer.text.trim() !== "")
+export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
+export const ready = (composer: Composer) => composer.to.length > 0 && (composer.files ?? []).every((file) => file.key) && (composer.kind === "forward" || Boolean(composer.files?.length || composer.kept) || composer.text.trim() !== "")
