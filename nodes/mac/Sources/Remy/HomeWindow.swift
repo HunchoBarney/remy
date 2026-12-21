@@ -274,6 +274,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         return accepted ? .terminateLater : .terminateCancel
     }
 
+    func closeBeforeRemoval(_ remove: @escaping @MainActor () -> Void) {
+        guard closing.pending == nil else { return }
+        guard let window, let webView, pageReady else { return remove() }
+        requestClose(window, webView) { allowed in
+            guard allowed else { return }
+            window.close()
+            remove()
+        }
+    }
+
     @discardableResult
     private func requestClose(_ sender: NSWindow, _ webView: WKWebView, quit: ((Bool) -> Void)? = nil) -> Bool {
         closing.request(quit: quit, flush: {

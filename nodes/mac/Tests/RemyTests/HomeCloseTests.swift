@@ -63,6 +63,30 @@ struct HomeCloseTests {
         #expect(gate.pending == nil)
     }
 
+    @Test(arguments: ["keep", "reset", "save", "discard"])
+    func removalWaitsForSaveOrExplicitDiscard(_ choice: String) async {
+        let gate = HomeClose()
+        var events: [String] = []
+        let accepted = gate.request(quit: { allowed in
+            if allowed { events.append("remove") }
+        }, flush: {
+            events.append("save")
+            return choice == "save"
+        }, confirmDiscard: {
+            events.append("confirm")
+            if choice == "reset" { gate.cancel() }
+            return choice != "keep"
+        }, close: { Issue.record("The decision callback owns removal") })
+        #expect(accepted)
+        #expect(events.isEmpty)
+        await gate.pending?.value
+        switch choice {
+        case "save": #expect(events == ["save", "remove"])
+        case "discard": #expect(events == ["save", "confirm", "remove"])
+        default: #expect(events == ["save", "confirm"])
+        }
+    }
+
     @Test func retiringThePageCancelsQuitAndIgnoresTheOldSheetAnswer() async {
         let gate = HomeClose()
         var replies: [Bool] = []

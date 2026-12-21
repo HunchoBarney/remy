@@ -88,14 +88,20 @@ enum Uninstaller {
 
     /// `Remy --remove-remy`: what scripts/remove-remy.sh asks the app to do
     /// when Remy isn't running. It never boots the app.
+    @MainActor
     static func runFromCommandLine() -> Never {
+        if let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .contains(where: { !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
+            FileHandle.standardError.write(Data("remove-remy: Quit Remy before removing it.\n".utf8))
+            exit(1)
+        }
         let failures = removeSecretsAndLoginItem() + trashApp()
         for failure in failures { FileHandle.standardError.write(Data("remove-remy: \(failure)\n".utf8)) }
         exit(failures.isEmpty ? 0 : 1)
     }
 
     @MainActor
-    static func confirmAndRemove() {
+    static func confirmRemoval() -> Bool {
         NSApp.activate()
         let confirm = NSAlert()
         confirm.alertStyle = .critical
@@ -105,8 +111,7 @@ enum Uninstaller {
         remove.hasDestructiveAction = true
         remove.keyEquivalent = ""
         confirm.addButton(withTitle: "Cancel")
-        guard confirm.runModal() == .alertFirstButtonReturn else { return }
-        Self.remove()
+        return confirm.runModal() == .alertFirstButtonReturn
     }
 
     /// Removes Remy without asking: Home's Settings asked already.
