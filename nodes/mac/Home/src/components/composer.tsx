@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react"
 import { ArrowUp, History, Mic, PenLine, Reply, Video, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { reviewMail } from "@/lib/inbox"
 import { DRAFT_BATCH } from "@/bridge/client"
 import { clock } from "@/lib/clock"
 import { useNextEvent } from "./next-up"
@@ -26,8 +27,9 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`
   }, [text])
 
-  const replies = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && f.from).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50))
-  const drafts = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && (f.app === "gmail" || f.app === "slack") && !f.maybe_sent)
+  const eligible = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && !f.maybe_sent && f.reply_expected !== false)
+  const replies = eligible.filter((f) => f.from && (f.reply_expected === undefined || !reviewMail(f))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50))
+  const drafts = eligible.filter((f) => (f.app === "gmail" || f.app === "slack") && !reviewMail(f))
   const ready: { label: string; Icon: LucideIcon }[] = []
   if (replies[0]) ready.push({ label: `Reply to ${replies[0].from!.name.split(" ")[0]}`, Icon: Reply })
   if (event?.link && event.start - clock() < 2 * 3_600_000) ready.push({ label: `Join ${event.title}`, Icon: Video })

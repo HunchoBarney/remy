@@ -334,7 +334,7 @@ describe("stale rows on screen (KAR-525)", () => {
 
   function reopenHome(waitingFor: "apps" | "feed") {
     const first = open()
-    const feed = { type: "feed", items: [item("action", "Lunch Friday?"), { ...item("follow", "Waiting for a quote"), kind: "waiting" }, { ...item("review", "Spec"), kind: "review" }] }
+    const feed = { type: "feed", items: [{ ...item("action", "Lunch Friday?"), reply_expected: true }, { ...item("follow", "Waiting for a quote"), kind: "waiting" }, { ...item("review", "Spec"), kind: "review" }] }
     const apps = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }
     const tasks = [
       { type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true, default: true }], tasks: [] },

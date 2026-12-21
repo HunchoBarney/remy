@@ -70,6 +70,7 @@ export const weekday = (at: number, zone: string) => parts(at, zone, { weekday: 
 export const day = (at: number, zone: string) => parts(at, zone, { weekday: "short", month: "short", day: "numeric" });
 const shortDay = (at: number, zone: string) => parts(at, zone, { month: "short", day: "numeric" });
 const dayKey = (at: number, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+const localClock = (at: number, zone: string) => `${clock(at, zone)} ${new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" }).formatToParts(at).find((part) => part.type === "timeZoneName")!.value}`;
 /** "Dec 18 – 21", or "Dec 30 – Jan 2", for an all-day span whose end is the following midnight. */
 export function span(start: number, end: number, zone: string): string {
   const last = end - 1;
@@ -98,16 +99,19 @@ export function groupTrips(segments: Segment[]): Segment[][] {
 function fact(segment: Segment, home: string): CardFact {
   const zone = segment.zone ?? home;
   if (segment.kind === "flight") {
-    const arrive = segment.end_known ? `, ${segment.to} ${clock(segment.end, AIRPORTS[segment.to!]?.[0] ?? zone)}` : `, ${segment.to}`;
-    return { label: "Flight", value: `${segment.flight ? segment.flight + " · " : ""}${segment.from} ${clock(segment.start, zone)} →${arrive.slice(1)} · ${day(segment.start, zone)}`, quote: segment.quote };
+    const there = AIRPORTS[segment.to!]?.[0] ?? zone;
+    const arrive = segment.end_known ? ` ${localClock(segment.end, there)}` : "";
+    const overnight = segment.end_known && dayKey(segment.start, zone) !== dayKey(segment.end, there);
+    const dates = day(segment.start, zone) + (overnight ? ` → ${day(segment.end, there)}` : "");
+    return { label: "Flight", value: `${segment.flight ? segment.flight + " · " : ""}${segment.from} ${localClock(segment.start, zone)} → ${segment.to}${arrive} · ${dates}`, quote: segment.quote };
   }
   if (segment.kind === "hotel") {
     return { label: "Hotel", value: `${segment.place ?? "Hotel"} · ${span(segment.start, segment.end, home)} · ${nights(segment.start, segment.end)} night${nights(segment.start, segment.end) === 1 ? "" : "s"}`, quote: segment.quote };
   }
   if (segment.kind === "car") {
-    const returnZone = AIRPORTS[segment.to!]?.[0] ?? zone;
-    const back = segment.end_known ? `; return ${day(segment.end, returnZone)} ${clock(segment.end, returnZone)}` : "";
-    return { label: "Car", value: `${segment.company ?? "Rental car"} · pick up ${day(segment.start, zone)} ${clock(segment.start, zone)}${segment.place ? ", " + segment.place : ""}${back}`, quote: segment.quote };
+    const returnZone = segment.return_zone ?? AIRPORTS[segment.to!]?.[0] ?? zone;
+    const back = segment.end_known ? `; return ${day(segment.end, returnZone)} ${localClock(segment.end, returnZone)}${segment.to ? ", " + segment.to : ""}` : "";
+    return { label: "Car", value: `${segment.company ?? "Rental car"} · pick up ${day(segment.start, zone)} ${localClock(segment.start, zone)}${segment.place ? ", " + segment.place : ""}${back}`, quote: segment.quote };
   }
   const when = segment.all_day ? span(segment.start, segment.end, home) : `${day(segment.start, zone)} ${clock(segment.start, zone)}`;
   return { label: "Tickets", value: `${segment.title} · ${when}${segment.place ? " · " + segment.place : ""}`, quote: segment.quote };
@@ -146,7 +150,7 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   const weather = cited.find((one) => hasForecastPacking(one.text, firstDay, lastDay));
   if (weather) facts.push({ label: "Weather", value: weather.text, url: weather.sources[0].url });
   const steps: CardStep[] = [];
-  const future = trip.filter((one) => one.start > now);
+  const future = trip.filter((one) => one.start > now || one.kind === "car" && one.end_known && one.end > now);
   const add = (kind: Segment["kind"], label: (n: number) => string, events: (one: Segment) => CardEvent[]) => {
     const list = future.filter((one) => one.kind === kind);
     if (list.length) steps.push({ id: stepId("cal", kind, list[0].start), kind: "event", label: label(list.length), checked: true, events: list.flatMap(events),
@@ -156,8 +160,11 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   add("flight", (n) => n === 1 ? "Add the flight to your calendar" : `Add ${n} flights to your calendar`,
     (one) => [{ title: one.title, start: one.start, end: one.end, place: airportPlace(one.from), notes: note(one) }]);
   add("hotel", () => "Add the hotel stay", (one) => [{ title: shown(one.title, "Hotel stay"), start: one.start, end: one.end, all_day: true, place: shownPlace(one.place), notes: note(one) }]);
-  add("car", () => "Add car pick-up and return", (one) => [
-    { title: `Pick up ${shown(one.company, "rental")} car`, start: one.start, end: one.start + 30 * 60_000, place: airportPlace(one.from), notes: note(one) },
+  const cars = future.filter((one) => one.kind === "car");
+  const pickups = cars.some((one) => one.start > now);
+  const returns = cars.some((one) => one.end_known);
+  add("car", () => !pickups ? "Add car return" : returns ? "Add car pick-up and return" : "Add car pick-up", (one) => [
+    ...(one.start > now ? [{ title: `Pick up ${shown(one.company, "rental")} car`, start: one.start, end: one.start + 30 * 60_000, place: airportPlace(one.from), notes: note(one) }] : []),
     ...(one.end_known ? [{ title: `Return ${shown(one.company, "rental")} car`, start: one.end, end: one.end + 30 * 60_000, place: airportPlace(one.to), notes: note(one) }] : []),
   ]);
   add("event", (n) => n === 1 ? `Add ${future.find((one) => one.kind === "event")!.title} to your calendar` : `Add ${n} events to your calendar`,
@@ -165,9 +172,10 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   const abroad = countries(trip).size > 1;
   if (first && first.start > now) {
     const zone = first.zone!;
-    const checkIn = checkInAt && checkInAt > now && checkInAt < first.start ? checkInAt : first.start - DAY;
+    const hours = first.check_in_hours ?? 24;
+    const checkIn = checkInAt && checkInAt > now && checkInAt < first.start ? checkInAt : first.start - hours * HOUR;
     if (checkIn > now) steps.push({ id: stepId("checkin", first.start), kind: "task", label: "Check-in reminder", checked: true,
-      detail: `${weekday(checkIn, home)} ${clock(checkIn, home)}${checkInAt === checkIn ? ", when check-in opens" : ", 24 h before departure"}`,
+      detail: `${weekday(checkIn, home)} ${clock(checkIn, home)}${checkInAt === checkIn ? ", when check-in opens" : `, ${hours} h before departure`}`,
       task: { title: `Check in for ${first.flight ?? "your flight"} to ${first.to}`, due: checkIn } });
     const lead = abroad ? 3 * HOUR : 2 * HOUR;
     const leave = first.start - lead;
@@ -175,20 +183,20 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
       detail: `${weekday(leave, zone)} ${clock(leave, zone)}, ${lead / HOUR} h before ${abroad ? "an international" : "a"} flight`,
       task: { title: `Leave for ${AIRPORTS[first.from!]?.[1] ?? first.from} airport (${first.flight ?? "flight"} at ${clock(first.start, zone)})`, due: leave } });
   }
-  if (first || kinds.has("hotel")) {
+  if ((first || kinds.has("hotel")) && start > now) {
     const stay = nights(start, ends);
     const place = first ? AIRPORTS[first.to!]?.[1] ?? first.to : undefined;
     const list = [abroad ? "Passport" : "Photo ID", "Phone charger", "Medications", `Clothes for ${stay} night${stay === 1 ? "" : "s"}`, "Toiletries"];
-    const packBy = Math.max(now + HOUR, start - DAY);
+    const packBy = Math.min(start, Math.max(now + HOUR, start - DAY));
     steps.push({ id: stepId("pack", start), kind: "task", label: "Packing list", checked: true, detail: list.join(", ") + (weather ? ", plus the weather tip" : ""),
       task: { title: `Pack for ${place ?? "the trip"}`, due: packBy, notes: list.map((one) => "• " + one).join("\n"),
         ...(weather ? { exact: { notes: [...list.map((one) => "• " + one), ...(weather ? [`• ${weather.text} (${weather.sources[0].url})`] : [])].join("\n") } } : {}) },
       ...(weather ? { sources: [{ url: weather.sources[0].url }] } : {}) });
   }
   const documents = cited.filter((one) => one !== weather && /\b(?:passport|visa|eTA|ESTA|entry|ID|identification|documents?)\b/i.test(one.text));
-  if (documents.length) {
+  if (documents.length && start > now) {
     steps.push({ id: stepId("docs", start), kind: "task", label: "Documents to check", checked: true, detail: documents.map((one) => one.text).join(" "),
-      task: { title: "Check travel documents", due: Math.max(now + HOUR, start - 7 * DAY), exact: { notes: documents.map((one) => `• ${one.text} (${one.sources[0].url})`).join("\n") } },
+      task: { title: "Check travel documents", due: Math.min(start, Math.max(now + HOUR, start - 7 * DAY)), exact: { notes: documents.map((one) => `• ${one.text} (${one.sources[0].url})`).join("\n") } },
       sources: documents.flatMap((one) => one.sources.slice(0, 1)) });
   }
   if (!steps.length) return;
@@ -225,11 +233,12 @@ export function dueCard(input: { source: string; notice: DueNotice; url?: string
   const facts: CardFact[] = [{ label: notice.type === "renewal" ? "Renews" : "Due", value: due, quote: notice.quote, ...(input.url ? { url: input.url } : {}) }];
   if (notice.amount) facts.push({ label: "Amount", value: notice.amount, quote: notice.quote });
   if (notice.autopay !== undefined) facts.push({ label: "Autopay", value: notice.autopay ? "On" : "Off" });
-  const remind = Math.max(input.now + 3_600_000, notice.due - 2 * DAY);
+  const remind = Math.min(notice.due, Math.max(input.now + HOUR, notice.due - 2 * DAY));
+  const detail = `Reminder ${day(remind, home)}, ${remind === notice.due - 2 * DAY ? "2 days before" : clock(remind, home)}`;
   const base = shown(notice.provider && notice.title, notice.type === "renewal" ? "A subscription renews" : "Pay a bill");
   return {
     version: 1, type: notice.type, title: `${notice.title}, ${notice.type === "renewal" ? "" : "due "}${due}`, facts,
-    steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail: `Reminder ${day(remind, home)}, 2 days before`, checked: true,
+    steps: [{ id: stepId("todo", input.source, notice.due), kind: "task", label: "Add to to-dos", detail, checked: true,
       task: { title: base, due: remind, notes: `Due ${due}`, exact: {
         title: base + (notice.amount ? `, ${notice.amount}` : ""), ...(input.url ? { notes: [`Due ${due}`, input.url].join("\n") } : {}) } } }],
     sources: [input.source], ends_at: notice.due,

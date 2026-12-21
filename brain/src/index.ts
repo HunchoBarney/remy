@@ -4434,12 +4434,12 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Every live suggestion, best first, leaving out any whose feed item he has already dealt with. */
-  private openSuggestions(ws?: WebSocket) {
+  private openSuggestions(ws?: WebSocket, order: "inbox" | "briefing" = "inbox") {
     const appOnly = ws && attached(ws).appOnly;
     const suggestions = this.suggestions.open(Date.now(), (item) => this.feed.hidden(item),
       (suggestion) => this.visibleSuggestion(suggestion.rule.id, !ws || attached(ws).mailActions === true)
         && (suggestion.rule.id !== CALENDAR_CONNECT_RULE.id || !ws || this.connectScanCapable(attached(ws)))
-        && (this.outlookMailEnabled() || !suggestion.source?.some((source) => source.app === "outlook")));
+        && (this.outlookMailEnabled() || !suggestion.source?.some((source) => source.app === "outlook")), order);
     const calendar = new Set(suggestions.filter(({ rule }) => rule.id === CALENDAR_CONNECT_RULE.id)
       .map(({ id }) => id.slice(CALENDAR_CONNECT_RULE.id.length + 1)));
     return suggestions.filter(({ event }) => !event || !calendar.has(event)).flatMap((suggestion) => {
@@ -6432,7 +6432,7 @@ export class Home extends DurableObject<Env> {
       const status = await this.mailConnectScan.status();
       if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || ws.readyState >= 2) return;
       const local = via === "voice" && speechTrusted && origin.localSpeech === true && (origin.itemSpeech === true || this.connectScanCapable(origin));
-      const ranked = this.openSuggestions(ws);
+      const ranked = this.openSuggestions(ws, "briefing");
       const briefing = homeBriefing(ranked, status?.state === "done", local);
       const items = local && origin.itemSpeech === true ? spokenItems(ranked, status?.state === "done", Date.now()) : undefined;
       return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
