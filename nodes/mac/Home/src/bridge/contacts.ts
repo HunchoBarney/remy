@@ -17,6 +17,7 @@ export class ContactDirectory {
   private changedApps = new Set<string>()
   private refreshing = new Set<string>()
   private retiredMail = new Set<string>()
+  private kept = new Map<string, Set<string>>()
   private active?: Set<string>
   private sequence = 0
   private timer?: ReturnType<typeof setTimeout>
@@ -42,15 +43,20 @@ export class ContactDirectory {
     this.refreshing = new Set(this.changedApps)
   }
 
-  inventory(previous: ConnectedApp[], next: ConnectedApp[] | undefined, removed?: { slug: string; mailKey?: string; confirmed?: true }) {
+  inventory(previous: ConnectedApp[], next: ConnectedApp[] | undefined, removed?: { slug: string; mailKey?: string; keep?: string[] }) {
     const retire = (slug: string) => {
       this.changedApps.add(slug)
       this.refreshing.delete(slug)
+      this.kept.delete(slug)
     }
     if (removed?.mailKey) this.retiredMail.add(`${removed.slug}:${removed.mailKey}`)
-    else if (removed) {
+    else if (removed?.keep) {
+      const earlier = this.changedApps.has(removed.slug) ? this.kept.get(removed.slug) ?? new Set() : undefined
       retire(removed.slug)
-      if (!removed.confirmed) this.active?.delete(removed.slug)
+      this.kept.set(removed.slug, new Set(removed.keep.filter(key => !earlier || earlier.has(key))))
+    } else if (removed) {
+      retire(removed.slug)
+      this.active?.delete(removed.slug)
     }
     if (next) this.active = new Set(next.filter(app => app.status === "connected").map(app => app.slug))
     for (const app of previous) {
@@ -61,7 +67,8 @@ export class ContactDirectory {
   }
 
   private visible(id: string, app: string) {
-    return !this.changedApps.has(app) && (!this.active || this.active.has(app)) && !this.retiredMail.has(`${app}:${id.split(":", 2)[1]}`)
+    const mailKey = id.split(":", 2)[1]
+    return (!this.changedApps.has(app) || this.kept.get(app)?.has(mailKey) === true) && (!this.active || this.active.has(app)) && !this.retiredMail.has(`${app}:${mailKey}`)
   }
 
   mailVisible(id: string) {
@@ -70,7 +77,11 @@ export class ContactDirectory {
   }
 
   update(work?: ContactWork[]) {
-    for (const slug of this.refreshing) if (this.active?.has(slug)) this.changedApps.delete(slug)
+    for (const slug of this.refreshing) {
+      if (!this.active?.has(slug)) continue
+      this.changedApps.delete(slug)
+      this.kept.delete(slug)
+    }
     this.refreshing.clear()
     this.set({ work: work?.filter(row => this.visible(row.id, row.app)) ?? null })
   }
@@ -106,6 +117,7 @@ export class ContactDirectory {
     this.changedApps.clear()
     this.refreshing.clear()
     this.retiredMail.clear()
+    this.kept.clear()
     this.active = undefined
     this.request = undefined
     clearTimeout(this.timer)

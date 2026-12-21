@@ -657,7 +657,9 @@ export class RemyClient {
         }
         this.clearError(`remove-${receipt.key}`)
         if (receipt.slug === "gmail" || receipt.slug === "outlook") {
-          this.retireMail(this.state.apps, undefined, this.mailboxes.get(receipt.key) ?? { slug: receipt.slug, confirmed: true })
+          const keep = [...this.mailboxes].flatMap(([key, box]) => box.slug === receipt.slug && !this.removed.has(key) &&
+            apps!.some(app => app.slug === box.slug && app.accounts?.some(account => account.key === key)) ? [box.mailKey] : [])
+          this.retireMail(this.state.apps, undefined, this.mailboxes.get(receipt.key) ?? { slug: receipt.slug, keep })
         }
         this.purge(receipt)
       }
@@ -795,11 +797,11 @@ export class RemyClient {
     }
   }
 
-  /** Drops mail from a mailbox that left: an app gone from `next`, or the one `removed` names (a `confirmed` receipt keeps the app listed). */
-  private retireMail(previous: ConnectedApp[], next?: ConnectedApp[], removed?: { slug: string; mailKey?: string; confirmed?: true }) {
+  /** Drops mail from a mailbox that left: an app gone from `next`, or the one `removed` names (a receipt that can't name it keeps the app listed and the mailboxes in `keep`). */
+  private retireMail(previous: ConnectedApp[], next?: ConnectedApp[], removed?: { slug: string; mailKey?: string; keep?: string[] }) {
     const s = this.state
     if (!next && !removed) return
-    const unlinked = !next && removed && !removed.mailKey && !removed.confirmed
+    const unlinked = !next && removed && !removed.mailKey && !removed.keep
     if (unlinked) this.cancelReads("load-apps")
     this.contacts.inventory(previous, next, removed)
     const visible = (id: string) => this.contacts.mailVisible(id)
