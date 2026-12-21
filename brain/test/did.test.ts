@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { Core } from "../src/core/core.ts";
-import { acted, because, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, onDevice, plain, ranFor, removed, replied, told } from "../src/did.ts";
+import { acted, because, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, onDevice, plain, ranFor, removed, replied, told } from "../src/did.ts";
 import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -206,6 +206,18 @@ test("removing an account takes its names, titles and links out, and leaves the 
   assert.deepEqual(rows().map((row) => row.text), ["Removed Gmail", "Sent an email", "Drafted a reply", "Sent your reply to Dana Wu", "Sent a reply"]);
 });
 
+test("a message from the Mail view is a row once Gmail has it, refused it or never said, and a send that then works corrects it", () => {
+  const { record, rows } = log();
+  const mail = { key: "k", account: "box", to: ["Dana Wu <dana@example.test>", "sam@example.test"], subject: "Kitchen quote", at: 1 };
+  assert.deepEqual([mailed({ ...mail, state: "held" }), mailed({ ...mail, state: "sending" })], [undefined, undefined]);
+  for (const [state, text] of [["failed", "Couldn't send an email to Dana Wu and 1 other"], ["unsure", "Tried to send an email to Dana Wu and 1 other, but couldn't confirm it"], ["sent", "Sent an email to Dana Wu and 1 other"]] as const) {
+    record.record(mailed({ ...mail, state })!);
+    assert.deepEqual(rows().map((row) => [row.text, row.about]), [[text, "Kitchen quote"]]);
+  }
+  record.forgetAccount("gmail", hash("box"), "box");
+  assert.deepEqual(rows().map((row) => [row.text, row.about, row.item]), [["Sent an email", undefined, undefined]]);
+});
+
 test("an account that comes, goes and comes back has a row for each", () => {
   const { record, tick, rows } = log();
   const hear = (entry: Parameters<DidLog["account"]>[0]) => { tick(1); record.account(entry); };
@@ -237,6 +249,40 @@ test("no line carries a message, a code or an amount", () => {
     "Created a message in Discord", "Created a comment in Todoist", "Added a text in Google Docs", "Created the to-do “Buy stamps” in Todoist"]);
 });
 
+test("no word of a message, a post, a reply or a comment reaches the table, in any app", () => {
+  const db = memorySql();
+  const record = new DidLog(db);
+  const words = Object.fromEntries(["text", "markdown_text", "body", "html_body", "message", "message_body", "content", "comment", "comment_body", "description", "title", "summary", "name", "task_name", "topic", "caption", "status", "note", "input", "query"].map((key) => [key, "marzipan"]));
+  const nested = { ...words, blocks: [{ text: "marzipan" }], embeds: [{ title: "marzipan" }], rich_text: { text: { content: "marzipan" } } };
+  const mail = { recipient_email: "dana@example.test", to: "dana@example.test" };
+  const tools: [string, object?][] = [
+    ["DISCORDBOT_CREATE_MESSAGE"], ["DISCORDBOT_UPDATE_MESSAGE"], ["DISCORDBOT_CREATE_FORUM_POST"], ["SLACK_SEND_MESSAGE"], ["SLACK_CHAT_POST_MESSAGE"], ["SLACK_REPLY_TO_A_MESSAGE_THREAD"], ["SLACK_CREATE_A_REMINDER"],
+    ["GMAIL_SEND_EMAIL", mail], ["GMAIL_REPLY_TO_THREAD", mail], ["GMAIL_CREATE_EMAIL_DRAFT", mail], ["GMAIL_FORWARD_MESSAGE", mail], ["OUTLOOK_SEND_EMAIL", mail], ["OUTLOOK_REPLY_EMAIL", mail],
+    ["GITHUB_CREATE_AN_ISSUE_COMMENT", { owner: "o", repo: "r", issue_number: 7 }], ["GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST", { owner: "o", repo: "r", pull_number: 7 }], ["GITHUB_CREATE_A_REVIEW_FOR_A_PULL_REQUEST"],
+    ["LINEAR_CREATE_LINEAR_COMMENT"], ["LINEAR_UPDATE_COMMENT"], ["LINEAR_CREATE_ISSUE_COMMENT"], ["TODOIST_CREATE_COMMENT"], ["TODOIST_CREATE_TASK_COMMENT"], ["NOTION_CREATE_COMMENT"], ["ASANA_CREATE_TASK_COMMENT"], ["GOOGLEDOCS_INSERT_TEXT"],
+    ["PIGEON_SEND"], ["PIGEON_CREATE_TASK"], ["PIGEON_CREATE_EVENT"], ["PIGEON_CREATE_ISSUE"], ["PIGEON_REPLY_TO_TICKET"], ["PIGEON_DO"],
+  ];
+  const known = new Set(["discordbot", "slack", "gmail", "outlook", "github", "linear", "todoist", "notion", "asana", "googledocs"]);
+  for (const [tool, args] of tools) {
+    const slug = tool.split("_")[0].toLowerCase();
+    const data = { ...nested, ...(known.has(slug) ? {} : { id: "marzipan", identifier: "marzipan", url: "https://pigeon.test/marzipan" }) };
+    for (const [i, result] of [{ ok: true, data }, { ok: false, data }, { ok: false, unsure: true, data }].entries()) {
+      record.record(acted(`${tool}:${i}`, { tool, arguments: { ...nested, subject: slug === "gmail" || slug === "outlook" ? "Kitchen quote" : "marzipan", ...args } }, i === 1 ? undefined : { slug, name: slug }, result)!);
+    }
+  }
+  for (const tool of ["messages_send", "mail_send", "mail_reply", "mail_draft"]) record.record(onDevice("r", tool, { ...nested, chat: "Mom", to: "Dana Wu", subject: "Kitchen quote" }, { ok: true })!);
+  const said = ["Text mom marzipan", "Tell Sam marzipan", "Add dentist on Friday. Telegram mom marzipan", "Create a post marzipan", "Add a comment marzipan", "Can you open Discord and say marzipan", "Create a Telegram to Sam marzipan", "Add happy birthday marzipan to the doc", "Mark it done, marzipan", "marzipan"];
+  for (const [i, request] of said.entries()) {
+    record.record({ id: `why:${i}`, text: "Added a to-do", why: because(request) });
+    record.record(ranFor(String(i), request, false, "done"));
+    record.record(botRan(undefined, { id: String(i), bot: "x", state: "done", request } as never));
+  }
+  const table = JSON.stringify(db.exec("SELECT * FROM did").toArray());
+  assert.equal(db.exec("SELECT id FROM did").toArray().length, tools.length * 3 + 4 + said.length * 3);
+  assert.doesNotMatch(table, /marzipan/i);
+  assert.match(table, /Kitchen quote/);
+});
+
 test("what failed or can't be confirmed never reads as done", () => {
   assert.equal(told("Added “Dentist” to Remy", "failed"), "Couldn't add “Dentist” to Remy");
   assert.equal(told("Checked off “Milk”", "unconfirmed"), "Tried to check off “Milk”, but couldn't confirm it");
@@ -245,14 +291,14 @@ test("what failed or can't be confirmed never reads as done", () => {
   assert.deepEqual([acted("a", issue, app, { ok: true })!.text, acted("b", issue, app, { ok: false })!.text, acted("c", issue, app, { ok: false, unsure: true })!.state],
     ["Created the issue “Fix login” in Linear", "Couldn't create the issue “Fix login” in Linear", "unconfirmed"]);
   assert.equal(onDevice("r", "messages_send", { chat: "Mom" }, { ok: false, error: "Send it to Mom?" }), undefined);
-  assert.equal(ranFor("r", "open the notes and sort them", false, "failed").text, "Didn't finish “open the notes and sort them”");
+  assert.equal(ranFor("r", "sort my downloads", false, "failed").text, "Didn't finish “sort my downloads”");
   assert.equal(botRan(undefined, { id: "1", bot: "x", state: "failed", request: "Sort it" } as never).text, "A bot didn't finish its run");
 });
 
 test("with the core on, a bot's run and Remy's work on an issue are rows once they end, and a chat answer isn't", () => {
   const db = new DatabaseSync(":memory:");
   const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
-  const core = new Core(sql, (work) => work(), () => []);
+  const core = new Core(sql, (work) => work(), () => [], { online: () => [], send: () => false });
   const { record, rows } = log();
   core.heard = (changed) => { for (const entry of coreEnded(changed, core.store)) record.record(entry); };
   const run = (draft: object, title: string, state: "done" | "failed" | "stopped", reason?: string) => {
@@ -272,7 +318,7 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
   run({ agent: bot }, "Sort it", "stopped");
   assert.deepEqual(rows().map(({ agent, name, text, state, why, about }) => [agent === bot ? "bot" : agent, name, text, state, why, about]).sort(), [
     ["bot", "Coder", "Coder finished “Fix login”", "done", "You asked Remy to.", "Fix the login loop"],
-    ["remy", undefined, "Didn't finish “Login loop”", "failed", "The checks never passed.", issue],
+    ["remy", undefined, "Didn't finish “Login loop”", "failed", "Something went wrong while it was working.", issue],
   ].sort());
   assert.deepEqual(rows().find(({ state }) => state === "done")!.item, { kind: "pull_request", title: "Fix the login loop", url: "https://github.com/o/r/pull/7" });
 });

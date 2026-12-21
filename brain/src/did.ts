@@ -4,6 +4,7 @@ import { fmt } from "./bulk.ts";
 import type { Changed, CoreStore } from "./core/store.ts";
 import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
+import type { MailOut } from "./mail-contract.ts";
 import { SECRETS, type Sql } from "./memory.ts";
 import { TASK_APPS } from "./tasks.ts";
 
@@ -75,11 +76,17 @@ export function plain(value: unknown, max = 120): string | undefined {
   return (text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text) || undefined;
 }
 
-/** Requests that may carry the words of a message, which never go in the record. */
-const MESSAGE = /\b(?:text|message|e-?mail|mail|tell|repl(?:y|ies)|respond|send|write|say|saying|dm|slack|post|comment|note)\b/i;
+/** What a request may start with to be quoted: work on his own things, never something to say to someone. */
+const OWN_WORK = /^(?:(?:please|can you|could you|remy),? )*(?:add|create|schedule|plan|move|reschedule|book|cancel|delete|remove|check off|mark|complete|close|reopen|archive|clean|clear|sort|tidy|organi[sz]e|open|find|compare|export|download|rename|fix|run|set up|review|summari[sz]e) (.+)$/i;
+/** A second part, a quotation, someone being spoken to, or a word for reaching them: any of these may bring a message's words with it. */
+const MAY_SAY = /[,:;.!?"“”«»\n](?!\d)|(?:^|\s)['‘]|\b(?:and|then|that|because|i|i['’]\w+|we|we['’]\w+|you|your|you['’]\w+|us|love|happy|sorry|thanks?|text|message|e-?mail|mail|tell|let|know|ask|ping|inform|notify|repl(?:y|ies)|respond|answer|send|write|say|saying|says|dm|sms|imessage|slack|discord|teams|telegram|signal|messenger|instagram|linkedin|whatsapp|chat|channel|thread|tweet|post|publish|comment|note|card|caption|draft)\b/i;
 
-/** His request in his own words, when they hold nothing private. */
-export const asked = (request: string): string | undefined => SECRETS.test(request) || MESSAGE.test(request) ? undefined : plain(request, 100);
+/** His request in his own words, only when it is short and has no place for a message's words or anything private. */
+export const asked = (request: string): string | undefined => {
+  const text = request.trim().replace(/[.!?]$/, "");
+  const rest = OWN_WORK.exec(text)?.[1];
+  return rest && rest.split(/\s+/).length <= 10 && !MAY_SAY.test(rest) && !SECRETS.test(text) ? plain(text, 100) : undefined;
+};
 export const YES = "You said yes.";
 const ASKED = "You asked Remy to.";
 export const because = (request: string, quiet = false): string => {
@@ -134,11 +141,13 @@ export function written(message: Write, item: ActivityItem, own?: AppAction): En
     account: accountIn(id) ?? accountIn(field(what, "calendar")) };
 }
 
-/** One yes to a change of many items, by how many of them went through. */
-export function bulked(id: string, bulk: { app: string; noun: string; ids: unknown[] }, done: { done: number; unsure?: boolean; receipt: string }): Entry {
+const NOUNS = /^(?:emails?|events?|issues?|messages?|notifications?|pages?|pull requests?|tasks?|to-dos?)$/;
+/** One yes to a change of many items, by how many of them went through. The model names the change and the items, so only plain words for them are kept. */
+export function bulked(id: string, bulk: { app: string; noun: string; verb: string; ids: unknown[] }, done: { done: number; unsure?: boolean }): Entry {
   const state: DidState = done.unsure ? "unconfirmed" : done.done ? "done" : "failed";
-  const many = `Changed ${fmt(done.done || bulk.ids.length)} items in ${appName(bulk.app)}`;
-  return { id, app: bulk.app, state, bare: told(many, state), text: done.done ? plain(done.receipt, 200)! : told(`Changed ${fmt(bulk.ids.length)} ${plain(bulk.noun, 60)}`, state) };
+  const said = bulk.verb.replace(/^./, (letter) => letter.toUpperCase());
+  const verb = said === "Archived and marked read" || Object.hasOwn(VERBS, said) ? said : "Changed";
+  return { id, app: bulk.app, state, text: told(`${verb} ${fmt(done.done || bulk.ids.length)} ${NOUNS.test(bulk.noun) ? bulk.noun : "items"} in ${appName(bulk.app)}`, state) };
 }
 
 interface Source { id: string; app: string; kind: string; from?: { name: string }; title: string; url?: string; gmailAccount?: string }
@@ -148,13 +157,26 @@ export const unsubscribed = (id: string, of: number, { done, unsure }: { done: n
   return { id, app: "gmail", state, text: told(`Unsubscribed from ${done && done < of ? `${fmt(done)} of ` : ""}${count(of, "sender")}`, state) };
 };
 
+/** An email's subject or a Slack channel's name. A promise's title is made of the message's own words, so it stays out. */
+const subjectOf = (item: Source) => item.kind !== "promised" && ["gmail", "outlook", "slack"].includes(item.app) ? plain(item.title) : undefined;
+
 /** A reply he sent from Home: sent, not sent, or sent without the app ever saying so. */
 export const replied = (id: string, item: Source, state: DidState, url?: string): Entry => ({
   id, app: item.app, state, key: `reply:${item.id}`, account: accountIn(item.id),
   text: told(`Sent your reply to ${plain(item.from?.name, 60) ?? "them"}`, state), bare: told("Sent a reply", state),
-  about: plain(item.title), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: plain(item.title), url: url ?? item.url },
+  about: subjectOf(item), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: subjectOf(item), url: url ?? item.url },
   why: state === "done" ? "You pressed Send." : state === "failed" ? `You pressed Send, but ${appName(item.app)} didn't take it.` : `You pressed Send, but ${appName(item.app)} didn't say whether it went out.`,
 });
+
+/** A message from the Mail view, once Gmail has it, refused it or never said. */
+export function mailed({ key, account, state, to, subject, thread }: MailOut): Entry | undefined {
+  const end = ({ sent: "done", failed: "failed", unsure: "unconfirmed" } as Partial<Record<MailOut["state"], DidState>>)[state];
+  if (!end) return undefined;
+  const who = plain(to[0]?.replace(/^\s*"?([^"<]+?)"?\s*<[^>]*>\s*$/, "$1"), 60);
+  const line = `Sent an email${who ? ` to ${who}` : ""}${to.length > 1 ? ` and ${count(to.length - 1, "other")}` : ""}`;
+  return { id: `mail:${key}`, app: "gmail", account, state: end, text: told(line, end), bare: told("Sent an email", end), about: plain(subject), why: "You pressed Send.",
+    item: { kind: "mail", title: plain(subject), url: thread ? `https://mail.google.com/mail/u/0/#all/${thread}` : undefined } };
+}
 
 /** A reply, nudge or promised message Remy wrote and left for him to send. */
 export function drafted(item: Source & { at: number; why?: string }, wasAsked: boolean): Entry {
@@ -162,7 +184,7 @@ export function drafted(item: Source & { at: number; why?: string }, wasAsked: b
   return {
     id: `draft:${item.id}:${item.at}`, app: item.app, account: accountIn(item.id),
     text: item.kind === "waiting" ? `Drafted a nudge to ${who}` : item.kind === "promised" ? `Drafted what you promised ${who}` : `Drafted a reply to ${who}`, bare: "Drafted a reply",
-    about: plain(item.title), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: plain(item.title), url: item.url },
+    about: subjectOf(item), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: subjectOf(item), url: item.url },
     why: wasAsked ? "You asked for a draft. Nothing was sent." : `${item.kind === "waiting" ? `${who} hasn't answered you.` : item.kind === "promised" ? "You said you would send it." : `${who} is waiting for an answer.`} Nothing was sent.`,
   };
 }
@@ -174,18 +196,30 @@ const ACTIONS: Record<string, string> = {
 };
 /** Words in a tool's name that say nothing to a person. */
 const FILLER = new Set(["A", "AN", "THE", "NEW", "API", "V1", "V2", "V3", "BY", "ID", "LINEAR", "GITHUB", "NOTION", "TODOIST", "FOR", "AUTHENTICATED", "USER"]);
-const TITLES = ["title", "summary", "name", "subject", "task_name"];
-/** Tools whose words are a message to someone, which never go in the record. */
-const WORDS = /MESSAGE|COMMENT|REPLY|CHAT|_DM(?:_|$)|_SMS(?:_|$)/;
+/** The only tools whose arguments hold a title, and where. Any other tool's words may be a message's, so its row has none. */
+const TITLES: [RegExp, string][] = [
+  [/^LINEAR_(?:CREATE_LINEAR|CREATE|UPDATE)_ISSUE$/, "title"],
+  [/^GITHUB_(?:CREATE|UPDATE)_(?:AN_ISSUE|A_PULL_REQUEST)$/, "title"],
+  [/^GOOGLECALENDAR_(?:CREATE|UPDATE|PATCH)_EVENT$/, "summary"],
+  [/^OUTLOOK_(?:CREATE_EVENT|CALENDAR_CREATE_EVENT|UPDATE_CALENDAR_EVENT)$/, "subject"],
+  [/^TODOIST_(?:CREATE|UPDATE)_TASK$/, "content"],
+  [/^GOOGLETASKS_(?:INSERT|UPDATE|PATCH)_TASK$/, "title"],
+  [/^ASANA_(?:CREATE|UPDATE)_(?:A_)?TASK$/, "name"],
+  [/^NOTION_CREATE_NOTION_PAGE$/, "title"],
+  [/^GOOGLEDOCS_CREATE_DOCUMENT(?:_MARKDOWN)?$/, "title"],
+];
+/** Apps whose links and ids are known not to be made from what was written. */
+const LINKED = new Set(["gmail", "outlook", "slack", "github", "linear", "notion", "googlecalendar", "googledocs", "googletasks", "todoist", "asana"]);
 const LINKS = ["htmlLink", "permalink", "webViewLink", "web_url", "html_url", "url"];
+const NAME = /^[\w.-]{1,100}$/;
 const PLAYBACK = /^SPOTIFY_(START|PAUSE|SKIP|SEEK|SET_PLAYBACK|TOGGLE|SET_REPEAT)/;
 const article = (noun: string) => `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
 const first = (value: unknown): unknown => Array.isArray(value) ? value[0] : value;
 
-/** A connected app's action, built from its tool and arguments alone; nothing for one that only plays music. */
+/** A connected app's action: what kind of thing was done, where, and how it ended. Nothing for one that only plays music, or for one the home runs itself, which has its own row. */
 export function acted(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; unsure?: boolean; data?: unknown }): Entry | undefined {
   const { tool, arguments: args } = action;
-  if (PLAYBACK.test(tool)) return undefined;
+  if (PLAYBACK.test(tool) || tool.startsWith("REMY_")) return undefined;
   const state: DidState = result.unsure ? "unconfirmed" : result.ok ? "done" : "failed";
   const slug = app?.slug ?? tool.split("_")[0].toLowerCase();
   const name = appName(slug, app);
@@ -193,11 +227,12 @@ export function acted(id: string, action: AppAction, app: App | undefined, resul
   const at = words.findIndex((word) => ACTIONS[word]);
   const verb = ACTIONS[words[at]] ?? "Changed";
   const data = (result.data ?? {}) as Record<string, any>;
-  const found = [data, data.data, data.event, data.issue, data.message, data.response_data].filter((value) => value && typeof value === "object");
+  const found = !LINKED.has(slug) ? [] : [data, data.data, data.event, data.issue, data.message, data.response_data].filter((value) => value && typeof value === "object");
   const url = found.flatMap((value) => LINKS.map((key) => value[key])).find((value) => typeof value === "string" && /^https:\/\//.test(value)) as string | undefined;
-  const nativeId = found.map((value) => value.identifier ?? value.id).find((value) => typeof value === "string" || typeof value === "number");
+  const nativeId = found.map((value) => value.identifier ?? value.id).find((value) => typeof value === "number" || (typeof value === "string" && /^[\w:=-]{1,120}$/.test(value)));
   const mail = /^(?:GMAIL|OUTLOOK)_/.test(tool) && /EMAIL|MESSAGE|MAIL|DRAFT|THREAD|REPLY/.test(tool);
-  const title = mail || WORDS.test(tool) ? undefined : [...TITLES, ...(/^TODOIST_.*TASK/.test(tool) ? ["content"] : [])].map((key) => plain(args[key], 100)).find(Boolean);
+  const from = TITLES.find(([known]) => known.test(tool))?.[1];
+  const title = from && plain(args[from], 100);
   const common = { id, app: slug, state };
   if (mail && /SEND|REPLY|FORWARD|DRAFT/.test(tool)) {
     const to = plain(first(args.recipient_email ?? args.to ?? args.to_email ?? args.to_recipients ?? args.recipients), 60);
@@ -207,12 +242,12 @@ export function acted(id: string, action: AppAction, app: App | undefined, resul
     return { ...common, text: told(line + (to ? ` to ${to}` : ""), state), bare: told(line, state), about: subject,
       item: { kind: "mail", title: subject, url: thread && slug === "gmail" ? `https://mail.google.com/mail/u/0/#all/${thread}` : url } };
   }
-  const noun = words.filter((word, i) => i !== at && !FILLER.has(word) && !/^\d+$/.test(word)).join(" ").toLowerCase();
+  const noun = words.filter((word, i) => i !== at && !FILLER.has(word) && !/^\d+$/.test(word)).slice(0, 4).join(" ").toLowerCase();
   const kind = /CALENDAR|EVENT/.test(tool) ? "event" as const : /ISSUE/.test(tool) ? "issue" as const : /PULL_REQUEST/.test(tool) ? "pull_request" as const : /TASK/.test(tool) ? "task" as const
     : slug === "slack" ? "message" as const : undefined;
   const thing = kind === "event" && /EVENT/.test(tool) ? "event" : kind === "pull_request" ? "pull request" : kind === "task" ? "to-do" : kind === "issue" && !/COMMENT/.test(tool) ? "issue" : noun || "change";
-  const number = kind === "pull_request" || kind === "issue" ? first(args.pull_number ?? args.issue_number) : undefined;
-  const repo = typeof args.owner === "string" && typeof args.repo === "string" ? plain(`${args.owner}/${args.repo}`, 80) : undefined;
+  const number = kind === "pull_request" || kind === "issue" ? Number(first(args.pull_number ?? args.issue_number)) || undefined : undefined;
+  const repo = NAME.test(String(args.owner ?? "")) && NAME.test(String(args.repo ?? "")) ? `${args.owner}/${args.repo}` : undefined;
   const which = number !== undefined && repo ? `${thing} ${repo}#${number}` : title ? `the ${thing} “${title}”` : article(thing);
   const where = number !== undefined && repo ? "" : ` in ${name}`;
   return { ...common, text: told(`${verb} ${which}${where}`, state), bare: told(`${verb} ${article(thing)} in ${name}`, state),
@@ -285,7 +320,7 @@ export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "
     const remy = run.agent === "remy";
     if (remy && !run.parent && !run.issue && !thread?.project) return [];
     const name = remy ? undefined : store.get("agent", run.agent)?.name ?? "A bot";
-    const words = asked(run.title);
+    const words = run.issue ? plain(store.get("issue", run.issue)?.title, 100) : asked(run.title);
     const what = words ? `“${words}”` : remy ? "what you asked" : "its run";
     const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
     const parent = run.parent && store.get("run", run.parent);
@@ -294,7 +329,7 @@ export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "
       id: `core:${run.id}`, agent: run.agent, name, state: run.state, thread: run.thread, about: plain(pull?.title) ?? run.issue,
       item: pull ? { kind: "pull_request", title: plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name ? { kind: "agent", id: run.agent, title: name } : undefined,
       text: run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`,
-      why: (run.state === "failed" ? plain(run.reason) : undefined) ?? (from ? `${from} asked for it.` : ASKED),
+      why: run.state === "failed" ? "Something went wrong while it was working." : (from ? `${from} asked for it.` : ASKED),
     } as Entry];
   });
 }
@@ -395,8 +430,8 @@ export class DidLog {
   }
 
   /** A removed account's rows keep what kind of thing was done and when, without a name, a title or a link. A row that never said which account is treated as this one's. */
-  forgetAccount(app: string, account?: string): void {
-    this.change(account ? "app = ? AND (account IS NULL OR account = ?)" : "app = ?", account ? [app, account] : [app], (row) => ({
+  forgetAccount(app: string, ...accounts: string[]): void {
+    this.change(accounts.length ? `app = ? AND (account IS NULL OR account IN (${accounts.map(() => "?").join(",")}))` : "app = ?", [app, ...accounts], (row) => ({
       text: row.bare ?? (row.item || row.about ? told(`Changed something in ${appName(app)}`, row.state) : row.text), app: row.app, state: row.state, ...(row.name ? { name: row.name } : {}), ...(row.undone ? { undone: true } : {}),
       ...(row.item || row.about || row.bare ? { why: "You removed this account, so Remy forgot what it was about." } : { why: row.why }),
     }));

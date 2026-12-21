@@ -46,8 +46,8 @@ const item = (id: string, ago: number, extra: Partial<ActivityItem> = {}): Activ
 /** Its rows load with the first record shown; after that they draw at once. */
 beforeAll(async () => {
   const { answer, lines } = mount(<Activity />)
-  answer([did("first", 1)])
-  await act(() => vi.waitFor(() => expect(lines()).toEqual(["Row first"])))
+  await act(async () => answer([did("first", 1)]))
+  await vi.waitFor(async () => { await act(async () => {}); expect(lines()).toEqual(["Row first"]) })
   unmounts.splice(0).forEach((unmount) => unmount())
 })
 

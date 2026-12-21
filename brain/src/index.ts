@@ -1637,6 +1637,7 @@ export class Home extends DurableObject<Env> {
       this.mailDesk = { home, desk: new MailDesk({
         storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
         push: (items) => {
+          for (const item of items) this.did(rows.mailed(item));
           const frame = JSON.stringify({ type: "mail.outbox", items });
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
@@ -1673,7 +1674,7 @@ export class Home extends DurableObject<Env> {
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
-    this.recorded((record) => record.forgetAccount(slug, hash));
+    this.recorded((record) => record.forgetAccount(slug, hash, key));
     this.recorded((record) => record.account(rows.removed(slug, key)));
     if (slug === "gmail") await (await this.homeMailDesk())?.removed(key);
     this.feed.removeConnection(slug, hash);

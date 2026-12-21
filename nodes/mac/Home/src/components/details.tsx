@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { addDays } from "date-fns"
 import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
@@ -29,7 +29,9 @@ import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
-import { TVSetup } from "./tv-setup"
+
+/** Opened from Devices and Settings only, so it loads then rather than with Home. */
+const TVSetup = lazy(() => import("./tv-setup").then((m) => ({ default: m.TVSetup })))
 
 const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
 const unavailableFeedCopy = {
@@ -524,7 +526,7 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
 function TvCard({ container, open }: CardProps) {
   return (
     <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
-      <TVSetup onDone={close} />
+      <Suspense><TVSetup onDone={close} /></Suspense>
     </DetailCard>
   )
 }
