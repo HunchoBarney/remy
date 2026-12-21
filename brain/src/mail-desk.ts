@@ -167,6 +167,11 @@ export class MailDesk {
     };
   }
 
+  /** The connected mailboxes for an agent's tool (tools/gmail.ts), always in the same order. */
+  async mailboxes(): Promise<{ key: string; read: MailRun; write: MailRun }[]> {
+    return (await this.accounts()).map((route) => ({ key: route.key, read: this.reader(route), write: this.writer(route) }));
+  }
+
   private async deliver(mail: MailCompose): Promise<string | undefined> {
     return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.());
   }
