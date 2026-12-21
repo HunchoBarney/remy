@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore, type ComponentType } from "react"
 
 const parts = new Set<() => Promise<unknown>>()
+const AGAIN_MS = 2000
 
 /** Has `load` run once Home is on screen, whatever he opens. */
 export function afterHome<T>(load: () => Promise<T>) {
@@ -30,7 +31,7 @@ export function loadAfterHome() {
 
 /**
  * A part of the page that first paint can do without: `Meanwhile`, or nothing, until its code is here. Unlike lazy() it
- * never suspends what is around it, and one that failed to load is asked for again the next time it is shown.
+ * never suspends what is around it, and one that failed to load is asked for again for as long as it is on the page.
  */
 export function later<P extends object>(load: () => Promise<ComponentType<P>>, Meanwhile?: ComponentType<P>) {
   let Part: ComponentType<P> | undefined
@@ -43,7 +44,13 @@ export function later<P extends object>(load: () => Promise<ComponentType<P>>, M
   const loaded = () => Part
   return function Later(props: P) {
     const Shown = useSyncExternalStore(subscribe, loaded, loaded) ?? Meanwhile
-    useEffect(() => { void fetch().catch(() => {}) }, [])
+    useEffect(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let gone = false
+      const ask = () => void fetch().catch(() => { if (!gone) timer = setTimeout(ask, AGAIN_MS) })
+      ask()
+      return () => { gone = true; clearTimeout(timer) }
+    }, [])
     return Shown ? <Shown {...props} /> : null
   }
 }
