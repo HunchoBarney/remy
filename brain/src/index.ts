@@ -24,7 +24,7 @@ import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound } from "./core-contract.ts";
-import type { RunnerGate, RunnerHome } from "./runner-gate.ts";
+import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -696,7 +696,8 @@ const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMin
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 /** Every home's runners share this one (src/runner-gate.ts). */
-const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" && env.RUNNER_GATE ? env.RUNNER_GATE.get(env.RUNNER_GATE.idFromName("runners")) : undefined);
+const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
+const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
@@ -2395,7 +2396,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   async wipe(home: string): Promise<void> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
-    await runnerGate(this.env)?.clear(home);
+    // Also with the switches off, or his computers could come back with them.
+    await everyRunner(this.env)?.clear(home);
     this.bots.wipe();
     this.shared?.agents?.end();
     this.shared = undefined;
@@ -4785,11 +4787,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       case "runners.remove": {
         const gate = runnerGate(this.env);
-        if (!gate || !home || typeof message.runner !== "string") return send({ type: "error", id: message.id, error: "unavailable" });
-        if (await gate.remove(home, message.runner)) {
-          this.runnerLeft(message.runner);
-          this.core().runners.removed(message.runner);
-        }
+        if (!gate || !home || typeof message.runner !== "string" || !message.runner.startsWith(GATED)) return send({ type: "error", id: message.id, error: "unavailable" });
+        // Each step can be done again, for a removal that was cut off between them.
+        await gate.remove(home, message.runner);
+        this.runnerLeft(message.runner);
+        this.core().runners.removed(message.runner);
         return send({ type: "ok", id: message.id });
       }
       case "device.remove": {

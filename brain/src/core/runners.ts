@@ -173,7 +173,11 @@ export class Runners {
     const known = store.get("runner", runner);
     if (!known) return;
     this.hub.change((work) => {
-      for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${known.name} was removed.` });
+      for (const run of work.activeRuns()) if (run.runner === runner) {
+        // What he said last is in the thread. Nothing is left to start it on.
+        store.dropOrders(run.id);
+        work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      }
       store.remove("runner", runner);
     });
   }

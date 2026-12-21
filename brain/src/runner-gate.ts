@@ -25,6 +25,8 @@ const CODES_PER_HOUR = 10;
 const MAX_RUNNERS = 20;
 const MAX_MESSAGE = 4 * 1024 * 1024;
 const HOUR = 60 * 60 * 1000;
+/** The start of the id of every runner that got in here, and of no other. */
+export const GATED = "rnr_";
 export const RUNNER_TOKEN = /^(rnr_[0-9a-f]{32})\.([A-Za-z0-9_-]{43})$/;
 const HASH = /^[0-9a-f]{64}$/;
 
@@ -70,7 +72,7 @@ export class RunnerSignIns {
       const known = this.check(row.runner as string, key);
       return known ? { runner: known, fresh: false } : { error: "used_up" };
     }
-    const runner: Known = { id: `rnr_${crypto.randomUUID().replaceAll("-", "")}`, home: row.home as string, name: called, kind };
+    const runner: Known = { id: `${GATED}${crypto.randomUUID().replaceAll("-", "")}`, home: row.home as string, name: called, kind };
     this.sql.exec("INSERT INTO runners (id, home, name, kind, key, at) VALUES (?, ?, ?, ?, ?, ?)", runner.id, runner.home, runner.name, runner.kind, key, now);
     this.sql.exec("UPDATE runner_codes SET runner = ? WHERE code = ?", runner.id, hash);
     return { runner, fresh: true };
@@ -108,19 +110,23 @@ export class RunnerGate extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  /** One stub for each home: messages sent through the same one arrive in order. */
-  private home(name: string): RunnerHome {
+  /** One stub for each home: messages sent through the same one arrive in order. One that failed isn't used again. */
+  private async tell<T>(name: string, call: (home: RunnerHome) => Promise<T>): Promise<T> {
     let home = this.homes.get(name);
     if (!home) this.homes.set(name, home = this.env.HOME.get(this.env.HOME.idFromName(name)) as RunnerHome);
-    return home;
+    try { return await call(home); } catch (error) {
+      if (this.homes.get(name) === home) this.homes.delete(name);
+      throw error;
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
     if (new URL(request.url).pathname === "/v1/runner/join") return this.join(request);
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
     const [, id, secret] = RUNNER_TOKEN.exec(bearer(request)) ?? [];
     const runner = id && this.signIns.check(id, await sha256(secret));
     if (!runner) return new Response("Unknown runner\n", { status: 401 });
+    // Asked without a socket, this tells a computer whether its sign-in still counts.
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
     for (const old of this.ctx.getWebSockets(id)) old.close(REPLACED, "replaced by a new connection");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [id]);
@@ -138,7 +144,7 @@ export class RunnerGate extends DurableObject<Env> {
     if ("error" in joined) return respond(joined, STATUS[joined.error]);
     const { id, home, name, kind } = joined.runner;
     // Asked again after this failed, it has the same sign-in and tells the home then.
-    await this.home(home).runnerAdded(id, name, kind);
+    await this.tell(home, (it) => it.runnerAdded(id, name, kind));
     if (joined.fresh) console.log(JSON.stringify({ event: "runner_added", runner: id.slice(0, 12), kind }));
     return respond({ runner: id }, 201);
   }
@@ -154,11 +160,7 @@ export class RunnerGate extends DurableObject<Env> {
     try { socket.send(JSON.stringify(message)); return true; } catch { return false; }
   }
 
-  async remove(home: string, runner: string): Promise<boolean> {
-    if (!this.signIns.remove(home, runner)) return false;
-    this.close(runner);
-    return true;
-  }
+  async remove(home: string, runner: string): Promise<void> { if (this.signIns.remove(home, runner)) this.close(runner); }
 
   async clear(home: string): Promise<void> { for (const runner of this.signIns.clear(home)) this.close(runner); }
 
@@ -174,14 +176,14 @@ export class RunnerGate extends DurableObject<Env> {
     let message: { type?: unknown } | null;
     try { message = JSON.parse(data); } catch { return; }
     if (typeof message?.type !== "string" || !message.type.startsWith("runner.")) return;
-    const taken = await this.home(home).runnerSays(id, kind, message as RunnerInbound).catch(() => false);
+    const taken = await this.tell(home, (it) => it.runnerSays(id, kind, message as RunnerInbound)).catch(() => false);
     // It keeps what nobody confirmed and says it again on its next connection.
     if (!taken) socket.close(AGAIN, "try again");
   }
 
   async webSocketClose(socket: WebSocket): Promise<void> {
     const { id, home } = socket.deserializeAttachment() as Known;
-    if (!this.open(id)) await this.home(home).runnerDropped(id);
+    if (!this.open(id)) await this.tell(home, (it) => it.runnerDropped(id));
   }
 
   webSocketError(socket: WebSocket): Promise<void> { return this.webSocketClose(socket); }

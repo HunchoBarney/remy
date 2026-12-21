@@ -12,7 +12,7 @@ registerHooks({
     : next(specifier, context),
 });
 const { default: worker, Home } = await import("../src/index.ts");
-const { CODE_MS, RunnerSignIns } = await import("../src/runner-gate.ts");
+const { CODE_MS, RunnerGate, RunnerSignIns } = await import("../src/runner-gate.ts");
 
 const HOME = "acct_a", RUNNER = `rnr_${"1".repeat(32)}`;
 const code = async (signIns: InstanceType<typeof RunnerSignIns>, home = HOME, now?: number) => {
@@ -65,8 +65,9 @@ function home(env: object = {}) {
   const ws = { readyState: 1, close() {}, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next: any) => { attachment = structuredClone(next); }, send: (text: string) => sent.push(JSON.parse(text)) };
   const gate = {
     send: async (_: string, message: RunnerOutbound) => { if (up) heard.push(message); return up; },
-    invite: async () => ({ code: "AAAA-BBBB-CCCC", expires: 1 }), remove: async () => true, clear: async () => {},
+    invite: async () => ({ code: "AAAA-BBBB-CCCC", expires: 1 }), remove: async () => {}, clear: async (name: string) => void cleared.push(name),
   };
+  const cleared: string[] = [];
   const ctx = {
     getWebSockets: () => [ws], waitUntil: (p: Promise<unknown>) => work.push(p.catch(() => {})),
     storage: {
@@ -78,9 +79,16 @@ function home(env: object = {}) {
   const all = { CORE: "on", RUNNERS: "on", RUNNER_GATE: { idFromName: String, get: () => gate }, DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) }, ...env };
   const make = () => new Home(ctx as never, all as never);
   const it = {
-    home: make(), heard, sent,
+    home: make(), heard, sent, cleared,
     restart() { it.home = make(); },
     link(on: boolean) { up = on; },
+    /** Its runner does one thing in a thread, and is told to start it. */
+    async busy(): Promise<string> {
+      await it.home.runnerAdded(RUNNER, "His PC", "pc");
+      await it.hello();
+      it.core().change((work: any) => work.createThread({ id: "thr_1", title: "Fix it", runner: RUNNER }));
+      return it.core().change((work: any) => work.startRun("thr_1", { text: "Fix it", runner: RUNNER })).value.id;
+    },
     set keyed(on: boolean) { attachment = { ...attachment, keyed: on }; },
     async settle() { while (work.length) await work.shift(); },
     core: () => (it.home as any).core(),
@@ -126,6 +134,57 @@ test("a message the gate couldn't pass on doesn't take a runner offline that has
   await it.hello();
   await it.settle();
   assert.equal(it.core().store.get("runner", RUNNER).online, true);
+});
+
+test("removing a computer never says that its work stopped, and leaves nothing waiting for it", async () => {
+  const it = home();
+  const run = await it.busy();
+  const now = () => it.core().store.all("run").map(({ id, state, reason }: any) => [id, state, reason]);
+  it.core().change((work: any) => work.steer(it.core().store.need("run", run), "And this"));
+  assert.deepEqual(await it.say({ type: "runners.remove", id: "1", runner: RUNNER }), { type: "ok", id: "1" });
+  assert.deepEqual(now(), [[run, "failed", "His PC was removed."]]);
+
+  const other = home();
+  const stopping = await other.busy();
+  other.link(false);
+  await other.home.runnerDropped(RUNNER);
+  other.core().change((work: any) => work.stopRuns([stopping]));
+  await other.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  const { state, reason } = other.core().store.need("run", stopping);
+  assert.deepEqual([state, reason], ["failed", "His PC was removed before it said that this had stopped."]);
+  assert.equal(other.core().store.get("runner", RUNNER), undefined);
+  // Asked again, in case the first was cut off.
+  assert.equal((await other.say({ type: "runners.remove", id: "2", runner: RUNNER })).type, "ok");
+  assert.equal((await other.say({ type: "runners.remove", id: "3", runner: "dev_mac" })).type, "error", "his Mac isn't one of these");
+});
+
+test("a deleted home takes its computers with it, also with the switches off", async () => {
+  for (const env of [{}, { RUNNERS: undefined }, { CORE: undefined }]) {
+    const it = home(env);
+    await it.home.wipe(HOME).catch(() => {});
+    assert.deepEqual(it.cleared, [HOME]);
+  }
+});
+
+test("a home that failed once is asked anew, and a sign-in can be tried without a socket", async () => {
+  Object.assign(globalThis, { WebSocketRequestResponsePair: class {} });
+  let stubs = 0;
+  const added: string[] = [];
+  const gate = new RunnerGate({ storage: { sql: memorySql() }, setWebSocketAutoResponse() {}, getWebSockets: () => [] } as never, {
+    // What a stub does after its object threw: it goes on failing.
+    HOME: { idFromName: String, get: () => { const broken = ++stubs === 1; return { runnerAdded: async (id: string) => { if (broken) throw new Error("reset"); added.push(id); } }; } },
+  } as never);
+  const made = await gate.invite(HOME);
+  assert.ok("code" in made);
+  const join = () => gate.fetch(new Request("https://brain/v1/runner/join", { method: "POST", body: JSON.stringify({ code: made.code, name: "His PC", kind: "pc", key }) }));
+  const secret = "s".repeat(43), key = await sha256(secret);
+  await assert.rejects(join());
+  const joined = await join();
+  assert.equal(joined.status, 201);
+  const { runner } = await joined.json() as { runner: string };
+  assert.deepEqual([stubs, added], [2, [runner]]);
+  const ask = async (token: string) => (await gate.fetch(new Request("https://brain/v1/runner", { headers: { authorization: `Bearer ${token}` } }))).status;
+  assert.deepEqual([await ask(`${runner}.${secret}`), await ask(`${runner}.${"x".repeat(43)}`)], [426, 401]);
 });
 
 test("codes and removals need a device that proved its key, and all of it needs the switch", async () => {
