@@ -682,7 +682,7 @@ export class RemyClient {
     }
     const confirmed = receipts.filter(r => !this.removed.has(r.key))
     if (confirmed.length) {
-      this.noteMailboxes(this.state.feed)
+      this.noteMailboxes([...this.state.feed, ...this.state.mail ?? []])
       for (const receipt of confirmed) {
         for (const [pending, removal] of this.removals) {
           if (receipt.key !== removal.key || receipt.slug !== removal.slug) continue
@@ -1823,7 +1823,7 @@ export class RemyClient {
       }
       case "feed": {
         const requested = message.id && this.pending.get(message.id) === "load-feed"
-        if (Array.isArray(message.items)) this.noteMailboxes(message.items)
+        if (Array.isArray(message.items)) this.noteMailboxes([...message.items, ...message.mail ?? []])
         if (Array.isArray(message.items) && (requested || message.contacts)) this.contacts.update(message.contacts)
         if (message.updates_reset) {
           this.holdMailUpdates()
