@@ -77,13 +77,14 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, LocalProcessTerminalVi
     }
 
     /// Hangs up the terminal's process group, then asks it to quit, then kills it,
-    /// polling for the reaped exit after each signal.
+    /// polling after each signal until Claude is reaped and its group is empty.
     private func end(_ session: Session) async -> Bool {
         for signal in [SIGHUP, SIGTERM, SIGKILL] {
             if confirm(session) { return true }
-            // Unreaped, the PID and its group can't belong to anything else.
+            // Unreaped, the PID can't belong to anything else; while its group
+            // has a member, no other process can take that ID.
             kill(-session.pid, signal)
-            kill(session.pid, signal)
+            if !session.exited { kill(session.pid, signal) }
             let deadline = ContinuousClock.now + grace
             while ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(25))
@@ -93,9 +94,19 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, LocalProcessTerminalVi
         return confirm(session)
     }
 
+    /// True once Claude has been reaped and nothing it started is left in its process group.
     private func confirm(_ session: Session) -> Bool {
+        exited(session) && Self.vacant(session.pid)
+    }
+
+    private func exited(_ session: Session) -> Bool {
         if !session.exited, session.pid > 0 { session.exited = Self.reap(session.pid) }
         return session.exited
+    }
+
+    /// True once no process is left in the process group `group`.
+    nonisolated static func vacant(_ group: pid_t) -> Bool {
+        kill(-group, 0) == -1 && errno == ESRCH
     }
 
     /// True once `pid`, a child of this process, has exited and been collected,
@@ -144,7 +155,7 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, LocalProcessTerminalVi
 
     nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
         MainActor.assumeIsolated {
-            guard let session, session.view === source, confirm(session) else { return }
+            guard let session, session.view === source, exited(session) else { return }
             session.view.feed(text: "\r\n[Claude Code exited]\r\n")
             session.window?.title += " (exited)"
         }

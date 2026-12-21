@@ -26,8 +26,8 @@ final class ClaudeTerminalTests: XCTestCase {
     }
 
     /// Writes the stand-in. It records how it was started into its working directory,
-    /// starts a grandchild, and waits; `trap` names signals it ignores.
-    private func standIn(at directory: URL? = nil, trap: String? = nil, exitAtOnce: Bool = false) throws -> URL {
+    /// starts a grandchild, and waits; `trap` names signals it ignores, `childTrap` those only the grandchild ignores.
+    private func standIn(at directory: URL? = nil, trap: String? = nil, childTrap: String? = nil, exitAtOnce: Bool = false) throws -> URL {
         let url = (directory ?? bin).appending(path: "claude")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let script = """
@@ -40,7 +40,7 @@ final class ClaudeTerminalTests: XCTestCase {
           env | cut -d= -f1 | sort | sed 's/^/env=/'
         } > started.tmp
         \(exitAtOnce ? "mv started.tmp started; exit 3" : "")
-        sleep 600 &
+        \(childTrap.map { "( trap '' \($0); exec sleep 600 ) &" } ?? "sleep 600 &")
         echo "$!" > grandchild
         mv started.tmp started
         while :; do sleep 1; done
@@ -159,6 +159,22 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertTrue(stopped)
         XCTAssertGreaterThanOrEqual(clock.now - began, .milliseconds(800), "HUP and TERM each got their grace")
         XCTAssertTrue(ClaudeTerminalPane.reap(pid))
+    }
+
+    @MainActor func testStopWaitsForAChildThatOutlivesClaude() async throws {
+        _ = try standIn(childTrap: "HUP")
+        let pane = pane()
+        try pane.presentOfficialCLI(in: copy)
+        _ = try await Self.started(in: copy)
+        let pid = try XCTUnwrap(pane.pid)
+        let grandchild = try XCTUnwrap(pid_t(String(contentsOf: copy.appending(path: "grandchild"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        let stopped = await pane.stop()
+        XCTAssertTrue(stopped)
+        XCTAssertTrue(ClaudeTerminalPane.reap(pid))
+        XCTAssertTrue(ClaudeTerminalPane.vacant(pid), "nothing is left in Claude's process group")
+        let grandchildGone = try await Self.gone(grandchild)
+        XCTAssertTrue(grandchildGone, "a child that ignored the hang-up was stopped too")
     }
 
     @MainActor func testOneTerminalAtATime() async throws {
