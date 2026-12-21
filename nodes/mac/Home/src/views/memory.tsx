@@ -12,6 +12,7 @@ import { Empty } from "@/components/cards"
 import { InlineError } from "@/components/inline-error"
 import type { Fact, FactKind } from "@/bridge/types"
 import { ago } from "@/lib/format"
+import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 
@@ -23,16 +24,35 @@ const groups: { kind: FactKind; label: string }[] = [
   { kind: "note", label: "Notes" },
 ]
 
-function FactRow({ fact, onForget }: { fact: Fact; onForget: (fact: Fact) => void }) {
+const factDrafts = homeCache(() => new Map<string, string>())
+
+function FactRow({ fact, onForget, onSaved }: { fact: Fact; onForget: (fact: Fact) => void; onSaved: () => void }) {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, writing, homeGeneration } = useRemyState()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(fact.text)
   const target = `fact-${fact.id}`
-  const save = () => {
-    const text = draft.trim()
+  const drafts = factDrafts(client)
+  const attempted = errors[target] ? drafts.get(fact.id) : undefined
+  const discard = () => {
+    if (client.state.homeGeneration !== homeGeneration) return
+    drafts.delete(fact.id)
+    client.clearError(target)
+  }
+  const save = async (value: string) => {
     setEditing(false)
-    if (text && text !== fact.text) client.send({ type: "memory.update", fact: fact.id, text }, target)
+    const text = value.trim()
+    if (!text || client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
+    if (text === fact.text) {
+      if (attempted) discard()
+      return
+    }
+    drafts.set(fact.id, value)
+    const saved = await client.write({ type: "memory.update", fact: fact.id, text }, target, "memory")
+    if (saved && client.state.homeGeneration === homeGeneration) {
+      drafts.delete(fact.id)
+      onSaved()
+    }
   }
   return (
     <div className="group rounded-lg px-2.5 py-2 transition-colors duration-150 hover:bg-muted/60">
@@ -41,9 +61,9 @@ function FactRow({ fact, onForget }: { fact: Fact; onForget: (fact: Fact) => voi
           autoFocus
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={save}
+          onBlur={() => draft === attempted ? setEditing(false) : void save(draft)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") save()
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) void save(draft)
             if (e.key === "Escape") { e.stopPropagation(); setDraft(fact.text); setEditing(false) }
           }}
           aria-label="Edit fact"
@@ -56,40 +76,63 @@ function FactRow({ fact, onForget }: { fact: Fact; onForget: (fact: Fact) => voi
             <p className="mt-0.5 text-[11px] text-faint">{ago(fact.at)}</p>
           </div>
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-            <Button size="icon-xs" variant="ghost" aria-label={`Edit “${fact.text}”`} onClick={() => { setDraft(fact.text); setEditing(true) }}><Pencil /></Button>
-            <Button size="icon-xs" variant="ghost" aria-label={`Forget “${fact.text}”`} onClick={() => onForget(fact)}><X /></Button>
+            <Button size="icon-xs" variant="ghost" aria-label={`Edit “${fact.text}”`} disabled={writing[target]} onClick={() => { setDraft(attempted ?? fact.text); setEditing(true) }}><Pencil /></Button>
+            <Button size="icon-xs" variant="ghost" aria-label={`Forget “${fact.text}”`} disabled={writing[target]} onClick={() => onForget(fact)}><X /></Button>
           </div>
         </div>
       )}
-      <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
+      {!editing && errors[target] && <InlineError message={errors[target]} onRetry={attempted ? () => void save(attempted) : undefined} onDismiss={discard} />}
     </div>
   )
 }
 
-export function Memory() {
+export function Memory({ target }: { target?: { id: string } }) {
   const client = useClient()
-  const { facts, memorySearch, learning, loaded, errors, connection, writing } = useRemyState()
+  const { facts, memorySearch, learning, loaded, errors, connection, writing, homeGeneration } = useRemyState()
   const [query, setQuery] = useState("")
+  const [editRevision, setEditRevision] = useState(0)
+  const [selectedId, setSelectedId] = useState(target?.id)
+  const selected = facts.find((fact) => fact.id === selectedId)
   const [doomed, setDoomed] = useState<Fact | "all" | null>(null)
+  const offline = connection === "offline"
+  const q = query.trim()
 
   useEffect(() => {
-    const search = setTimeout(() => client.searchMemory(query), 200)
-    return () => clearTimeout(search)
-  }, [client, query])
+    setQuery("")
+    setSelectedId(target?.id)
+  }, [target])
 
+  useEffect(() => {
+    if (!q || offline) return
+    const search = setTimeout(() => {
+      if (client.state.homeGeneration === homeGeneration) client.searchMemory(q)
+    }, 200)
+    return () => {
+      clearTimeout(search)
+      if (client.state.homeGeneration !== homeGeneration) return
+      client.searchMemory("")
+      if (client.state.errors["memory-search"]) client.clearError("memory-search")
+    }
+  }, [client, q, offline, editRevision, homeGeneration])
+
+  const failed = q && !offline && errors["memory-search"]
+  const retry = () => {
+    if (client.state.homeGeneration === homeGeneration && client.state.errors["memory-search"]) client.searchMemory(q)
+  }
+  const results = memorySearch?.query === q ? memorySearch.facts : undefined
   const visible = useMemo(() => {
-    const q = query.trim()
-    return !q ? facts : memorySearch?.query === q ? memorySearch.facts : facts.filter((f) => f.text.toLowerCase().includes(q.toLowerCase()))
-  }, [facts, memorySearch, query])
+    if (selected) return [selected]
+    if (!q) return facts
+    return results ?? facts.filter((f) => f.text.toLowerCase().includes(q.toLowerCase()))
+  }, [facts, results, q, selected])
 
   const forget = async () => {
-    if (!doomed) return
+    if (!doomed || client.state.homeGeneration !== homeGeneration || client.state.writing["memory-forget"]) return
     const result = await client.write({ type: "memory.forget", ids: doomed === "all" ? "all" : [doomed.id] }, "memory-forget", "memory")
+    if (client.state.homeGeneration !== homeGeneration) return
     if (doomed === "all" && result?.forgotten !== undefined) toast.success("Saved memory and chat history deleted")
     else if (result?.forgotten) toast.success("Memory deleted")
   }
-
-  const offline = connection === "offline"
 
   return (
     <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-10">
@@ -107,18 +150,20 @@ export function Memory() {
 
       <div className="relative mt-5">
         <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search memory" aria-label="Search memory" className="h-8 pl-8 text-[13px]" disabled={!loaded.memory} />
+        <Input type="search" value={selected?.text ?? query} onChange={(e) => { setSelectedId(undefined); setQuery(e.target.value) }} placeholder="Search memory" aria-label="Search memory" className="h-8 pl-8 text-[13px]" disabled={!loaded.memory} />
       </div>
+      {failed && <InlineError message={visible.length ? "Memory search failed. Local matches only." : "Memory search failed."} onRetry={retry} />}
+      {q && offline && visible.length > 0 && <p role="status" className="mt-2 text-xs text-muted-foreground">Offline · Local matches only</p>}
 
       <div className="mt-6">
-        {offline && facts.length === 0 ? (
+        {offline && visible.length === 0 ? (
           <Empty>Offline</Empty>
         ) : !loaded.memory ? (
           !errors["load-memory"] && <div className="space-y-2">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-10 rounded-lg" />)}</div>
-        ) : facts.length === 0 && !query.trim() ? (
+        ) : facts.length === 0 && !q ? (
           <Empty>Nothing yet</Empty>
         ) : visible.length === 0 ? (
-          <Empty>No matches</Empty>
+          !failed && <Empty><span role="status">{results ? "No matches" : "Searching…"}</span></Empty>
         ) : (
           <div className="space-y-6">
             {groups.map(({ kind, label }) => {
@@ -133,7 +178,7 @@ export function Memory() {
                     <AnimatePresence initial={false}>
                       {items.map((fact) => (
                         <motion.div layout key={fact.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring}>
-                          <FactRow fact={fact} onForget={setDoomed} />
+                          <FactRow fact={fact} onForget={setDoomed} onSaved={() => setEditRevision((n) => n + 1)} />
                         </motion.div>
                       ))}
                     </AnimatePresence>

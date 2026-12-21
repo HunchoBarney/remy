@@ -330,6 +330,19 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
+export function Approvals() {
+  const { confirms } = useRemyState()
+  return (
+    <AnimatePresence initial={false} mode="popLayout">
+      {confirms.map((c) => (
+        <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
+          <ConfirmCard confirm={c} />
+        </motion.div>
+      ))}
+    </AnimatePresence>
+  )
+}
+
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }) {
   const client = useClient()
   const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused, stale } = useRemyState()
@@ -338,12 +351,16 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const [more, setMore] = useState(false)
   const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite" && !(stream && theirs(f)))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
-  const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
+  const forYou = ranked.filter((f) => !theirs(f))
+  const items = tab === "waiting" && waiting.length ? waiting : forYou
+  useEffect(() => {
+    if (!waiting.length) setTab("you")
+  }, [waiting.length])
   const bundle = items.filter((f) => f.bundle)
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, more ? main.length : limit)
-  const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length + confirms.length
+  const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
@@ -393,15 +410,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     >
       <div className="space-y-2">
         {decisions && <div data-live className="day-slot">{decisions}</div>}
-        {tab === "you" && (
-          <AnimatePresence initial={false} mode="popLayout">
-            {confirms.map((c) => (
-              <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
-                <ConfirmCard confirm={c} />
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        )}
+        <Approvals />
         {connection === "offline" && empty ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps ? (

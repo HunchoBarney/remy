@@ -17,7 +17,7 @@ import { SourceChips } from "@/components/source-chips"
 import { clock, dayLabel } from "@/lib/format"
 import { spring, useClient, useRemyState } from "@/state"
 
-export function Chat() {
+export function Chat({ target }: { target?: { id: string } }) {
   const client = useClient()
   const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
   const character = useCharacterState()
@@ -52,6 +52,11 @@ export function Chat() {
     if (following && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   })
   useLayoutEffect(() => { followLatest() }, [last])
+  useLayoutEffect(() => {
+    if (!target) return
+    anchor.current = null
+    scroller.current?.querySelector("[data-chat-match]")?.scrollIntoView({ block: "center" })
+  }, [target])
 
   const earlier = () => {
     const message = firstMessage.current
@@ -113,7 +118,7 @@ export function Chat() {
                           </DropdownMenu>}
                         </li>
                       )}
-                      <motion.li ref={i === 0 ? firstMessage : undefined} initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
+                      <motion.li ref={i === 0 ? firstMessage : undefined} data-chat-match={target?.id === turn.id || undefined} initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
                         {turn.who === "you" ? (
                           <div className="flex flex-col items-end">
                             <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] text-pretty wrap-anywhere">{turn.text}</p>

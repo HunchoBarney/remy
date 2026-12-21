@@ -55,11 +55,19 @@ function People({ s }: { s: Suggestion }) {
   )
 }
 
-const accept = (client: ReturnType<typeof useClient>, s: Suggestion) => {
-  if (s.draft) return openDetail({ kind: "suggestion", id: s.id })
-  if (client.state.writing[`suggestion-${s.id}`]) return
-  client.actOnSuggestion(s.id, "accept")
-  toast(s.offer!.label)
+function useAccept(s: Suggestion) {
+  const client = useClient()
+  const { homeGeneration } = useRemyState()
+  return async () => {
+    if (client.state.homeGeneration !== homeGeneration) return
+    if (s.draft) return openDetail({ kind: "suggestion", id: s.id })
+    const target = `suggestion-${s.id}`
+    if (!s.offer || client.state.writing[target]) return
+    const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept" }, target, "suggestions", 120_000)
+    if (client.state.homeGeneration !== homeGeneration) return
+    if (reply) toast(s.offer.label)
+    else if (client.state.errors[target]) toast.error(client.state.errors[target])
+  }
 }
 
 function MailActions({ s, className, onChat }: { s: Suggestion; className?: string; onChat: () => void }) {
@@ -113,7 +121,7 @@ function Feedback({ s }: { s: Suggestion }) {
 
 /** Home's From Remy: a card per suggestion, led by the person or file it's about. */
 function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
-  const client = useClient()
+  const accept = useAccept(s)
   if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
@@ -136,7 +144,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
             {s.detail && (s.catchup || !originOf(s)) && <p className="min-w-0 flex-1 truncate text-small text-muted-foreground">{s.detail}</p>}
             {s.offer && s.kind !== "brief" && (
               <RowActions className="ml-auto">
-                <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
+                <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={accept}>{s.offer.label}</Button>
               </RowActions>
             )}
           </div>
@@ -148,7 +156,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
 }
 
 function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
-  const client = useClient()
+  const accept = useAccept(s)
   if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
@@ -164,7 +172,7 @@ function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
       {mail && <MailActions s={s} className="mr-12 max-w-[42%]" onChat={onChat} />}
       {!mail && s.offer && s.kind !== "brief" && (
         <RowActions className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => accept(client, s)}>{s.offer.label}</Button>
+          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={accept}>{s.offer.label}</Button>
         </RowActions>
       )}
     </PressRow>

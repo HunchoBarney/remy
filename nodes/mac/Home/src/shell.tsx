@@ -26,6 +26,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
+import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 
 /** Views first paint never needs load on their own, then once the page is idle, so opening one never waits. */
@@ -44,7 +45,7 @@ const Memory = lazy<ComponentType<{ openCode?: () => void; target?: { id: string
 const Code = code && lazy(async () => ({ default: (await code()).CodeView }))
 const Bots = bots && lazy(async () => ({ default: (await bots()).BotsView }))
 const Contacts = contacts && lazy(async () => ({ default: (await contacts()).ContactsView }))
-const ChatView: ComponentType<{ openCode: () => void }> = Chat
+const ChatView: ComponentType<{ openCode: () => void; target?: { id: string } }> = Chat
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
 
@@ -198,7 +199,7 @@ const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
 
 export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
   const client = useClient()
-  const { learning, link, quick, settings, paused, appOnly } = useRemyState()
+  const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
@@ -216,6 +217,13 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const [query, setQuery] = useState("")
   const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
   const sidebarButton = useRef<HTMLButtonElement>(null)
+  const [memoryTarget, setMemoryTarget] = useState<{ id: string }>()
+  const [chatTarget, setChatTarget] = useState<{ id: string }>()
+  useEffect(() => {
+    if (view !== "memory") setMemoryTarget(undefined)
+    if (view !== "chat") setChatTarget(undefined)
+  }, [view])
+  useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
 
@@ -293,7 +301,24 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     else if (link.url) toast("Finish signing in, in your browser")
   }, [link])
 
-  const run = (fn: () => void) => { setPalette(false); setQuery(""); fn() }
+  const run = (fn: () => void) => {
+    if (client.state.homeGeneration !== homeGeneration) return
+    setPalette(false)
+    setQuery("")
+    fn()
+  }
+  const needle = query.trim().toLowerCase()
+  const matches = (text?: string) => text?.toLowerCase().includes(needle)
+  const memories = needle ? facts.filter((fact) => matches(fact.text)) : []
+  const conversations = new Map<string, Turn>()
+  if (needle) {
+    for (const turn of turns) {
+      if (matches(turn.text)) conversations.set(turn.conversation, turn)
+    }
+  }
+  const threads = needle && stale.feed === undefined ? feed.filter((item) =>
+    matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
+  ) : []
   const openCode = () => setView("code")
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
 
@@ -333,12 +358,12 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
-              {view === "chat" && <ChatView openCode={openCode} />}
+              {view === "chat" && <ChatView openCode={openCode} target={chatTarget} />}
               {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
               {view === "bots" && <Suspense>{Bots ? <Bots openCode={openCode} openChat={() => setView("chat")} /> : unavailable}</Suspense>}
               {view === "contacts" && <Suspense>{Contacts ? <Contacts /> : unavailable}</Suspense>}
               {view === "devices" && <Suspense><DevicesView /></Suspense>}
-              {view === "memory" && <Suspense><Memory openCode={openCode} /></Suspense>}
+              {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
               {view === "activity" && <Activity />}
               {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
             </div>
@@ -348,11 +373,38 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
-      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Jump to a section or run an action">
-        <Command filter={(value, search) => (value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0)}>
+      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search memory, conversations and Inbox, or run an action">
+        <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
         <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
-        <CommandList>
+        <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
+          {memories.length > 0 && (
+            <CommandGroup heading="Memory">
+              {memories.map((fact) => (
+                <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
+                  <NotebookText /><span className="truncate">{fact.text}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          {conversations.size > 0 && (
+            <CommandGroup heading="Chat">
+              {[...conversations.values()].reverse().map((turn) => (
+                <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
+                  <MessageCircle /><span className="truncate">{turn.text}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          {threads.length > 0 && (
+            <CommandGroup heading="Inbox">
+              {threads.map((item) => (
+                <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
+                  <Inbox /><span className="truncate">{item.title}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
           <CommandGroup heading="Go to">
             {nav.map(({ view: v, label, icon: Icon }, i) => (
               <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>
@@ -377,7 +429,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
           {query.trim() && (
             <CommandGroup heading="Ask">
               <CommandItem value={`ask ${query}`} disabled={paused} onSelect={() => run(() => { client.ask(query.trim()); setView("chat") })}>
-                <MessageCircle /> Ask Remy “{query.trim()}”
+                <MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span>
               </CommandItem>
             </CommandGroup>
           )}
