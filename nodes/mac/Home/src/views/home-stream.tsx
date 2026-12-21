@@ -1,4 +1,4 @@
-import { Suspense } from "react"
+import { lazy, Suspense } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
@@ -8,10 +8,13 @@ import { PressRow } from "@/components/press-row"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
 import { Button } from "@/components/ui/button"
+import { usePhone } from "@/hooks/use-phone"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
+
+const PhoneCards = lazy(async () => ({ default: (await import("@/components/phone-cards")).PhoneCards }))
 
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
@@ -73,6 +76,7 @@ function WaitingOn({ go }: { go: Navigate }) {
 export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
+  const { on: hasPhone } = usePhone()
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const slot = (section: CodeSlot["section"]) => CodeHome ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
@@ -85,7 +89,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Naviga
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><Suspense><PhoneCards /></Suspense>{slot("decisions")}</> : slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || CodeHome || BotWork) && (
           <Section title="Working on" className="day-optional" action={live.length > 1

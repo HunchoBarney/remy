@@ -1,0 +1,250 @@
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { AnimatePresence, motion, useIsPresent } from "motion/react"
+import { ArrowUpRight, Check, ListPlus, TriangleAlert } from "lucide-react"
+import type { PhoneCall, PhoneQuestion, PhoneRequest } from "@/bridge/types"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Input } from "@/components/ui/input"
+import { usePhone, useSecond } from "@/hooks/use-phone"
+import { cardRef } from "@/lib/card-apply"
+import { openDetail } from "@/lib/detail"
+import { countdown } from "@/lib/format"
+import { duration, onLine, outcomeText, over, phoneNeeds, showNumber, sourceSite, talked } from "@/lib/phone"
+import { cn } from "@/lib/utils"
+import { spring, useClient, useRemyState } from "@/state"
+import { toDoList } from "./add-todo"
+import { InlineError } from "./inline-error"
+
+const pill = "rounded-full px-3.5 active:scale-[0.97]"
+
+/** One card's frame. When a press replaces the button it was on, focus stays on the card instead of falling to the page. */
+function Frame({ label, step, status, children }: { label: string; step: string; status: string; children: ReactNode }) {
+  const present = useIsPresent()
+  const card = useRef<HTMLDivElement>(null)
+  const held = useRef(false)
+  useLayoutEffect(() => {
+    if (held.current && document.activeElement === document.body) card.current?.focus({ preventScroll: true })
+  }, [step])
+  return (
+    <div
+      ref={card}
+      data-live
+      role="group"
+      aria-label={label}
+      tabIndex={-1}
+      inert={!present}
+      onFocus={() => { held.current = true }}
+      onBlur={(event) => { if (event.relatedTarget ? !event.currentTarget.contains(event.relatedTarget) : event.target.isConnected && !event.target.matches(":disabled")) held.current = false }}
+      className="rounded-[14px] border bg-card p-3 outline-none"
+    >
+      <span role="status" className="sr-only">{status}</span>
+      {children}
+    </div>
+  )
+}
+
+function Eyebrow({ dot, children, end, late }: { dot: string; children: ReactNode; end?: ReactNode; late?: boolean }) {
+  return (
+    <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+      <span className={cn("size-1.5 shrink-0 rounded-full", dot)} />
+      <span className="min-w-0 truncate">{children}</span>
+      {end && <span role="timer" className={cn("ml-auto shrink-0 tabular", late && "text-coral")}>{end}</span>}
+    </div>
+  )
+}
+
+/** Who a call is with, the number, and where the number was found. */
+export function CallParty({ call }: { call: PhoneCall }) {
+  const client = useClient()
+  const site = sourceSite(call.source_url)
+  return (
+    <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-small text-muted-foreground">
+      <span className="tabular select-text wrap-anywhere">{showNumber(call.number)}</span>
+      {site && (
+        <>
+          <span className="text-faint">·</span>
+          <button type="button" onClick={() => client.send({ type: "open", target: call.source_url! })} aria-label={`Open ${site}, where the number is from`} className="inline-flex min-w-0 items-center gap-0.5 rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+            <span className="truncate">from {site}</span><ArrowUpRight className="size-3 shrink-0" />
+          </button>
+        </>
+      )}
+    </p>
+  )
+}
+
+/** One thing left to do after a call, added to his to-dos with one press. */
+function FollowUp({ call, text }: { call: PhoneCall; text: string }) {
+  const client = useClient()
+  const { tasks, settings, stale } = useRemyState()
+  const [state, setState] = useState<{ busy?: boolean; added?: boolean; error?: string }>({})
+  const adding = useRef(false)
+  const title = text.trim().slice(0, 300)
+  const list = toDoList(tasks?.lists)
+  const added = state.added || tasks?.tasks.some((t) => !t.done && t.title === title)
+  const add = async () => {
+    if (adding.current || added || !list) return
+    adding.current = true
+    setState({ busy: true })
+    const answer = await client.cardWrite({ type: "tasks.create", dedupe: true, key: `phone:${call.id}:${cardRef(title)}`, ...(settings?.epoch ? { epoch: settings.epoch } : {}), task: { list: list.id, title, notes: `From Remy's call with ${call.who}` } })
+    adding.current = false
+    setState(!answer ? { error: "Not confirmed. Check your to-dos before adding it again." } : answer.type === "error" ? { error: answer.error } : { added: true })
+  }
+  return (
+    <li className="py-1.5">
+      <div className="flex items-start gap-3">
+        <span className="min-w-0 flex-1 pt-[3px] text-body wrap-anywhere">{text}</span>
+        <Button size="xs" variant="pill" className="rounded-full px-2.5 disabled:opacity-100" aria-label={added ? `In your to-dos: ${title}` : `Add to to-dos: ${title}`} disabled={added || state.busy || !list || stale.tasks !== undefined} onClick={add}>
+          {added ? <><Check /> Added</> : state.busy ? "Adding…" : <><ListPlus /> To-do</>}
+        </Button>
+      </div>
+      <InlineError message={state.error} onDismiss={() => setState({})} />
+    </li>
+  )
+}
+
+export function FollowUps({ call }: { call: PhoneCall }) {
+  if (!call.follow_ups?.length) return null
+  return <ul aria-label="Follow-ups" className="divide-y">{call.follow_ups.map((text, i) => <FollowUp key={i + text} call={call} text={text} />)}</ul>
+}
+
+/** What the other side asked, with a box to answer it before the time runs out. */
+function Question({ call, question, now }: { call: PhoneCall; question: PhoneQuestion; now: number }) {
+  const { line, busy, errors, ready } = usePhone()
+  const [text, setText] = useState(() => line.typing.get(question.id) ?? "")
+  const [sent, setSent] = useState("")
+  const target = `reply-${question.id}`
+  const answer = question.answer ?? sent
+  const open = !answer && question.expires_at > now
+  const send = async (event: FormEvent) => {
+    event.preventDefault()
+    const reply = text.trim()
+    if (reply && open && ready && await line.reply(call.id, question.id, reply)) setSent(reply)
+  }
+  return (
+    <div className="mt-2.5 rounded-[10px] bg-muted/60 px-3 py-2.5">
+      <div className="flex items-start gap-3">
+        <p className={cn("min-w-0 flex-1 text-body wrap-anywhere", open && "font-medium")}><bdi>{question.text}</bdi></p>
+        {open && <span role="timer" className={cn("shrink-0 text-small text-muted-foreground tabular", question.expires_at - now < 15_000 && "text-coral")}>{countdown(question.expires_at, now)} left</span>}
+      </div>
+      {answer ? <p className="mt-1 text-small text-muted-foreground wrap-anywhere">You said: {answer}</p>
+        : !open ? <p className="mt-1 text-small text-muted-foreground">Not answered in time</p>
+        : (
+          <form onSubmit={send} className="mt-2 flex gap-2">
+            <Input value={text} onChange={(event) => { setText(event.target.value); line.typing.set(question.id, event.target.value) }} maxLength={300} aria-label={`Answer: ${question.text}`} placeholder="Answer" autoComplete="off" className="h-7 bg-background text-[13px]" />
+            <Button type="submit" size="sm" className={pill} disabled={!text.trim() || !ready || busy[target]}>{busy[target] ? "Sending…" : "Send"}</Button>
+          </form>
+        )}
+      <InlineError message={answer ? undefined : errors[target]} onDismiss={() => line.clearError(target)} />
+    </div>
+  )
+}
+
+const dots = { asking: "bg-coral", starting: "bg-coral", dialing: "bg-amber-500", live: "bg-lime-600 dark:bg-lime-400", done: "bg-lime-600 dark:bg-lime-400", failed: "bg-faint", cancelled: "bg-faint" }
+
+/** One call, from the yes it waits for to its result. The same card stays in place as the call moves on. */
+export function CallCard({ call, now }: { call: PhoneCall; now: number }) {
+  const { line, busy, errors, ready, paused } = usePhone()
+  const [pressed, setPressed] = useState<"yes" | "no" | "stop">()
+  const shown = `${call.id}:${call.action ?? ""}`
+  const [ticked, setTicked] = useState<string>()
+  const target = `call-${call.id}`
+  const working = busy[target]
+  const waiting = call.state === "asking" || call.state === "starting"
+  const consent = waiting && call.consent === "needed"
+  const left = call.state === "starting" && call.starts_at ? call.starts_at - now : undefined
+  const who = call.kind === "you" ? "You" : call.who
+  const answer = (yes: boolean) => {
+    setPressed(yes ? "yes" : "no")
+    void line.answer(call, yes, consent && ticked === shown)
+  }
+  const stop = () => {
+    setPressed("stop")
+    void line.stop(call.id)
+  }
+  const status = call.state === "live" ? "On the phone" : call.state === "dialing" ? "Calling" : call.state === "starting" ? (left === undefined || left <= 0 ? "Calling now" : "Calling soon") : call.state === "asking" ? "Call? Needs your yes" : outcomeText(call)
+  const elapsed = talked(call)
+  return (
+    <Frame label={`Phone call: ${who}`} step={`${call.state}:${call.questions?.filter((q) => q.answer).length ?? 0}`} status={`${status}: ${who}`}>
+      <Eyebrow
+        dot={dots[call.state]}
+        late={left !== undefined}
+        end={left !== undefined && left > 0 ? `Calling in ${countdown(call.starts_at!, now)}` : call.state === "live" && call.answered_at ? countdown(now, call.answered_at) : over(call) && elapsed ? duration(elapsed) : undefined}
+      >
+        <span className="font-medium text-foreground/90">{over(call) ? "Call finished" : call.state === "starting" && left !== undefined && left > 0 ? "Phone call" : call.state === "asking" ? "Needs your yes" : status}</span>{call.state === "asking" && " · Phone call"}
+      </Eyebrow>
+      <p className="mt-2 text-[14px] leading-[19px] font-semibold wrap-anywhere"><bdi>{who}</bdi></p>
+      {!over(call) && <CallParty call={call} />}
+      {over(call) ? (
+        <p className="mt-0.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere">{call.outcome === "declined" ? outcomeText(call) : call.summary || outcomeText(call)}</p>
+      ) : call.purpose && <p className="mt-1.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere"><bdi>{call.purpose}</bdi></p>}
+      {over(call) && call.follow_ups?.length ? <div className="mt-1.5 border-t"><FollowUps call={call} /></div> : null}
+      {call.state === "live" && call.questions?.slice(-3).map((q) => <Question key={q.id} call={call} question={q} now={now} />)}
+      {waiting && call.warning && (
+        <p role="note" className="mt-2.5 flex items-start gap-2 rounded-[10px] bg-coral/10 px-3 py-2 text-body text-coral"><TriangleAlert className="mt-px size-4 shrink-0" /><span className="min-w-0 wrap-anywhere">{call.warning}</span></p>
+      )}
+      {consent && (
+        <label className="mt-2.5 flex cursor-pointer items-start gap-2 text-body">
+          <Checkbox className="mt-px" checked={ticked === shown} disabled={working} onCheckedChange={(on) => setTicked(on === true ? shown : undefined)} />
+          <span className="min-w-0 wrap-anywhere"><bdi>{call.who}</bdi> said yes to a call from my AI assistant</span>
+        </label>
+      )}
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        {waiting ? (
+          <>
+            <Button key={`yes-${shown}`} size="sm" className={pill} disabled={!ready || paused || working || (consent && ticked !== shown)} onClick={() => answer(true)}>{working && pressed === "yes" ? "Calling…" : call.state === "starting" ? "Call now" : "Call"}</Button>
+            <Button key={`no-${shown}`} size="sm" variant={call.state === "starting" ? "pill" : "ghost"} className={pill} disabled={!ready || working} onClick={() => answer(false)}>{working && pressed === "no" ? "Cancelling…" : "Cancel"}</Button>
+          </>
+        ) : onLine(call) ? (
+          <Button key="stop" size="sm" variant="destructive" className={pill} disabled={!ready || working} onClick={stop}>{working ? "Hanging up…" : "Hang up"}</Button>
+        ) : (
+          <>
+            <Button key="details" size="sm" variant="pill" className={pill} onClick={() => openDetail({ kind: "call", id: call.id })}>Details</Button>
+            <Button key="done" size="sm" variant="ghost" className={pill} onClick={() => line.dismiss(call.id)}>Done</Button>
+          </>
+        )}
+      </div>
+      <InlineError message={errors[target]} onDismiss={() => line.clearError(target)} />
+    </Frame>
+  )
+}
+
+/** Something Remy asked for during a phone call: exactly what it would do, and how long it waits. */
+export function RequestCard({ request, now }: { request: PhoneRequest; now: number }) {
+  const { line, busy, errors, ready, paused } = usePhone()
+  const [yes, setYes] = useState(false)
+  const target = `request-${request.id}`
+  const working = busy[target]
+  const decide = (approve: boolean) => {
+    setYes(approve)
+    void line.decide(request, approve)
+  }
+  return (
+    <Frame label="Remy asks from a phone call" step={request.id} status={`Needs your yes: ${request.prompt}`}>
+      <Eyebrow dot="bg-coral" late={request.expires_at - now < 60_000} end={`Expires in ${countdown(request.expires_at, now)}`}>
+        <span className="font-medium text-foreground/90">Needs your yes</span> · From a phone call{request.app && ` · ${request.app}`}
+      </Eyebrow>
+      <p className="mt-2 text-[13.5px] leading-[19px] whitespace-pre-line wrap-anywhere"><bdi>{request.prompt}</bdi></p>
+      <div className="mt-2.5 flex gap-2">
+        <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} className={pill} disabled={!ready || paused || working} onClick={() => decide(true)}>{working && yes ? "Approving…" : "Approve"}</Button>
+        <Button size="sm" variant="ghost" className={pill} disabled={!ready || working} onClick={() => decide(false)}>{working && !yes ? "Declining…" : "Decline"}</Button>
+      </div>
+      <InlineError message={errors[target]} onDismiss={() => line.clearError(target)} />
+    </Frame>
+  )
+}
+
+const enter = { layout: "position", initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, scale: 0.97, transition: { duration: 0.16 } }, transition: spring } as const
+
+/** Home's phone cards, in Needs you: requests first since they expire, then calls. */
+export function PhoneCards() {
+  const { phone, dismissed } = usePhone()
+  const ticking = Boolean(phone?.requests.length || phone?.calls.some((c) => c.state === "starting" || c.state === "live"))
+  const now = useSecond(ticking)
+  const { requests, calls } = phoneNeeds(phone, dismissed, now)
+  return (
+    <AnimatePresence initial={false} mode="popLayout">
+      {requests.map((r) => <motion.div key={r.id} className="px-3 pb-2" {...enter}><RequestCard request={r} now={now} /></motion.div>)}
+      {calls.map((c) => <motion.div key={c.id} className="px-3 pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+    </AnimatePresence>
+  )
+}

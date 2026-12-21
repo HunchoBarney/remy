@@ -36,6 +36,10 @@ The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`,
 
 [Component notices](../nodes/mac/Home/public/notices/home-components.txt) ship with the Home web resources.
 
+# Remy Home · Phone
+
+No new packages, icons or vendored code. Settings → Phone uses the existing `Group`, `Row`, `Confirm`, `Switch` and dialog; the call and request cards follow `ConfirmCard` and sit in Needs you; a call's details open in `DetailCard`. Cards and details load on their own, only once the server offers `phone.v1`. The synthetic gallery is Home's preview at `/?phone=<scene>`, with the scenes in `nodes/mac/Home/src/bridge/mock-phone.ts`.
+
 # Brain · bot templates (JARA-391 B2)
 
 `brain/src/bot-templates.ts` ports three prompt templates from [CopilotKit/OpenBot](https://github.com/CopilotKit/OpenBot/tree/32234bbf7dee2ea042cbfab9edc2e728e6171da1/shared/bot-templates) at `32234bbf7dee2ea042cbfab9edc2e728e6171da1` (MIT): `plan-my-day.ts`, `meeting-briefing.ts` and `status-update.ts`. OpenBot credits its own starting points (Microsoft's m365-agent-templates, Anthropic's knowledge-work-plugins and Glean's agent library) in those files' headers. We copied only OpenBot's MIT text, never those upstreams directly.

@@ -129,6 +129,20 @@ export interface BillingStatus {
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
+export type PhoneCallState = "asking" | "starting" | "dialing" | "live" | "done" | "failed" | "cancelled"
+export type PhoneOutcome = "answered" | "no_answer" | "busy" | "voicemail" | "dropped" | "refused" | "wrong_pin" | "limit" | "declined"
+/** Something the other side asked while the call is live, open until expires_at. */
+export interface PhoneQuestion { id: string; text: string; expires_at: number; answer?: string }
+/** One phone call of Remy's. action is the hash of the call as shown, echoed with his yes; starts_at is when a "starting" one dials by itself. */
+export interface PhoneCall { id: string; direction: "in" | "out"; kind: "you" | "business" | "contact"; who: string; number: string; purpose?: string; source_url?: string; action?: string; warning?: string; consent?: "needed" | "given"; state: PhoneCallState; starts_at?: number; at: number; answered_at?: number; ended_at?: number; seconds?: number; outcome?: PhoneOutcome; summary?: string; follow_ups?: string[]; questions?: PhoneQuestion[]; timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number } }
+export interface PhoneLineTurn { who: "remy" | "you" | "them" | "note"; text: string; at: number }
+export interface PhoneCallDetail extends PhoneCall { transcript: PhoneLineTurn[] }
+/** Something Remy asked for during a phone call that needs a tap here. */
+export interface PhoneRequest { id: string; call: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
+/** Remy's own phone number and how it may be used. The PIN itself is never sent to Home. */
+export interface Phone { number: string; owner_number?: string; owner_name?: string; callback_number?: string; pin_set: boolean; quiet: { from: string; to: string }; call_me: boolean; other_phones: boolean; calls_for_you: boolean; day_minutes: number; used_minutes: number; locked_until?: number; calls: PhoneCall[]; requests: PhoneRequest[] }
+export interface PhoneChanges { owner_number?: string; owner_name?: string; callback_number?: string; pin?: string; quiet?: Phone["quiet"]; call_me?: boolean; other_phones?: boolean; calls_for_you?: boolean; day_minutes?: number; unlock?: true }
+
 /** The brain's connection scan after Gmail or Google Calendar connects (KAR-432); `id` only on a scan.status reply. */
 export interface ScanFrame { connection_key?: string; scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
 
@@ -166,6 +180,8 @@ export type BrainIn =
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
+  | { type: "phone"; id?: string; phone: Phone }
+  | { type: "phone.call"; id?: string; call: PhoneCall | PhoneCallDetail }
 
 export type NodeIn =
   | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
@@ -246,6 +262,15 @@ export type BrainOut =
   | { type: "stop"; id: string; run?: string }
   | { type: "usage.get"; id: string }
   | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
+  | { type: "phone.get"; id: string }
+  | { type: "phone.set"; id: string; changes: PhoneChanges }
+  | { type: "phone.ring"; id: string }
+  | { type: "phone.call.get"; id: string; call: string }
+  | { type: "phone.call.answer"; id: string; call: string; yes: boolean; action?: string; consent?: true }
+  | { type: "phone.call.stop"; id: string; call: string }
+  | { type: "phone.call.delete"; id: string; call: string }
+  | { type: "phone.call.reply"; id: string; call: string; question: string; text: string }
+  | { type: "phone.request.answer"; id: string; request: string; yes: boolean }
 
 export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
