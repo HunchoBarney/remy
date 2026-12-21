@@ -73,7 +73,7 @@ app: build home code-server
 	cp ThirdParty/Sparkle/LICENSE ThirdParty/Sparkle/README.md "$(APP)/Contents/Resources/ThirdParty/Sparkle/"
 	cp ThirdParty/Madrid/LICENSE.md "$(APP)/Contents/Resources/ThirdParty/Madrid/"
 	cp ThirdParty/SwiftTerm/LICENSE.md "$(APP)/Contents/Resources/ThirdParty/SwiftTerm/"
-	cp ThirdParty/Codex/LICENSE ThirdParty/Codex/NOTICE ThirdParty/Codex/RIPGREP-LICENSE-MIT ThirdParty/Codex/RIPGREP-UNLICENSE "$(APP)/Contents/Resources/ThirdParty/Codex/"
+	cp ThirdParty/Codex/LICENSE ThirdParty/Codex/NOTICE ThirdParty/Codex/RIPGREP-LICENSE-MIT ThirdParty/Codex/RIPGREP-UNLICENSE ThirdParty/Codex/PCRE2-LICENCE ThirdParty/Codex/V8-LICENSE ThirdParty/Codex/ICU-LICENSE "$(APP)/Contents/Resources/ThirdParty/Codex/"
 	ThirdParty/Vosk/fetch.sh --verify "$(APP)/Contents/Resources/Vosk"
 	python3 -I ThirdParty/WebRTC/fetch.py --verify-framework "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
 	scripts/sign-app.sh "$(APP)"

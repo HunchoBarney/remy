@@ -69,4 +69,4 @@ SOFTWARE.
 
 # Remy Code · pinned Codex
 
-- OpenAI Codex 0.166.0 (`codex-package-<target>.tar.gz` from the rust-v0.166.0 GitHub release, Apache-2.0 with NOTICE), checked against the SHA-256 T3 Code pins, ships beside the Code helper so Codex runs with no run-time download. Its bundled ripgrep is MIT or Unlicense. Only `bin/codex`, `bin/codex-code-mode-host`, `codex-path/rg` and `codex-package.json` are staged (the exec server and voice resources stay out; `nodes/mac/CodeServer/README.md`). Licences in `nodes/mac/ThirdParty/Codex/`.
+- OpenAI Codex 0.166.0 (`codex-package-<target>.tar.gz` from the rust-v0.166.0 GitHub release, Apache-2.0 with NOTICE), checked against the SHA-256 T3 Code pins, ships beside the Code helper so Codex runs with no run-time download. Its bundled ripgrep is MIT or Unlicense and links PCRE2 (BSD-3-Clause with the PCRE2 exception); `codex-code-mode-host` embeds V8 (BSD-3-Clause) and ICU (Unicode-3.0). Only `bin/codex`, `bin/codex-code-mode-host`, `codex-path/rg` and `codex-package.json` are staged (the exec server and voice resources stay out; `nodes/mac/CodeServer/README.md`). Licences in `nodes/mac/ThirdParty/Codex/`.
