@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, SAFE_CONFIG, inside, real } from "./git.ts";
-import { inspect, refuse, type ProjectInfo } from "./projects.ts";
+import { Git, GitError, engineGit, inside, real } from "./git.ts";
+import { Programs } from "./programs.ts";
+import { inspect, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { State, type Task } from "./state.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { applyUncommitted, choosePlace, createWorktree, resolveBase, snapshotUncommitted, undoWorktree } from "./worktree.ts";
@@ -51,34 +52,38 @@ export class Harness {
   private readonly inFlight = new Map<string, Promise<Record<string, unknown>>>();
   private recovered: Promise<void> | undefined;
   private readonly log: (message: string) => void;
+  private readonly userHome: string | undefined;
+  private readonly engineTools: string;
 
   constructor(input: { baseDir: string; worktrees: string; userHome: string | undefined; path: string; log: (message: string) => void }) {
     this.log = input.log;
+    this.userHome = input.userHome;
     this.tools = findTools(input.userHome, input.path);
     mkdirSync(input.worktrees, { recursive: true, mode: 0o700 });
     this.worktrees = real(input.worktrees);
     const folder = join(input.baseDir, "harness");
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.globalConfig = join(folder, "gitconfig");
-    writeFileSync(this.globalConfig, this.lfsConfig(), { mode: 0o600 });
-    this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, home: input.baseDir });
+    writeFileSync(this.globalConfig, "", { mode: 0o600 });
+    const programs = new Programs(join(folder, "programs.gitconfig"), this.tools.find("git-lfs"));
+    this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, programs, home: input.baseDir });
     this.state = new State(join(folder, "state.json"));
+    this.engineTools = join(folder, "bin");
+    mkdirSync(this.engineTools, { recursive: true, mode: 0o700 });
+    writeFileSync(join(this.engineTools, "git"), engineGit(this.worktrees, this.tools.find("git")), { mode: 0o700 });
   }
 
-  private lfsConfig() {
-    const lfs = this.tools.find("git-lfs");
-    if (!lfs) return "";
-    const command = (action: string) => JSON.stringify(`'${lfs.replaceAll("'", "'\\''")}' ${action}`);
-    return `[filter "lfs"]\n\tclean = ${command("clean -- %f")}\n\tsmudge = ${command("smudge -- %f")}\n\tprocess = ${command("filter-process")}\n\trequired = true\n`;
-  }
-
-  /** What T3, Codex and its commands run with: the person's tools, and Git that starts nothing by itself. */
+  /**
+   * What T3, Codex and its commands run with: the person's tools, and Git that starts nothing by
+   * itself. T3's and Codex's own Git stays out of task folders; the agent's commands get the person's.
+   */
   get environment(): NodeJS.ProcessEnv {
     return {
-      PATH: this.tools.path,
+      PATH: `${this.engineTools}${delimiter}${this.tools.path}`,
+      REMY_AGENT_PATH: this.tools.path,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: this.globalConfig,
-      GIT_CONFIG_PARAMETERS: SAFE_CONFIG.map(quoteParameter).join(" "),
+      GIT_CONFIG_PARAMETERS: this.git.config.map(quoteParameter).join(" "),
       GIT_TERMINAL_PROMPT: "0",
       GIT_LFS_SKIP_SMUDGE: "1",
     };
@@ -129,13 +134,24 @@ export class Harness {
     }
   }
 
+  /**
+   * What the person's own settings say to ignore: often keys and other private files, which must
+   * never come along with his uncommitted work.
+   */
+  private async ignores(root: string): Promise<Ignores> {
+    if (this.userHome === undefined) return [];
+    const his = new Git({ path: this.tools.path, home: this.userHome });
+    const { text, exitCode } = await his.run(root, ["config", "-z", "--path", "--get", "core.excludesFile"], { allow: [1] });
+    return ["-c", `core.excludesFile=${exitCode === 0 ? text.replace(/\0$/, "") : join(this.userHome, ".config", "git", "ignore")}`];
+  }
+
   // ---- projects
 
   private async open(params: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (!this.tools.find("git")) return refuse("gitMissing", "Git isn't installed on this Mac. Install Apple's command line tools, then try again.");
     let project: ProjectInfo;
     try {
-      project = await inspect(this.git, params.path, (id) => this.state.setup(id), () => this.tools.find("git-lfs") !== undefined);
+      project = await inspect(this.git, params.path, (id) => this.state.setup(id), () => this.tools.find("git-lfs") !== undefined, (root) => this.ignores(root));
     } catch (error) {
       if (!(error instanceof GitError)) throw error;
       this.log(`project.open: ${error.message}`);
@@ -224,6 +240,7 @@ export class Harness {
       createdAt: now,
       updatedAt: now,
       turnId: input.turnId,
+      firstTurnId: input.turnId,
       mode: input.mode,
       model: input.model,
       launched: false,
@@ -238,7 +255,7 @@ export class Harness {
     try {
       stage("worktree", "running");
       // Read his folder at once: the copy is of the moment he asked.
-      const snapshot = plan.includeUncommitted ? snapshotUncommitted(this.git, plan.root, signal) : undefined;
+      const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, ignores, signal)) : undefined;
       snapshot?.catch(() => {});
       const incomplete = await createWorktree(this.git, { ...plan, commit: plan.baseCommit, signal });
       const notes = [plan.note, incomplete].filter((note) => note !== undefined).join(" ");
@@ -298,17 +315,7 @@ export class Harness {
     if (task && existsSync(task.path)) fail("busy", "Remove this task's folder first.", { reason: "workspaceKept", detail: "Remove this task's folder first." });
   }
 
-  /** Drops a task, and the engine's checkpoints of it from the person's repository. */
-  async forget(threadId: string, checkpoints: readonly string[]) {
-    const task = this.state.task(threadId);
-    if (!task) return;
-    const refs = checkpoints.filter((ref) => ref.startsWith("refs/t3/") && !/[\0\s]/.test(ref));
-    if (refs.length > 0 && existsSync(task.commonDir)) {
-      const input = refs.map((ref) => `option no-deref\0delete ${ref}\0\0`).join("");
-      await this.git
-        .run(task.commonDir, ["--git-dir", task.commonDir, "update-ref", "-z", "--stdin"], { input })
-        .catch((error) => this.log(`checkpoints kept: ${error instanceof Error ? error.message : "error"}`));
-    }
+  forget(threadId: string) {
     this.state.dropTask(threadId);
   }
 

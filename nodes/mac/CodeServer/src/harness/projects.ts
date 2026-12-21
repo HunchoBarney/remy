@@ -32,6 +32,9 @@ export interface ProjectInfo {
   readonly warnings: ReadonlyArray<{ readonly reason: string; readonly detail: string }>;
 }
 
+/** Git arguments that make it ignore what the person's own Git ignores in a folder. */
+export type Ignores = readonly string[];
+
 /** A folder Remy can't use, with a word the app can phrase and one plain sentence. */
 export const refuse = (reason: string, detail: string, extra: Record<string, unknown> = {}): never => {
   throw new ProtocolError("invalid", detail, { reason, detail, ...extra });
@@ -138,13 +141,15 @@ const counts = (porcelain: string) => {
   return dirty;
 };
 
-export const inspect = async (git: Git, path: unknown, saved: (projectId: string) => SavedSetup, hasLfs: () => boolean): Promise<ProjectInfo> => {
+export const inspect = async (git: Git, path: unknown, saved: (projectId: string) => SavedSetup, hasLfs: () => boolean, ignores: (root: string) => Promise<Ignores>): Promise<ProjectInfo> => {
   const { root, commonDir, gitDir } = await locate(git, path);
+  const programs = await git.guard(root);
+  const seen = await ignores(root);
   const head = await git.ask(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (!head) return refuse("noCommits", "This repository has no commits yet. Make a first commit, then try again.");
   const [branch, status, remotes, gitlinks, attributes, hooksPath, originHead] = await Promise.all([
     git.ask(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
-    git.run(root, ["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=all"], { timeoutMs: 120_000 }).then(({ text }) => counts(text)),
+    git.run(root, [...seen, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=all"], { timeoutMs: 120_000 }).then(({ text }) => counts(text)),
     git.ask(root, ["config", "--get-regexp", "^remote\\..*\\.url$"]),
     git.run(root, ["ls-files", "--stage", "-z"]).then(({ text }) => zeroSplit(text).filter((entry) => entry.startsWith("160000 ")).length),
     git.run(root, ["grep", "-lI", "-e", "filter=lfs", "HEAD", "--", ".gitattributes", "**/.gitattributes"], { allow: [1, 128] }).then(({ exitCode }) => exitCode === 0),
@@ -167,6 +172,9 @@ export const inspect = async (git: Git, path: unknown, saved: (projectId: string
   const projectId = projectIdOf(commonDir);
   const warnings: Array<{ reason: string; detail: string }> = [];
   if (lfs === "missingTool") warnings.push({ reason: "lfsMissing", detail: "This project keeps large files in Git LFS, which isn't installed. Tasks see small placeholder files instead." });
+  if (programs.some((name) => name !== "lfs")) {
+    warnings.push({ reason: "filters", detail: "This project's settings run a program on some of its files. Tasks don't run it, so they see those files as Git stores them." });
+  }
   if (existsSync(join(gitDir, "MERGE_HEAD")) || existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) {
     warnings.push({ reason: "unfinishedMerge", detail: "A merge or rebase is unfinished here. Tasks start from the last commit." });
   }

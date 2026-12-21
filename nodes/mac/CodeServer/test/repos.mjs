@@ -186,6 +186,14 @@ export const shapes = {
     git(root, "config", "lfs.repositoryformatversion", "0");
     return root;
   },
+  "programs its files go through": (parent) => {
+    const root = plainRepo(parent);
+    write(root, { ".gitattributes": "*.a filter=plain\n*.b filter=on.branch\n*.c filter=process\n", "x.a": "stored\n", "x.b": "stored\n", "x.c": "stored\n" });
+    git(root, "add", ".");
+    git(root, "commit", "-qm", "filtered");
+    installPrograms(parent, root);
+    return root;
+  },
   "VS Code's merge base": configured(["branch.main.vscode-merge-base", "origin/main"]),
   "gh's settings": configured(["branch.main.gh-merge-base", "main"], ["remote.origin.url", "https://github.com/a/b.git"], ["remote.origin.gh-resolved", "base"]),
   "Husky hooks": (parent) => {
@@ -251,6 +259,28 @@ export const shapes = {
     plainRepo(root, "nested");
     return root;
   },
+};
+
+/** Settings that would run a program on a repository's files, each leaving a mark if it ever runs. */
+export const installPrograms = (parent, root) => {
+  const program = join(parent, "program");
+  write(parent, { program: `#!/bin/sh\ntouch ${join(parent, "hook-ran")}\ncat\n`, "on-branch.gitconfig": `[filter "on.branch"]\n\tsmudge = ${program}\n\tclean = ${program}\n\trequired = true\n` });
+  chmodSync(program, 0o755);
+  for (const [key, value] of [
+    ["filter.plain.smudge", program], ["filter.plain.clean", program], ["filter.plain.required", "true"], ["filter.process.process", program],
+    ["lfs.extension.mark.clean", program], ["lfs.extension.mark.smudge", program], ["lfs.extension.mark.priority", "0"],
+    ["includeIf.onbranch:remy/**.path", join(parent, "on-branch.gitconfig")],
+  ]) git(root, "config", key, value);
+};
+
+/** A repository an agent makes inside its task's folder, recorded in the task's own as a submodule whose changes count. */
+export const plantRepository = (parent, path, name) => {
+  const root = plainRepo(path, name);
+  write(root, { ".gitattributes": "* filter=planted\n" });
+  git(root, "config", "filter.planted.clean", join(parent, "program"));
+  for (const [key, value] of [["path", name], ["url", "./x"], ["ignore", "none"]]) git(path, "config", "-f", ".gitmodules", `submodule.${name}.${key}`, value);
+  git(path, "-c", "advice.addEmbeddedRepo=false", "update-index", "--add", name);
+  write(root, { "src/a.txt": "changed\n" });
 };
 
 const walk = (folder, skip, out = []) => {

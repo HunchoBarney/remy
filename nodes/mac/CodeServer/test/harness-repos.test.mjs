@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ import { after, describe, test } from "node:test";
 import { Harness } from "../src/harness/harness.ts";
 import { parseRemote } from "../src/harness/projects.ts";
 import { findTools } from "../src/harness/tools.ts";
-import { fingerprint, git, plainRepo, shapes, write } from "./repos.mjs";
+import { fingerprint, git, installPrograms, plainRepo, shapes, write } from "./repos.mjs";
 
 const roots = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -15,8 +16,8 @@ const scratch = () => {
   roots.push(root);
   return root;
 };
-const makeHarness = (root, logs = []) =>
-  new Harness({ baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome: undefined, path: process.env.PATH, log: (line) => logs.push(line) });
+const makeHarness = (root, logs = [], userHome = undefined) =>
+  new Harness({ baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome, path: process.env.PATH, log: (line) => logs.push(line) });
 
 let made = 0;
 const startTask = async (harness, projectId, { workspace = {}, prompt = "Fix the thing", commandId } = {}) => {
@@ -90,6 +91,47 @@ test("uncommitted work comes along exactly, and his folder, index and stash stay
   assert.equal(existsSync(join(plan.path, ".env")), false, "ignored files, where secrets live, stay behind");
   assert.equal(existsSync(join(plan.path, "node_modules")), false);
   assert.equal(git(plan.path, "rev-parse", "HEAD"), git(folder, "rev-parse", "HEAD"), "nothing was committed");
+});
+
+test("what his own Git ignores, wherever he says so, never comes along", async () => {
+  for (const [settings, file] of [["", ".config/git/ignore"], ["[core]\n\texcludesFile = ~/my ignores\n", "my ignores"]]) {
+    const root = scratch();
+    const home = join(root, "home");
+    write(home, { ".gitconfig": settings, [file]: "private.key\n" });
+    const folder = plainRepo(root);
+    write(folder, { "private.key": "SECRET\n", "sub/private.key": "SECRET\n", "new.txt": "new\n" });
+    const harness = makeHarness(root, [], home);
+    const { projectId, dirty } = await harness.handle("project.open", { path: folder });
+    assert.equal(dirty.untracked, 1);
+    const { plan } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+    assert.deepEqual([existsSync(join(plan.path, "new.txt")), existsSync(join(plan.path, "private.key")), existsSync(join(plan.path, "sub"))], [true, false, false]);
+    assert.equal(spawnSync("git", ["-C", folder, "cat-file", "-e", git(folder, "hash-object", "private.key")]).status, 1, "its contents aren't stored either");
+  }
+});
+
+test("a file that needs a program to be stored safely doesn't come along", async () => {
+  const root = scratch();
+  const folder = await shapes["programs its files go through"](root);
+  const harness = makeHarness(root);
+  const { projectId, warnings } = await harness.handle("project.open", { path: folder });
+  assert.deepEqual(warnings.map(({ reason }) => reason), ["filters"]);
+  write(folder, { "secret.a": "readable\n" });
+  assert.equal((await refusal(startTask(harness, projectId, { workspace: { includeUncommitted: true } }))).reason, "uncommittedFiltered");
+  assert.equal(existsSync(join(root, "hook-ran")), false);
+});
+
+test("settings added after a project was opened are switched off too", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  write(folder, { ".gitattributes": "*.a filter=plain\n", "x.a": "stored\n" });
+  git(folder, "add", ".");
+  git(folder, "commit", "-qm", "attributes");
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  installPrograms(root, folder);
+  const { plan } = await startTask(harness, projectId);
+  assert.equal(readFileSync(join(plan.path, "x.a"), "utf8"), "stored\n");
+  assert.equal(existsSync(join(root, "hook-ran")), false);
 });
 
 test("uncommitted work is refused when it can't come along whole", async () => {
@@ -234,6 +276,20 @@ test("a repeated command runs once, a failed one may run again, and neither is f
   assert.deepEqual((await harness.once("fails", slow)).result, { ran: 2 });
   assert.deepEqual((await makeHarness(root).once("same", slow)).result, { ran: 1 });
   await assert.rejects(harness.once("", slow), { code: "invalid" });
+});
+
+test("a repeated start is told its own first turn, also after a follow-up and a restart", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { threadId } = await startTask(harness, projectId, { commandId: "start" });
+  harness.update(threadId, { launched: true });
+  const first = harness.task(threadId).turnId;
+  harness.resumed(threadId, { turnId: "follow-up", mode: "readOnly", model: "m", effort: undefined });
+  for (const helper of [harness, makeHarness(root)]) {
+    assert.deepEqual((await helper.once("start", () => assert.fail("ran again"))).result, { turnId: first, threadId });
+  }
 });
 
 test("stopping while a worktree is made leaves nothing behind", async () => {

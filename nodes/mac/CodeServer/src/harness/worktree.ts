@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, copyFileSync, rmSync } f
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Git, absolute, zeroSplit } from "./git.ts";
-import { refuse } from "./projects.ts";
+import { refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
 const LETTERS = "abcdefghijkmnpqrstuvwxyz";
@@ -61,12 +61,17 @@ const sizeOf = (path: string) => {
  * The person's uncommitted work as a tree, made through a copy of his index: his folder, index and
  * stash are only read. Undefined when there is nothing.
  */
-export const snapshotUncommitted = async (git: Git, root: string, signal?: AbortSignal): Promise<string | undefined> => {
+export const snapshotUncommitted = async (git: Git, root: string, ignores: Ignores, signal?: AbortSignal): Promise<string | undefined> => {
   const [changed, conflicts] = await Promise.all([
-    git.run(root, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"]).then(({ text }) => zeroSplit(text)),
+    git.run(root, [...ignores, "ls-files", "-z", "--modified", "--others", "--exclude-standard"]).then(({ text }) => zeroSplit(text)),
     git.run(root, ["ls-files", "-z", "--unmerged"]).then(({ text }) => text !== ""),
   ]);
   if (conflicts) return refuse("unfinishedMerge", "A merge is unfinished in your folder. Finish it, or start the task without your uncommitted changes.");
+  // Without its program, a file meant to be stored encrypted would be copied readable.
+  const [filtered] = await git.filtered(root, changed);
+  if (filtered !== undefined) {
+    return refuse("uncommittedFiltered", `${filtered} goes through a program this project's settings name, which Remy doesn't run. Commit it, or start the task without your uncommitted changes.`);
+  }
   let bytes = 0;
   for (const path of changed) {
     bytes += sizeOf(join(root, path));
@@ -79,7 +84,7 @@ export const snapshotUncommitted = async (git: Git, root: string, signal?: Abort
     if (existsSync(own)) copyFileSync(own, index);
     const env = { GIT_INDEX_FILE: index };
     const options = { env, timeoutMs: 300_000, ...(signal ? { signal } : {}) };
-    await git.run(root, ["add", "--all", "--", "."], options);
+    await git.run(root, [...ignores, "add", "--all", "--", "."], options);
     const tree = await git.line(root, ["write-tree"], options);
     return tree === (await git.line(root, ["rev-parse", "HEAD^{tree}"])) ? undefined : tree;
   } finally {
@@ -110,6 +115,7 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
       continue;
     }
     try {
+      await git.guard(source);
       await git.run(
         path,
         ["-c", "protocol.file.allow=always", "-c", `submodule.${name}.url=${source}`, "-c", `submodule.${name}.active=true`, "submodule", "update", "--init", "--checkout", "--", folder],
@@ -130,7 +136,10 @@ export const createWorktree = async (
 ): Promise<string | undefined> => {
   const signal = input.signal ? { signal: input.signal } : {};
   mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
-  await git.run(input.root, ["worktree", "add", "--quiet", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000, ...signal });
+  await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000, ...signal });
+  // Settings can depend on the branch or folder, so only the new folder says what a checkout would run.
+  await git.guard(input.path);
+  await git.run(input.path, ["reset", "--quiet", "--hard"], { timeoutMs: 600_000, ...signal });
   const notes: string[] = [];
   if (input.lfs) {
     await git.run(input.path, ["lfs", "checkout"], { allow: [1, 2], timeoutMs: 600_000, ...signal });

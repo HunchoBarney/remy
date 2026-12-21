@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
-import { fingerprint, git, plainRepo, write } from "./repos.mjs";
+import { fingerprint, git, installPrograms, plainRepo, plantRepository, write } from "./repos.mjs";
 
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
 const INTERRUPT = "[replay:turn_interrupt] Run sleep 30, then answer.";
@@ -22,8 +23,8 @@ const scratch = () => {
   run.worktrees = join(run.root, "worktrees");
   return run;
 };
-const start = async (run, harness = true) => {
-  const helper = startHelper(run, { args: harness ? ["--worktrees", run.worktrees, "--user-home", run.home] : [] });
+const start = async (run, harness = true, env = {}) => {
+  const helper = startHelper(run, { env, args: harness ? ["--worktrees", run.worktrees, "--user-home", run.home] : [] });
   helpers.push(helper);
   helper.hello = await helper.ok("hello", { protocol: 1 }, 60_000);
   return helper;
@@ -89,11 +90,7 @@ describe("tasks in worktrees of a real repository", { timeout: 300_000 }, () => 
     assert.equal(names.filter((name) => name === "turn.thread").length, 1);
     assert.ok(existsSync(join(place.path, PROBE)), "the edit landed in the worktree");
     assert.equal(existsSync(join(run.repo, PROBE)), false);
-    assert.match(helper.events("turn.diff", started.turnId)[0].params.diff, /codex app-server approval fixture/);
-    const after = fingerprint(run.repo);
-    // The engine keeps its checkpoints under a private ref namespace.
-    after.refs = after.refs.filter((ref) => !ref.startsWith("refs/t3/"));
-    assert.deepEqual(after, his);
+    assert.deepEqual(fingerprint(run.repo), his);
   });
 
   test("Codex gets the worktree as its only writable folder and no network", () => {
@@ -174,9 +171,92 @@ describe("tasks in worktrees of a real repository", { timeout: 300_000 }, () => 
     const gone = await helper.request("turn.start", { prompt: "x", mode: "readOnly", threadId: first });
     assert.deepEqual([gone.error.code, gone.error.reason], ["stale", "workspaceMissing"]);
     assert.equal((await helper.ok("thread.list", {})).threads.find(({ threadId }) => threadId === first).workspaceMissing, true);
-    const checkpoints = () => git(run.repo, "for-each-ref", "refs/t3").split("\n").filter(Boolean).length;
-    const before = checkpoints();
     assert.deepEqual(await helper.ok("thread.forget", { threadId: first }), { forgotten: true });
-    assert.ok(checkpoints() < before, "forgetting a task takes its checkpoints out of his repository");
+    assert.equal(git(run.repo, "for-each-ref", "refs/t3"), "", "the engine left nothing in his repository");
+  });
+});
+
+describe("what a repository's settings and a long conversation can do", { timeout: 300_000 }, () => {
+  test("the engine starts no program that a repository in a task names", async () => {
+    const run = scratch();
+    write(run.repo, { ".gitattributes": "* filter=plain\n" });
+    git(run.repo, "add", ".");
+    git(run.repo, "commit", "-qm", "attributes");
+    installPrograms(run.root, run.repo);
+    const helper = await start(run);
+    const { projectId } = await helper.ok("project.open", { path: run.repo });
+    const { turnId, threadId } = await helper.ok("turn.start", { prompt: APPROVAL, mode: "workspaceWrite", workspace: { projectId } }, 60_000);
+    await helper.event("turn.approval", (event) => event.turnId === turnId, 60_000);
+    const { path } = (await helper.ok("thread.list", {})).threads[0];
+    const ran = join(run.root, "hook-ran");
+    const plant = (folder) => {
+      assert.equal(existsSync(ran), false);
+      plantRepository(run.root, path, folder);
+      rmSync(ran, { force: true });
+    };
+    plant("during");
+    assert.equal((await answerProbe(helper, turnId)).params.outcome, "completed");
+    write(path, { "src/a.txt": "changed\n" });
+    plant("after");
+    const next = await helper.ok("turn.start", { prompt: APPROVAL, mode: "workspaceWrite", threadId });
+    await answerProbe(helper, next.turnId);
+    await sleep(500);
+    assert.equal(existsSync(ran), false);
+    git(path, "-c", "filter.plain.clean=cat", "status", "--porcelain");
+    assert.equal(existsSync(ran), true, "a plain Git runs the agent's");
+  });
+
+  test("the engine finds a Git that stays out of task folders, and the agent finds the person's", async () => {
+    const run = scratch();
+    const helper = await start(run, true, { FAKE_CODEX_SCENARIOS: "simple" });
+    const { projectId } = await helper.ok("project.open", { path: run.repo });
+    const { turnId } = await helper.ok("turn.start", { prompt: "x", mode: "readOnly", workspace: { projectId } }, 60_000);
+    await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000);
+    const { path } = (await helper.ok("thread.list", {})).threads[0];
+    const engine = join(run.base, "harness", "bin", "git");
+    const answer = (cwd, args, env = {}) => spawnSync(engine, args, { cwd, encoding: "utf8", env: { ...process.env, ...env } });
+    mkdirSync(join(path, "inner"));
+    symlinkSync(path, join(run.root, "link"));
+    for (const [cwd, args, env] of [
+      [path, ["status"]],
+      [join(path, "inner"), ["status"]],
+      [run.root, ["-C", path, "status"]],
+      [run.root, ["-c", "a.b=c", "-C", run.worktrees, "-C", path.slice(run.worktrees.length + 1), "status"]],
+      [run.root, ["-C", join(run.root, "link"), "status"]],
+      [run.root, ["-C", join(path, "not there yet"), "status"]],
+      [run.root, [`--git-dir=${join(path, ".git")}`, "status"]],
+      [run.root, ["status"], { GIT_DIR: join(path, ".git") }],
+    ]) {
+      const { status, stderr } = answer(cwd, args, env);
+      assert.equal(status, 128, args.join(" "));
+      assert.match(stderr, /^fatal: not a git repository/);
+    }
+    assert.equal(answer(run.repo, ["rev-parse", "HEAD"]).stdout.trim(), git(run.repo, "rev-parse", "HEAD"));
+    assert.equal(answer(run.root, ["-C", run.repo, "log", "-1", "--format=%s", "-C"]).status, 0, "only arguments before the command choose a folder");
+    const [begun] = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "thread/start");
+    const agents = begun.frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
+    assert.ok(agents.length > 0 && !agents.includes(join(run.base, "harness", "bin")));
+  });
+
+  test("the start of a long conversation can still be read", async () => {
+    const run = scratch();
+    const helper = await start(run, true, { FAKE_CODEX_SCENARIOS: "simple" });
+    const { projectId } = await helper.ok("project.open", { path: run.repo });
+    const prompts = Array.from({ length: 14 }, (_, index) => `Question ${index}`);
+    let threadId;
+    for (const prompt of prompts) {
+      const { turnId, ...started } = await helper.ok("turn.start", { prompt, mode: "readOnly", ...(threadId ? { threadId } : { workspace: { projectId } }) }, 60_000);
+      threadId ??= started.threadId;
+      await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000);
+    }
+    const asked = [];
+    let before;
+    for (let more = true; more; ) {
+      const page = await helper.ok("thread.read", { threadId, limit: 7, ...(before ? { before } : {}) });
+      asked.unshift(...page.items.filter(({ kind }) => kind === "user").map(({ text }) => text));
+      ({ more } = page);
+      before = page.items[0].id;
+    }
+    assert.deepEqual(asked, prompts);
   });
 });

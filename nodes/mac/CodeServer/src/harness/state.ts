@@ -20,6 +20,8 @@ export interface Task {
   readonly launched: boolean;
   readonly updatedAt: string;
   readonly turnId: string;
+  /** The turn it began with, which a repeated start is told again. */
+  readonly firstTurnId: string;
   readonly mode: TurnMode;
   readonly model: string;
   readonly effort?: string;
@@ -103,7 +105,7 @@ export class State {
 
   command(commandId: string): Record<string, unknown> | undefined {
     const task = this.tasks.find((candidate) => candidate.commandId === commandId);
-    if (task) return { turnId: task.turnId, threadId: task.threadId };
+    if (task) return { turnId: task.firstTurnId, threadId: task.threadId };
     return this.saved.commands[commandId]?.result;
   }
 

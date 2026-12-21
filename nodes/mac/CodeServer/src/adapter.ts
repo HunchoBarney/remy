@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
+import { history } from "./harness/history.ts";
 import { page } from "./harness/conversation.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
@@ -636,15 +637,14 @@ export class Adapter {
     const limit = params.limit === undefined || params.limit === null ? 100 : Number(params.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) fail("invalid", "limit must be 1 to 500.");
     const before = optionalString(params.before, "before");
-    const projection = await this.call(async (client) => {
-      try {
-        return await client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["turnItems"] }));
-      } catch (error) {
-        if (isUnknownThread(error, threadId)) return undefined;
-        throw error;
-      }
-    }, "Could not read the conversation.");
-    return page(projection?.turnItems ?? [], before, limit);
+    const { server } = await this.connect();
+    try {
+      return await page(history(server, threadId), before, limit);
+    } catch (error) {
+      if (error instanceof ProtocolError) throw error;
+      this.diagnostics.log(`thread.read: ${messageOf(error)}`);
+      return fail("unavailable", "Could not read the conversation.");
+    }
   }
 
   private async continueThread(
@@ -730,7 +730,8 @@ export class Adapter {
 
   private async attachDiff(turn: Turn) {
     const client = this.connection?.client;
-    if (!client || turn.ordinal === undefined) return;
+    // In a task's folder T3 runs no Git, so it has no changes to tell.
+    if (!client || turn.ordinal === undefined || this.harness?.task(turn.threadId)) return;
     const range = { threadId: ThreadId.make(turn.threadId), fromTurnCount: turn.ordinal - 1, toTurnCount: turn.ordinal };
     const read = () => client.call(client.rpc["orchestration.getTurnDiff"](range));
     let result = await read().catch(() => undefined);
@@ -879,15 +880,8 @@ export class Adapter {
     if (!threadId) return fail("invalid", "threadId is required.");
     if (this.activeByThread.has(threadId)) fail("busy", "A turn is running on this thread.");
     this.harness?.checkForgettable(threadId);
-    let checkpoints: readonly string[] = [];
     const forgotten = await this.call(async (client) => {
       try {
-        if (this.harness?.task(threadId)) {
-          const projection = await client.call(
-            client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["checkpoints"], omitCheckpointFiles: true }),
-          );
-          checkpoints = projection.checkpoints.map(({ ref }) => ref);
-        }
         await client.call(
           client.rpc["orchestration.dispatchCommand"]({
             type: "thread.delete",
@@ -901,7 +895,7 @@ export class Adapter {
         throw error;
       }
     }, "Could not forget the thread.");
-    await this.harness?.forget(threadId, checkpoints);
+    this.harness?.forget(threadId);
     return { result: { forgotten } };
   }
 }

@@ -32,9 +32,8 @@ const shown = (item: OrchestrationV2TurnItem): ReadonlyArray<readonly [Kind, str
   }
 };
 
-/** One page of a saved conversation, oldest first, ending just before `before`. */
-export const page = (turnItems: readonly OrchestrationV2TurnItem[], before: string | undefined, limit: number): { items: Item[]; more: boolean } => {
-  const all = [...turnItems]
+const itemsOf = (turnItems: readonly OrchestrationV2TurnItem[]): Item[] =>
+  [...turnItems]
     .sort((a, b) => a.ordinal - b.ordinal)
     .flatMap((item) =>
       shown(item).map(([kind, whole]): Item => {
@@ -49,14 +48,33 @@ export const page = (turnItems: readonly OrchestrationV2TurnItem[], before: stri
       }),
     )
     .filter((item) => item.text !== "");
-  const end = before === undefined ? all.length : all.findIndex((item) => item.id === before);
-  if (end === -1) return fail("invalid", "Unknown item.");
-  let start = end;
+
+export type ReadPart = (cursor: string | undefined) => Promise<{ items: readonly OrchestrationV2TurnItem[]; older: string | undefined } | undefined>;
+
+/** One page of a saved conversation, oldest first, ending just before `before`. The engine keeps it in parts, read from the newest back. */
+export const page = async (read: ReadPart, before: string | undefined, limit: number): Promise<{ items: Item[]; more: boolean }> => {
+  let items: Item[] = [];
+  let found = before === undefined;
+  let cursor: string | undefined;
+  do {
+    const part = await read(cursor);
+    if (!part) break;
+    let older = itemsOf(part.items);
+    if (!found) {
+      const end = older.findIndex(({ id }) => id === before);
+      found = end !== -1;
+      older = found ? older.slice(0, end) : [];
+    }
+    items = [...older, ...items];
+    cursor = part.older;
+  } while (cursor !== undefined && items.length < limit);
+  if (!found) return fail("invalid", "Unknown item.");
+  let start = items.length;
   let size = 0;
-  while (start > 0 && end - start < limit) {
-    size += all[start - 1]!.text.length;
-    if (size > PAGE_CHARS && start < end) break;
+  while (start > 0 && items.length - start < limit) {
+    size += items[start - 1]!.text.length;
+    if (size > PAGE_CHARS && start < items.length) break;
     start--;
   }
-  return { items: all.slice(start, end), more: start > 0 };
+  return { items: items.slice(start), more: start > 0 || cursor !== undefined };
 };

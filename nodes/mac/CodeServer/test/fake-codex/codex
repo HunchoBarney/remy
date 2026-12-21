@@ -3,6 +3,7 @@
 // stdio JSON-RPC, so the real T3 server runs turns without a model or an account.
 // T3 shares one app-server between threads, so each native thread keeps its own cursor.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -129,6 +130,8 @@ const startTurn = (message) => {
   ]);
   thread.interrupted = false;
   thread.cursor = indexOf(thread, "turn/start") + 1;
+  // Codex 0.166 asks this itself each turn.
+  execFile("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "status", "--porcelain"], { cwd: thread.cwd }, () => {});
   void play(thread, message.id);
 };
 

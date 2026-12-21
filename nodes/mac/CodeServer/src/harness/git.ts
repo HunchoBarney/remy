@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
+import type { Programs } from "./programs.ts";
 
 export class GitError extends Error {
   readonly exitCode: number | null;
@@ -51,6 +52,7 @@ export const SAFE_CONFIG: ReadonlyArray<readonly [string, string]> = [
   ["tag.gpgSign", "false"],
   ["core.pager", "cat"],
   ["core.editor", "true"],
+  ["core.sshCommand", "ssh -o BatchMode=yes"],
   ["credential.helper", ""],
   ["safe.bareRepository", "explicit"],
 ];
@@ -64,12 +66,42 @@ export const configEnv = (entries: ReadonlyArray<readonly [string, string]>): No
   return env;
 };
 
+/**
+ * The Git that T3 and Codex find first. Under `folder`, where tasks work, it answers as if there
+ * were no repository; anything else goes to the person's Git. Only the sandboxed agent and this
+ * helper, with the settings above, use Git on a task's files.
+ */
+export const engineGit = (folder: string, git: string | undefined): string => {
+  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const under = `${quote(`${folder}/`)}*`;
+  return `#!/bin/sh
+under() (
+  while :; do
+    case "$(pwd -P)/" in ${under}) exit 0 ;; esac
+    while [ "$#" -gt 0 ] && [ "$1" != -C ]; do
+      case "$1" in -c | --git-dir | --work-tree | --namespace | --exec-path | --config-env) shift ;; -*) ;; *) exit 1 ;; esac
+      [ "$#" -eq 0 ] || shift
+    done
+    [ "$#" -gt 1 ] || exit 1
+    cd -P -- "$2" 2>/dev/null || exit 0
+    shift 2
+  done
+)
+case "$* $GIT_DIR $GIT_WORK_TREE" in *${under}) named=1 ;; *) named= ;; esac
+if [ "$named" ] || under "$@"; then
+  echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+  exit 128
+fi
+${git === undefined ? "exit 127" : `exec ${quote(git)} "$@"`}
+`;
+};
+
 export interface GitEnvironment {
   readonly path: string;
-  /** Holds only what the helper wrote there: name, email and LFS. Never the person's own file. */
-  readonly globalConfig: string;
   readonly home: string;
-  readonly extraConfig?: ReadonlyArray<readonly [string, string]>;
+  /** Holds only what the helper wrote there. Without it Git reads the settings in `home`. */
+  readonly globalConfig?: string;
+  readonly programs?: Programs;
 }
 
 /** Runs Git for the harness, always without hooks, prompts or the person's own configuration. */
@@ -80,19 +112,41 @@ export class Git {
     this.environment = environment;
   }
 
+  /** Outranks every setting in a repository. */
+  get config(): ReadonlyArray<readonly [string, string]> {
+    const { programs } = this.environment;
+    return programs ? [...SAFE_CONFIG, ["include.path", programs.file]] : SAFE_CONFIG;
+  }
+
+  /** Switches off the programs a folder's settings send files through, and names them. Call it before Git reads files there. */
+  async guard(cwd: string): Promise<string[]> {
+    const { programs } = this.environment;
+    const { text } = await this.run(cwd, ["config", "-z", "--name-only", "--get-regexp", "^(filter|lfs\\.extension)\\..*\\."], { allow: [1], env: { GIT_CONFIG_COUNT: "0" } });
+    const names = [...new Set(zeroSplit(text).map((key) => key.slice(0, key.lastIndexOf("."))))];
+    programs?.add(names);
+    return names.flatMap((name) => (name.startsWith("filter.") && programs?.off(name) !== false ? [name.slice("filter.".length)] : []));
+  }
+
+  /** Those of `paths` that need a program which is switched off. */
+  async filtered(cwd: string, paths: readonly string[]): Promise<string[]> {
+    const off = new Set(await this.guard(cwd));
+    if (off.size === 0 || paths.length === 0) return [];
+    const parts = (await this.run(cwd, ["check-attr", "-z", "--stdin", "filter"], { input: paths.join("\0") })).text.split("\0");
+    return parts.filter((_, index) => index % 3 === 0 && off.has(parts[index + 2] ?? ""));
+  }
+
   env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     return {
       PATH: this.environment.path,
       HOME: this.environment.home,
       LC_ALL: "C",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: this.environment.globalConfig,
+      ...(this.environment.globalConfig === undefined ? {} : { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: this.environment.globalConfig }),
       GIT_TERMINAL_PROMPT: "0",
       GIT_ASKPASS: "true",
       SSH_ASKPASS: "true",
       GIT_OPTIONAL_LOCKS: "0",
       GIT_LFS_SKIP_SMUDGE: "1",
-      ...configEnv([...SAFE_CONFIG, ...(this.environment.extraConfig ?? [])]),
+      ...configEnv(this.config),
       ...extra,
     };
   }

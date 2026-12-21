@@ -204,6 +204,11 @@ export class T3Server {
     return ticket;
   }
 
+  /** Reads one of T3's own pages. */
+  get(path: string, headers: Record<string, string> = {}): Promise<Response> {
+    return fetch(`${this.origin}${path}`, { headers: { ...headers, authorization: `Bearer ${this.accessToken}` } });
+  }
+
   /** Stops T3 and anything it left in its process group; true once the child has exited. */
   async stop(): Promise<boolean> {
     if (!this.hasExited) {
