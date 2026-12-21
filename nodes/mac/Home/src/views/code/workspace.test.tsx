@@ -29,7 +29,7 @@ function mount(initial: Partial<CodeSnapshot> = {}) {
   const client: CodeClient = {
     getSnapshot: () => state,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-    send, consumeOpen,
+    send, consumeOpen, kept: { drafts: {} },
   }
   const el = document.createElement("div")
   document.body.append(el)
@@ -86,6 +86,41 @@ describe("Code workspace", () => {
     await v.reopen()
     await v.click("Store")
     expect(v.field().value).toBe("")
+  })
+
+  it("keeps an unsent task and where it was when Code closes and reopens in the same Home, but not a context grant", async () => {
+    const v = mount()
+    await v.click("New task in Store")
+    v.type("Keep this unsent task 王秀英")
+    await v.click("Context")
+    v.type("One time", "Selection")
+    await v.click("Attach once")
+    await v.reopen()
+    expect(v.field().value).toBe("Keep this unsent task 王秀英")
+    expect(v.el.textContent).not.toContain("One time")
+    await v.click("Cart, Completed")
+    v.type("Thread follow-up")
+    await v.reopen()
+    expect(v.field().value).toBe("Thread follow-up")
+    await v.click("New task in Store")
+    expect(v.field().value).toBe("Keep this unsent task 王秀英")
+    expect(v.send).not.toHaveBeenCalled()
+  })
+
+  it("keeps a pending ChatGPT sign-in across closing and reopening Code until Refresh", async () => {
+    const v = mount({ codex: "signedOut" })
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    await v.reopen()
+    await v.click("Engine")
+    expect(document.body.textContent).toContain("Finish signing in in your browser.")
+    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    await v.click("Refresh")
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
+    await v.reopen()
+    await v.click("Engine")
+    expect(document.body.textContent).not.toContain("Finish signing in")
+    expect(v.send.mock.calls.filter(([command]) => command.type === "connect")).toHaveLength(1)
   })
 
   it("rebuilds the diff after a restart only on explicit local review", async () => {

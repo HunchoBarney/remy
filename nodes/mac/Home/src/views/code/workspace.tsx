@@ -67,17 +67,26 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const [target, setTarget] = useState<Destination>(() => {
     if (client.handoff) return { folderId: client.handoff.folderId, handoff: client.handoff.nonce }
+    if (client.kept?.target) return client.kept.target
     const last = state.threads.at(-1)
     return { threadId: last?.id, folderId: last?.folderId ?? state.folders.at(-1)?.id }
   })
   const [panel, setPanel] = useState<"Changes" | "Context">()
-  const [signingIn, setSigningIn] = useState(false)
+  const [signingIn, setSigningIn] = useState(() => client.kept?.signingIn === true)
   if (signingIn && state.codex !== "signedOut") setSigningIn(false)
   const panelTrigger = useRef<HTMLButtonElement | null>(null)
   const back = useRef<HTMLButtonElement>(null)
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => client.handoff
-    ? { [`chat:${client.handoff.nonce}`]: { ...empty, text: client.handoff.text } }
-    : {})
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({
+    ...Object.fromEntries(Object.entries(client.kept?.drafts ?? {}).map(([key, text]) => [key, { ...empty, text }])),
+    ...client.handoff && { [`chat:${client.handoff.nonce}`]: { ...empty, text: client.handoff.text } },
+  }))
+  const [kept] = useState(() => client.kept)
+  useLayoutEffect(() => {
+    if (!kept || client.kept !== kept) return
+    kept.drafts = Object.fromEntries(Object.entries(drafts).filter(([key, d]) => d.text && !key.startsWith("chat:")).map(([key, d]) => [key, d.text]))
+    kept.target = target.handoff == null ? { folderId: target.folderId, threadId: target.threadId } : undefined
+    kept.signingIn = signingIn || undefined
+  }, [client, kept, drafts, target, signingIn])
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState<string[]>([])
   const locks = useRef(new Set<string>())
