@@ -45,10 +45,11 @@ public actor HelperLink {
         if current === helper { authSink.yield(auth) }
     }
 
-    /// Confirmed when no helper is running, or the current one confirms its exit.
+    /// Confirmed when no helper is running, or the current one, or the one
+    /// starting, confirms its exit.
     public func shutdown() async -> Bool {
-        if let starting { _ = try? await starting.value }
-        guard let helper = current else { return true }
+        let started = await (try? starting?.value)?.0
+        guard let helper = started ?? current else { return true }
         guard await helper.shutdown() else { return false }
         if current === helper { current = nil }
         return true

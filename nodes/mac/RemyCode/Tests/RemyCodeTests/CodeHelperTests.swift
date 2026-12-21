@@ -22,6 +22,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     var idleOnStart = false
     /// thread.forget goes unanswered until `answerForget()`.
     var holdForget = false
+    /// hello goes unanswered until `answerHello()`.
+    var holdHello = false
+    private var heldHello: Int?
     private var heldForget: Int?
     private var heldStart: Int?
     var signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
@@ -45,6 +48,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         lock.withLock { log.append((method, params)) }
         switch method {
         case "hello":
+            if holdHello { return lock.withLock { heldHello = id } }
             reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
         case "turn.start":
             if let startError { return error(id, startError) }
@@ -77,6 +81,11 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         guard let id = lock.withLock({ heldDisconnect }) else { return }
         event("auth", ["state": "signedOut"])
         reply(id, ["state": "signedOut"])
+    }
+
+    func answerHello() {
+        guard let id = lock.withLock({ heldHello }) else { return }
+        reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
     }
 
     func answerForget() {
@@ -686,4 +695,20 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     fake.event("turn.finished", ["turnId": "turn-2", "outcome": "completed"])
     _ = try await until(sessions) { $0.threads.first?.status == .completed }
     #expect(await sessions.close())
+}
+
+@Test func aCloseDuringAHelperStartShutsThatHelperDown() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.holdHello = true }
+    let sessions = try linked(trial, spawned)
+    let waking = Task { try await perform(sessions, ["type": "wake"]) }
+    while spawned.count == 0 || spawned[0].calls("hello").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    let closing = Task { await sessions.close() }
+    try await Task.sleep(for: .milliseconds(100))
+    spawned[0].answerHello()
+    #expect(await closing.value)
+    #expect(spawned[0].calls("shutdown").count == 1, "a confirmed close leaves no helper running")
+    _ = try? await waking.value
 }
