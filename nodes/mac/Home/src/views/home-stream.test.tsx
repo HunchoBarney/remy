@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, expect, it, vi } from "vitest"
 import { MotionConfig } from "motion/react"
@@ -7,6 +9,9 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Shell } from "@/shell"
 import { Home } from "./home"
+import { HomeStream } from "./home-stream"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 vi.mock("./settings", () => ({ SettingsView: () => null }))
 vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined }))
@@ -44,6 +49,45 @@ function show(state: Partial<RemyState> & { waitingOn?: {id: string; title: stri
 }
 
 afterEach(() => vi.useRealTimers())
+
+it.each(["apps", "feed"])("holds automatic drafts, bulk drafts and triage keys until %s is current", (part) => {
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const write = vi.spyOn(client, "write").mockResolvedValue(undefined)
+  const item = { ...reply, id: `saved-${part}`, draft: undefined }
+  client.state = {
+    ...client.state, connection: "online", loaded: { ...client.state.loaded, feed: true, apps: true },
+    stale: { [part]: at }, feed: [item],
+  }
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  const render = () => act(() => root.render(
+    <RemyProvider client={client}><TooltipProvider><HomeStream go={vi.fn()} needsConnect={false} limit={2} /></TooltipProvider></RemyProvider>
+  ))
+  const tryActions = () => act(() => {
+    const row = el.querySelector<HTMLButtonElement>("[data-item] [data-morph]")!
+    row.focus()
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "e", bubbles: true }))
+    window.dispatchEvent(new Event("remy:draft-all"))
+  })
+  try {
+    render()
+    tryActions()
+    expect(write).not.toHaveBeenCalled()
+    client.state = { ...client.state, stale: {} }
+    render()
+    tryActions()
+    expect(write.mock.calls.map(([message]) => message)).toEqual([
+      { type: "feed.draft", items: [item.id] },
+      { type: "feed.act", item: item.id, action: "done" },
+      { type: "feed.draft", items: [item.id], explicit: true },
+    ])
+  } finally {
+    act(() => root.unmount())
+    el.remove()
+    client.dispose()
+  }
+})
 
 it("names the next commitment without promising free time or projecting a stale day", () => {
   expect(show().querySelector(".day-gap")?.textContent).toContain("min until Design review")
