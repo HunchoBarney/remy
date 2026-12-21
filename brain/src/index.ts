@@ -6,7 +6,7 @@ import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
+import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
@@ -64,7 +64,7 @@ import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
-import { spoken } from "./tools/web-search.ts";
+import { markdown, spoken, written } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { forecastSource, sourcesOf } from "./sources.ts";
@@ -3389,6 +3389,7 @@ export class Home extends DurableObject<Env> {
       case "mail.outbox.clear":
       case "mail.draft.save":
       case "mail.draft.discard":
+      case "mail.upload":
       case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
@@ -3573,7 +3574,11 @@ export class Home extends DurableObject<Env> {
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
-        return this.local(action, { home, apps: apps as unknown as ComposioApps, signal }) ?? apps.run(action, signal);
+        const by = { agent: job.agent.id, name: job.agent.name, thread: job.run.thread, why: job.run.title };
+        const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by) }) ?? apps.run(action, signal));
+        const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);
+        if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
+        return result;
       },
       wait: (work) => this.ctx.waitUntil(work),
       wake: (at) => {
@@ -3587,6 +3592,15 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  /** An agent's change in one of his apps, done or not, for What Remy did. */
+  private agentDid(id: string, action: AppAction, app: App, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: { agent: string; name: string; thread: string; why: string }): void {
+    this.agentActivity({ id, at: Date.now(), ...receipt(action, app, result) }, by);
+  }
+
+  private agentActivity(item: ActivityItem, { agent, thread }: { agent: string; thread: string }): void {
+    for (const ws of this.coreSockets()) this.pushToSocket(ws, JSON.stringify({ type: "activity", item: { ...item, agent, thread } }));
+  }
+
   private runnerSocket(runner: string): WebSocket | undefined {
     return this.ctx.getWebSockets().find((ws) => this.reachable(ws) && attached(ws).runner === runner);
   }
@@ -3595,14 +3609,12 @@ export class Home extends DurableObject<Env> {
     return !(ws.readyState >= 2) && !this.droppedSockets.has(ws) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws);
   }
 
+  private coreSockets(): WebSocket[] {
+    return this.wiped ? [] : this.ctx.getWebSockets().filter((ws) => attached(ws).core && this.mayApprove(ws) && this.reachable(ws));
+  }
+
   private *coreWindows(): Iterable<CoreWindow> {
-    if (this.wiped) return;
-    for (const ws of this.ctx.getWebSockets()) {
-      const { core, coreLogs = [] } = attached(ws);
-      if (core && this.mayApprove(ws) && this.reachable(ws)) {
-        yield { logs: coreLogs, send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
-      }
-    }
+    for (const ws of this.coreSockets()) yield { logs: attached(ws).coreLogs ?? [], send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
   }
 
   private async coreMessage(ws: WebSocket, message: CoreInbound): Promise<void> {
@@ -7377,6 +7389,12 @@ export class Home extends DurableObject<Env> {
     const contextReady = Date.now();
     link.status({ state: "thinking" });
     let reply: string;
+    let rich: { said: string; markdown: string } | undefined;
+    const fitted = (answer: string) => {
+      const said = (via === "typed" ? written : spoken)(answer);
+      rich = { said, markdown: markdown(answer) };
+      return said;
+    };
     let state: "done" | "confirm" | "error" = "done";
     let failure: string | undefined;
     let stopped = false;
@@ -7411,7 +7429,7 @@ export class Home extends DurableObject<Env> {
           [...input, system(screenlessNote(turn, turn.screenFailed))]);
       }
       if (answer === undefined && turn.macProof.write && !turn.uncertain) return MAC_UNCONFIRMED;
-      return spoken(answer ?? "") || "Done.";
+      return fitted(answer ?? "") || "Done.";
     };
     try {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
@@ -7522,7 +7540,7 @@ export class Home extends DurableObject<Env> {
           }
         }
       } else if (simple) {
-        reply = spoken(simple);
+        reply = fitted(simple);
         turn.sources = [forecastSource((await forecast)!)];
       }
       else {
@@ -7764,7 +7782,7 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
         ? { who: "remy", text: "Local answer not saved." }
-        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
+        : { who: "remy", text: kept, ...(rich?.said === kept && rich.markdown !== kept && !turn.private ? { markdown: rich.markdown } : {}), actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
       if (state === "done" && !turn.abort.signal.aborted && learning && !view && !chosenRecipient && !turn.recipient && !mailScope && !passportExchange && !isolatedOpen
         && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {

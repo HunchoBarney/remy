@@ -126,12 +126,18 @@ test("sending, changing and drafting need a device that proved its key; reading 
   const { composio, mine, say } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required" });
   mine.add({ id: "a", from: "a@b.example" });
   for (const message of [{ type: "mail.send", compose: letter }, { type: "mail.change", account: work, threads: ["a"], change: "trash" }, { type: "mail.draft.save", compose: letter },
-    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }]) {
+    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.upload", account: work, name: "a.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1 }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }]) {
     assert.deepEqual(await say({ id: "1", ...message }), [{ type: "error", id: "1", error: "device_key_required" }], message.type);
   }
   assert.equal(composio.calls.length, 0);
   assert.equal((await say({ type: "mail.thread", id: "2", account: work, thread: "a" }))[0].type, "mail.thread");
   assert.deepEqual((await say({ type: "mail.outbox", id: "3" }))[0].items, []);
+});
+
+test("Home gets somewhere to put a file through the brain's socket", async (t) => {
+  const { say } = brain(t);
+  const [put] = await say({ type: "mail.upload", id: "1", account: work, name: "a.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1 });
+  assert.deepEqual([put.type, put.id, put.url], ["mail.upload", "1", "https://files.example.com/put"]);
 });
 
 test("disconnecting the mailbox deletes the words waiting in its outbox and sends nothing", async (t) => {

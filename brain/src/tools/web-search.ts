@@ -15,14 +15,22 @@ export function webSearch(timeZone: string, location?: Location): Tool {
 }
 
 /** A reply fit to be spoken: citations, links and markdown removed. */
-export function spoken(reply: string): string {
-  return reply
-    .replace(/\s*\(\[[^\]]*\]\([^)]*\)\)/g, "")
+export const spoken = (reply: string) => written(reply).replace(/\s+/g, " ");
+
+const uncited = (reply: string) => reply.replace(/\s*\(\[[^\]]*\]\([^)]*\)\)/g, "");
+/** The answer as its Markdown, without citations, which travel as sources. */
+export const markdown = (reply: string) => uncited(reply).replaceAll("\r\n", "\n").trim();
+
+/** The same for an answer he reads: its lists and paragraphs keep their lines. */
+export function written(reply: string): string {
+  return uncited(reply)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\s*\(?https?:\/\/[^\s)]+\)?/g, "")
     .replace(/\*\*|__|`/g, "")
     .replace(/^#+\s*/gm, "")
     .replace(/[ \t]+([.,!?;:])/g, "$1")
-    .replace(/\s+/g, " ")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
