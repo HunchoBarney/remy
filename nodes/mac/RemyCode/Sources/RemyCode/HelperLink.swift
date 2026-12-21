@@ -1,0 +1,48 @@
+import Foundation
+
+/// One account's Code server helper, started only when Code needs it: when
+/// the Code surface opens or work reaches the helper. A helper that exits
+/// idle is dropped and the next need starts a fresh one; nothing polls it.
+public actor HelperLink {
+    public typealias Spawn = @Sendable () throws -> CodeHelper
+    private let spawn: Spawn
+    private var current: CodeHelper?
+    private var starting: Task<(CodeHelper, HelperHello), Error>?
+    private let authSink: AsyncStream<HelperAuth>.Continuation
+    /// The sign-in state of whichever helper is current.
+    public nonisolated let authUpdates: AsyncStream<HelperAuth>
+
+    public init(spawn: @escaping Spawn) {
+        self.spawn = spawn
+        (authUpdates, authSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    /// The current helper, or a new one once its hello succeeds.
+    public func helper() async throws -> CodeHelper {
+        if let current, await current.isOpen { return current }
+        if let starting { return try await starting.value.0 }
+        current = nil
+        let task = Task { [spawn] in
+            let helper = try spawn()
+            return (helper, try await helper.start())
+        }
+        starting = task
+        defer { starting = nil }
+        let (helper, hello) = try await task.value
+        current = helper
+        authSink.yield(hello.auth)
+        Task { [authSink] in
+            for await auth in helper.authUpdates { authSink.yield(auth) }
+        }
+        return helper
+    }
+
+    /// Confirmed when no helper is running, or the current one confirms its exit.
+    public func shutdown() async -> Bool {
+        if let starting { _ = try? await starting.value }
+        guard let helper = current else { return true }
+        guard await helper.shutdown() else { return false }
+        if current === helper { current = nil }
+        return true
+    }
+}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, FileDiff, Folder, FolderPlus, GitBranch, Paperclip, RefreshCw, ShieldQuestion, Square, SquarePen, Terminal, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
@@ -70,6 +70,10 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     const last = state.threads.at(-1)
     return { threadId: last?.id, folderId: last?.folderId ?? state.folders.at(-1)?.id }
   })
+  useEffect(() => {
+    void client.wake?.()
+    return () => client.sleep?.()
+  }, [client])
   const [panel, setPanel] = useState<"Changes" | "Context">()
   const [signingIn, setSigningIn] = useState(false)
   if (signingIn && state.codex !== "signedOut") setSigningIn(false)
@@ -184,6 +188,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const choose = () => void run({ type: "chooseFolder" }, "choose")
   const refresh = () => {
     setSigningIn(false)
+    void client.wake?.()
     void run({ type: "refresh" }, "refresh")
   }
   const select = (folderId: string, threadId?: string) => {

@@ -8,7 +8,14 @@
 - `start()` sends `hello` and refuses any protocol other than 1. `CodeSessions(directory:account:helper:hello:…)` then runs each turn through `helper.runner()`. Events that arrive before `turn.start`'s reply are kept, in order, for that turn.
 - Approvals are answered only after Remy's own native one-shot sheet. `allow:true` is refused locally for `question` and unknown request kinds, which can only be declined.
 - Forget deletes the helper's stored thread (`thread.forget`) before Remy's own index entry; if the helper can't confirm, nothing is forgotten.
-- Sign-in: `connect()` returns the page to open, accepted only as `https://auth.openai.com/…` with no user or port. `authStatus()`, `disconnect()` and the `authUpdates` stream report a state and a display label, never a token. `CodeSessions` shows `connected` as ready, `signedOut` as signed out. There is no API key, device code, `account/login/start` or borrowed `~/.codex`.
+- Sign-in: `connect()` returns the page to open, accepted only as `https://auth.openai.com/…` with no user, no port and no `id_token_hint` or `login_hint`. `authStatus()`, `disconnect()` and the `authUpdates` stream report a state and a display label, never a token. `CodeSessions` shows `connected` as ready, `signedOut` as signed out. There is no API key, device code, `account/login/start` or borrowed `~/.codex`.
+
+## Lifecycle
+
+- The app builds `CodeSessions(directory:account:link:…)` on a `HelperLink`, and only when the bundled `remy-code-server` exists. Without it, Codex stays unavailable and nothing is spawned.
+- No helper runs until the Code surface opens (the page sends `wake`) or work needs it (a turn, Forget, sign-in or sign-out). Loading Home and `refresh` never start one, because `hello` starts T3. Codex reads unavailable until the first hello.
+- `idle.exit` is a clean exit: the helper turns away new requests with `unavailable`, exits 0 and is dropped without a signal or an error. The next need starts a fresh helper. A `turn.start` turned away by an idle exit runs once more on the next helper. Nothing polls the helper.
+- One `stale` on a resumed start fails that turn only; the thread keeps its helper thread id for the next resume.
 
 ## Stop
 

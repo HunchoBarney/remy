@@ -33,6 +33,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     /// The person's own Claude Code CLI in a native terminal, opened on a
     /// verified working copy. Its Stop is part of every confirmed close.
     var terminal: (any ClaudeTerminal)?
+    /// The bundled Code server helper. Without it Codex stays unavailable and nothing is spawned.
+    var helperExecutable: () -> URL? = { Bundle.main.url(forAuxiliaryExecutable: "remy-code-server") }
 
     static func trusted(_ url: URL?) -> Bool {
         url?.absoluteString == "remy-home://app/index.html"
@@ -59,17 +61,34 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
 
     private func open(_ account: UUID) throws {
         let generation = UUID()
-        let sessions = try CodeSessions(
-            directory: directory(), account: account, codex: .unavailable, claude: terminal?.state ?? .unavailable,
-            pick: { [weak self] in await self?.pick(generation) },
-            confirm: { [weak self] detail in await self?.confirm(detail, generation) ?? false },
-            makeRunner: { throw CodeError.unavailable },
-            present: { [weak self] copy in
-                guard let self else { throw CodeError.unavailable }
-                try await self.present(copy, generation)
-            },
-            terminal: { @MainActor [weak self] in (self?.terminal?.state ?? .unavailable, self?.terminal?.workspace) }
-        )
+        let directory = try directory()
+        let pick: CodeSessions.PickFolder = { [weak self] in await self?.pick(generation) }
+        let confirm: CodeSessions.Confirm = { [weak self] detail in await self?.confirm(detail, generation) ?? false }
+        let present: CodeSessions.Present = { [weak self] copy in
+            guard let self else { throw CodeError.unavailable }
+            try await self.present(copy, generation)
+        }
+        let terminal: CodeSessions.Terminal = { @MainActor [weak self] in
+            (self?.terminal?.state ?? .unavailable, self?.terminal?.workspace)
+        }
+        let claude = self.terminal?.state ?? .unavailable
+        let sessions: CodeSessions
+        if let executable = helperExecutable() {
+            let copies = try CodeSessions.copies(in: directory, account: account)
+            let base = copies.deletingLastPathComponent().appending(path: "Helper", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let link = HelperLink { try CodeHelper(executable: executable, baseDirectory: base, allowedRoots: [copies]) }
+            sessions = try CodeSessions(
+                directory: directory, account: account, link: link, claude: claude, pick: pick, confirm: confirm,
+                present: present, terminal: terminal, open: { @MainActor url in _ = NSWorkspace.shared.open(url) }
+            )
+        } else {
+            sessions = try CodeSessions(
+                directory: directory, account: account, codex: .unavailable, claude: claude, pick: pick, confirm: confirm,
+                makeRunner: { throw CodeError.unavailable }, present: present, terminal: terminal
+            )
+        }
         self.sessions = sessions
         self.account = account
         self.generation = generation

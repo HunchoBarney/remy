@@ -14,7 +14,7 @@ const waiting: CodeThread = { ...thread, status: "waiting", approval }
 let unmount: () => void
 afterEach(() => unmount())
 
-function mount(initial: Partial<CodeSnapshot> = {}) {
+function mount(initial: Partial<CodeSnapshot> = {}, engine: Pick<CodeClient, "wake" | "sleep"> = {}) {
   let state: CodeSnapshot = {
     folders: [store], threads: [thread], codex: "ready", claude: "unavailable",
     modes: ["ask", "edit"], revision: 1, ...initial,
@@ -29,7 +29,7 @@ function mount(initial: Partial<CodeSnapshot> = {}) {
   const client: CodeClient = {
     getSnapshot: () => state,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-    send, consumeOpen,
+    send, consumeOpen, ...engine,
   }
   const el = document.createElement("div")
   document.body.append(el)
@@ -320,6 +320,19 @@ describe("Code workspace", () => {
     expect(v.button("Send").disabled).toBe(true)
     await act(async () => { resolve() })
     expect(v.button("Send").disabled).toBe(false)
+  })
+
+  it("wakes the Code engine when the Code surface opens and on Refresh, and lets it sleep on leaving", async () => {
+    const wake = vi.fn(async () => {})
+    const sleep = vi.fn()
+    const v = mount({}, { wake, sleep })
+    const opened = wake.mock.calls.length
+    expect(opened).toBeGreaterThan(sleep.mock.calls.length)
+    await v.click("Engine")
+    await v.click("Refresh")
+    expect(wake).toHaveBeenCalledTimes(opened + 1)
+    unmount()
+    expect(sleep.mock.calls.length).toBe(wake.mock.calls.length - 1)
   })
 
   it("keeps ChatGPT connected while a task runs", async () => {

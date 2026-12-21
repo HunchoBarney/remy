@@ -78,6 +78,8 @@ public actor CodeHelper {
     private var early: [String: [CodexEvent]] = [:]
     private var reader: Task<Void, Never>?
     private var failed = false
+    /// The helper said `idle.exit`: it takes no new work and is about to exit cleanly.
+    private var idling = false
     /// The first ending of a broken link: true once the helper's process group is gone.
     private var ending: Task<Bool, Never>?
     private let authSink: AsyncStream<HelperAuth>.Continuation
@@ -124,7 +126,10 @@ public actor CodeHelper {
     }
 
     /// A runner for one turn, for `CodeSessions`.
-    public nonisolated func runner() -> any CodexRunning { HelperTurn(helper: self) }
+    public nonisolated func runner() -> any CodexRunning { HelperTurn { self } }
+
+    /// The link is up and the helper still takes work.
+    public var isOpen: Bool { !failed && !idling }
 
     public func forget(threadId: String) async throws -> Bool {
         try await call("thread.forget", ["threadId": threadId])["forgotten"]?.bool == true
@@ -136,13 +141,17 @@ public actor CodeHelper {
     }
 
     /// The ChatGPT sign-in page to open in the person's browser: only an
-    /// https page on auth.openai.com is accepted.
+    /// https page on auth.openai.com that carries no identity or token hint.
     public func connect() async throws -> URL {
         guard let text = try await call("auth.connect", [:])["url"]?.string, let url = URL(string: text),
-              url.scheme == "https", url.host == "auth.openai.com", url.user == nil, url.port == nil
+              url.scheme == "https", url.host == "auth.openai.com", url.user == nil, url.port == nil,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              !(parts.queryItems ?? []).contains(where: { Self.hints.contains($0.name.lowercased()) })
         else { throw HelperFailure.protocolError }
         return url
     }
+
+    private static let hints: Set<String> = ["id_token_hint", "login_hint"]
 
     public func disconnect() async throws -> HelperAuth {
         guard let auth = HelperAuth(try await call("auth.disconnect", [:])) else { throw HelperFailure.protocolError }
@@ -163,7 +172,9 @@ public actor CodeHelper {
     /// has finished, and `released` says no turn can be left running. A start
     /// whose outcome is unknown (no reply in time, a broken link, a malformed
     /// reply) ends the helper: only its confirmed exit releases the turn.
-    func startTurn(_ request: CodexRequest, sink: AsyncStream<CodexEvent>.Continuation) async -> (turn: String?, released: Bool) {
+    /// `retry` means the helper turned the start away while exiting idle: the
+    /// sink is untouched and the start belongs on a fresh helper.
+    func startTurn(_ request: CodexRequest, sink: AsyncStream<CodexEvent>.Continuation) async -> (turn: String?, released: Bool, retry: Bool) {
         var params: [String: Any] = [
             "cwd": request.cwd.path, "prompt": request.prompt,
             "mode": request.mode == .workspaceWrite ? "workspaceWrite" : "readOnly",
@@ -173,9 +184,10 @@ public actor CodeHelper {
         do {
             reply = try await call("turn.start", params)
         } catch let error as HelperError {
+            if error.code == "unavailable", idling { return (nil, true, true) }
             sink.yield(.finished(Self.outcome(error.code)))
             sink.finish()
-            return (nil, true)
+            return (nil, true, false)
         } catch {
             return await unknown(sink)
         }
@@ -185,20 +197,20 @@ public actor CodeHelper {
             for event in pending { sink.yield(event) }
             if pending.last.map(Self.isFinish) == true {
                 sink.finish()
-                return (nil, true)
+                return (nil, true, false)
             }
             return await unknown(sink)
         }
         sinks[turn] = sink
         for event in pending { deliver(event, turn) }
-        return (turn, true)
+        return (turn, true, false)
     }
 
-    private func unknown(_ sink: AsyncStream<CodexEvent>.Continuation) async -> (turn: String?, released: Bool) {
+    private func unknown(_ sink: AsyncStream<CodexEvent>.Continuation) async -> (turn: String?, released: Bool, retry: Bool) {
         let gone = await fail()
         sink.yield(.finished(gone ? .crashed : .stopUnconfirmed))
         sink.finish()
-        return (nil, gone)
+        return (nil, gone, false)
     }
 
     private static func outcome(_ code: String) -> CodexOutcome {
@@ -246,7 +258,7 @@ public actor CodeHelper {
     }
 
     private func call(_ method: String, _ params: [String: Any], limit: Duration? = nil) async throws -> JSON {
-        guard !failed else { throw HelperError(code: "unavailable") }
+        guard !failed, !idling else { throw HelperError(code: "unavailable") }
         guard replies.count < Self.inFlightLimit else { throw HelperError(code: "busy") }
         nextId += 1
         let id = nextId
@@ -284,6 +296,10 @@ public actor CodeHelper {
         }
         guard let name = message["event"]?.string else { return false }
         let params = message["params"] ?? .null
+        if name == "idle.exit" {
+            idling = true
+            return true
+        }
         if name == "auth" {
             if let auth = HelperAuth(params) { authSink.yield(auth) }
             return true
@@ -338,7 +354,11 @@ public actor CodeHelper {
     private func fail() async -> Bool {
         if let ending { return await ending.value }
         failed = true
-        let ending = Task { [channel] in await channel.terminate() }
+        let clean = idling && sinks.isEmpty && early.isEmpty
+        let ending = Task { [channel] in
+            if clean, await channel.exited(within: .seconds(5)) { return true }
+            return await channel.terminate()
+        }
         self.ending = ending
         let gone = await ending.value
         for continuation in replies.values { continuation.resume(throwing: HelperFailure.transport) }
@@ -349,14 +369,17 @@ public actor CodeHelper {
         }
         sinks.removeAll()
         early.removeAll()
-        authSink.yield(HelperAuth(state: .unavailable))
+        if !(clean && gone) { authSink.yield(HelperAuth(state: .unavailable)) }
         return gone
     }
 }
 
-/// One turn's runner over the shared helper.
+/// One turn's runner. It takes its helper when the turn starts, so a helper
+/// that exited idle is replaced, and a start the helper turned away while
+/// exiting idle is tried once more on the next one.
 actor HelperTurn: CodexRunning {
-    private let helper: CodeHelper
+    private let source: @Sendable () async throws -> CodeHelper
+    private var helper: CodeHelper?
     private var turn: String?
     private var started = false
     /// Stopped before it started: it never starts.
@@ -366,7 +389,7 @@ actor HelperTurn: CodexRunning {
     private var released = true
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    init(helper: CodeHelper) { self.helper = helper }
+    init(source: @escaping @Sendable () async throws -> CodeHelper) { self.source = source }
 
     func start(_ request: CodexRequest) async -> AsyncStream<CodexEvent> {
         let (events, sink) = AsyncStream<CodexEvent>.makeStream()
@@ -376,7 +399,21 @@ actor HelperTurn: CodexRunning {
             return events
         }
         started = true
-        (turn, released) = await helper.startTurn(request, sink: sink)
+        for attempt in 0..<2 {
+            guard let helper = try? await source() else {
+                sink.yield(.finished(.failed))
+                sink.finish()
+                break
+            }
+            self.helper = helper
+            let outcome = await helper.startTurn(request, sink: sink)
+            (turn, released) = (outcome.turn, outcome.released)
+            guard outcome.retry else { break }
+            if attempt == 1 {
+                sink.yield(.finished(.failed))
+                sink.finish()
+            }
+        }
         settled = true
         for continuation in waiting { continuation.resume() }
         waiting.removeAll()
@@ -384,7 +421,7 @@ actor HelperTurn: CodexRunning {
     }
 
     func answer(id: String, allow: Bool) async -> Bool {
-        guard let turn else { return false }
+        guard let turn, let helper else { return false }
         return await helper.answer(turn: turn, approval: id, allow: allow)
     }
 
@@ -394,6 +431,7 @@ actor HelperTurn: CodexRunning {
             return true
         }
         if !settled { await withCheckedContinuation { waiting.append($0) } }
+        guard let helper else { return true }
         if let turn { return await helper.stop(turn: turn) }
         if !released { released = await helper.ended() }
         return released
