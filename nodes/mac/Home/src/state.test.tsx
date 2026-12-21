@@ -183,3 +183,20 @@ it("keeps a newer timed-out Add's error and text when an older timed-out Add ans
     t.unmount()
   }
 })
+
+it("settles a timed-out task Add whose late reply is older than the list already shown", () => {
+  const t = mountTasks()
+  try {
+    t.submit("Call mom")
+    const [create] = t.sent.filter((m) => m.type === "tasks.create")
+    t.client.refreshTasks()
+    const load = t.sent.filter((m) => m.type === "tasks.get").at(-1)!
+    t.push({ type: "tasks", id: load.id, lists: [t.list], tasks: [t.row("Call mom")] })
+    t.push({ type: "tasks", id: create.id, lists: [t.list], tasks: [t.row("Call mom")] })
+    expect(t.client.state.errors["tasks-add"]).toBeUndefined()
+    expect(t.input().value).toBe("")
+    expect(t.add().disabled).toBe(true)
+  } finally {
+    t.unmount()
+  }
+})
