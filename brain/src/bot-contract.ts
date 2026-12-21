@@ -4,7 +4,7 @@ export interface BotDraft {
   avatar: number;
   instructions: string;
   trigger: "manual" | "daily";
-  /** A daily bot's local time in minutes after midnight; 8:00 when absent. */
+  /** A daily bot's local time in minutes after midnight, chosen to run it from the schedule; absent, it runs on the first visit to Bots each day. */
   time?: number;
   confirmRun?: boolean;
   tasks: BotAccess;
@@ -28,7 +28,7 @@ export interface BotSnapshot {
   tracking: boolean;
 }
 export type BotCommand =
-  | { op: "save"; bot: BotDraft; edit?: string; version?: number }
+  | { op: "save"; bot: BotDraft; edit?: string; version?: number; consent?: true }
   | { op: "pause"; bot: string; version: number; paused: boolean }
   | { op: "run"; bot: string; version: number; request?: string }
   | { op: "visit" }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
@@ -10,6 +10,7 @@ import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
+import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/app-browser"
@@ -41,18 +42,18 @@ const later = {
   tasks: () => import("@/views/tasks").then((m) => ({ default: m.Tasks })),
   settings: () => import("@/views/settings").then((m) => ({ default: m.SettingsView })),
 }
-const CalendarView = lazy(later.calendar)
-const DevicesView = lazy(later.devices)
-const Tasks = lazy(later.tasks)
-const SettingsView = lazy(later.settings)
+const CalendarView = retryableLazy(later.calendar)
+const DevicesView = retryableLazy(later.devices)
+const Tasks = retryableLazy(later.tasks)
+const SettingsView = retryableLazy(later.settings)
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
 const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
 const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
 const contacts = Object.values(import.meta.glob<{ ContactsView: ComponentType }>("./views/contacts.tsx")).at(0)
-const Memory = lazy<ComponentType<{ openCode?: () => void; target?: { id: string } }>>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
-const Code = code && lazy(async () => ({ default: (await code()).CodeView }))
-const Bots = bots && lazy(async () => ({ default: (await bots()).BotsView }))
-const Contacts = contacts && lazy(async () => ({ default: (await contacts()).ContactsView }))
+const Memory = retryableLazy<{ openCode?: () => void; target?: { id: string } }>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
+const Code = code && retryableLazy(async () => ({ default: (await code()).CodeView }))
+const Bots = bots && retryableLazy(async () => ({ default: (await bots()).BotsView }))
+const Contacts = contacts && retryableLazy(async () => ({ default: (await contacts()).ContactsView }))
 const ChatView: ComponentType<{ openCode: () => void; target?: { id: string } }> = Chat
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
@@ -247,6 +248,17 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const [query, setQuery] = useState("")
   const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
   const sidebarButton = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const viewSlot = useRef<HTMLDivElement>(null)
+  const holdFocus = () => {
+    if (!heading.current) return
+    heading.current.tabIndex = -1
+    heading.current.focus({ preventScroll: true })
+  }
+  const landFocus = () => {
+    if (!heading.current || document.activeElement !== heading.current) return
+    viewSlot.current?.querySelector<HTMLElement>("[role=region][tabindex='0']")?.focus({ preventScroll: true })
+  }
   const [chatTarget, setChatTarget] = useState<{ id: string }>()
   useEffect(() => {
     if (view !== "memory") setMemoryTarget(undefined)
@@ -268,7 +280,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   }, [overlay, root])
 
   useEffect(() => {
-    const load = () => Object.values(later).forEach((view) => void view())
+    const load = () => Object.values(later).forEach((view) => void view().catch(() => {}))
     if (window.requestIdleCallback) {
       const idle = window.requestIdleCallback(load, { timeout: 3000 })
       return () => window.cancelIdleCallback(idle)
@@ -371,7 +383,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       </Tooltip>
       <main inert={overlay} className="relative isolate flex min-w-0 flex-1 flex-col">
         <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
-          <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
+          <h1 ref={heading} onBlur={(e) => e.currentTarget.removeAttribute("tabindex")} className="text-body font-semibold outline-none">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
           </Button>
@@ -382,8 +394,10 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
+              ref={viewSlot}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
+              <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
@@ -396,6 +410,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
               {view === "activity" && <Activity />}
               {view === "settings" && <Suspense><SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} /></Suspense>}
+              </ViewBoundary>
             </div>
         </div>
       </main>
