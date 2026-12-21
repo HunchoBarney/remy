@@ -216,7 +216,14 @@ async function provenBy(id, hash) {
 
 const RUNNERS = { linux: "ubuntu-24.04", macos: "macos-26" }
 
-async function ciPlan({ event, full }) {
+/** Why this event leaves a check that its files would call for to a later run, or undefined. */
+export function later(check, { event, draft, branch = "" }) {
+  if (event !== "pull_request" || branch.startsWith("land/")) return
+  if (draft && check.os === "macos") return "waits until this is ready for review, because GitHub has few Macs to give"
+  if (check.afterMerge) return `runs on main and in batches: ${check.afterMerge}`
+}
+
+async function ciPlan({ event, full, draft, branch }) {
   const files = filesOf("HEAD")
   // GitHub checks out a merge of the pull request into its base, so the first parent is that base.
   const compared = event === "pull_request" || event === "merge_group"
@@ -228,6 +235,7 @@ async function ciPlan({ event, full }) {
     let verdict
     if (check.base && !compared) verdict = "skipped: it only compares a pull request with its base"
     else if (!touched.includes(id)) verdict = "not affected"
+    else if (later(check, { event, draft, branch })) verdict = later(check, { event, draft, branch })
     else {
       const run = full || check.base ? undefined : await provenBy(id, hash)
       if (run) verdict = `already passed on these files in [run ${run}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run})`
@@ -275,6 +283,6 @@ async function ciRun(id) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
-  const work = args[0] === "--ci-plan" ? ciPlan({ event: process.env.GITHUB_EVENT_NAME, full: process.env.CHECK_FULL === "true" }) : args[0] === "--ci-run" ? ciRun(args[1]) : local(args)
+  const work = args[0] === "--ci-plan" ? ciPlan({ event: process.env.GITHUB_EVENT_NAME, full: process.env.CHECK_FULL === "true", draft: process.env.CHECK_DRAFT === "true", branch: process.env.GITHUB_HEAD_REF }) : args[0] === "--ci-run" ? ciRun(args[1]) : local(args)
   work.then((code) => { process.exitCode = code }, (error) => { console.error(error.message); process.exitCode = 2 })
 }

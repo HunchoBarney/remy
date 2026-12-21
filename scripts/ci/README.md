@@ -28,6 +28,9 @@ This is only safe while `inputs` lists everything a check reads. `check.test.mjs
 outside its check's inputs. It can't see a file opened by a path built at run time, so list those by hand. Every check
 also runs on main once a day whatever changed, and a change to these scripts or to `ci.yml` runs them all.
 
+Macs are the scarce runners, so a Mac check waits while a pull request is a draft, and a check marked `afterMerge` runs on
+main and in batches rather than on each pull request.
+
 On GitHub, `plan` picks the checks, each runs as its own job, and `checks` passes only if they all did. Require `checks`
 and nothing else.
 
@@ -41,6 +44,7 @@ and nothing else.
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
 | `os`, `needs` | Where it can run. `os: "macos"` uses a Mac runner, which is the scarce kind: put work on Linux if it can run there. |
+| `afterMerge` | Why this can wait for main instead of running on each pull request |
 | `base` | It compares with the base commit, so results are never reused |
 | `buildCache` | A Swift build that CI continues from the last one on main |
 

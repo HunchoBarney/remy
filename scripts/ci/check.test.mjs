@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { affected, filesOf, inputHash, reads, ROOT } from "./check.mjs"
+import { affected, filesOf, inputHash, later, reads, ROOT } from "./check.mjs"
 import { checks } from "./checks.mjs"
 import { runNodeTests } from "./node-tests.mjs"
 import { active } from "./quarantine.mjs"
@@ -34,6 +34,19 @@ test("adding, removing or changing the mode of a file counts as a change", () =>
 
 test("a change to how checks run runs every check", () => {
   assert.deepEqual(after({ "scripts/ci/check.mjs": "2" }), Object.keys(checks).sort())
+})
+
+test("only Mac checks wait, and never on main or in a batch", () => {
+  const mac = { os: "macos" }, after = { afterMerge: "Linux covers it" }
+  assert.ok(later(mac, { event: "pull_request", draft: true }))
+  assert.equal(later(mac, { event: "pull_request", draft: false }), undefined)
+  assert.equal(later({}, { event: "pull_request", draft: true }), undefined)
+  assert.ok(later(after, { event: "pull_request", draft: false }))
+  for (const check of [mac, after]) {
+    assert.equal(later(check, { event: "push" }), undefined)
+    assert.equal(later(check, { event: "schedule" }), undefined)
+    assert.equal(later(check, { event: "pull_request", draft: true, branch: "land/1-2-x" }), undefined)
+  }
 })
 
 test("every input is a real path, so a rename can't quietly stop a check", () => {
