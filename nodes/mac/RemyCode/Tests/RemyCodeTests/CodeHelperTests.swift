@@ -978,3 +978,79 @@ func workWaitingOnTheOldHelpersEndStartsNoHelperOnceCloseBegins(gone: Bool) asyn
     await #expect(throws: HelperFailure.transport) { _ = try await link.helper() }
     #expect(spawned.count == 1)
 }
+
+private final class Noted: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [CodeEvent] = []
+    var events: [CodeEvent] { lock.withLock { all } }
+    var lines: [String] { events.map(\.line) }
+    func add(_ event: CodeEvent) { lock.withLock { all.append(event) } }
+}
+
+@Test func codeNotesItsHelperSignInRefusalsAndTasksWithoutPrivateDetails() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let noted = Noted()
+    let fakes = [FakeHelper(), FakeHelper()]
+    fakes[0].auth = ["state": "signedOut"]
+    let next = Counter()
+    let link = HelperLink(log: noted.add) {
+        guard next.value < fakes.count else { throw HelperFailure.transport }
+        return CodeHelper(channel: fakes[next.take()], log: noted.add)
+    }
+    let sessions = try CodeSessions(
+        directory: trial.directory, account: trial.account, codex: .unavailable, pick: { trial.project }, confirm: { _ in true },
+        makeRunner: { HelperTurn { try await link.helper() } }, createWorkspace: { try Workspace.create(for: $0, in: $1) },
+        finish: { await link.shutdown() }, signIn: { try await link.helper().connect() },
+        auth: link.authUpdates, wake: { try? await link.helper().auth }, log: noted.add)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .signedOut }
+    await #expect(throws: CodeError.unavailable) { try await perform(sessions, ["type": "send", "folderId": "none", "text": "private words"]) }
+    fakes[0].signInURL = "https://example.com/phish"
+    await #expect(throws: CodeError.unavailable) { try await perform(sessions, ["type": "connect"]) }
+    fakes[0].signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
+    try await perform(sessions, ["type": "connect"])
+    fakes[0].event("auth", ["state": "connected", "account": "person@example.invalid"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    var signedIn = sessions.signedIn.makeAsyncIterator()
+    #expect(await signedIn.next() != nil, "a sign-in started here is told apart, so Remy can come forward")
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "private words"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    fakes[0].event("turn.finished", ["turnId": "turn-1", "outcome": "limitReached"])
+    _ = try await until(sessions) { $0.threads.first?.status == .failed }
+    fakes[0].exitIdle()
+    for _ in 0..<400 where !noted.lines.contains(where: { $0.hasPrefix("helper exited") }) { try await Task.sleep(for: .milliseconds(10)) }
+    _ = try await link.helper()
+    fakes[1].hangUp()
+    for _ in 0..<400 where noted.lines.filter({ $0.hasPrefix("helper exited") }).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    await #expect(throws: HelperFailure.transport) { _ = try await link.helper() }
+    #expect(await sessions.close())
+    let plain = noted.lines.map { $0.replacing(/after [0-9]+\.[0-9] s/, with: "after N s") }
+    for line in ["helper started: version 0.1.0, sign-in signedOut, after N s", "sign-in is signedOut", "refused send: unavailable",
+                 "sign-in did not start: protocolError", "sign-in page opened", "sign-in is connected", "task ended: limitReached",
+                 "helper exited: idle, status unknown, confirmed, after N s",
+                 "helper exited: unexpected, status unknown, confirmed, after N s", "helper did not start: spawn"] {
+        #expect(plain.contains(line), "no “\(line)” in \(plain)")
+    }
+    for secret in ["private words", "example", "openai", trial.directory.path, "/"] {
+        #expect(!noted.lines.contains { $0.contains(secret) }, "\(secret) was noted")
+    }
+}
+
+@Test func aHelperCodeThatIsNoCodeIsNotNoted() {
+    #expect(CodeEvent.helperFailed(reason: "at /Users/person/x").line == "helper did not start: other")
+    #expect(CodeEvent.refused(command: "send", reason: "authRequired").line == "refused send: authRequired")
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func take() -> Int {
+        lock.withLock {
+            count += 1
+            return count - 1
+        }
+    }
+}
