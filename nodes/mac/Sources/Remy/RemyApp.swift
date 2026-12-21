@@ -15,6 +15,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let pausedKey = "remy.paused"
 
     static func main() {
+        if CommandLine.arguments.dropFirst().first == ClaudeSpawn.flag { ClaudeSpawn.trampoline(CommandLine.arguments) }
         #if DEBUG
         if Services.isEvalBundle || CommandLine.arguments.contains("--eval") { EvalHarness.run(CommandLine.arguments) }
         #endif
@@ -71,7 +72,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
     private var relinkTask: Task<Void, Never>?
-    private lazy var home = HomeLink(brain: brain)
+    private lazy var home: HomeLink = {
+        let home = HomeLink(brain: brain)
+        home.window.codeHost.terminal = ClaudeTerminalPane()
+        return home
+    }()
     private lazy var nextEvent = NextEventItem()
     private lazy var offerAlerts = OfferAlerts()
     private lazy var localSpeech = LocalSpeech()
