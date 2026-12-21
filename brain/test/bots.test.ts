@@ -13,11 +13,11 @@ registerHooks({
 });
 const { Home } = await import("../src/index.ts");
 
-function harness(env: Record<string, unknown> = {}) {
+function harness(env: Record<string, unknown> = {}, attachment: Record<string, unknown> = {}) {
   const sql = memorySql();
   const sent: any[] = [], work: Promise<unknown>[] = [];
   const ws = {
-    deserializeAttachment: () => ({ home: "owner", node: "mac", conn: "1", kind: "mac", keyed: true, bots: true, timeZone: "UTC" }),
+    deserializeAttachment: () => ({ home: "owner", node: "mac", conn: "1", kind: "mac", keyed: true, bots: true, timeZone: "UTC", ...attachment }),
     send: (message: string) => sent.push(JSON.parse(message)),
   };
   const home = new Home({
@@ -33,6 +33,28 @@ function harness(env: Record<string, unknown> = {}) {
 }
 
 const draft = { name: "Launch notes", avatar: 2, instructions: "List the deadlines", trigger: "manual", tasks: "ask", calendar: "off" };
+test("bot settings and history require the negotiated capability and the configured device proof", async () => {
+  for (const attachment of [{ bots: false }, { keyed: false }]) {
+    const send = harness({ DEVICE_KEYS: "approvals" }, attachment);
+    assert.equal((await send()).type, "error");
+    assert.equal((await send({ op: "save", bot: draft })).type, "error");
+  }
+});
+
+test("a cached connection cannot enable tracking when fresh admission is unavailable", async () => {
+  const requests: string[] = [];
+  const send = harness({
+    KEYS_URL: "https://keys.example.test",
+    KEYS: { fetch: async (request: Request) => {
+      requests.push(new URL(request.url).pathname);
+      return new Response(null, { status: 503 });
+    } },
+  }, { install: "test-install", checked: Date.now() });
+  assert.equal((await send({ op: "tracking", enabled: true, revision: 0 })).type, "error");
+  assert.deepEqual(requests, ["/v1/usage"]);
+  assert.equal((await send()).tracking, false);
+});
+
 test("the real runner sends one scoped, tool-free call through the existing Keys binding", async () => {
   const calls: any[] = [];
   const send = harness({
