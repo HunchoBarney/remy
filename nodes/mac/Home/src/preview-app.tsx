@@ -15,10 +15,16 @@ import { openDetail } from "@/lib/detail"
 import { useClientFor } from "@/lib/use-client-for"
 
 const mock = new MockBrain()
+const NextPreview = lazy(() => import("./preview/next-app"))
 const DayPreview = import.meta.env.MODE === "day-strip" ? lazy(() => import("./day-preview")) : null
 
 /** The browser preview: Home against the synthetic MockBrain. Its own chunk, so the Mac's web view never loads it. */
 export default function PreviewApp() {
+  const params = new URLSearchParams(location.search)
+  return import.meta.env.MODE === "next" || params.get("app") === "next" ? <Suspense><NextPreview /></Suspense> : <TodayPreview />
+}
+
+function TodayPreview() {
   const params = new URLSearchParams(location.search)
   const [mode, setMode] = useState<MockMode>((params.get("state") as MockMode) ?? "live")
   const [reduce, setReduce] = useState(params.has("reduce"))

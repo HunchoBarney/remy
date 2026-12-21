@@ -466,6 +466,8 @@ export interface SessionStore {
   get(): Promise<string | undefined>; put(id: string | undefined): Promise<void>;
   /** The ids of this home's connected accounts Remy has seen working. Without it, no account reads as lost. */
   worked?: { get(): Promise<string[] | undefined>; put(ids: string[]): Promise<void> };
+  /** Each account's own session, kept so its next call after a restart doesn't have to make one. */
+  accounts?: { get(key: string): Promise<string | undefined>; put(key: string, id: string | undefined): Promise<void> };
   /** Accounts whose removal isn't resolved, and their apps: never read, routed or offered as connected, and no unscoped call reaches those apps. */
   suspended?: () => { accounts: Set<string>; apps: Set<string> };
 }
@@ -555,13 +557,25 @@ export class ComposioApps implements Apps {
     const key = JSON.stringify([account.app, account.id]);
     let session = this.accountSessions.get(key);
     if (!session) {
-      session = this.createSession(signal, account).catch((error) => {
+      session = (async () => {
+        const saved = await this.store.accounts?.get(key);
+        if (saved) return saved;
+        const id = await this.createSession(signal, account);
+        await this.store.accounts?.put(key, id);
+        return id;
+      })().catch((error) => {
         this.accountSessions.delete(key);
         throw error;
       });
       this.accountSessions.set(key, session);
     }
     return session;
+  }
+
+  private async dropAccountSession({ app, id }: AccountRoute): Promise<void> {
+    const key = JSON.stringify([app, id]);
+    this.accountSessions.delete(key);
+    await this.store.accounts?.put(key, undefined);
   }
 
   /** Calls the home's session, starting a new one once if Composio has dropped it. */
@@ -577,8 +591,9 @@ export class ComposioApps implements Apps {
       if (signal?.aborted) throw stoppedBeforeDispatch();
       if (quarantined()) throw new ComposioError(409, path, "That connection is being removed.");
       const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
-      if (!account && (reply.status === 404 || reply.status === 410) && attempt === 0) {
-        await this.store.put(undefined);
+      if ((!account || this.store.accounts) && (reply.status === 404 || reply.status === 410) && attempt === 0) {
+        if (account) await this.dropAccountSession(account);
+        else await this.store.put(undefined);
         continue;
       }
       if (!reply.ok) throw new ComposioError(reply.status, path, await failure(reply));
@@ -852,7 +867,7 @@ export class ComposioApps implements Apps {
       if (error instanceof ComposioError && DELETE_REFUSED.has(error.status)) journal.refused();
       throw error;
     } finally {
-      this.accountSessions.delete(JSON.stringify([slug, account]));
+      await this.dropAccountSession({ app: slug, id: account });
       await this.store.put(undefined);
     }
     const after = await this.accountRows(undefined, "removal");

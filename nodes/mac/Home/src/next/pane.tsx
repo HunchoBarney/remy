@@ -1,0 +1,73 @@
+import { lazy, Suspense, useEffect, useState } from "react"
+import { Check as CheckIcon, CircleX, ExternalLink, GitMerge, GitPullRequest, LoaderCircle, X } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
+import { checksState, type Check, type Pull, type Thread, type Workspace } from "@/work/model"
+import { useStore, useWork } from "@/work/store"
+
+const Changes = lazy(() => import("@/views/code/changes"))
+export type Pane = "changes" | "terminal" | "pull"
+
+export function CheckMark({ state, className }: { state: Check["state"]; className?: string }) {
+  const Icon = state === "pass" ? CheckIcon : state === "fail" ? CircleX : LoaderCircle
+  return <Icon role="img" aria-label={{ pass: "Passed", fail: "Failed", running: "Running" }[state]} className={cn("size-3.5 shrink-0", state === "pass" ? "text-lime-600 dark:text-lime-500" : state === "fail" ? "text-destructive" : "text-muted-foreground", className)} strokeWidth={2.5} />
+}
+export const PullIcon = ({ pull, className }: { pull: Pull; className?: string }) => pull.state === "merged"
+  ? <GitMerge className={cn("size-3.5 text-event-purple", className)} />
+  : <GitPullRequest className={cn("size-3.5", checksState(pull) === "fail" ? "text-destructive" : checksState(pull) === "running" ? "text-muted-foreground" : "text-lime-600 dark:text-lime-500", className)} />
+
+function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
+  const client = useClient()
+  const work = useWork()
+  const repo = work.projects.find((p) => p.id === thread.project)?.name
+  return (
+    <div className="space-y-5 text-body">
+      <div>
+        <p className="flex items-center gap-1.5 text-small text-muted-foreground"><PullIcon pull={pull} /> {repo}#{pull.number} · {{ draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" }[pull.state]}
+          {pull.url && <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Open on GitHub" title="Open on GitHub" onClick={() => client.send({ type: "open", target: pull.url! })}><ExternalLink /></Button>}</p>
+        <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>
+        {pull.body && <p className="mt-1.5 text-pretty text-foreground/85">{pull.body}</p>}
+      </div>
+      <section aria-label="Checks">
+        <h4 className="mb-1 text-small font-medium text-muted-foreground">Checks</h4>
+        <ul>{pull.checks.map((c) => <li key={c.name} className="flex h-7 items-center gap-2"><CheckMark state={c.state} /> <span className="flex-1">{c.name}</span><span className="text-small text-muted-foreground tabular">{c.detail}</span></li>)}</ul>
+      </section>
+      {!!pull.comments?.length && <section aria-label="Review">
+        <h4 className="mb-1 text-small font-medium text-muted-foreground">Review</h4>
+        {pull.comments.map((c, i) => <div key={i} className="py-1.5"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.by}</span>{c.file && <span className="ml-1.5 font-mono text-meta">{c.file}</span>}</p><p className="mt-0.5 text-pretty">{c.text}</p></div>)}
+      </section>}
+    </div>
+  )
+}
+
+/** The working copy beside the conversation. Diffs and output stay where the work runs, and are fetched when this opens. */
+export function WorkPane({ thread, pane, show, close }: { thread: Thread; pane: Pane; show: (pane: Pane) => void; close: () => void }) {
+  const { source } = useStore()
+  const [space, setSpace] = useState<Workspace | { error: true }>()
+  const [again, setAgain] = useState(0)
+  const stamp = pane === "pull" ? 0 : thread.added ?? 0
+  useEffect(() => {
+    let current = true
+    if (pane === "pull") return
+    source.workspace(thread.id).then((w) => current && setSpace(w), () => current && setSpace({ error: true }))
+    return () => { current = false }
+  }, [source, thread.id, pane, stamp, again])
+  const tabs: { pane: Pane; label: string }[] = [{ pane: "changes", label: "Changes" }, { pane: "terminal", label: "Terminal" }, ...(thread.pull ? [{ pane: "pull" as Pane, label: "Pull request" }] : [])]
+  return (
+    <aside aria-label="Workspace" className="mb-3 mr-3 flex min-h-0 flex-col overflow-hidden rounded-card border bg-card/95">
+      <div className="flex h-10 shrink-0 items-center gap-0.5 border-b px-1.5" role="tablist">
+        {tabs.map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-7 rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
+        <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Close workspace" onClick={close}><X /></Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-3" role="tabpanel">
+        {pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} />
+          : !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
+          : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
+          : pane === "changes" ? (space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">No changes yet</p>)
+          : space.terminal ? <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+      </div>
+    </aside>
+  )
+}
