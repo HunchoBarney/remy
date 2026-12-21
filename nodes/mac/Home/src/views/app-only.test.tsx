@@ -9,6 +9,7 @@ import { Composer } from "@/components/composer"
 import { StatusLine } from "@/components/status-line"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { Chat } from "./chat"
 import { Home } from "./home"
 import { SettingsView } from "./settings"
 
@@ -98,6 +99,18 @@ describe("App-only Home", () => {
     push({ type: "settings", settings })
     expect(button("Talk to Remy") ?? button("Stop talking")).toBeNull()
     expect(el.textContent).not.toMatch(/listening/i)
+  })
+
+  it("shows the card a spoken request waits on beside the conversation, for the tap only it takes", () => {
+    const { el, sent, push } = mount(<Chat />)
+    push({ type: "connection", state: "online" })
+    push({ type: "confirm", id: "c1", prompt: "Send it to Sam?", kind: "send", expires_at: Date.now() + 60_000 })
+    push({ type: "settings", settings })
+    expect(el.textContent).not.toContain("Send it to Sam?")
+    push({ type: "settings", settings: { ...settings, talk: true } })
+    expect(el.textContent).toContain("Send it to Sam?")
+    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Send"))!.click())
+    expect(sent.find((m) => m.type === "confirm.answer")).toMatchObject({ id: "c1", yes: true })
   })
 
   it("omits empty Suggestions and keeps real history draft-only", () => {
