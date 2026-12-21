@@ -206,7 +206,7 @@ describe("Memory edits", () => {
     const { el, push, sent } = mount(<Shell native={false} />)
     const coffee = { ...fact, text: "Coffee" }
     const updates = () => sent.filter((m) => m.type === "memory.update")
-    const go = async (view: string) => act(async () => el.querySelector<HTMLButtonElement>(`nav [aria-label="${view}"]`)!.click())
+    const go = async (view: string) => view === "Notes & Memory" ? openFacts(el) : act(async () => el.querySelector<HTMLButtonElement>(`nav [aria-label="${view}"]`)!.click())
     const edit = () => {
       act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="Edit “Coffee"]')!.click())
       return el.querySelector<HTMLInputElement>('input[aria-label="Edit fact"]')!
@@ -252,6 +252,14 @@ describe("Memory edits", () => {
   })
 })
 
+async function openFacts(el: HTMLElement) {
+  await act(async () => el.querySelector<HTMLButtonElement>('nav [aria-label="Notes & Memory"]')!.click())
+  await act(async () => { await vi.dynamicImportSettled() })
+  const tab = [...el.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent === "Memory")!
+  await act(async () => { tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })) })
+  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Facts")!.click())
+}
+
 function palette(query: string) {
   key("k", true)
   const input = document.querySelector<HTMLInputElement>("[cmdk-input]")!
@@ -269,6 +277,7 @@ describe("⌘K search", () => {
     const labels = items.map((item) => item.textContent?.trim())
     expect(labels).toEqual([note.text, fact.text, "Checkout timeline", "Checkout review", "Ask Remy “CHECKOUT”"])
     await act(async () => key("Enter"))
+    await act(async () => { await vi.dynamicImportSettled() })
     expect(el.querySelector("main")?.textContent).toContain(note.text)
     expect(el.querySelector("main")?.textContent).not.toContain(fact.text)
     expect(sent.some((m) => m.type === "request")).toBe(false)
@@ -296,9 +305,10 @@ describe("⌘K search", () => {
     const result = palette("checkout").find((item) => item.textContent === "Checkout #5")
     expect(result).toBeDefined()
     await act(async () => result!.click())
+    await act(async () => { await vi.dynamicImportSettled() })
     expect(el.querySelector("main")?.textContent).not.toContain("Checkout #0")
     act(() => el.querySelector<HTMLButtonElement>('nav [aria-label="Home"]')!.click())
-    await act(async () => el.querySelector<HTMLButtonElement>('nav [aria-label="Notes & Memory"]')!.click())
+    await openFacts(el)
     expect(el.querySelector("main")?.textContent).toContain("Checkout #0")
   })
 
