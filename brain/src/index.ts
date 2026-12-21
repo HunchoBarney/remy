@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import type { Bot } from "./bot-contract.ts";
 import { botAnswer, botInput, Bots } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
@@ -122,6 +123,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
+  /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
+  BOT_SCHEDULES?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
   /** Screens (src/screens.ts): "on" turns them on, and "staging" only where ENVIRONMENT is "staging"; unset is off. Every session still needs a yes on the sending device. */
@@ -621,6 +624,8 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+/** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
+const BOT_RETRY_MS = 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
 const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
@@ -2364,7 +2369,66 @@ export class Home extends DurableObject<Env> {
       }
     }
     if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !this.cleanupLive()) this.clearConfirm();
+    await this.scheduledBots();
     await this.schedule();
+  }
+
+  /** Whether `ws`, a Mac that negotiated bots, may still start and approve this home's bots: same connection, session and proof as when asked. */
+  private botLive(ws: WebSocket): () => boolean {
+    const session = this.botSessions.get(ws) ?? {};
+    this.botSessions.set(ws, session);
+    const { conn, node, home, install } = attached(ws);
+    return () => {
+      const current = attached(ws);
+      return !!conn && !!node && !!home && current.conn === conn && current.node === node && current.home === home
+        && current.install === install && current.bots === true && this.mayApprove(ws)
+        && this.botSessions.get(ws) === session && !this.wiped && !(ws.readyState >= 2)
+        && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
+    };
+  }
+
+  /** One bot run's model call: its granted reads, then one tool-free answer billed to the Mac's install and the home's allowance. */
+  private botAnswerer(home: string, install: string | undefined, timeZone: string, live: () => boolean) {
+    return async (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => {
+      const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted && live());
+      if (!live()) throw new Refusal("Reconnect this Mac to use bots.");
+      const budget = this.budget(home, { waited: () => false, progress: { handoff: true, steps: 0 } });
+      return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false, ...usage }), this.env.MODEL, input, signal);
+    };
+  }
+
+  /** The connected Mac that runs this home's daily bots while Home is closed, if one is online and negotiated bots. */
+  private botMac(): WebSocket | undefined {
+    if (this.env.BOT_SCHEDULES !== "on") return undefined;
+    return this.ctx.getWebSockets().find((ws) => {
+      const link = attached(ws);
+      return link.kind === "mac" && link.bots === true && !!link.home && !!link.node && !!link.conn && this.mayApprove(ws)
+        && !(ws.readyState >= 2) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws);
+    });
+  }
+
+  /**
+   * The alarm's daily bots: each one whose local time has come starts on the connected Mac, as a first visit to Bots
+   * would. One that asks first only waits there for approval; a paused one, or one that would need a full slot, doesn't run.
+   */
+  private async scheduledBots(): Promise<void> {
+    const ws = this.botMac();
+    if (!ws) return;
+    const { home, install, node, conn, timeZone } = attached(ws);
+    const zone = timeZoneOf(timeZone) ?? "America/Los_Angeles";
+    if (!home || !node || !this.bots.due(Date.now(), zone, true).length) return;
+    const live = this.botLive(ws);
+    const refuse = () => { throw new Refusal("Reconnect this Mac to use bots."); };
+    try {
+      const limit = runLimit(await this.tier(home), this.env.RUN_LIMITS);
+      if (!live() || !(await this.admitted(ws, true)) || !live()) return;
+      this.bots.scheduled({
+        node, conn, live, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
+        wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, live), resolve: refuse, track: refuse,
+      });
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "bot_schedule_failed", error: error instanceof Error ? error.name : "error" }));
+    }
   }
 
   /** One alarm serves the chat's expiry, the next proactive check and the request log's 30 days, whichever comes first. */
@@ -2387,8 +2451,11 @@ export class Home extends DurableObject<Env> {
     const cleanup = (this.savedCleanup || (this.pendingRun && isReceiptRun(this.pendingRun.id))) && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
     const resumes = Math.min(...[...this.resumes.values()].map((resume) => resume.at + RESUME_MS));
     const mailAt = this.mailEnabled() ? await this.ctx.storage.get<number>("mailCheckAt") : undefined;
+    const botMac = this.botMac();
+    const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
+    const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -2797,18 +2864,7 @@ export class Home extends DurableObject<Env> {
       admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id)
         : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node) : undefined,
     };
-    if (message.type === "bots.change" || message.type === "bots.get") {
-      const session = this.botSessions.get(ws) ?? {};
-      this.botSessions.set(ws, session);
-      const { home, install } = attached(ws);
-      ingress.botLive = () => {
-        const current = attached(ws);
-        return !!conn && !!node && !!home && current.conn === conn && current.node === node && current.home === home
-          && current.install === install && current.bots === true && this.mayApprove(ws)
-          && this.botSessions.get(ws) === session && !this.wiped && !(ws.readyState >= 2)
-          && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
-      };
-    }
+    if (message.type === "bots.change" || message.type === "bots.get") ingress.botLive = this.botLive(ws);
     if (message.type === "request" && !Object.hasOwn(message, "clarification")) {
       const negotiated = voiceConfirmations && message.via === "voice";
       if (Object.hasOwn(message, "voice_confirmation")) {
@@ -3340,6 +3396,7 @@ export class Home extends DurableObject<Env> {
           this.bots.change(message.command, {
             node, conn: attached(ws).conn, live: botLive, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
+            answer: this.botAnswerer(home, install, timeZone, botLive),
             resolve: (id) => {
               if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
               waitingOn = this.followups.list(sources);
@@ -3349,13 +3406,8 @@ export class Home extends DurableObject<Env> {
               if (!item || !this.followups.track(item, sources)) throw new Refusal("That email is no longer available.");
               waitingOn = this.followups.list(sources);
             },
-            answer: async (bot, request, signal, usage) => {
-              const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted && botLive());
-              if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
-              const budget = this.budget(home, { waited: () => false, progress: { handoff: true, steps: 0 } });
-              return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false, ...usage }), this.env.MODEL, input, signal);
-            },
           });
+          if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
         const snapshot = this.bots.snapshot();
         return send({ type: "bots", id: message.id, ...snapshot, waitingOn: snapshot.tracking ? waitingOn : [] });
