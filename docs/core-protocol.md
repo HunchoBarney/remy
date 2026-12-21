@@ -123,7 +123,7 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 
 - **Results come back by themselves.** When a helper ends, its last message and results reach the agent that started it, also after a restart. The agent isn't finished while a helper works. Chat doesn't wait: it says what it started.
 - **Limits.** Three levels deep, 24 going and 200 started for one piece of work.
-- **Reach.** An agent without `app` sees and steers only its own threads and the work it is part of. No bot can start Remy. `agents` lets a bot start another bot, which works with its own tools and connections. Read-only work starts only read-only work.
+- **Reach.** An agent without `app` sees and steers only its own threads and the work it is part of, with what waits for him there. It reads issues only with `issues`, and other bots without their instructions. Writing to finished work starts it again, so the same rules hold as for `start_work`. No bot can start Remy. `agents` lets a bot start another bot, which works with its own tools and connections. Read-only work starts only read-only work.
 - **What needs his yes.** Creating a bot, changing one beyond pausing it or its picture, and every delete. In Chat that yes is a tap, never words. No tool answers a request.
 - **Stop everything**, said in Chat, stops the work in every thread too.
 - **Issues.** One run at a time works on an issue, and only once nothing blocks it. `todo` becomes `in_progress` when work starts. An open pull request makes it `in_review`; it is `done` when none is open or a draft and one was merged. When an issue closes, those it blocked become `ready`.
