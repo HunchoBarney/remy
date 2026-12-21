@@ -138,7 +138,7 @@ const failed = [
   [outputs.length === 4, `Codex returned ${outputs.length} of 4 command results`],
   [/Process exited with code 0[\s\S]*The launch code is 7341\./.test(outputs[0] ?? ""), `reading notes.txt: ${outputs[0]}`],
   [outputs[1]?.includes(join(realpathSync(codexDir), "codex-path", "rg")) && outputs[1].includes("1:The launch code is 7341."), `the bundled rg: ${outputs[1]}`],
-  [/Process exited with code 1\b[\s\S]*(Read-only file system|Operation not permitted)/.test(outputs[2] ?? "") && !existsSync(join(workspace, "written.txt")), `the read-only sandbox did not refuse the write itself: ${outputs[2]}`],
+  [/Process exited with code 1\b[\s\S]*\ntouch: [^\n]*written\.txt[^\n]*: (Read-only file system|Operation not permitted)\n/.test(outputs[2] ?? "") && !existsSync(join(workspace, "written.txt")), `the read-only sandbox did not refuse the write itself: ${outputs[2]}`],
   [/Process exited with code 0\b/.test(outputs[3] ?? "") && existsSync(join(workspace, "wrote.txt")), `the workspaceWrite sandbox did not let the write through: ${outputs[3]}`],
 ].find(([ok]) => !ok);
 finish(failed?.[1]);
