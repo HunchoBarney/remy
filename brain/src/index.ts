@@ -1483,7 +1483,7 @@ export class Home extends DurableObject<Env> {
   /** Gmail was connected or removed. The desk may not exist yet after a restart, but its saved list of mailboxes can. */
   private async forgetMailboxes(): Promise<void> {
     if (this.mailDesk) await this.mailDesk.desk.forget();
-    else await this.ctx.storage.delete(MAIL_ROUTES);
+    else if (this.env.MAIL_VIEW === "on") await this.ctx.storage.delete(MAIL_ROUTES);
   }
 
   private async mailRequest(ws: WebSocket, message: MailRequest): Promise<void> {
