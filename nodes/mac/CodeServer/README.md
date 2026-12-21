@@ -27,7 +27,10 @@ npm run typecheck   # tsc against the vendored contracts
 npm run build       # dist/remy-code-server-adapter.mjs, one ESM file
 npm test            # node --test: unit tests and the end-to-end suite
 node test/measure-idle.mjs 30   # idle RSS and CPU of the whole process tree
+node test/smoke-helper.mjs <staged-helper>/remy-code-server   # the bundle through the helper's --remy-adapter entry
 ```
+
+CI (`.github/workflows/code-server.yml`) runs the `adapter` job on ubuntu-24.04 and macos-26: the vendor install, `vp pack`, then `npm ci`, `npm run typecheck`, `npm run build` and `npm test` here. The `helper` job stages this bundle beside the executable with `--adapter` and runs `test/smoke-helper.mjs` against it.
 
 The bundle includes the adapter, effect and the contracts it uses; nothing else is loaded at runtime. `npm run build -- <path>` writes it somewhere else.
 
@@ -55,7 +58,7 @@ T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <
 
 - **Lazy start.** Nothing starts until a request needs T3. `hello` needs it, because its reply carries the real `AuthState`. A helper that never receives a request starts nothing and exits at the idle deadline (tested).
 - **Idle exit.** With no request in flight and no running turn, a single timer is armed for `--idle-exit-seconds`. A pending approval counts as a running turn. Any request disarms the timer; it is re-armed when the helper goes idle again. When it fires, the helper writes `{"event":"idle.exit","params":{}}`, does what `shutdown` does (T3 exits) and exits with code 0, as CONTRACT.md specifies. Any request read after `idle.exit` is answered `unavailable` with its id and never processed, including `hello` and `shutdown`. Apart from the idle deadline, there are no other timers or polling loops: everything else is driven by T3's streams. Bounded timeouts exist only while work is in progress (T3 startup, Stop, a turn's diff, sign-in).
-- **Turns.** `turn.start` creates one T3 project per working copy (keyed by its real path) and launches a thread or continues the given one. It always uses runtime mode `approval-required`. `mode` travels on the run as the model option `remySandbox` (see "Needs from U2"). Events follow the run whose user message the adapter created:
+- **Turns.** `turn.start` creates one T3 project per working copy (keyed by its real path) and launches a thread or continues the given one. It always uses runtime mode `approval-required`. `mode` travels on the run as the model option `remySandbox` (U2's patch 0009 maps it to Codex's sandbox). Events follow the run whose user message the adapter created:
   - assistant messages become `turn.delta`;
   - reasoning summaries, commands and file edits become `turn.step`;
   - finished command output becomes `turn.output` (last 64 KiB);
@@ -85,7 +88,10 @@ Covered:
 - sign-in without network, disconnect plus the `auth` event, `authRequired`;
 - `shutdown` (every process in the tree gone, exit 0), shutdown during a pending approval, end of stdin;
 - idle exit with and without T3 running, a request after `idle.exit` refused with its id, and a pending approval blocking idle exit;
-- `todo` until U2: a SIGKILLed helper taking the whole tree down within 10 s, and `workspaceWrite` reaching Codex as a workspace-write sandbox.
+- a SIGKILLed helper taking the whole tree down within 10 s;
+- `workspaceWrite` reaching Codex as `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false}` and `readOnly` as `{type:"readOnly"}`, both with `approvalPolicy:"untrusted"`.
+
+The fake Codex gives every replayed turn a fresh turn id, since T3 refuses a turn id it has already seen on its shared app-server.
 
 ## Measured idle footprint
 
@@ -98,9 +104,11 @@ From `node test/measure-idle.mjs` on a 4-core Linux x64 cloud machine with Node 
 | After a turn | the above plus Codex (here the fake, 62–64 MiB) | 532 MiB | 3.2–3.6% |
 | After idle exit or `shutdown` | none | 0 | 0 |
 
+Rerun on the U2-patched server (two runs, 30 s windows): spawned 100 MiB at 0.5%; after `hello` 444–445 MiB at 3.2–3.4% (adapter 110, T3 271–272, proxy 62–63 MiB), with `hello` in 5.1–5.3 s; after a turn 531–532 MiB at 3.0–3.3%; after exit 0. The patches do not change the footprint.
+
 Almost all idle CPU is T3's own (up to 3.4%); the adapter uses 0–0.6%. `hello` takes about 5 s, most of it T3's startup and first provider check. The default 120 s idle exit returns everything to zero.
 
-## Needs from U2 (vendor)
+## From U2 (vendor)
 
-- **Sandbox per turn.** T3 maps `approval-required` to Codex `approvalPolicy:"untrusted"` and a read-only sandbox, with no client-facing way to ask for `workspace-write`. The adapter already sends `modelSelection.options:[{id:"remySandbox", value:"readOnly"|"workspaceWrite"}]` on every launch and message, and T3 stores it on the run. `CodexAdapter.ts` needs to read it under `approval-required` only: `workspaceWrite` should become `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false}`, and anything else read-only. The matching end-to-end test is a `todo` until then.
-- **Parent watch.** U2 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`; the adapter side is in place. The SIGKILL test is a `todo` until U2's helper build lands. On today's unpatched vendor that test already passes: the whole tree was gone 1.4–2.2 s after the SIGKILL. The cause is not confirmed in T3's source, and closing T3's stdin alone did not stop it, so it is not something to rely on.
+- **Sandbox per turn.** Patch 0009 reads `remySandbox` under `approval-required` only: `workspaceWrite` becomes `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false}` and anything else read-only, with `approvalPolicy:"untrusted"` either way. The end-to-end test checks the frames the fake Codex received.
+- **Parent watch.** Patch 0010 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`, and adds the hidden `--remy-adapter` entry that loads `remy-code-server-adapter.mjs` from beside the executable.

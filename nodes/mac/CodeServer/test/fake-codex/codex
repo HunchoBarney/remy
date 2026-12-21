@@ -116,11 +116,13 @@ const startTurn = (message) => {
   if (!thread) return send({ id: message.id, error: { code: -32600, message: "unknown thread" } });
   const prompt = (message.params.input ?? []).map((part) => part.text ?? "").join(" ");
   const transcript = transcripts.find((entry) => prompt.includes(`[replay:${entry.name}]`)) ?? fallback;
+  const recordedTurnId = transcript.entries.find((entry) => entry.frame.result?.turn?.id)?.frame.result.turn.id;
+  thread.turnId = randomUUID();
   thread.entries = replace(transcript.entries, [
     [transcript.threadId, thread.id],
     [RECORDED_CWD, thread.cwd],
+    [recordedTurnId, thread.turnId],
   ]);
-  thread.turnId = thread.entries.find((entry) => entry.frame.result?.turn?.id)?.frame.result.turn.id;
   thread.interrupted = false;
   thread.cursor = indexOf(thread, "turn/start") + 1;
   void play(thread, message.id);

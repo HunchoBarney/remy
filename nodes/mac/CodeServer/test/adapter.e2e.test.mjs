@@ -277,7 +277,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
     assert.equal(codexFrames(run).filter((entry) => entry.frame.method === "turn/start").length, 0);
   });
 
-  test("a SIGKILLed helper takes T3 and Codex down with it", { todo: "needs U2's REMY_EXIT_ON_STDIN_CLOSE in T3" }, async () => {
+  test("a SIGKILLed helper takes T3 and Codex down with it", async () => {
     const run = scratch();
     const helper = start(run);
     await greet(helper);
@@ -311,6 +311,25 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
   });
 });
 
-describe("sandbox per turn", () => {
-  test.todo("workspaceWrite reaches Codex as a workspace-write sandbox (needs the U2 vendor patch)");
+describe("sandbox per turn", { timeout: 180_000 }, () => {
+  test("workspaceWrite reaches Codex as a workspace-write sandbox and readOnly stays read-only", async () => {
+    const run = scratch();
+    const helper = start(run);
+    await greet(helper);
+    for (const mode of ["readOnly", "workspaceWrite"]) {
+      const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode });
+      const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+      await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: false });
+      const finished = await helper.event("turn.finished", (params) => params.turnId === turnId);
+      assert.equal(finished.params.outcome, "completed");
+    }
+    const turnStarts = codexFrames(run).filter((entry) => entry.direction === "in" && entry.frame.method === "turn/start");
+    assert.equal(turnStarts.length, 2);
+    assert.equal(turnStarts[0].frame.params.approvalPolicy, "untrusted");
+    assert.deepEqual(turnStarts[0].frame.params.sandboxPolicy, { type: "readOnly" });
+    assert.equal(turnStarts[1].frame.params.approvalPolicy, "untrusted");
+    assert.deepEqual(turnStarts[1].frame.params.sandboxPolicy, { type: "workspaceWrite", writableRoots: [], networkAccess: false });
+    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
+    assert.deepEqual(await helper.exited, { code: 0, signal: null });
+  });
 });
