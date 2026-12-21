@@ -48,6 +48,7 @@ describe("Calendar quick add", () => {
     ["from Friday at 3 to Saturday at 10", june(19, 15), june(20, 10)],
     ["tomorrow at 15:30 for 45 minutes", june(18, 15, 30), june(18, 16, 15)],
     ["Friday at 3 for 2 hours", june(19, 15), june(19, 17)],
+    ["Saturday 8pm until midnight", june(20, 20), june(21, 0)],
   ] as const)("keeps the title and reads %s", (when, start, end) => {
     expect(parseQuickEvent(`Band practice ${when}`, now)).toEqual({ title: "Band practice", start, end })
   })

@@ -30,6 +30,10 @@ export function parseQuickEvent(text: string, now: number): { title: string; sta
   const from = localTime(event.start)
   const to = event.end && localTime(event.end)
   if (!from || (event.end && !to)) return
+  if (to && !event.end?.isCertain("day") && !event.end?.isCertain("weekday")) {
+    to.setFullYear(from.getFullYear(), from.getMonth(), from.getDate())
+    if (to <= from) to.setDate(to.getDate() + 1)
+  }
   const multiDay = to && !isSameDay(from, to)
   if (multiDay && !/\b(?:to|until|through)\s+[a-z]/i.test(event.text)) return
   const bare = !event.start.isCertain("meridiem") && (multiDay || !event.end?.isCertain("meridiem"))
