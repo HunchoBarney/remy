@@ -6,6 +6,7 @@ import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
+import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -647,7 +648,7 @@ export class Feed {
     private readonly sql: Sql,
     private readonly defer: (work: Promise<unknown>) => void,
     private readonly now: () => number = Date.now,
-    private readonly wait = FEED_WAIT_MS,
+    readonly wait = FEED_WAIT_MS,
   ) {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_hidden (id TEXT PRIMARY KEY, until INTEGER NOT NULL)");
@@ -667,10 +668,8 @@ export class Feed {
   private readonly removals = new Map<string, number>();
   private revision = 0;
 
-  /** Settles when any of the app reads running now lands, or at once if none is running. */
-  async landed(): Promise<void> {
-    if (this.reading.size) await Promise.race(this.reading.values());
-  }
+  /** The app reads running now. */
+  running(): Promise<unknown>[] { return [...this.reading.values()]; }
 
   isReading(app: string): boolean {
     return [...this.reading.keys()].some((key) => key === feedKey(app) || key.startsWith(feedKey(app) + ":"));
@@ -996,14 +995,28 @@ export class Feed {
     const key = scoped && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
     if (requireAccount && scoped && !key) return undefined;
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
-    if (!cached) return;
+    if (!cached) return key ? recentItem(this.sql, id) : undefined;
     const read = JSON.parse(String(cached.value)) as AppRead;
     const item = readItems(read).find((item) => item.id === id);
-    if (item || app !== "outlook" || Array.isArray(read)) return item;
-    const mail = read.mail?.find((one) => one.id === id && one.message && one.account);
+    if (item || !key || app === "googlecalendar") return item;
+    const mail = app === "outlook" && !Array.isArray(read) ? read.mail?.find((one) => one.id === id && one.message && one.account) : undefined;
     if (mail?.message && mail.account) return { id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: mail.text, at: mail.at,
       ...(mail.url ? { url: mail.url } : {}), ref: { message: mail.message, thread: mail.thread }, outlookAccount: mail.account,
       ...(mail.multi ? { outlookMulti: true as const } : {}) };
+    return recentItem(this.sql, id);
+  }
+
+  /** Has the next Gmail read start over if mail came in after the last one. */
+  newerMail(key: string, at: number): boolean {
+    const row = this.sql.exec("SELECT at FROM feed_cache WHERE key = ?", feedKey("gmail", key)).toArray()[0];
+    if (!row || Number(row.at) >= at || at > this.now() || this.reading.has(feedKey("gmail", key))) return false;
+    this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FEED_CACHE_MS, feedKey("gmail", key));
+    return true;
+  }
+
+  /** The email behind a row of Home's mail list, which keeps what he marked done or snoozed; for reading only. */
+  listed(id: string): Kept | undefined {
+    return recentItem(this.sql, id);
   }
 
   /** Whether he marked `id` done or snoozed it. */

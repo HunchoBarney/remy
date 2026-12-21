@@ -143,3 +143,17 @@ test("disconnecting the mailbox deletes the words waiting in its outbox and send
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
   assert.doesNotMatch(JSON.stringify(sql.exec("SELECT * FROM mail_outbox").toArray()), /Noon|priya|Lunch/);
 });
+
+test("Remy's help goes through the home's own model route, and a phone with no proved key can ask for it", async (t) => {
+  const bodies: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ summary: "Lunch at noon.", points: [], asks: [] }), annotations: [] }] }] });
+  } };
+  const { mine, say } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required", KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture", MODEL: "fixture" });
+  mine.add({ id: "a", from: "Priya <priya@acme.example>", text: "Lunch at noon?" });
+  const [answer] = await say({ type: "mail.help", id: "1", account: work, thread: "a", kind: "summary" });
+  assert.deepEqual([answer.type, answer.summary], ["mail.help", "Lunch at noon."]);
+  assert.deepEqual([bodies.length, bodies[0].store, bodies[0].tools], [1, false, undefined]);
+});

@@ -11,6 +11,7 @@ import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, 
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
+import { type RecentMail, RecentMails } from "./recent-mail.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
@@ -244,7 +245,7 @@ type Inbound =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }
-  | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean }
+  | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean; mail?: boolean }
   | CoreInbound
   | RunnerInbound
   | { type: "bots.get"; id: string }
@@ -1285,6 +1286,7 @@ export class Home extends DurableObject<Env> {
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
+  private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private mailDesk?: { home: string; desk: MailDesk };
   private updateGeneration = 0;
@@ -1521,10 +1523,14 @@ export class Home extends DurableObject<Env> {
     const refuse = (error: string) => send({ type: "error", id: message.id, error });
     const desk = this.mailDeskFor(attached(ws).home);
     if (!desk) return refuse("Mail isn't available");
-    if (!(await this.allow("mail"))) return refuse(TOO_FAST);
+    const helping = message.type === "mail.help";
+    if (!(await this.allow(helping ? "request" : "mail"))) return refuse(TOO_FAST);
     if (!mailLooks(message) && !this.mayApprove(ws)) return refuse("device_key_required");
     if (this.wiped) return;
-    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); });
+    const { home, install } = attached(ws);
+    const mind = helping ? { model: this.env.MODEL,
+      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } })) } : undefined;
+    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind);
   }
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
@@ -3378,6 +3384,7 @@ export class Home extends DurableObject<Env> {
       case "mail.outbox.clear":
       case "mail.draft.save":
       case "mail.draft.discard":
+      case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
       case "core.get":
@@ -3633,8 +3640,8 @@ export class Home extends DurableObject<Env> {
     const disconnectAudit = message.type === "apps.disconnect" ? connectorRemoval(`home.${attached(ws).kind ?? "unknown"}.apps.disconnect`) : undefined;
     const generation = this.updateGeneration;
     const inventory = attached(ws).updateInventory;
-    const feedForWindow = async (kinds?: string[], reportFailure = false, retry = false, includeContacts = false) => {
-      const { gmailCurrent, ...feed } = await this.feedNow(home, timeZone, kinds, reportFailure, mailActions, retry, attached(ws).bots, includeContacts);
+    const feedForWindow = async (kinds?: string[], reportFailure = false, retry = false, includeContacts = false, digest = false) => {
+      const { gmailCurrent, ...feed } = await this.feedNow(home, timeZone, kinds, reportFailure, mailActions, retry, attached(ws).bots, includeContacts, digest);
       if (this.gmailUnlinks || gmailCurrent?.() === false || generation !== this.updateGeneration || (inventory && inventory !== attached(ws).updateInventory)) {
         delete feed.updates;
         feed.updates_discarded = true;
@@ -3907,8 +3914,9 @@ export class Home extends DurableObject<Env> {
       }
       case "feed.get": {
         const contacts = attached(ws).kind === "mac" && message.contacts === true;
+        const digest = attached(ws).kind === "mac" && message.mail === true && !message.kinds?.length;
         const push = async () => {
-          const feed = await feedForWindow(message.kinds, false, false, contacts);
+          const feed = await feedForWindow(message.kinds, false, false, contacts, digest);
           this.pushToSocket(ws, JSON.stringify({ type: "feed", ...feed, updates_for: attached(ws).updateInventory }));
           return feed;
         };
@@ -3919,7 +3927,7 @@ export class Home extends DurableObject<Env> {
           this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => { if (drafted) await push(); })
             .catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
         };
-        const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts);
+        const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts, digest);
         send({ type: "feed", id: message.id, ...feed });
         draftWaiting(feed);
         if (feed.reading && !message.kinds?.length) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => late && draftWaiting(late)));
@@ -3980,7 +3988,7 @@ export class Home extends DurableObject<Env> {
       }
       case "feed.detail": {
         const current = this.feed.current();
-        const item = this.feed.item(String(message.item ?? ""), true);
+        const item = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const outlook = item.app === "outlook";
         let stillLinked: (() => boolean) | undefined;
@@ -5427,7 +5435,8 @@ export class Home extends DurableObject<Env> {
     this.lateFeeds.add(ws);
     try {
       for (;;) {
-        await this.feed.landed();
+        const running = [...this.feed.running(), ...this.recentMail.running()];
+        if (running.length) await Promise.race(running);
         if (this.wiped || ws.readyState >= 2) return;
         const feed = await push();
         if (!feed.reading) return feed;
@@ -5463,23 +5472,38 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false): Promise<{ items: unknown[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal) throw error;
       throw new Refusal("Couldn't check connected apps. Try again.");
     });
-    if (!run) return { items: [], at: Date.now(), gmailCurrent, ...(bots ? { waitingOn: [], botRevision: this.bots.snapshot().revision } : {}), ...(includeContacts ? { contacts: [] } : {}) };
+    if (!run) return { items: [], ...(digest ? { mail: [] } : {}), at: Date.now(), gmailCurrent, ...(bots ? { waitingOn: [], botRevision: this.bots.snapshot().revision } : {}), ...(includeContacts ? { contacts: [] } : {}) };
+    const recents = digest ? this.recentMail.get([...gmail, ...outlook], this.feed.wait, retry) : undefined;
     const { items, partial, failed, checks, contacts } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), [...gmail, ...outlook], google?.writable ? google : undefined, retry, includeContacts).catch((error) => {
       console.error(JSON.stringify({ event: "feed_assembly_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't load the feed. Try again.");
     });
+    const mail = await recents;
     const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
+    if (mail) {
+      for (const { key } of gmail) {
+        const newest = mail.rows.find((row) => row.unread && row.matters && row.id.startsWith(`gmail:${key}:`));
+        if (newest && this.feed.newerMail(key, newest.at)) mail.reading.push("gmail");
+      }
+      for (const app of new Set(mail.reading)) if (!reading.includes(app)) reading.push(app);
+      for (const app of [...mail.reading, ...mail.failed]) if (!partial.includes(app)) partial.push(app);
+      const shown = new Set(items.map(({ id }) => id));
+      const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
+      for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
+        else if (shown.has(row.id) && !row.answered) row.matters = true;
+    }
     if (calendarUnavailable) {
       partial.push("googlecalendar");
       failed.push("googlecalendar");
     }
     const shown = mailActions ? items.map((item) => this.withMailReply(item)).filter((item) => item.reply_expected !== false) : items;
+    const answered = new Set(mail?.rows.flatMap((row) => row.answered ? [row.id] : []));
     const discarded = mailActions && gmailCurrent?.() === false;
     const updates = mailActions && !kinds?.length && !discarded ? this.mailUpdates(gmail, timeZone, partial).updates : [];
     if (reportFailure && !shown.length && !updates.length && failed.length) {
@@ -5492,7 +5516,7 @@ export class Home extends DurableObject<Env> {
       const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
     }
-    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
+    return { items: shown.filter((item) => item.kind !== "reply" || !answered.has(item.id)), ...(mail ? { mail: mail.rows } : {}), at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
       ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 
