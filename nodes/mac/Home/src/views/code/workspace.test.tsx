@@ -118,6 +118,51 @@ describe("Code workspace", () => {
     expect(v.field().value).toBe("From Chat")
   })
 
+  it("never brings back a task that was sent while Code closed, and brings back one whose send failed", async () => {
+    const v = mount()
+    v.type("Sent once")
+    let resolve = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Send")
+    await v.reopen()
+    expect(v.field().value).toBe("")
+    await act(async () => { resolve() })
+    await v.reopen()
+    expect(v.field().value).toBe("")
+    v.type("Failed once")
+    let reject = (_: Error) => {}
+    v.send.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    await v.click("Send")
+    await v.reopen()
+    await act(async () => { reject(new Error("No reply")) })
+    await v.reopen()
+    expect(v.field().value).toBe("Failed once")
+  })
+
+  it("falls back to the latest thread when the kept one was forgotten while Code was closed", async () => {
+    const other: CodeThread = { ...thread, id: "receipt", title: "Receipt" }
+    const v = mount({ threads: [thread, other] })
+    await v.click("Cart, Completed")
+    await v.reopen()
+    act(() => v.push({ threads: [other] }))
+    await v.reopen()
+    expect(v.el.textContent).not.toContain("unavailable")
+    expect(v.field()).toBeTruthy()
+  })
+
+  it("keeps a pending ChatGPT sign-in when Code closes before the Mac answers Connect", async () => {
+    const v = mount({ codex: "signedOut" })
+    let resolve = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    await v.reopen()
+    await act(async () => { resolve() })
+    await v.reopen()
+    await v.click("Engine")
+    expect(document.body.textContent).toContain("Finish signing in in your browser.")
+  })
+
   it("keeps a pending ChatGPT sign-in across closing and reopening Code until Refresh", async () => {
     const v = mount({ codex: "signedOut" })
     await v.click("Engine")

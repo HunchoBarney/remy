@@ -67,7 +67,8 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const [target, setTarget] = useState<Destination>(() => {
     if (client.handoff) return { folderId: client.handoff.folderId, handoff: client.handoff.nonce }
-    if (client.kept?.target) return client.kept.target
+    const kept = client.kept?.target
+    if (kept && (!kept.threadId || state.threads.some(t => t.id === kept.threadId))) return kept
     const last = state.threads.at(-1)
     return { threadId: last?.id, folderId: last?.folderId ?? state.folders.at(-1)?.id }
   })
@@ -83,7 +84,8 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const [kept] = useState(() => client.kept)
   useLayoutEffect(() => {
     if (!kept || client.kept !== kept) return
-    kept.drafts = Object.fromEntries(Object.entries(drafts).filter(([key, d]) => d.text && !key.startsWith("chat:")).map(([key, d]) => [key, d.text]))
+    kept.drafts = Object.fromEntries(Object.entries(drafts)
+      .filter(([key, d]) => d.text && !key.startsWith("chat:") && !locks.current.has(key)).map(([key, d]) => [key, d.text]))
     kept.target = target.handoff == null ? { folderId: target.folderId, threadId: target.threadId } : undefined
     kept.signingIn = signingIn || undefined
   }, [client, kept, drafts, target, signingIn])
@@ -150,9 +152,14 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     setPending([...locks.current])
     setError(undefined)
     const position = navigation.current
+    const keeps = kept && client.kept === kept
+    if (command.type === "send" && keeps) delete kept.drafts[key]
     try {
       await client.send(command)
-      if (command.type === "connect") setSigningIn(true)
+      if (command.type === "connect") {
+        setSigningIn(true)
+        if (keeps && client.kept === kept) kept.signingIn = true
+      }
       const next = client.getSnapshot()
       if (command.type === "send" || command.type === "forget") {
         if (command.type === "send" && target.handoff != null && client.handoff?.nonce === target.handoff) {
@@ -178,6 +185,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
           navigate({ folderId: created.folderId, threadId: created.id })
       }
     } catch (cause) {
+      if (command.type === "send" && keeps && client.kept === kept && draft.text) kept.drafts[key] ??= draft.text
       if (command.type === "send") edit({ attached: false })
       if (position === navigation.current) setError(cause instanceof Error ? cause.message : "No reply")
     } finally {
