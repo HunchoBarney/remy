@@ -24,6 +24,8 @@ const reasons: Record<string, string> = {
   need_consent: "Tick the box first.",
   changed: "This call's details changed. Check them again.",
   gone: "That call is no longer waiting.",
+  busy: "Remy is already on another call.",
+  still_going: "Hang up first.",
   not_found: "That call is gone.",
   device_key_required: "Sign in to Remy again on this Mac to change this.",
 }

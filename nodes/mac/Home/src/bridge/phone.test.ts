@@ -54,7 +54,7 @@ describe("the phone line", () => {
     expect(of("phone.call.answer").map((m) => "consent" in m)).toEqual([true, false, false])
   })
 
-  it.each([["changed", "This call's details changed. Check them again."], ["need_consent", "Tick the box first."], ["gone", "That call is no longer waiting."], ["some_new_code", "Remy couldn't do that. Try again in a minute."]])("says %s in plain words", async (error, text) => {
+  it.each([["changed", "This call's details changed. Check them again."], ["need_consent", "Tick the box first."], ["gone", "That call is no longer waiting."], ["busy", "Remy is already on another call."], ["some_new_code", "Remy couldn't do that. Try again in a minute."]])("says %s in plain words", async (error, text) => {
     const { line, of, push, state } = connect(undefined, phone({ calls: [call()] }))
     const answered = line.answer(call(), true)
     push({ type: "error", id: of("phone.call.answer")[0].id, error })
