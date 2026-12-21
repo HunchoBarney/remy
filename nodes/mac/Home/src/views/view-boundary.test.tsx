@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Shell } from "@/shell"
 import { RemyProvider } from "@/state"
 
-const attempts = vi.hoisted(() => ({ contacts: 0, devices: 0 }))
+const attempts = vi.hoisted(() => ({ contacts: 0, devices: 0, calendar: 0 }))
 vi.mock("@/views/contacts", () => {
   if (attempts.contacts++ === 0) throw new Error("Failed to fetch dynamically imported module")
   return { ContactsView: () => <p>Contacts loaded</p> }
@@ -15,6 +15,10 @@ vi.mock("@/views/contacts", () => {
 vi.mock("@/views/devices", () => {
   if (attempts.devices++ === 0) throw new Error("Failed to fetch dynamically imported module")
   return { DevicesView: () => <p>Devices loaded</p> }
+})
+vi.mock("@/views/calendar", async (original) => {
+  if (attempts.calendar++ === 0) throw new Error("Failed to fetch dynamically imported module")
+  return original()
 })
 vi.mock("@/views/tasks", () => {
   throw new Error("Failed to fetch dynamically imported module")
@@ -73,6 +77,30 @@ it("tries a view that failed to load once more when it is opened again", async (
   await vi.waitFor(() => expect(el.textContent).toContain("Devices loaded"))
   expect(el.querySelector("[role=alert]")).toBeNull()
   expect(attempts.devices).toBe(2)
+})
+
+it("hands focus to Calendar's grid after Retry, so its view keys work straight away and after a click on the title", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {})
+  const { el, nav } = mount()
+  await act(async () => nav("Calendar").click())
+  await vi.waitFor(() => expect(el.querySelector("[role=alert]")?.textContent).toBe("Couldn’t load this view"))
+  const retry = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Retry"))!
+  retry.focus()
+  await act(async () => retry.click())
+  const grid = await vi.waitFor(() => {
+    const found = el.querySelector<HTMLElement>("[data-remy-calendar]")
+    expect(found).not.toBeNull()
+    return found!
+  }, { timeout: 15000 })
+  expect(document.activeElement).toBe(grid)
+  const heading = el.querySelector<HTMLElement>("main h1")!
+  expect(heading.hasAttribute("tabindex")).toBe(false)
+  const press = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })) })
+  expect(grid.querySelectorAll("[data-date]")).toHaveLength(0)
+  await press("m")
+  await vi.waitFor(() => expect(grid.querySelectorAll("[data-date]").length).toBeGreaterThan(27))
+  await press("w")
+  await vi.waitFor(() => expect(grid.querySelectorAll("[data-date]")).toHaveLength(0))
 })
 
 it("doesn't leave the idle preload's failed import unhandled", async () => {

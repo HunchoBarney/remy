@@ -249,6 +249,16 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
   const sidebarButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const viewSlot = useRef<HTMLDivElement>(null)
+  const holdFocus = () => {
+    if (!heading.current) return
+    heading.current.tabIndex = -1
+    heading.current.focus({ preventScroll: true })
+  }
+  const landFocus = () => {
+    if (!heading.current || document.activeElement !== heading.current) return
+    viewSlot.current?.querySelector<HTMLElement>("[role=region][tabindex='0']")?.focus({ preventScroll: true })
+  }
   const [chatTarget, setChatTarget] = useState<{ id: string }>()
   useEffect(() => {
     if (view !== "memory") setMemoryTarget(undefined)
@@ -384,9 +394,10 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
+              ref={viewSlot}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              <ViewBoundary onRetry={() => { if (!heading.current) return; heading.current.tabIndex = -1; heading.current.focus({ preventScroll: true }) }}>
+              <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
