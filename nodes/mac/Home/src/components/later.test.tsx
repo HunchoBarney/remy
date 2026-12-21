@@ -8,7 +8,7 @@ import { retryableLazy } from "./view-boundary"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let unmount = () => {}
-afterEach(() => { unmount(); vi.unstubAllGlobals() })
+afterEach(() => { unmount(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 function open() {
   const el = document.createElement("div")
@@ -35,4 +35,30 @@ it("loads everything after Home, one part per idle moment, and goes on past one 
   await act(async () => {})
   expect(el.innerHTML).toBe("<p>Inbox</p><b>7</b>")
   expect(asked).toEqual(["view", "part", "part"])
+})
+
+it("keeps asking for a part that failed to load while it is on the page, and stops once it leaves", async () => {
+  vi.useFakeTimers()
+  let asked = 0
+  let broken = true
+  const make = () => later(async () => { asked++; if (broken) throw new Error("no chunk"); return () => <b>card</b> })
+  const Part = make()
+  const first = open()
+  await act(async () => first.root.render(<Part />))
+  await act(() => vi.advanceTimersByTimeAsync(2000))
+  expect([asked, first.el.innerHTML]).toEqual([2, ""])
+  broken = false
+  await act(() => vi.advanceTimersByTimeAsync(2000))
+  expect(first.el.innerHTML).toBe("<b>card</b>")
+  await act(() => vi.advanceTimersByTimeAsync(10_000))
+  expect(asked).toBe(3)
+  unmount()
+
+  broken = true
+  const Other = make()
+  const second = open()
+  await act(async () => second.root.render(<Other />))
+  unmount()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(asked).toBe(4)
 })
