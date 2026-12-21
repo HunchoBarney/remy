@@ -2,7 +2,8 @@ import Foundation
 
 /// One account's Code server helper, started only when Code needs it: when
 /// the Code surface opens or work reaches the helper. A helper that exits
-/// idle is dropped and the next need starts a fresh one; nothing polls it.
+/// idle is dropped and the next need starts a fresh one once it has exited;
+/// nothing polls it.
 public actor HelperLink {
     public typealias Spawn = @Sendable () throws -> CodeHelper
     private let spawn: Spawn
@@ -21,8 +22,9 @@ public actor HelperLink {
     public func helper() async throws -> CodeHelper {
         if let current, await current.isOpen { return current }
         if let starting { return try await starting.value.0 }
-        current = nil
+        let old = current
         let task = Task { [spawn] in
+            if let old, !(await old.ended()) { throw HelperFailure.transport }
             let helper = try spawn()
             return (helper, try await helper.start())
         }

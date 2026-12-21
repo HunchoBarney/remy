@@ -88,6 +88,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
     }
 
+    /// The helper process exits; its output isn't read to the end yet.
+    func exit() { lock.withLock { exitedFlag = true } }
+
     func answerForget() {
         guard let id = lock.withLock({ heldForget }) else { return }
         reply(id, ["forgotten": true])
@@ -711,4 +714,39 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await closing.value)
     #expect(spawned[0].calls("shutdown").count == 1, "a confirmed close leaves no helper running")
     _ = try? await waking.value
+}
+
+@Test func aHelperWhoseEndIsUnconfirmedIsNeverRunAlongsideAnother() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].terminates = false
+    spawned[0].hangUp()
+    _ = try await until(sessions) { $0.codex == .unavailable }
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "one helper per account: a second never starts while the first may still run")
+    #expect(await sessions.close() == false, "close stays unconfirmed while that helper may still run")
+    spawned[0].terminates = true
+    #expect(await sessions.close())
+    #expect(spawned.count == 1)
+}
+
+@Test func aNewHelperStartsOnlyOnceTheIdleOneHasExited() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].event("idle.exit", [:])
+    try await Task.sleep(for: .milliseconds(100))
+    spawned[0].exit()
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 2)
+    #expect(spawned[0].terminations == 0, "an idle exit is never signalled")
+    #expect(await sessions.snapshot.codex == .ready)
+    #expect(await sessions.close())
 }
