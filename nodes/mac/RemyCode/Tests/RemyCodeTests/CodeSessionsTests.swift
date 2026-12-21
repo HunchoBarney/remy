@@ -50,7 +50,7 @@ private struct Fixture {
     }
 
     func make(_ runner: FixtureRunner, owner: UUID? = nil, confirmed: Bool = true) throws -> CodeSessions {
-        try CodeSessions(directory: directory, account: owner ?? account, codex: .ready, editingEnabled: true,
+        try CodeSessions(directory: directory, account: owner ?? account, codex: .ready, editingEnabled: true, openInClaude: true,
                          pick: { project }, confirm: { _ in confirmed }, makeRunner: { runner })
     }
 }
@@ -479,7 +479,7 @@ private actor Presented {
     let presented = Presented()
     let refuse = Presented()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
-                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    openInClaude: true, pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
                                     present: { copy in
         if await !refuse.copies.isEmpty { throw TerminalRefusal("Stop Claude Code first.") }
         await presented.add(copy)
@@ -529,7 +529,7 @@ private actor TerminalNow {
     let runner = FixtureRunner()
     let now = TerminalNow()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
-                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    openInClaude: true, pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
                                     present: { copy in await now.set(.ready, copy) },
                                     terminal: { (await now.state, await now.workspace) })
     let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
