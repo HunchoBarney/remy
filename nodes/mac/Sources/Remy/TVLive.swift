@@ -59,7 +59,7 @@ actor TVLink: TVShell {
     }
 
     /// Setup, telling `prompted` when the TV at the new address shows its Allow prompt.
-    private func setup(host: String?, promptWait: Duration, replacing: Bool, prompted: (@Sendable () -> Void)?) async throws -> String {
+    private func setup(host: String?, promptWait: Duration, replacing: Bool, prompted: (@Sendable () -> Void)?, picked: TVFound? = nil) async throws -> String {
         await drop()
         let session: ADBSession
         if let host, replacing || host != defaults.string(forKey: "tv.host") {
@@ -71,19 +71,25 @@ actor TVLink: TVShell {
                 await made.close()
                 throw TVError.notTheTV(host)
             }
-            defaults.set(host, forKey: "tv.host")
-            defaults.set(TVFound.Brand.fireTV.rawValue, forKey: "tv.brand")
-            defaults.removeObject(forKey: "tv.service")
-            if let mac { defaults.set(mac, forKey: "tv.mac") } else { defaults.removeObject(forKey: "tv.mac") }
+            try TVPairingSlot.replace(defaults) {
+                try Task.checkCancellation()
+                defaults.set(host, forKey: "tv.host")
+                defaults.set(TVFound.Brand.fireTV.rawValue, forKey: "tv.brand")
+                defaults.set(picked?.name, forKey: "tv.name")
+                defaults.set(picked?.service, forKey: "tv.service")
+                defaults.set(mac, forKey: "tv.mac")
+            }
             self.session = made
             session = made
         } else {
             session = try await connected(promptWait: promptWait)
         }
         let model = Self.model(await session.banner)
-        let address = defaults.string(forKey: "tv.host") ?? ""
+        let (address, revision) = TVPairingSlot.withRevision(defaults) { (defaults.string(forKey: "tv.host") ?? "", $0) }
         if defaults.string(forKey: "tv.service") == nil, let found = await discover(nil), found.host == address {
-            defaults.set(found.service, forKey: "tv.service")
+            TVPairingSlot.withRevision(defaults) { current in
+                if current == revision, current != nil { defaults.set(found.service, forKey: "tv.service") }
+            }
         }
         return "the Fire TV at \(address)" + (model.map { " (\($0))" } ?? "")
     }
@@ -91,15 +97,7 @@ actor TVLink: TVShell {
     /// Pairs with the TV he picked in setup, which is his yes to replacing a TV pinned at that address: connects as
     /// setup does, telling `prompted` when the TV shows its Allow prompt, then remembers its Bonjour name and name.
     func pair(_ tv: TVFound, promptWait: Duration, prompted: @escaping @Sendable () -> Void) async throws {
-        _ = try await setup(host: tv.host, promptWait: promptWait, replacing: true, prompted: prompted)
-        defaults.set(tv.name, forKey: "tv.name")
-        if let service = tv.service { defaults.set(service, forKey: "tv.service") }
-    }
-
-    /// Forgets the TV: its address, Bonjour name, pinned MAC, name and kind.
-    func forget() async {
-        await drop()
-        for key in ["tv.host", "tv.service", "tv.mac", "tv.name", "tv.brand"] { defaults.removeObject(forKey: key) }
+        _ = try await setup(host: tv.host, promptWait: promptWait, replacing: true, prompted: prompted, picked: tv)
     }
 
     /// Closes the kept connection, as when he turns TV control off.
@@ -167,7 +165,7 @@ actor TVLink: TVShell {
     /// that name, but only if its MAC is the one pinned at setup; the new address is saved once that TV has checked Remy's key and
     /// reported a Fire TV model. With no address saved yet, the only Fire TV on the network, saved the same way.
     private func connect(promptWait: Duration) async throws -> ADBSession {
-        let settings = TVSettings(defaults)
+        let (settings, revision) = TVPairingSlot.withRevision(defaults) { (TVSettings(defaults), $0) }
         var host: String
         var found: (host: String, service: String)?
         if let saved = settings.host {
@@ -189,15 +187,23 @@ actor TVLink: TVShell {
             throw TVError(error, host: host)
         }
         let (session, mac) = try await handshake(transport, host: host, pinned: settings.mac, promptWait: promptWait)
-        if let found {
-            guard Self.model(await session.banner)?.hasPrefix("AFT") == true else {
-                await session.close()
-                throw TVError.notTheTV(host)
-            }
-            defaults.set(found.host, forKey: "tv.host")
-            defaults.set(found.service, forKey: "tv.service")
+        if found != nil, Self.model(await session.banner)?.hasPrefix("AFT") != true {
+            await session.close()
+            throw TVError.notTheTV(host)
         }
-        if settings.mac == nil, let mac { defaults.set(mac, forKey: "tv.mac") }
+        let accepted = TVPairingSlot.withRevision(defaults) { current in
+            guard current == revision else { return false }
+            if let found {
+                defaults.set(found.host, forKey: "tv.host")
+                defaults.set(found.service, forKey: "tv.service")
+            }
+            if settings.mac == nil, let mac { defaults.set(mac, forKey: "tv.mac") }
+            return true
+        }
+        guard accepted else {
+            await session.close()
+            throw TVError.pairingChanged
+        }
         return session
     }
 

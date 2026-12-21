@@ -188,11 +188,14 @@ enum Roku {
         let device = try await RokuTV(host: tv.host, link: link).device()
         if device.limited { throw TVError.rokuLimited }
         let name = tv.name == tv.host ? device.name : tv.name
-        defaults.set(tv.host, forKey: "tv.host")
-        defaults.set(TVFound.Brand.roku.rawValue, forKey: "tv.brand")
-        defaults.set(name, forKey: "tv.name")
-        defaults.removeObject(forKey: "tv.service")
-        if let mac = device.mac { defaults.set(mac, forKey: "tv.mac") } else { defaults.removeObject(forKey: "tv.mac") }
+        try TVPairingSlot.replace(defaults) {
+            try Task.checkCancellation()
+            defaults.set(tv.host, forKey: "tv.host")
+            defaults.set(TVFound.Brand.roku.rawValue, forKey: "tv.brand")
+            defaults.set(name, forKey: "tv.name")
+            defaults.removeObject(forKey: "tv.service")
+            defaults.set(device.mac, forKey: "tv.mac")
+        }
         return name
     }
 

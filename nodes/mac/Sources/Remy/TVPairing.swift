@@ -362,22 +362,24 @@ final class TVPairing {
 /// Home's side of TV setup: Labs' settings, its tv.* requests, and what it hears as pairing moves on.
 extension TVPairing {
     /// Whether TV control is on, and the saved TV.
-    static func homeSettings(_ defaults: UserDefaults = .standard) -> [String: Any] {
-        let settings = TVSettings(defaults)
-        var out: [String: Any] = ["on": settings.enabled]
-        if let host = settings.host {
-            var tv = ["name": defaults.string(forKey: "tv.name") ?? host, "host": host]
-            tv["brand"] = settings.brand
-            out["tv"] = tv
+    static func homeSettings(_ defaults: UserDefaults = .standard, allowForget: Bool = false) -> [String: Any] {
+        TVPairingSlot.withRevision(defaults) { revision in
+            let settings = TVSettings(defaults)
+            var out: [String: Any] = ["on": settings.enabled]
+            if let host = settings.host {
+                var tv = ["name": defaults.string(forKey: "tv.name") ?? host, "host": host]
+                tv["brand"] = settings.brand
+                out["tv"] = tv
+                if allowForget { out["revision"] = revision }
+            }
+            return out
         }
-        return out
     }
 
     /// Runs one of Home's tv.* requests. True when the saved settings changed.
     func handle(_ type: String, _ message: [String: Any], defaults: UserDefaults = .standard,
                 reply: ([String: Any]) -> Void = { _ in },
-                forget: () async -> Void = {
-                    await TVLink.shared.forget()
+                forget: () -> Void = {
                     KeychainGoogleTVPairing.forget()
                     LGWebOS.forget()
                     SamsungTV.forget()
@@ -423,11 +425,17 @@ extension TVPairing {
         case "tv.cancel":
             cancel()
         case "tv.forget":
+            guard let revision = message["revision"] as? String,
+                  TVPairingSlot.forget(defaults, revision: revision, removeCredentials: forget) else {
+                reply(["type": "error", "id": message["id"] as? String ?? "",
+                       "error": "The paired TV changed. Check it before trying again."])
+                return false
+            }
             GoogleTV.invalidate()
             LGWebOS.invalidate()
             SamsungTV.invalidate()
             cancel()
-            await forget()
+            await disconnect()
             return true
         default:
             break

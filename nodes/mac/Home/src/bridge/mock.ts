@@ -224,7 +224,7 @@ function seed(now: number) {
     menu_events: true,
     alerts: { notify: true, speak: true, quiet_nights: true, permission: "on", focus_readable: true },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
-    tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
+    tv: { on: true, revision: "living", tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -541,7 +541,7 @@ export class MockBrain implements Bridge {
     this.later(() => {
       if (run !== this.tvRun) return
       this.emit({ type: "tv.pairing", id, host: tv.host, state: "connected", brand: tv.brand }, 0)
-      this.data.settings = { ...this.data.settings, tv: { on: true, tv } }
+      this.data.settings = { ...this.data.settings, tv: { on: true, tv, revision: `paired-${run}` } }
       this.emit({ type: "settings", settings: this.data.settings }, 0)
     }, delay)
   }
@@ -561,7 +561,7 @@ export class MockBrain implements Bridge {
       { id: "studio", kind: "mac", name: "Studio", online: false, linked_at: now - 9 * 86_400_000 },
     ]
     this.states = { ...this.states, tv: { device_id: "tv", playing: { app: "Prime Video", title: "The Lord of the Rings: The Rings of Power — Season 2, Episode 8: “Shadow and Flame” (Extended Director's Cut)", paused: true }, volume: { muted: true }, power: true, can: { playback: true, volume: "steps", mute: "toggle", power: true } } }
-    this.data.settings = { ...this.data.settings, tv: { on: true, tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
+    this.data.settings = { ...this.data.settings, tv: { on: true, revision: "worst", tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
     this.emit({ type: "settings", settings: this.data.settings }, 0)
     this.emit({ type: "device.state", states: Object.values(this.states) }, 0)
     this.emit({ type: "devices", devices: this.devices }, 0)
@@ -925,6 +925,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "settings", settings: d.settings }, 120)
         return this.emit({ type: "ok", id: message.id }, 120)
       case "tv.forget":
+        if (message.revision !== d.settings.tv?.revision) return this.emit({ type: "error", id: message.id, error: "The paired TV changed. Check it before trying again." }, 160)
         d.settings = { ...d.settings, tv: { on: d.settings.tv?.on ?? false } }
         this.emit({ type: "settings", settings: d.settings }, 160)
         return this.emit({ type: "ok", id: message.id }, 160)

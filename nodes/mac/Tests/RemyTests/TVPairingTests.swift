@@ -529,7 +529,31 @@ struct TVPairingTests {
         #expect(pairing.state == .idle)
     }
 
-    @Test func homeTurnsTVOnAndHearsEachStep() async {
+    @Test func homeRejectsMissingAndReplacedTVBeforeAnyCleanup() async throws {
+        let name = "tv-stale-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(living.host, forKey: "tv.host")
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        #expect(TVPairing.homeSettings(defaults)["revision"] == nil)
+        let original = try #require(TVPairing.homeSettings(defaults, allowForget: true)["revision"] as? String)
+        let link = TVLink(defaults: UserDefaults(suiteName: name)!, keys: MemoryTVKeys(), dial: { _ in FakeADBDevice(accepts: true) },
+                          discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in nil })
+        try await link.pair(living, promptWait: .seconds(1)) {}
+        let replacement = try #require(TVPairing.homeSettings(defaults, allowForget: true)["revision"] as? String)
+        #expect(replacement != original)
+        for request in [["id": "missing"], ["id": "old", "revision": original]] {
+            var response: [String: Any] = [:]
+            let changed = await pairing.handle("tv.forget", request, defaults: defaults, reply: { response = $0 },
+                                               forget: { Issue.record("Unexpected credential cleanup") },
+                                               disconnect: { Issue.record("Unexpected disconnect") })
+            #expect(!changed)
+            #expect(response["type"] as? String == "error" && response["id"] as? String == request["id"])
+            #expect(defaults.string(forKey: "tv.host") == living.host)
+        }
+    }
+
+    @Test func homeTurnsTVOnAndHearsEachStep() async throws {
         let defaults = UserDefaults(suiteName: "tv-pairing-\(UUID().uuidString)")!
         let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
         #expect(await pairing.handle("tv.settings", ["on": true], defaults: defaults))
@@ -539,7 +563,9 @@ struct TVPairingTests {
         defaults.set("Living Room TV", forKey: "tv.name")
         #expect((TVPairing.homeSettings(defaults)["tv"] as? [String: String]) == ["name": "Living Room TV", "host": "192.168.1.246"])
         let forgot = OSAllocatedUnfairLock(initialState: false)
-        #expect(await pairing.handle("tv.forget", [:], defaults: defaults, forget: { forgot.withLock { $0 = true } }))
+        let revision = try #require(TVPairing.homeSettings(defaults, allowForget: true)["revision"] as? String)
+        #expect(await pairing.handle("tv.forget", ["id": "forget", "revision": revision], defaults: defaults,
+                                     forget: { forgot.withLock { $0 = true } }, disconnect: {}))
         #expect(forgot.withLock { $0 })
 
         #expect(TVPairing.homeMessage(.idle) == nil)
@@ -561,7 +587,10 @@ struct TVPairingTests {
         #expect(prompted.withLock { $0 } == 1)
         #expect(store.string(forKey: "tv.host") == "192.168.1.246" && store.string(forKey: "tv.name") == "Living Room TV")
         #expect(store.string(forKey: "tv.service") == "amzn.dmgr:AD5C" && store.string(forKey: "tv.mac") == "d8:e7:43:4a:81:31" && store.string(forKey: "tv.brand") == "fire_tv")
-        await link.forget()
+        let revision = try #require(TVPairing.homeSettings(store, allowForget: true)["revision"] as? String)
+        let pairing = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        #expect(await pairing.handle("tv.forget", ["id": "forget", "revision": revision], defaults: store,
+                                     forget: {}, disconnect: { await link.disconnect() }))
         #expect(store.string(forKey: "tv.host") == nil && store.string(forKey: "tv.name") == nil && store.string(forKey: "tv.mac") == nil && store.string(forKey: "tv.brand") == nil)
     }
 }

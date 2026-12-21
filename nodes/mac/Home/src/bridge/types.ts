@@ -94,7 +94,7 @@ export type TvBrand = "fire_tv" | "roku" | "google_tv" | "samsung" | "lg" | "app
 /** A TV on this network. brand defaults to fire_tv. */
 export interface Tv { name: string; host: string; brand?: TvBrand }
 /** TV control: present only when the brain allows it for this home. tv is the paired TV. */
-export interface TvSettings { on: boolean; tv?: Tv }
+export interface TvSettings { on: boolean; tv?: Tv; revision?: string }
 /** Where a pairing is. The native side keeps re-checking through needs_debugging and waiting_for_allow, so each moves on by itself. */
 export type TvPairState = "connecting" | "needs_debugging" | "waiting_for_allow" | "needs_code" | "connected" | "failed"
 export interface Account { name: string; home: string; mac: string }
@@ -251,7 +251,7 @@ export type NodeOut =
   | { type: "tv.scan"; id: string }
   | { type: "tv.pair"; id: string; host: string; name?: string }
   | { type: "tv.code"; id: string; host: string; code: string }
-  | { type: "tv.forget"; id: string }
+  | { type: "tv.forget"; id: string; revision: string }
   /** Stops a scan or a pairing that's still retrying: sent when setup closes. */
   | { type: "tv.cancel"; id: string }
   | { type: "place.set"; id: string; place: Place }

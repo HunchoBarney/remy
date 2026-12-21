@@ -670,11 +670,11 @@ export class RemyClient {
     this.send({ type: "apps.catalog", id: this.browsing, query: query.trim() || undefined, category: category || undefined, ready: true, cursor: more ? c?.next : undefined, limit: 60 }, "catalog")
   }
 
-  changeTv(value: boolean | "forget") {
+  changeTv(value: boolean | { forget: string }) {
     if (this.state.writing["tv-control"]) return
     const id = nextId()
-    this.tvChange = { id, value }
-    this.once(value === "forget" ? { type: "tv.forget", id } : { type: "tv.settings", id, on: value }, "tv-control")
+    this.tvChange = { id, value: typeof value === "boolean" ? value : "forget" }
+    this.once(typeof value === "boolean" ? { type: "tv.settings", id, on: value } : { type: "tv.forget", id, revision: value.forget }, "tv-control")
   }
 
   /** Browses the network for Fire TVs; the native side streams what it finds for about 4 s. */
@@ -966,7 +966,7 @@ export class RemyClient {
           this.clearError("tv-control")
         }
         const { tv: previous, ...others } = s.deviceStates
-        const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host)
+        const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
         return this.set({ settings: message.settings, ...(reset ? { deviceStates: others } : {}) })
       }
       case "tv.found":

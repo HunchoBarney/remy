@@ -7,6 +7,7 @@ import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound, TvSettings } from "@/bridge/types"
 import { TVSetup } from "@/components/tv-setup"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { openDetail, useDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
 import { DevicesView } from "./devices"
 import { SettingsView } from "./settings"
@@ -19,6 +20,7 @@ const devices = [{ id: "here", name: "Mac", this: true, kind: "mac" as const }]
 const unmounts: (() => void)[] = []
 afterEach(() => {
   unmounts.splice(0).forEach((dispose) => dispose())
+  openDetail(null)
   vi.useRealTimers()
 })
 
@@ -38,15 +40,35 @@ function mount(view = <DevicesView />, initialTv?: TvSettings) {
   const root = createRoot(el)
   act(() => root.render(<MotionConfig reducedMotion="always"><TooltipProvider><RemyProvider client={client}>{view}</RemyProvider></TooltipProvider></MotionConfig>))
   unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
-  const click = (label: string) => {
+  const click = (label: string, detail = 1) => {
     const button = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)
     expect(button, `Missing ${label}: ${el.textContent}`).toBeDefined()
-    act(() => button!.click())
+    act(() => { button!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })) })
   }
   return { el, click, messages, push, settings, list: messages("devices.list")[0].id }
 }
 
 describe("Devices", () => {
+  it.each(["Set up…", "Change…", "Forget TV…"])("does not activate %s under the second click of a fast enable", (label) => {
+    function WithSetup() {
+      const detail = useDetail()
+      return <><DevicesView />{detail?.kind === "tv" && <TVSetup onDone={vi.fn()} />}</>
+    }
+    const { click, settings, push, list, messages } = mount(<WithSetup />)
+    push({ type: "devices", id: list, devices: [] })
+    const paired = label === "Set up…" ? undefined : tv
+    settings({ on: false, tv: paired, revision: "A" })
+    click("Turn on TV control")
+    settings({ on: true, tv: paired, revision: "A" })
+    click(label, 2)
+    expect(messages("tv.settings")).toHaveLength(1)
+    expect(messages("tv.scan")).toHaveLength(0)
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    click(label, 0)
+    if (label === "Forget TV…") expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    else expect(messages("tv.scan")).toHaveLength(1)
+  })
+
   it("enables control only on request and waits for settings, not the Mac's immediate ok", () => {
     const { el, list, push, settings, click, messages } = mount()
     push({ type: "agenda", items: [] })
@@ -68,11 +90,11 @@ describe("Devices", () => {
     const { el, list, push, settings, click, messages } = mount()
     push({ type: "agenda", items: [] })
     push({ type: "devices", id: list, devices: [] })
-    settings({ on: true, tv })
+    settings({ on: true, tv, revision: "A" })
     push({ type: "device.state", states: [{ device_id: "tv", playing: { app: "Video", title: "Film" }, can: { playback: true } }] })
     click("Turn off TV control")
     expect(messages("tv.settings")).toMatchObject([{ on: false }])
-    settings({ on: false, tv })
+    settings({ on: false, tv, revision: "A" })
     expect(el.textContent).toContain(tv.name)
     expect(el.textContent).not.toMatch(/Playing|Film|Change…/)
     expect(el.querySelector('[aria-label="Pause Film"]')).toBeNull()
@@ -81,7 +103,7 @@ describe("Devices", () => {
     expect(messages("tv.forget")).toHaveLength(0)
     click("Forget TV…")
     click("Forget TV")
-    expect(messages("tv.forget")).toHaveLength(1)
+    expect(messages("tv.forget")).toMatchObject([{ revision: "A" }])
     push({ type: "ok", id: messages("tv.forget")[0].id })
     expect(el.textContent).toContain(tv.name)
     settings({ on: false })
@@ -159,12 +181,15 @@ describe("Devices", () => {
     const { el, list, settings, click, push, messages } = mount()
     push({ type: "devices", id: list, devices: [] })
     settings({ on: true, tv })
+    expect(el.textContent).not.toContain("Forget TV…")
+    settings({ on: true, tv, revision: "A" })
     click("Forget TV…")
-    settings({ on: true, tv: { name: "Hall TV", host: "10.0.0.3" } })
+    settings({ on: true, tv: { name: "Hall TV", host: tv.host }, revision: "B" })
     expect(document.querySelector('[role="alertdialog"]')).toBeNull()
     expect(messages("tv.forget")).toHaveLength(0)
     click("Forget TV…")
     click("Forget TV")
+    expect(messages("tv.forget")).toMatchObject([{ revision: "B" }])
     push({ type: "error", id: messages("tv.forget")[0].id, error: "Couldn't forget the TV." })
     expect(el.textContent).toContain("Couldn't forget the TV.")
     expect(el.textContent).toContain("Hall TV")

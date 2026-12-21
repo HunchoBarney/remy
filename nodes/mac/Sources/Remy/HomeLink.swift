@@ -429,7 +429,15 @@ final class HomeLink {
             }
             tvRequest?(type, message)
             ok(id)
-        case "tv.settings", "tv.pair", "tv.code", "tv.cancel", "tv.forget":
+        case "tv.forget":
+            guard let revision = message["revision"] as? String, !revision.isEmpty,
+                  tv?()?["revision"] as? String == revision else {
+                window.send(["type": "error", "id": id, "error": "The paired TV changed. Check it before trying again."])
+                settingsChanged()
+                return
+            }
+            tvRequest?(type, message)
+        case "tv.settings", "tv.pair", "tv.code", "tv.cancel":
             tvRequest?(type, message)
             ok(id)
         case "request":

@@ -206,15 +206,16 @@ function TvActions({ tv }: { tv: TvSettings }) {
   const client = useClient()
   const { writing, errors } = useRemyState()
   const busy = writing["tv-control"]
+  const revision = tv.revision
   return (
     <>
       {tv.tv && <p className="mt-1 text-small text-muted-foreground">{tv.on ? "Turning control off keeps this TV paired." : "This TV is still paired."}</p>}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2" onClickCapture={(event) => { if (event.detail > 1) event.stopPropagation() }}>
         {tv.on && <Button data-morph={morphId(tvSetup)} disabled={busy} size="sm" variant={tv.tv ? "outline" : "default"} className="rounded-full px-3.5 active:scale-[0.97]" onClick={() => openDetail(tvSetup)}>{tv.tv ? "Change…" : "Set up…"}</Button>}
-        <Button key={String(tv.on)} disabled={busy} size="sm" variant={tv.on ? "ghost" : "default"} className="rounded-full px-3 active:scale-[0.97]" onClick={(event) => { if (event.detail < 2) client.changeTv(!tv.on) }}>
+        <Button key={String(tv.on)} disabled={busy} size="sm" variant={tv.on ? "ghost" : "default"} className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.changeTv(!tv.on)}>
           {tv.on ? "Turn off TV control" : "Turn on TV control"}
         </Button>
-        {tv.tv && !busy && <Confirm key={tv.tv.host} label="Forget TV…" title={`Forget ${tv.tv.name}?`} text="This removes the saved pairing from this Mac. You’ll need to set up the TV again to control it." action="Forget TV" onConfirm={() => client.changeTv("forget")} />}
+        {tv.tv && revision && !busy && <Confirm key={revision} label="Forget TV…" title={`Forget ${tv.tv.name}?`} text="This removes the saved pairing from this Mac. If control is on, Remy may find the TV again." action="Forget TV" onConfirm={() => client.changeTv({ forget: revision })} />}
       </div>
       {busy && <p role="status" className="mt-2 text-small text-muted-foreground">Updating TV settings…</p>}
       <InlineError message={errors["tv-control"]} onDismiss={() => client.clearError("tv-control")} />

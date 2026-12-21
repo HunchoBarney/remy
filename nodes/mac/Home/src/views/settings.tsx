@@ -329,7 +329,7 @@ function Devices({ go }: { go?: (view: View) => void }) {
         </Row>
       )}
       {settings?.tv && (
-        <Row label="Control my TV" hint={settings.tv.tv ? `Turning this off keeps ${settings.tv.tv.name} paired. To remove it, choose Forget TV in Devices.` : "Set up your TV in Devices."}>
+        <Row label="Control my TV" hint={settings.tv.tv ? `Turning this off keeps ${settings.tv.tv.name} paired.` + (settings.tv.revision ? " To remove it, choose Forget TV in Devices." : "") : "Set up your TV in Devices."}>
           <Switch checked={settings.tv.on} disabled={writing["tv-control"]} onCheckedChange={(on) => client.changeTv(on)} aria-label="Control my TV" />
         </Row>
       )}
