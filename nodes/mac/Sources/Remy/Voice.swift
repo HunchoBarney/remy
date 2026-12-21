@@ -668,7 +668,13 @@ final class Voice {
         retireClarification(notify: true)
         clarificationVoice.reset()
         questionSession = UUID()
-        let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
+        let relay = microphone.relay
+        let meter = OSAllocatedUnfairLock(initialState: InterruptionMeter())
+        let transport = WebRTCLiveTransport { level, now in
+            guard let ms = meter.withLock({ $0.voice(level: level, at: now) { relay.timeline } }) else { return }
+            Task { VoiceTimingLog.shared.write(["path": "interrupt", "interrupt_ms": ms]) }
+        }
+        let session = LiveSession(transport: transport, broker: broker,
                                   config: LiveSessionConfig(instructions: instructions, idleTimeoutS: 5))
         self.session = session
         requests = VoiceRequestQueue()

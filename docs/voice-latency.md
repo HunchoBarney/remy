@@ -27,6 +27,7 @@ Each spoken turn writes one content-free timeline, with every mark in ms after h
 | `done` | a command run on the Mac with no session finished | Mac |
 
 - **`heard_ms`** is the first of `quick_ack`, `first_audio` and `done`: the first thing he hears or sees. `within_budget` compares it with the **1500 ms target**.
+- **Talking over Remy.** When he starts speaking while Live talks, one line with `path` `interrupt` gives `interrupt_ms`: from the start of his speech to the end of Live's sound as it arrives on the Mac. The readout shows its p50 and p90 apart from the turns. It leaves out playout (a few tens of ms), counts a sentence Live finished by itself just after he spoke, and leaves out Live talking on for more than 3 s, which means it didn't take his words as an interruption (`InterruptionMeter`).
 - **What's covered.** A timeline covers the turns that act: Live delegated, or the Mac ran a command. A turn Live answers itself, with no delegation, keeps only its Live-clock `speech_audio_ms` in the `turn` row of requests.jsonl.
 - **`path`** says which route the turn took. `mac` is an exact command run on the Mac. `live` means Live heard it. `mac_then_live` means the Mac heard the pause and then handed the request to Live.
 
