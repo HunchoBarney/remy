@@ -46,8 +46,9 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 beforeEach(() => {
   vi.useFakeTimers().setSystemTime(NOW)
   vi.clearAllMocks()
+  vi.stubGlobal("window", new EventTarget())
 })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe("lists", () => {
   it("asks for nothing until the brain offers Mail", () => {
@@ -386,6 +387,106 @@ describe("sending", () => {
     await flush()
     expect(t.count("mail.draft.save")).toBe(2)
     expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+  })
+})
+
+describe("writing", () => {
+  const reply = async (keys = ["work"]) => {
+    const t = setup(keys)
+    await t.open([row("a", 1)])
+    t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
+    return { ...t, key, writer: () => t.desk.replyIn({ account: "work", id: "a" }) }
+  }
+  const out = (key: string, state: MailOut["state"], change: Partial<MailOut> = {}): MailOut => ({ key, account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, ...change })
+
+  it("keeps what he typed when Remy's draft arrives, and what he types while it's coming", async () => {
+    const t = await reply()
+    expect(t.writer()).toMatchObject({ to: ["ana@example.com"], subject: "Re: Subject a", text: "" })
+    void t.desk.draftReply(t.key, "  say yes ")
+    void t.desk.draftReply(t.key)
+    expect(t.count("mail.help")).toBe(1)
+    expect(t.last("mail.help")).toMatchObject({ thread: "a", kind: "reply", note: "say yes" })
+    t.desk.composer(t.key, { text: "Mine" })
+    t.say({ type: "mail.help", id: t.last("mail.help").id, kind: "reply", text: "Remy's" })
+    await flush()
+    expect(t.writer()).toMatchObject({ text: "Remy's", before: "Mine", drafting: false })
+    t.desk.fill(t.key, "Remy's second")
+    expect(t.writer()).toMatchObject({ before: "Mine" })
+  })
+
+  it("sends once, and Undo opens it again as a new message", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Yes" })
+    t.desk.submit(t.key)
+    t.desk.submit(t.key)
+    expect(t.count("mail.send")).toBe(1)
+    expect(t.writer()).toBeUndefined()
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
+    await flush()
+    const back = t.desk.takeBack(t.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    expect(t.writer()).toMatchObject({ text: "Yes", kind: "reply" })
+    expect(t.writer()!.key).not.toBe(t.key)
+    t.desk.submit(t.writer()!.key)
+    expect(t.count("mail.send")).toBe(2)
+  })
+
+  it("opens a refused message with its own key, and one that may have gone with a new one", async () => {
+    for (const [state, same] of [["failed", true], ["unsure", false]] as const) {
+      const t = await reply()
+      t.desk.composer(t.key, { text: "Yes" })
+      t.desk.submit(t.key)
+      const words = t.last("mail.send").compose
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { compose: words })] })
+      await flush()
+      t.say({ type: "mail.outbox", items: [out(t.key, state, { compose: words })] })
+      await flush()
+      expect(t.count("mail.send")).toBe(1)
+      t.desk.reopen(t.key)
+      expect(t.desk.snapshot().outbox).toEqual([])
+      expect(t.writer()?.text).toBe("Yes")
+      expect(t.writer()!.key === t.key).toBe(same)
+      t.desk.submit(t.writer()!.key)
+      expect(t.count("mail.send")).toBe(2)
+    }
+  })
+
+  it("closes only once Gmail has the draft, and keeps the words when it hasn't", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Half a thought", touched: true })
+    t.desk.close(t.key)
+    expect(t.writer()).toBeUndefined()
+    t.say({ type: "error", id: t.last("mail.draft.save").id, error: "Gmail didn't answer" })
+    await flush()
+    expect(t.desk.snapshot().composers[t.key]).toMatchObject({ text: "Half a thought", shut: true })
+    t.desk.composer(t.key, { shut: undefined })
+    t.desk.close(t.key)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.desk.snapshot().composers).toEqual({})
+  })
+
+  it("throws an empty reply away without saving it", async () => {
+    const t = await reply()
+    t.desk.close(t.key)
+    expect(t.desk.snapshot().composers).toEqual({})
+    expect(t.count("mail.draft.save")).toBe(0)
+  })
+
+  it("loses the reply with its mailbox, and moves a new message to one that's left", async () => {
+    const t = await reply(["work", "home"])
+    void t.desk.accounts().catch(() => {})
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", address: "k@work.example", labels: [] }, { key: "home", address: "k@home.example", labels: [] }] })
+    await flush()
+    t.desk.composer(t.key, { text: "Yes" })
+    const fresh = t.desk.write({ to: "bo@example.com", account: "work" })!
+    t.sync({ apps: [gmail("home")] })
+    expect(t.writer()).toBeUndefined()
+    expect(t.desk.snapshot().composers[fresh]).toMatchObject({ account: "home", to: ["bo@example.com"] })
   })
 })
 

@@ -623,10 +623,15 @@ export class MailDesk {
   /** Every conversation Home has read, for finding people and for search. */
   all() { return [...this.known.values()] }
 
-  /** How much of the list on screen each part of Remy's sorting holds. */
-  sorting() {
+  /** The inbox as far as it's been read, whichever list is on screen. */
+  inbox() {
     const list = this.lists.get(listKey(INBOX, this.state.mailbox))
-    const rows = list ? this.rowsOf(list) : []
+    return list ? this.rowsOf(list) : []
+  }
+
+  /** How much of the inbox each part of Remy's sorting holds. */
+  sorting() {
+    const rows = this.inbox()
     return (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: rows.filter(kinds[id]).length })).filter((entry) => entry.count)
   }
 
@@ -1050,7 +1055,7 @@ export class MailDesk {
     const saving = this.saves.get(compose.key)
     if (saving) {
       saving.next = undefined
-      void saving.running.then((draft) => { if (draft && draft !== compose.draft && !this.unsent.has(compose.key)) void this.discardDraft(compose.account, draft) })
+      void saving.running.then((draft) => { if (draft && draft !== compose.draft) void this.discardDraft(compose.account, draft) })
     }
     const session = this.session
     try {
@@ -1072,14 +1077,16 @@ export class MailDesk {
     this.hold({ ...out, state: "failed", due: undefined, error: "It wasn't sent" })
   }
 
-  private unsent = new Set<string>()
+  private wordsOf(out: MailOut) {
+    const from = this.sentFrom.get(out.key)
+    return out.compose ?? (from && composeOf(from))
+  }
 
   /** Takes back a message still being held. Answers with his words, or nothing when it had already gone. */
   async unsend(key: string): Promise<MailCompose | undefined> {
     const out = this.state.outbox.find((one) => one.key === key)
     if (!out) return
-    const compose = out.compose
-    this.unsent.add(key)
+    const compose = this.wordsOf(out)
     try {
       const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox")
       this.local.delete(key)
@@ -1087,7 +1094,6 @@ export class MailDesk {
       if (items.some((item) => item.key === key && item.state !== "failed")) throw new MailError("Already sent", "answer")
       return compose
     } catch (error) {
-      this.unsent.delete(key)
       const { kind, message } = error as MailError
       if (kind !== "gone") toast.error(message === "Already sent" ? message : "Couldn’t take it back", { description: message === "Already sent" ? undefined : message })
       void this.loadOutbox()
@@ -1113,11 +1119,12 @@ export class MailDesk {
   /** Opens a message that didn't go. One Gmail refused keeps its key; one that may have gone is his to send again, as a new one. */
   reopen(key: string) {
     const out = this.state.outbox.find((one) => one.key === key)
-    if (!out?.compose || (out.state !== "failed" && out.state !== "unsure")) return
+    const compose = out && this.wordsOf(out)
+    if (!compose || (out.state !== "failed" && out.state !== "unsure")) return
     const failed = out.state === "failed"
     if (failed) this.sends.delete(key)
     this.clearOut(key)
-    this.restore(out.compose, failed ? key : newKey())
+    this.restore(compose, failed ? key : newKey())
   }
 
   /** Takes a message that failed, or that he has dealt with, off the list. */

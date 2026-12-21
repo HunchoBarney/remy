@@ -102,8 +102,8 @@ const Row = memo(function Row({ row, top, current, cursor, selected, picking, no
               {row.starred && <Star aria-label="Starred" className="size-3 shrink-0 fill-[#F4B242] text-[#F4B242]" />}
             </span>
             <span className="flex items-center gap-1.5 text-small text-muted-foreground">
-              {mark && <span className={cn("flex shrink-0 items-center gap-1 font-medium", mark.soon ? "text-coral" : "text-[#2F5BD3] dark:text-[#9DB8FF]")}>{row.sort?.due === undefined && <CornerUpLeft aria-hidden className="size-3" />}{mark.text}</span>}
-              {tags.slice(0, 2).map((label) => <span key={label.id} className="flex max-w-24 shrink-0 items-center gap-1 text-meta"><span aria-hidden className="size-1.5 shrink-0 rounded-[2px]" style={{ background: labelColor(label.name) }} /><span className="truncate">{leaf(label.name)}</span></span>)}
+              {mark && <span title={mark.text} className={cn("flex shrink-0 items-center gap-1 font-medium", mark.soon ? "text-coral" : "text-[#2F5BD3] dark:text-[#9DB8FF]")}>{mark.waits !== undefined && <CornerUpLeft aria-hidden className="size-3.5" />}{mark.waits === undefined ? mark.text : mark.waits > 0 && mark.waits + " d"}</span>}
+              {tags.map((label, i) => <span key={label.id} title={label.name} className="flex max-w-20 shrink-0 items-center gap-1 text-meta"><span aria-hidden className="size-1.5 shrink-0 rounded-[2px]" style={{ background: labelColor(label.name) }} />{i === 0 && <span className="truncate">{leaf(label.name)}</span>}</span>)}
               <span dir="auto" className="min-w-0 flex-1 truncate">{row.snippet}</span>
             </span>
           </span>
@@ -116,7 +116,7 @@ const Row = memo(function Row({ row, top, current, cursor, selected, picking, no
           <RowAct label={row.starred ? "Remove star" : "Star"} onClick={() => star(desk, [row])}><Star className={row.starred ? "fill-[#F4B242] text-[#F4B242]" : undefined} /></RowAct>
           <RowAct label={row.unread ? "Mark read" : "Mark unread"} onClick={() => row.unread ? change(desk, "read", [row]) : unread(desk, [row])}>{row.unread ? <MailOpen /> : <Mail />}</RowAct>
           {view !== "TRASH" && <RowAct label="Trash" onClick={() => change(desk, "trash", [row])}><Trash2 /></RowAct>}
-          <RowAct label={away(view, [row])} onClick={() => putAway(desk, [row])}>{away(view, [row]) === "Archive" ? <Archive /> : <Inbox />}</RowAct>
+          {view !== "DRAFT" && <RowAct label={away(view, [row])} onClick={() => putAway(desk, [row])}>{away(view, [row]) === "Archive" ? <Archive /> : <Inbox />}</RowAct>}
         </span>
       </div>
     </div>
@@ -138,9 +138,9 @@ function Bulk({ onLabel }: { onLabel: () => void }) {
   return (
     <div role="toolbar" aria-label="Selected conversations" className="flex h-9 items-center gap-0.5 rounded-xl bg-foreground/[0.06] pr-1 pl-3">
       <button type="button" className="mr-auto truncate font-medium outline-none focus-visible:underline" title="Select all" onClick={() => desk.select(list.rows.map(mailKey))}><span className="tabular">{selected.size}</span> selected</button>
-      <Act label={away(view, rows)} hint="E" onClick={() => putAway(desk)}>{away(view, rows) === "Archive" ? <Archive /> : <Inbox />}</Act>
+      {view !== "DRAFT" && <Act label={away(view, rows)} hint="E" onClick={() => putAway(desk)}>{away(view, rows) === "Archive" ? <Archive /> : <Inbox />}</Act>}
       {view !== "TRASH" && <Act label="Trash" hint="#" onClick={() => change(desk, "trash")}><Trash2 /></Act>}
-      {view !== "SPAM" && <Act label="Spam" hint="!" onClick={() => change(desk, "spam")}><ShieldAlert /></Act>}
+      {view !== "SPAM" && view !== "DRAFT" && <Act label="Spam" hint="!" onClick={() => change(desk, "spam")}><ShieldAlert /></Act>}
       <Act label={rows.every((row) => row.unread) ? "Mark read" : "Mark unread"} hint="⇧U" onClick={() => unread(desk)}>{rows.every((row) => row.unread) ? <MailOpen /> : <Mail />}</Act>
       <Act label="Label" hint="L" onClick={onLabel}><Tag /></Act>
       <Act label="Clear selection" hint="Esc" onClick={() => desk.select([])}><X /></Act>

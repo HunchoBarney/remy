@@ -134,6 +134,15 @@ export function webLink(href: string): string | undefined {
   } catch { return }
 }
 
+/** An empty picture the size of the one that isn't here yet, so the message keeps its shape. */
+function space(img: Element) {
+  const size = (name: string) => { const value = Number(img.getAttribute(name)); return value > 0 && value < 4_000 ? value : undefined }
+  const width = Math.round(size("width") ?? 240)
+  const height = Math.round(size("height") ?? Math.min(80, width / 3))
+  const bytes = [width & 255, width >> 8, height & 255, height >> 8]
+  return "data:image/gif;base64," + btoa("GIF89a" + String.fromCharCode(...bytes) + "\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x01D\0;")
+}
+
 const QUOTES = '.gmail_quote_container, .gmail_quote, .yahoo_quoted, .protonmail_quote, .moz-cite-prefix, blockquote[type="cite"], #appendonsend, #divRplyFwdMsg'
 
 /** Marks the earlier messages a reply carries below it, unless he'd be left with nothing or something was written after them. */
@@ -148,7 +157,9 @@ function fold(body: HTMLElement) {
   if (!rest && after.some((node) => node.textContent?.trim() && !quotes(node))) return false
   const range = [...body.querySelectorAll("*")].filter((el) => el.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING && !el.contains(start))
   if (!range.some((el) => el.tagName === "IMG" || el.textContent?.trim()) && !(body.textContent ?? "").split(first.textContent ?? "")[0].trim()) return false
-  for (const node of [start, ...after]) {
+  const before: ChildNode[] = []
+  for (let node = start.previousSibling; node && (node.nodeName === "BR" || !node.textContent?.trim()) && !(node as Element).querySelector?.("img"); node = node.previousSibling) if (node.nodeName !== "IMG" && node.nodeName !== "HR") before.push(node)
+  for (const node of [...before, start, ...after]) {
     if (node.nodeType === 1) (node as Element).classList.add("remy-quote")
     else if (node.textContent?.trim()) {
       const span = body.ownerDocument.createElement("span")
@@ -203,7 +214,7 @@ export function cleanMail(source: string, { pictures = false, dark = false }: { 
       let cid = src.slice(4)
       try { cid = decodeURIComponent(cid) } catch { /* sent unescaped */ }
       cids.add(cid)
-      el.removeAttribute("src")
+      el.setAttribute("src", space(el))
       el.setAttribute("data-cid", cid)
       seen++
     } else if (/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);/i.test(src)) seen++
@@ -212,7 +223,7 @@ export function cleanMail(source: string, { pictures = false, dark = false }: { 
       if (pictures) el.setAttribute("src", src.replace(/^http:/i, "https:"))
       else {
         blocked++
-        el.removeAttribute("src")
+        el.setAttribute("src", space(el))
         el.setAttribute("data-blocked", "")
       }
     } else el.remove()
@@ -270,11 +281,13 @@ export function pretends(text: string, href: string): string | undefined {
 }
 
 const BASE = `
-html,body{height:auto!important;min-height:0!important;max-height:none!important;overflow:hidden!important}
+html,body{height:auto!important;min-height:0!important;max-height:none!important}
+html{overflow:hidden!important}
+body{overflow:visible!important}
 body{margin:0;color:#1b1e26;background:#fff;font:14px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;overflow-wrap:anywhere;-webkit-text-size-adjust:none}
 #remy-mail{display:flow-root}
 img{max-width:100%}
-img[data-blocked],img[data-cid]:not([src]){background:rgb(127 127 140/.12);border-radius:4px}
+img[data-blocked],img[data-cid]{background:rgb(127 127 140/.12);border-radius:4px}
 pre{white-space:pre-wrap}
 a[href],a[data-mailto]{cursor:pointer}
 a[data-mailto]{color:#2f5bd3;text-decoration:underline;outline:none}
@@ -284,6 +297,7 @@ html.plain body{background:transparent;color:#1b1e26}
 html.plain a{color:#2f5bd3}
 html.plain blockquote{margin:0;padding-left:12px;border-left:2px solid rgb(127 127 140/.3)}
 html.plain p{margin:0 0 .85em}
+html.plain p:last-child{margin-bottom:0}
 html.dark{color-scheme:dark}
 html.dark body{color:#f5f5f7}
 html.dark a{color:#8fb0ff}

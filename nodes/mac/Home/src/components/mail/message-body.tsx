@@ -80,7 +80,7 @@ function Frame({ message, account, mail, dark, pictures, onBlank }: { message: M
         const file = message.inline?.[cid]
         if (file) void desk.file(account, message.id, file, true).then(({ url }) => {
           if (!live || !url.startsWith("data:image/")) return
-          for (const image of inside.querySelectorAll<HTMLImageElement>("img[data-cid]")) if (image.dataset.cid === cid) image.src = url
+          for (const image of inside.querySelectorAll<HTMLImageElement>("img[data-cid]")) if (image.dataset.cid === cid) { image.src = url; image.style.background = "none" }
           settle(8)
         }, () => {})
       }

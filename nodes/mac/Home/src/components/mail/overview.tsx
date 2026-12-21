@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { useMemo, type ReactNode } from "react"
 import { PersonAvatar } from "@/components/person"
 import { clock } from "@/lib/clock"
 import type { MailRow } from "@/lib/mail"
@@ -38,7 +38,10 @@ function Part({ title, rows }: { title: string; rows: MailRow[] }): ReactNode {
 
 /** Beside the list while nothing is open: what's waiting on him, then what's due, then what's new. */
 export function Overview() {
-  const { rows } = useMail((state) => state.list)
+  const desk = useDesk()
+  const list = useMail((state) => state.list)
+  const mailbox = useMail((state) => state.mailbox)
+  const rows = useMemo(() => desk.inbox(), [desk, list, mailbox])
   const used = new Set<string>()
   const take = (want: (row: MailRow) => boolean, limit: number) => rows.filter((row) => !used.has(mailKey(row)) && want(row)).slice(0, limit).map((row) => { used.add(mailKey(row)); return row })
   const today = new Date(clock()).setHours(0, 0, 0, 0)

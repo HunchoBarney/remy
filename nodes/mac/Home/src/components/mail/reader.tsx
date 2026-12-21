@@ -31,9 +31,9 @@ function Bar({ row, narrow, onLabel }: { row?: MailRow; narrow: boolean; onLabel
   return (
     <div role="toolbar" aria-label="Conversation" className="flex h-9 shrink-0 items-center gap-0.5 px-2">
       <Act label={narrow ? "Back" : "Close"} hint="Esc" onClick={() => desk.go(undefined)}>{narrow ? <ChevronLeft /> : <X />}</Act>
-      <Act label={back ? "Move to Inbox" : row && !inLabel(row, "INBOX") ? "Move to Inbox" : "Archive"} hint="E" disabled={!row} onClick={() => putAway(desk, rows)}>{row && inLabel(row, "INBOX") && !back ? <Archive /> : <Inbox />}</Act>
+      {label !== "DRAFT" && <Act label={back ? "Move to Inbox" : row && !inLabel(row, "INBOX") ? "Move to Inbox" : "Archive"} hint="E" disabled={!row} onClick={() => putAway(desk, rows)}>{row && inLabel(row, "INBOX") && !back ? <Archive /> : <Inbox />}</Act>}
       {label !== "TRASH" && <Act label="Trash" hint="#" disabled={!row} onClick={() => change(desk, "trash", rows)}><Trash2 /></Act>}
-      {label !== "SPAM" && <Act label="Spam" hint="!" disabled={!row} onClick={() => change(desk, "spam", rows)}><ShieldAlert /></Act>}
+      {label !== "SPAM" && label !== "DRAFT" && <Act label="Spam" hint="!" disabled={!row} onClick={() => change(desk, "spam", rows)}><ShieldAlert /></Act>}
       <Act label="Mark unread" hint="⇧U" disabled={!row} onClick={() => unread(desk, rows)}><Mail /></Act>
       <Act label={row?.starred ? "Remove star" : "Star"} hint="S" pressed={row?.starred} disabled={!row} onClick={() => star(desk, rows)}><Star className={row?.starred ? "fill-[#F4B242] text-[#F4B242]" : undefined} /></Act>
       <Act label="Label" hint="L" disabled={!row} onClick={onLabel}><Tag /></Act>
@@ -122,7 +122,6 @@ function Going({ out }: { out: MailOut }) {
       {out.compose && <p dir="auto" className="line-clamp-4 text-[14px] leading-[1.55] whitespace-pre-wrap text-muted-foreground">{out.compose.text}</p>}
       <p role="status" className="mt-1.5 flex items-center gap-2 text-small">
         <span className={cn("min-w-0 flex-1 truncate", stuck ? "text-coral" : "text-muted-foreground")}>{out.state === "failed" ? "Not sent" + (out.error ? " · " + out.error : "") : out.state === "unsure" ? "Gmail didn’t say it was sent" : "Sending"}</span>
-        {out.state === "held" && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => void desk.takeBack(out.key)}>Undo</Button>}
         {stuck && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.reopen(out.key)}>Open</Button>}
         {stuck && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => desk.clearOut(out.key)}>Dismiss</Button>}
       </p>
@@ -205,7 +204,7 @@ function Conversation({ thread, row, ...handOff }: { thread: MailThread; row?: M
         ))}
       </div>
       {composer ? <div className="mt-3 px-3"><Writer key={composer.key} composer={composer} onClose={close} /></div> : last && (
-        <div className="mt-3 flex gap-2 pr-3 pl-[60px]">
+        <div className="mt-3 flex flex-wrap gap-2 px-3">
           <Button size="sm" variant="pill" className="rounded-full px-3.5" onClick={() => desk.answer(thread, "reply")}><CornerUpLeft /> Reply</Button>
           {many && <Button size="sm" variant="pill" className="rounded-full px-3.5" onClick={() => desk.answer(thread, "all")}><ReplyAll /> Reply all</Button>}
           <Button size="sm" variant="pill" className="rounded-full px-3.5" onClick={() => desk.forward(thread)}><Forward /> Forward</Button>
