@@ -499,8 +499,8 @@ final class HomeLink {
         case "account.sign_out":
             guard features?.contains("account.sign_out") == true else { return window.send(["type": "error", "id": id, "error": "Signing out isn't available yet."]) }
             Task {
-                guard await window.stopCodeForSignOut() else {
-                    return window.send(["type": "error", "id": id, "error": "Code couldn’t confirm its task stopped, so you’re still signed in."])
+                if let held = await window.prepareSignOut() {
+                    return window.send(["type": "error", "id": id, "error": held])
                 }
                 let result = await signOut?() ?? .failed
                 window.signOutFinished()

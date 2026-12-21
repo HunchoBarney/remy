@@ -196,14 +196,15 @@ final class CodeHostTests: XCTestCase {
         let host = window.codeHost
         let owner = UUID()
         try host.attach(to: WKWebView(), account: owner)
-        let refused = await window.stopCodeForSignOut()
-        XCTAssertFalse(refused)
+        let refused = await window.prepareSignOut()
+        XCTAssertEqual(refused, "Code couldn’t confirm its task stopped, so you’re still signed in.")
         XCTAssertTrue(host.installed)
         XCTAssertFalse(host.sealed)
         XCTAssertEqual(tally.retries, 1)
-        let stopped = await window.stopCodeForSignOut()
-        XCTAssertTrue(stopped)
+        let ready = await window.prepareSignOut()
+        XCTAssertNil(ready)
         XCTAssertFalse(host.installed)
+        XCTAssertTrue(host.sealed)
         XCTAssertThrowsError(try host.attach(to: WKWebView(), account: owner))
         window.signOutFinished()
         XCTAssertFalse(host.sealed)
@@ -235,6 +236,51 @@ final class CodeHostTests: XCTestCase {
         try host.attach(to: other, account: first)
         XCTAssertFalse(host.needsNewDocument, "a new page starts with no account")
         await stops(host)
+    }
+
+    @MainActor func testCancellingAtNotesLeavesRunningCodeUntouched() async throws {
+        let (window, tally, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        let page = WKWebView()
+        let owner = UUID()
+        try host.attach(to: page, account: owner)
+        window.closeNotes = { $0(false) }
+        var answers: [Bool] = []
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateLater)
+        XCTAssertEqual(answers, [false])
+        window.closeBeforeRemoval { tally.removed += 1 }
+        let signOut = await window.prepareSignOut()
+        XCTAssertEqual(signOut, "Notes is still open, so you’re still signed in.")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(tally.closes, 0, "no Stop was asked for")
+        XCTAssertEqual(tally.removed, 0)
+        XCTAssertTrue(host.serves(owner, on: page))
+        XCTAssertFalse(host.sealed)
+        XCTAssertFalse(window.leaving)
+        await stops(host)
+    }
+
+    @MainActor func testNotesSavesBeforeCodeIsSealedAndStopped() async throws {
+        let (window, _, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        try host.attach(to: WKWebView(), account: UUID())
+        var events: [String] = []
+        window.closeNotes = { finish in
+            events.append(host.sealed ? "notes sealed" : "notes")
+            finish(true)
+        }
+        let close = host.close
+        host.close = { sessions in
+            events.append(host.sealed ? "stop sealed" : "stop")
+            return await close(sessions)
+        }
+        var answers: [Bool] = []
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateLater)
+        for _ in 0..<100 where answers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(answers, [true])
+        XCTAssertEqual(events, ["notes", "stop sealed"])
     }
 }
 

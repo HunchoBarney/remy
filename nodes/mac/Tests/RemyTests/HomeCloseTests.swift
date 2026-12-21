@@ -54,6 +54,26 @@ struct HomeCloseTests {
         #expect(replies == [discard])
     }
 
+    @Test(arguments: zip([false, true, true], [true, true, false]))
+    func leavingRunsNotesFirstThenSealsThenStopsCode(allowed: Bool, stopped: Bool) async {
+        var events: [String] = []
+        let (answered, answer) = AsyncStream.makeStream(of: Bool.self)
+        HomeClose.leave(notes: { events.append("notes"); $0(allowed) }, seal: { events.append("seal") },
+                        unseal: { events.append("unseal") }, stop: { events.append("stop"); return stopped }) {
+            events.append("reply")
+            answer.yield($0)
+        }
+        var replies: [Bool] = []
+        for await reply in answered {
+            replies.append(reply)
+            break
+        }
+        let expected = !allowed ? ["notes", "reply"]
+            : stopped ? ["notes", "seal", "stop", "reply"] : ["notes", "seal", "stop", "unseal", "reply"]
+        #expect(events == expected)
+        #expect(replies == [allowed && stopped])
+    }
+
     @Test func aSaveThatNeverAnswersFallsBackToTheDiscardPrompt() async {
         let gate = HomeClose()
         gate.flushLimit = .milliseconds(20)
