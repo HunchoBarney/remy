@@ -71,7 +71,10 @@ export npm_config_cache="$VENDOR/npm-cache"
 [ "$("$NODE" --version)" = "v$NODE_VERSION" ] || { echo "build-code-server: expected Node $NODE_VERSION" >&2; exit 1; }
 
 codex_dir="$VENDOR/codex-$CODEX_VERSION-$codex_target"
-if [ ! -x "$codex_dir/bin/codex" ] || [ "$(cat "$codex_dir/.pinned" 2>/dev/null)" != "$codex_sha" ]; then
+# Only what T3 and a read-only turn run (README "Bundled Codex"); codex-exec-server and
+# codex-resources (voice) stay out, and test/codex-turn.mjs fails if a turn needs them.
+codex_keep=(codex-package.json bin/codex bin/codex-code-mode-host codex-path/rg)
+if [ ! -x "$codex_dir/bin/codex" ] || [ "$(cat "$codex_dir/.pinned" 2>/dev/null)" != "$codex_sha ${codex_keep[*]}" ]; then
     curl -fsSL --retry 3 -o "$work/codex.tar.gz" \
         "https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/codex-package-$codex_target.tar.gz"
     echo "$codex_sha  $work/codex.tar.gz" | sha256 -c - >/dev/null
@@ -81,7 +84,9 @@ if [ ! -x "$codex_dir/bin/codex" ] || [ "$(cat "$codex_dir/.pinned" 2>/dev/null)
     rm -f "$work/codex.tar.gz"
     "$NODE" -e 'const m = require(process.argv[1]); if (m.version !== process.argv[2] || m.target !== process.argv[3] || m.entrypoint !== "bin/codex") { console.error("build-code-server: unexpected Codex package"); process.exit(1); }' \
         "$codex_dir/codex-package.json" "$CODEX_VERSION" "$codex_target"
-    echo "$codex_sha" > "$codex_dir/.pinned"
+    # Hashed straight from the checked archive, so the staged copy is checked against it.
+    (cd "$codex_dir" && sha256 "${codex_keep[@]}") > "$codex_dir/.kept.sha256"
+    echo "$codex_sha ${codex_keep[*]}" > "$codex_dir/.pinned"
 fi
 
 (cd "$ROOT/vendor/t3code" && "$node_dir/bin/npx" --yes "pnpm@$PNPM_VERSION" install --frozen-lockfile --ignore-scripts \
@@ -98,12 +103,17 @@ rm -rf "$next"
 mkdir -p "$next/licenses"
 cp "$ROOT/vendor/t3code/LICENSE" "$next/licenses/T3CODE-LICENSE"
 cp "$node_dir/LICENSE" "$next/licenses/NODE-LICENSE"
-# OpenAI's package as published, after the bundle check: Codex keeps its own login, which T3's patches drop.
-cp -Rp "$codex_dir" "$next/codex"
-rm -f "$next/codex/.pinned"
+# OpenAI's files as published, after the bundle check: Codex keeps its own login, which T3's patches drop.
+for f in "${codex_keep[@]}"; do
+    mkdir -p "$(dirname "$next/codex/$f")"
+    cp -p "$codex_dir/$f" "$next/codex/$f"
+done
+(cd "$next/codex" && sha256 -c "$codex_dir/.kept.sha256" >/dev/null) || { echo "build-code-server: the staged Codex does not match its package" >&2; exit 1; }
 [ "$("$next/codex/bin/codex" --version)" = "codex-cli $CODEX_VERSION" ] || { echo "build-code-server: the staged Codex is not $CODEX_VERSION" >&2; exit 1; }
 # The helper as Swift spawns it: hello finds the staged Codex (signed out, not unavailable), then shutdown, exit 0.
 "$NODE" "$MAC/CodeServer/test/smoke-helper.mjs" "$next/remy-code-server" --codex
+# A read-only turn on the staged Codex against a local stand-in model, with no account or network.
+"$NODE" "$MAC/CodeServer/test/codex-turn.mjs" "$next/codex"
 echo "$stamp" > "$next/.inputs"
 rm -rf "$OUT"
 mv "$next" "$OUT"

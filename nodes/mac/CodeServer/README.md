@@ -10,7 +10,7 @@
 - `src/t3server.ts`: starts and stops the T3 child (ephemeral loopback port, one-time bootstrap token on fd 3).
 - `src/t3client.ts`: the typed RPC socket.
 - `src/jsonl.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
-- `test/`: unit tests, end-to-end tests, the idle measurement, and `fake-codex/`.
+- `test/`: unit tests, end-to-end tests, the idle measurement, `fake-codex/`, and `codex-turn.mjs`, which the build runs on the staged Codex.
 
 ## Build and test
 
@@ -52,7 +52,23 @@ node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
 - `--server-entry`: how to start T3. A `.mjs` or `.js` file runs with this Node (in development, `vendor/t3code/apps/server/dist/bin.mjs`). Anything else is run as a helper executable, with `--remy-t3`. The default is `process.execPath --remy-t3`, the helper's own executable.
 - `--idle-exit-seconds`: defaults to 120. 0 turns idle exit off.
 
-**Codex.** The helper ships the Codex release T3 pins (0.166.0), as OpenAI publishes it, in `codex/` beside the real executable. `scripts/build-code-server.sh` fetches the package for the build machine's platform and checks it against the SHA-256 in T3's `CodexInstallation.ts`, refusing to build if T3's pin has moved. The adapter puts `codex/bin` first on T3's `PATH`, so T3 resolves it as a local Codex: nothing is downloaded at run time, T3's managed install and update checks never run, and the person's own `codex` is never on that `PATH`. Codex itself only runs when a task or sign-in needs it; T3 checks its version once and caches the result. A Codex T3 cannot find reads `unavailable` in `hello` and `auth`, never `signedOut`. Licences: Codex Apache-2.0 with its NOTICE, and its bundled ripgrep MIT or Unlicense (`nodes/mac/ThirdParty/Codex/`); the package's voice resources carry their own notices in `codex/codex-resources/voice/`.
+**Codex.** The helper ships the Codex release T3 pins (0.166.0), as OpenAI publishes it, in `codex/` beside the real executable. `scripts/build-code-server.sh` fetches the package for the build machine's platform and checks it against the SHA-256 in T3's `CodexInstallation.ts`, refusing to build if T3's pin has moved. The adapter puts `codex/bin` first on T3's `PATH`, so T3 resolves it as a local Codex: nothing is downloaded at run time, T3's managed install and update checks never run, and the person's own `codex` is never on that `PATH`. Codex itself only runs when a task or sign-in needs it; T3 checks its version once and caches the result. A Codex T3 cannot find reads `unavailable` in `hello` and `auth`, never `signedOut`. Licences: Codex Apache-2.0 with its NOTICE, and its bundled ripgrep MIT or Unlicense (`nodes/mac/ThirdParty/Codex/`).
+
+**Bundled Codex.** Only the package files that sign-in and read-only turns run are staged, each checked against a SHA-256 taken from the verified archive:
+
+- `bin/codex` is the app server itself.
+- `bin/codex-code-mode-host` stays because T3 accepts a native `codex` on `PATH` only with this host beside it (`CodexInstallation.localKind`). Without it, `hello` reads `unavailable`. Codex also runs it for code mode, which a model's catalog entry can turn on.
+- `codex-path/rg` stays because Codex puts `codex-path` first on its commands' `PATH`, and a Mac has no `rg` of its own.
+- `codex-package.json` is the package's manifest.
+- `bin/codex-exec-server` stays out. It serves remote and deferred executors; local turns run their commands in `codex` itself.
+- `codex-resources/voice` stays out. It is Codex's own voice input, which Remy does not use.
+
+Codex's own install check (`app-server-daemon/src/prepare_install.rs`) asks for the same four files. After staging, `test/codex-turn.mjs` runs two turns on the staged `codex app-server` against a local stand-in for the Responses API, with no account and no network:
+
+1. T3's read-only turn (`readOnly`, `untrusted`) with both checks allowed. It reads a note and runs the bundled `rg`.
+2. A turn with no approvals, where the read-only sandbox must refuse a write.
+
+The build fails if either turn needs a dropped file.
 
 T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. Its stdin is a pipe that the adapter holds open and never writes, and its environment has `REMY_EXIT_ON_STDIN_CLOSE=1`. With U2's patch, T3 exits on that end of input, so a SIGKILLed adapter takes T3 down with it. The adapter sets that variable only on T3's environment and never reads or needs it itself. T3's environment also drops any inherited `CODEX_HOME`, because T3's agent-session scanner would follow it; the managed Codex home comes from `REMY_CODEX_HOME` or its default. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
 
