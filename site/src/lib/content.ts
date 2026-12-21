@@ -25,7 +25,7 @@ export const examples = [
   },
   {
     kind: "Multi-step tasks",
-    note: "Remy works through them, and asks before it sends.",
+    note: "Remy works through them. On Mac and Windows, Remy asks you to approve sensitive actions, like sending a message or deleting a file.",
     phrases: [
       "Reply to Dana that Monday works",
       "Put what’s due in that email on my calendar",

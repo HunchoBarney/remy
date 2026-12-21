@@ -38,7 +38,7 @@ export type Plan = {
   name: string;
   tagline: string;
   price: Record<Billing, number>;
-  yearly?: { billed: string; badge: string };
+  yearly?: { billed: string; badge: string; period?: string };
   features: string[];
   popular?: boolean;
 };
@@ -185,7 +185,10 @@ function DigitWheel({ digit, delay }: { digit: number; delay: number }) {
 function Price({ plan, billing }: { plan: Plan; billing: Billing }) {
   const value = plan.price[billing];
   const digits = String(value).split("").map(Number);
-  const period = billing === "yearly" && plan.yearly ? "a year" : "a month";
+  const period =
+    billing === "yearly" && plan.yearly
+      ? (plan.yearly.period ?? "a year")
+      : "a month";
   const note =
     billing === "yearly" ? (plan.yearly?.billed ?? "Monthly only") : null;
   const [rolls, setRolls] = useState(false);
