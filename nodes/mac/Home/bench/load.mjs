@@ -129,6 +129,9 @@ const scenarios = {
     return { idle: await measure("idle") }
   },
   "idle-reduce-motion": async (_page, measure) => ({ idle: await measure("idle") }),
+  // Focused and visible with nothing on Home that moves: no running work, no countdown, the dither off. Only the
+  // blinks and the idle glance are left, and they run as Web Animations, so the page itself should ask for no frames.
+  "idle-still": async (_page, measure) => ({ idle: await measure("idle") }),
   "home": async (page, measure) => ({ active: await measure("active", () => wheel(page, windowMs - 500, "main .overflow-y-auto, .overflow-y-auto")), settled: await measure("settled") }),
   "chat": view("Chat", async (page) => {
     const box = page.getByRole("textbox", { name: "Ask Remy" }).last()
@@ -142,7 +145,7 @@ const scenarios = {
   "bots": view("Bots", (page) => page.getByText("Brief writer").first().waitFor({ timeout: 5000 })),
 }
 const hiddenGuard = ["idle-hidden", "notes-graph-hidden"]
-const guarded = [...hiddenGuard, "idle-reduce-motion"]
+const guarded = [...hiddenGuard, "idle-reduce-motion", "idle-still"]
 scenarios["notes-graph-hidden"] = async (page, measure) => {
   await nav(page, "Notes & Memory"); await page.getByRole("tab", { name: "Memory" }).click().catch(() => {})
   // Past the 15 s answer timer each request Notes sent on opening sets (client.ts ANSWER_MS): those are one-offs.
@@ -161,7 +164,7 @@ async function run(engine, browserType, name) {
     page.on("pageerror", (e) => errors.push(e.message))
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null
     if (cdp) await cdp.send("Performance.enable")
-    await page.addInitScript((flag("no-dither") ? 'localStorage.setItem("remy.dither", "off");\n' : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
+    await page.addInitScript((flag("no-dither") || name === "idle-still" ? 'localStorage.setItem("remy.dither", "off");\n' : "") + (name === "idle-still" ? "window.__benchStill = true;\n" : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
     await page.goto(origin + "/index.html")
     await page.waitForTimeout(settleMs)
     const metrics = async () => cdp ? Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value])) : {}
@@ -287,6 +290,10 @@ if (guard) {
   for (const name of hiddenGuard) for (const r of results["chromium " + name] ?? []) {
     const w = r.idle
     if (w.jsWakeups > budget.hiddenJsWakeupsPerSec) problems.push(name + ": " + w.jsWakeups + " JS wakeups/s while hidden (budget " + budget.hiddenJsWakeupsPerSec + "): " + JSON.stringify(w.top))
+  }
+  for (const r of results["chromium idle-still"] ?? []) {
+    const w = r.idle
+    if (w.rafPerSec > budget.stillFramesPerSec || w.infinite > 0) problems.push("Still Home: " + w.rafPerSec + " frames/s (budget " + budget.stillFramesPerSec + ") and " + w.infinite + " endless animations (" + w.infiniteNames.join(", ") + ") with nothing moving: " + JSON.stringify(w.top))
   }
   for (const r of results["chromium idle-reduce-motion"] ?? []) {
     const w = r.idle

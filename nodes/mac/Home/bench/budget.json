@@ -1,6 +1,7 @@
 {
-  "_note": "Checked by npm run bench:load -- --guard in CI (bench/load.mjs, Chromium). initialJsGzipBytes: the JS index.html loads before first paint, gzip. hiddenJsWakeupsPerSec: Home's own timers, animation frames and idle callbacks per second while the window is hidden (the stand-in brain's are not counted). reduceMotionFramesPerSec: animation frames per second on an idle Home under Reduce Motion, which must also run no endless animations.",
+  "_note": "Checked by npm run bench:load -- --guard in CI (bench/load.mjs, Chromium). initialJsGzipBytes: the JS index.html loads before first paint, gzip. hiddenJsWakeupsPerSec: Home's own timers, animation frames and idle callbacks per second while the window is hidden (the stand-in brain's are not counted). reduceMotionFramesPerSec: animation frames per second on an idle Home under Reduce Motion, which must also run no endless animations. stillFramesPerSec: animation frames per second the page asks for on a focused, visible Home with nothing running (no work, no countdown, dither off), where only the blinks and the idle glance move and run as Web Animations; no endless animations either.",
   "initialJsGzipBytes": 345000,
   "hiddenJsWakeupsPerSec": 0.5,
-  "reduceMotionFramesPerSec": 0.5
+  "reduceMotionFramesPerSec": 0.5,
+  "stillFramesPerSec": 0.5
 }

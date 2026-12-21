@@ -82,12 +82,37 @@ function Arm({ index, press, x, y, id }: { index: number; press: MotionValue<num
   )
 }
 
+/**
+ * A blink: both eyes squash to a tenth of their height about their centre line and open again, 70 ms closing and
+ * 130 ms opening. The browser runs it as a Web Animation, so it costs no script frames.
+ */
+function blinkEyes(el: SVGPathElement | null, cy: number) {
+  if (!el?.animate) return
+  el.style.transformOrigin = `0px ${cy}px`
+  el.animate([
+    { transform: "scaleY(1)", easing: "cubic-bezier(0.77, 0, 0.175, 1)" },
+    { transform: "scaleY(0.1)", offset: 0.35, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
+    { transform: "scaleY(1)" },
+  ], { duration: 200 })
+}
+
+/** The idle glance: the eyes slide sideways by `x` in 240 ms, as a Web Animation, and stay there. */
+function glanceTo(el: SVGGElement | null, x: number) {
+  if (!el) return
+  const from = el.style.transform || "translateX(0px)"
+  const to = `translateX(${x}px)`
+  if (from === to) return
+  el.style.transform = to
+  el.animate?.([{ transform: from }, { transform: to }], { duration: 240, easing: "cubic-bezier(0.77, 0, 0.175, 1)" })
+}
+
 export function RemyCharacter({ state = "idle", level = 0, size = 28, className, label }: { state?: CharacterState; level?: number; size?: number; className?: string; label?: string }) {
   const id = useId().replace(/:/g, "")
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()
   const pose = { dx: useMotionValue(rest.dx), cy: useMotionValue(rest.cy), rx: useMotionValue(rest.rx), top: useMotionValue(rest.top), bottom: useMotionValue(rest.bottom) }
-  const open = useMotionValue(1)
+  const eyesRef = useRef<SVGPathElement>(null)
+  const glanceRef = useRef<SVGGElement>(null)
   const presses = [useMotionValue(0), useMotionValue(0), useMotionValue(0), useMotionValue(0)]
   const offsets = arms.map(() => ({ x: useMotionValue(0), y: useMotionValue(0) }))
   const listening = useMotionValue(0)
@@ -99,7 +124,7 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
   const shown = useRef(0)
   const target = useRef(0)
   target.current = level
-  const d = useTransform([pose.dx, pose.cy, pose.rx, pose.top, pose.bottom, open] as MotionValue<number>[], (v: number[]) => eyes(v[0], v[1], v[2], v[3] * v[5], v[4] * v[5]))
+  const d = useTransform([pose.dx, pose.cy, pose.rx, pose.top, pose.bottom] as MotionValue<number>[], (v: number[]) => eyes(v[0], v[1], v[2], v[3], v[4]))
   const squash = useTransform(stretch, (s) => 2 - s)
 
   const to = (p: Pose, transition: object) => {
@@ -131,8 +156,8 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
     const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms))
     if (state === "idle") {
       const look = () => later(9000 + Math.random() * 7000, () => {
-        to({ ...rest, dx: Math.random() < 0.5 ? -2.6 : 2.6 }, glance)
-        later(600 + Math.random() * 500, () => { to(rest, glance); look() })
+        glanceTo(glanceRef.current, Math.random() < 0.5 ? -2.6 : 2.6)
+        later(600 + Math.random() * 500, () => { glanceTo(glanceRef.current, 0); look() })
       })
       look()
     }
@@ -146,7 +171,7 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
     }
     return () => {
       timers.forEach(clearTimeout)
-      if (state === "idle") to(rest, glance)
+      if (state === "idle") glanceTo(glanceRef.current, 0)
       if (state === "acting") animate(presses[1], 0, { duration: 0.16, ease: "easeOut" })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -155,18 +180,16 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
   useEffect(() => {
     if (state === "done" || state === "error" || reduce || !awake) return
     let timer: ReturnType<typeof setTimeout>
-    const blink = () => {
+    const blink = (wait: number) => {
       timer = setTimeout(() => {
-        animate(open, 0.1, { duration: 0.07, ease: [0.77, 0, 0.175, 1] })
-        timer = setTimeout(() => { animate(open, 1, { duration: 0.13, ease: [0.23, 1, 0.32, 1] }); blink() }, 70)
-      }, 3500 + Math.random() * 3500)
+        blinkEyes(eyesRef.current, pose.cy.get())
+        blink(70 + 3500 + Math.random() * 3500)
+      }, wait)
     }
-    blink()
-    return () => {
-      clearTimeout(timer)
-      animate(open, 1, { duration: 0.13, ease: [0.23, 1, 0.32, 1] })
-    }
-  }, [state, reduce, awake, open])
+    blink(3500 + Math.random() * 3500)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, reduce, awake])
 
   useEffect(() => {
     const moving = state === "listening" || state === "speaking" || state === "thinking"
@@ -201,7 +224,9 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
       <motion.g style={{ x: shake, y: useTransform(lift, (v) => -v), scaleY: stretch, scaleX: squash, originX: 0.5, originY: 1 }}>
         {arms.map((_, i) => <Arm key={i} index={i} press={presses[i]} x={offsets[i].x} y={offsets[i].y} id={id} />)}
         <circle cx="50" cy="50" r="19" className="fill-white dark:fill-black" />
-        <motion.path d={d} className="fill-ink dark:fill-paper" />
+        <g ref={glanceRef}>
+          <motion.path ref={eyesRef} d={d} className="fill-ink dark:fill-paper" />
+        </g>
         <motion.path d="M77.96,8.55A50,50 0 0 1 91.45,22.04" fill="none" strokeWidth="4" strokeLinecap="round" className="stroke-ink dark:stroke-paper" style={{ opacity: signal }} />
       </motion.g>
     </svg>
