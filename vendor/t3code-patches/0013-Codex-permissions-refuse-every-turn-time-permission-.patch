@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 09:30:19 +0000
+Subject: [PATCH 13/14] Codex permissions: refuse every turn-time permission
+ request before anyone is asked, so no answer widens a turn's sandbox or
+ network
+
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+index 6678cc0..fc13f65 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+@@ -7250,7 +7250,7 @@ describe("CodexAdapter file-change approval paths", () => {
+   );
+ 
+   it.effect(
+-    "shows what an approval grants apart from the model's reason and classifies sandbox entry permissions",
++    "shows what an approval grants apart from the model's reason and refuses permission requests unasked",
+     () =>
+       Effect.gen(function* () {
+         const reason = "Needed to build the project.";
+@@ -7270,20 +7270,25 @@ describe("CodexAdapter file-change approval paths", () => {
+           ...addA,
+           path: `/w/${String(index).padStart(2, "0")}.ts`,
+         }));
++        const permissionAnswers = yield* Ref.make<ReadonlyArray<unknown>>([]);
++        const recordPermissionAnswer = (answer: unknown) =>
++          Ref.update(permissionAnswers, (answers) => [...answers, answer]);
+         const { harness, thread } = yield* openCodexHarness({
+           scenario: "approval-scope-and-entries",
+           client: {
+             onTurnStart: ({ threadId, turnId, controller }) =>
+               Effect.gen(function* () {
+-                yield* controller.sendServerRequest("item/permissions/requestApproval", {
+-                  threadId,
+-                  turnId,
+-                  itemId: "permissions",
+-                  cwd: "/w",
+-                  startedAtMs: 2,
+-                  reason,
+-                  permissions,
+-                });
++                yield* controller
++                  .sendServerRequest("item/permissions/requestApproval", {
++                    threadId,
++                    turnId,
++                    itemId: "permissions",
++                    cwd: "/w",
++                    startedAtMs: 2,
++                    reason,
++                    permissions,
++                  })
++                  .pipe(Effect.flatMap(recordPermissionAnswer));
+                 yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
+                   threadId,
+                   turnId,
+@@ -7319,49 +7324,50 @@ describe("CodexAdapter file-change approval paths", () => {
+                   parsedCmd: [],
+                   reason,
+                 });
+-                yield* controller.sendServerRequest("item/permissions/requestApproval", {
+-                  threadId,
+-                  turnId,
+-                  itemId: "read-glob",
+-                  cwd: "/w",
+-                  startedAtMs: 2,
+-                  permissions: {
+-                    fileSystem: {
+-                      entries: [
+-                        { access: "read", path: { type: "glob_pattern", pattern: "/w/docs/**" } },
+-                      ],
++                yield* controller
++                  .sendServerRequest("item/permissions/requestApproval", {
++                    threadId,
++                    turnId,
++                    itemId: "read-glob",
++                    cwd: "/w",
++                    startedAtMs: 2,
++                    permissions: {
++                      fileSystem: {
++                        entries: [
++                          { access: "read", path: { type: "glob_pattern", pattern: "/w/docs/**" } },
++                        ],
++                      },
+                     },
+-                  },
+-                });
++                  })
++                  .pipe(Effect.flatMap(recordPermissionAnswer));
+                 yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+               }),
+           },
+         });
+         const turn = yield* thread.startTurn("Approve.");
+         const seen: Array<OrchestrationV2RuntimeRequest> = [];
+-        for (let i = 0; i < 5; i++) {
++        for (let i = 0; i < 3; i++) {
+           const req = yield* turn.awaitRequest((r) => !seen.some((s) => s.id === r.id));
+           seen.push(req);
+           yield* turn.respond({ requestId: req.id, decision: "accept" });
+         }
+         yield* turn.awaitTerminal();
+         assert.deepEqual(
+-          seen.slice(0, 4).map((pending) => {
++          seen.map((pending) => {
+             const item = approvalItem(harness, pending);
+             return [item?.prompt, item?.reason];
+           }),
+           [
+-            [
+-              "write /w/out\nwrite / (entire filesystem)\nread /w/docs/**/*.md\nwrite unknown path\nnetwork",
+-              reason,
+-            ],
+             ["pnpm install\ncwd /w/app\nnetwork https example.com", reason],
+             [[...manyFiles.map((file) => `add ${file.path}`), "write /w"].join("\n"), reason],
+             ["pnpm run build\ncwd /w/app", reason],
+           ],
+         );
+-        assert.equal(seen[0]?.kind, "file-change");
+-        assert.equal(seen[4]?.kind, "file-read");
++        // Both permission requests, a write and a read, were refused without a pending request.
++        assert.deepEqual(yield* Ref.get(permissionAnswers), [
++          { permissions: {}, scope: "turn" },
++          { permissions: {}, scope: "turn" },
++        ]);
+       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+   );
+ });
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 27a392c..55fc77a 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -302,43 +302,6 @@ function codexCommandApprovalPrompt(
+   );
+ }
+ 
+-function codexFileSystemPathLabel(
+-  path: CodexSchema.PermissionsRequestApprovalParams__FileSystemPath,
+-): string {
+-  if (path.type === "path") return path.path;
+-  if (path.type === "glob_pattern") return path.pattern;
+-  const special = path.value;
+-  switch (special.kind) {
+-    case "root":
+-      return "/ (entire filesystem)";
+-    case "slash_tmp":
+-      return "/tmp";
+-    case "tmpdir":
+-      return "temporary directory";
+-    case "minimal":
+-      return "minimal system paths";
+-    case "project_roots":
+-      return ["project roots", special.subpath].filter(Boolean).join("/");
+-    case "unknown":
+-      return [special.path, special.subpath].filter(Boolean).join("/") || "unknown path";
+-  }
+-}
+-
+-function codexPermissionsApprovalPrompt(
+-  permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"],
+-): string | undefined {
+-  // Codex may list a path both in the legacy `read`/`write` lists and in `entries`.
+-  const lines = new Set<string>();
+-  for (const access of ["read", "write"] as const) {
+-    for (const path of permissions.fileSystem?.[access] ?? []) lines.add(`${access} ${path}`);
+-  }
+-  for (const entry of permissions.fileSystem?.entries ?? []) {
+-    lines.add(`${entry.access} ${codexFileSystemPathLabel(entry.path)}`);
+-  }
+-  if (permissions.network?.enabled) lines.add("network");
+-  return [...lines].join("\n") || undefined;
+-}
+-
+ export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
+   // Codex applies effort on turn/start; resume discards its pinned request effort.
+   const { options, ...rest } = selection;
+@@ -713,37 +676,6 @@ function approvalDecisionToLegacyReviewDecision(
+   }
+ }
+ 
+-function providerRequestKindFromPermissions(
+-  permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"],
+-): ProviderRequestKind {
+-  // Codex leaves the legacy `read`/`write` lists out when a path is a glob or
+-  // special path, and is replacing them with `entries`.
+-  const requests = (access: "read" | "write") =>
+-    (permissions.fileSystem?.[access]?.length ?? 0) > 0 ||
+-    permissions.fileSystem?.entries?.some((entry) => entry.access === access);
+-  if (requests("write")) {
+-    return "file-change";
+-  }
+-  if (requests("read")) {
+-    return "file-read";
+-  }
+-  return "command";
+-}
+-
+-function permissionsResponseFromDecision(input: {
+-  readonly decision: ProviderApprovalDecision;
+-  readonly permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"];
+-}): CodexSchema.PermissionsRequestApprovalResponse {
+-  if (input.decision !== "accept" && input.decision !== "acceptForSession") {
+-    return { permissions: {}, scope: "turn" };
+-  }
+-
+-  return {
+-    permissions: input.permissions,
+-    scope: input.decision === "acceptForSession" ? "session" : "turn",
+-  };
+-}
+-
+ function answerValueToStrings(value: unknown): ReadonlyArray<string> {
+   if (Array.isArray(value)) {
+     return value.map((item) => String(item));
+@@ -7214,66 +7146,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+           }).pipe(Effect.orDie),
+         );
+ 
+-        yield* client.handleServerRequest("item/permissions/requestApproval", (payload) =>
+-          Effect.gen(function* () {
+-            const context = yield* awaitActiveTurn(payload.turnId);
+-            if (context === undefined) {
+-              return yield* toProtocolError(
+-                `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
+-                payload,
+-              );
+-            }
+-
+-            const requestKind = providerRequestKindFromPermissions(payload.permissions);
+-            const artifacts = yield* buildApprovalRequestArtifacts({
+-              context,
+-              nativeItemId: payload.itemId,
+-              nativeRequestId: payload.itemId,
+-              requestKind,
+-              prompt: codexPermissionsApprovalPrompt(payload.permissions) ?? null,
+-              reason: payload.reason,
+-            });
+-            const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
+-            yield* Ref.update(pendingRuntimeRequests, (current) => {
+-              const updated = new Map(current);
+-              updated.set(String(artifacts.request.id), {
+-                type: "approval",
+-                requestKind,
+-                decision,
+-              });
+-              return updated;
+-            });
+-            yield* emitProviderEvent({
+-              type: "node.updated",
+-              driver: CODEX_PROVIDER,
+-              node: artifacts.node,
+-            });
+-            yield* emitProviderEvent({
+-              type: "turn_item.updated",
+-              driver: CODEX_PROVIDER,
+-              turnItem: artifacts.turnItem,
+-            });
+-            yield* emitProviderEvent({
+-              type: "runtime_request.updated",
+-              driver: CODEX_PROVIDER,
+-              threadId: artifacts.node.threadId,
+-              runtimeRequest: artifacts.request,
+-            });
+-
+-            const resolved = yield* Deferred.await(decision).pipe(
+-              Effect.ensuring(
+-                Ref.update(pendingRuntimeRequests, (current) => {
+-                  const updated = new Map(current);
+-                  updated.delete(String(artifacts.request.id));
+-                  return updated;
+-                }),
+-              ),
+-            );
+-            return permissionsResponseFromDecision({
+-              decision: resolved,
+-              permissions: payload.permissions,
+-            });
+-          }).pipe(Effect.orDie),
++        // Remy: a turn never widens its own sandbox or network. A permissions request is refused
++        // here, before anyone is asked, so no answer can turn into a turn-wide grant.
++        yield* client.handleServerRequest("item/permissions/requestApproval", () =>
++          Effect.succeed({
++            permissions: {},
++            scope: "turn",
++          } satisfies CodexSchema.PermissionsRequestApprovalResponse),
+         );
+ 
+         yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>

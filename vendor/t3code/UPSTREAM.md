@@ -78,3 +78,5 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0010-Entry-hidden-remy-adapter-runs-the-adapter-beside-th.patch`
 - `0011-Tests-the-helper-always-runs-under-Remy-s-built-in-p.patch`
 - `0012-Tests-Codex-never-resolves-to-the-person-s-own-.code.patch`
+- `0013-Codex-permissions-refuse-every-turn-time-permission-.patch`
+- `0014-Sign-in-URL-no-login_hint-or-id_token_hint-so-no-ide.patch`

@@ -619,7 +619,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         ? address.port
         : yield* random.intBetween(49_152, 65_536, { halfOpen: true });
     const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
-    const idTokenHint = selectedTokens?.idToken ?? options.reconnectProfile?.idTokenHint;
     const codeChallenge = Base64Url.encode(
       yield* digest.digest(Digest.sha256, new TextEncoder().encode(verifier)),
     );
@@ -628,8 +627,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       client_id: registeredClientId ?? "dynamic_agent_client",
       ...(registeredClientId
         ? {
-            ...(savedRegistration?.email ? { login_hint: savedRegistration.email } : {}),
-            ...(idTokenHint ? { id_token_hint: idTokenHint } : {}),
             ...(savedRegistration?.sharingEnabled === false ||
             (selectedTokens && !selectedTokens.scopes.includes(REQUIRED_SCOPE))
               ? { prompt: "consent" }
