@@ -1,5 +1,5 @@
 import { Refusal } from "../calendar.ts";
-import type { CoreChange, CoreErrorCode, CoreEvent, CoreKind, CoreObjects, EventBody } from "../core-contract.ts";
+import type { CoreChange, CoreErrorCode, CoreEvent, CoreKind, CoreObjects, EventBody, RunnerCommand } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 
 /** A refused change, in the sentence the person reads; `current` is the newer copy a conflict lost to. */
@@ -22,6 +22,10 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_bodies (id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID",
   "CREATE TABLE core_blocks (blocker TEXT NOT NULL, issue TEXT NOT NULL, PRIMARY KEY (blocker, issue)) WITHOUT ROWID",
   "CREATE TABLE core_keys (key TEXT PRIMARY KEY, at INTEGER NOT NULL, op TEXT NOT NULL, answer TEXT NOT NULL) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_commands (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, runner TEXT NOT NULL, run TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL)",
+  "CREATE INDEX core_commands_run ON core_commands (run)",
+  "CREATE TABLE core_reports (run TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -244,6 +248,44 @@ export class CoreStore {
   keep(key: string, op: string, answer: unknown): void {
     void this.open;
     this.sql.exec("INSERT INTO core_keys (key, at, op, answer) VALUES (?, ?, ?, ?)", key, this.now, op, JSON.stringify(answer));
+  }
+
+  /** Keeps a command for `runner` until it accepts it. */
+  order(runner: string, command: RunnerCommand): void {
+    void this.open;
+    this.sql.exec("INSERT INTO core_commands (id, runner, run, op, data) VALUES (?, ?, ?, ?, ?)", command.command, runner, command.run, command.op, JSON.stringify(command));
+  }
+
+  /** The commands `runner` hasn't accepted, oldest first, after the `n`th. */
+  orders(runner: string, after = 0): { n: number; command: RunnerCommand }[] {
+    return this.sql.exec("SELECT n, data FROM core_commands WHERE runner = ? AND n > ? ORDER BY n", runner, after).toArray()
+      .map((row) => ({ n: Number(row.n), command: JSON.parse(String(row.data)) }));
+  }
+
+  ordersFor(run: string): RunnerCommand[] {
+    return this.sql.exec("SELECT data FROM core_commands WHERE run = ? ORDER BY n", run).toArray().map((row) => JSON.parse(String(row.data)));
+  }
+
+  /** Drops `runner`'s command and returns it, or undefined when it was already dropped. */
+  accepted(runner: string, command: string): RunnerCommand | undefined {
+    void this.open;
+    const [row] = this.sql.exec("DELETE FROM core_commands WHERE id = ? AND runner = ? RETURNING data", command, runner).toArray();
+    return row && JSON.parse(String(row.data));
+  }
+
+  dropOrders(run: string): void {
+    void this.open;
+    this.sql.exec("DELETE FROM core_commands WHERE run = ?", run);
+  }
+
+  /** The last report kept of `run`. */
+  reported(run: string): number {
+    return Number(this.sql.exec("SELECT seq FROM core_reports WHERE run = ?", run).toArray()[0]?.seq ?? 0);
+  }
+
+  setReported(run: string, seq: number): void {
+    void this.open;
+    this.sql.exec("INSERT INTO core_reports (run, seq) VALUES (?, ?) ON CONFLICT (run) DO UPDATE SET seq = excluded.seq", run, seq);
   }
 
   prune(): void {

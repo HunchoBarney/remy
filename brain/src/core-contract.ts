@@ -82,6 +82,8 @@ export interface Run extends Row {
   issue?: string;
   /** Why it is queued, or how it ended, in one plain sentence. */
   reason?: string;
+  /** Its runner was asked to start it, so only that runner can say how it ends. */
+  sent?: true;
   /** He pressed Stop and the runner hasn't confirmed it yet. */
   stopping?: true;
   /** Its runner is out of reach, so `state` is the last thing it said. */
@@ -159,9 +161,13 @@ export interface Runner extends Row {
   engines: string[];
   /** Runs it takes at once. */
   parallel: number;
+  /** The folders he chose there; `folder` is the runner's own id, never a path. */
+  folders?: RunnerFolder[];
   online: boolean;
   seen_at?: number;
 }
+
+export interface RunnerFolder { folder: string; name: string; repo?: string; branch?: string }
 
 export interface CoreObjects {
   project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner;
@@ -247,3 +253,60 @@ export type CoreOutbound =
   /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. */
   | { type: "core.live"; log: string; run: string; step?: string; text?: string }
   | { type: "error"; id: string; error: string; code: CoreErrorCode; current?: CoreChange };
+
+/**
+ * The runner protocol (`runner.v1`, docs/core-protocol.md): how a device that executes runs, such as the Mac's coding
+ * helper, takes them from the brain and reports back, over the same socket. Both sides survive a dropped connection.
+ */
+export type RunnerFeature = "runner.v1";
+
+/** What the brain asks for. `command` names it once: a runner that already did it accepts it again and does nothing. */
+export type RunnerCommand = { command: string; run: string } & (
+  | {
+      op: "start"; thread: string; title: string; text: string;
+      agent: { id: string; name: string; instructions: string; model?: string; effort?: "low" | "medium" | "high" };
+      /** `write` edits, commits and pushes its own branch. Merging, deploying and deleting still need a request. */
+      access: "read" | "write";
+      project?: { id: string; name: string; repos: Project["repos"] };
+      folder?: string;
+      /** The thread's own copy to go on in, from an earlier run. */
+      workspace?: Workspace;
+      issue?: string; parent?: string;
+    }
+  | { op: "message"; text: string }
+  | { op: "answer"; request: string; yes: boolean }
+  | { op: "answer"; request: string; text: string }
+  /** Also for a run it never heard of: it answers with a `stopped` report and refuses that run from then on. */
+  | { op: "stop" }
+);
+
+/** What happened in a run. `key` is the runner's own name for a request, a result or a step, up to 36 characters. */
+export type RunnerReport =
+  | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string }
+  | { type: "message"; text: string }
+  | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
+  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; options?: string[]; expires_at?: number }
+  /** It doesn't need that answer any more. */
+  | { type: "request.closed"; key: string }
+  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats">> & { state?: "draft" | "open" | "merged" | "closed" } }
+  | { type: "workspace"; id: string; repo?: string; branch?: string; base?: string }
+  | { type: "usage"; usage: Usage };
+
+/** Runner → brain. */
+export type RunnerInbound =
+  /** On every connection, and again whenever its folders or engines change. `runs`: each run it still has reports for or is working on. */
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; runs: { run: string; active: boolean }[] }
+  /** It has `command` safely, or can't do it, in one sentence. */
+  | { type: "runner.accept"; command: string; error?: string }
+  /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
+  | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
+  | { type: "runner.live"; run: string; step?: string; text?: string };
+
+/** Brain → runner. */
+export type RunnerOutbound =
+  /** Answers `runner.hello`: its id, the commands it hasn't accepted, and the last report the brain has of each run it named. */
+  | { type: "runner.ready"; runner: string; commands: RunnerCommand[]; acked: Record<string, number> }
+  | { type: "runner.command"; command: RunnerCommand }
+  | { type: "runner.ack"; run: string; seq: number }
+  /** Say `runner.hello` again: the brain isn't sure what is still going. */
+  | { type: "runner.ask" };

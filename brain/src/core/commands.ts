@@ -104,7 +104,7 @@ export function apply(work: Work, command: CoreCommand): Outcome {
       const made = work.createThread(command).id;
       if (command.text !== undefined) {
         work.say(made, command.text, "me");
-        work.startRun(made, { title: command.text, runner: command.runner });
+        work.startRun(made, { text: command.text, runner: command.runner });
       }
       return { made };
     }
@@ -113,7 +113,8 @@ export function apply(work: Work, command: CoreCommand): Outcome {
     case "thread.send": {
       const going = work.activeRuns(command.thread).find((run) => !run.stopping);
       work.say(command.thread, command.text, "me", going);
-      if (!going) work.startRun(command.thread, { title: command.text });
+      if (going) work.steer(going, command.text);
+      else work.startRun(command.thread, { text: command.text });
       return { made: command.thread };
     }
     case "run.stop": {

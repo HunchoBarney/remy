@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, Issue, IssueDraft, IssueState, Project, ProjectDraft, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, IssueDraft, IssueState, Project, ProjectDraft, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
@@ -34,7 +34,8 @@ const listed = <T extends object>(set: Partial<T>, ...keys: (keyof T)[]) => {
   return set;
 };
 
-export interface NewRun { agent?: string; title?: string; parent?: string; issue?: string; runner?: string }
+/** `text`: what it is asked to do. */
+export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string }
 
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
@@ -86,7 +87,10 @@ export class Work {
   deleteThread(name: string): void {
     const { store } = this;
     if (store.need("thread", name).active) throw new CoreError("refused", "Stop its work before deleting this thread.");
-    for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) store.remove(kind, id);
+    for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
+      if (kind === "run") store.setBody(id, "");
+      store.remove(kind, id);
+    }
     store.dropLog(name);
     store.remove("thread", name);
   }
@@ -98,23 +102,37 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, parent, issue, runner }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = store.need("agent", agent ?? thread.agent);
     if (who.paused) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
-    const where = runner ?? thread.workspace?.runner ?? who.runner;
-    if (where) store.need("runner", where);
+    const where = runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
+    store.need("runner", where);
     const run = id("run");
     const started = store.add("run", {
-      id: run, thread: name, agent: who.id, title: firstLine(title ?? "", 80) || thread.title, state: "queued", runner: where,
+      id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where,
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
     });
+    store.setBody(run, text);
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
     return started;
+  }
+
+  /** What he adds to a run that is going. One nothing has started takes it with the rest of its text. */
+  steer(run: Run, text: string): void {
+    if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    else this.order(run, { op: "message", text });
+  }
+
+  /** Asks the device a run is on to do something; the Brain's own runs are told directly. */
+  private order(run: Run, order: { op: "message"; text: string } | { op: "stop" } | { op: "answer"; request: string } & ({ yes: boolean } | { text: string })): void {
+    if (run.sent && run.runner && run.runner !== BRAIN_RUNNER) {
+      this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, ...order } as RunnerCommand);
+    }
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
@@ -128,7 +146,10 @@ export class Work {
       ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
     });
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
-    if (ended) this.closeRequests(name);
+    if (ended) {
+      this.closeRequests(name);
+      store.dropOrders(name);
+    }
     this.refresh(run.thread, state);
     return moved;
   }
@@ -146,9 +167,11 @@ export class Work {
       seen.add(name);
       queue.push(...this.store.all("run", { parent: name }).map((run) => run.id));
       const run = this.store.need("run", name);
-      if (run.state === "queued") this.moveRun(name, "stopped", { reason: "Stopped before it started." });
+      if (run.state === "queued" && !run.sent) this.moveRun(name, "stopped", { reason: "Stopped before it started." });
       else if (isActive(run)) {
         this.closeRequests(name);
+        this.store.dropOrders(name);
+        this.order(run, { op: "stop" });
         waiting.push(run.stopping ? run : this.store.set("run", run, { stopping: true }));
       }
     }
@@ -169,11 +192,11 @@ export class Work {
   }
 
   /** Asks him one thing. Its run waits in `needs_you` until it is answered. */
-  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "details" | "options" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
+  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "options" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
     const run = request.run ? store.need("run", request.run) : undefined;
     if (run && (!isActive(run) || run.stopping)) throw new CoreError("refused", "That run has ended.");
-    const asked = store.add("request", { details: [], ...request, id: id("req"), state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
+    const asked = store.add("request", { id: id("req"), details: [], ...request, state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
     if (asked.thread) store.append(asked.thread, { type: "request", request: asked.id, state: "open" }, run?.id);
     if (run) this.moveRun(run.id, "needs_you", { reason: asked.title });
     return asked;
@@ -187,6 +210,8 @@ export class Work {
     }
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
     if ("text" in answer && request.options && !request.options.includes(answer.text)) throw new CoreError("invalid", "Choose one of the answers.");
+    const run = request.run ? this.store.get("run", request.run) : undefined;
+    if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer });
     return this.settle(request, "yes" in answer ? (answer.yes ? "approved" : "declined") : "answered", "text" in answer ? answer.text : undefined);
   }
 
@@ -205,6 +230,12 @@ export class Work {
       this.moveRun(run.id, "running");
     }
     return settled;
+  }
+
+  /** Whoever asked doesn't need the answer any more. */
+  withdraw(name: string): void {
+    const request = this.store.get("request", name);
+    if (request?.state === "open") this.settle(request, "canceled");
   }
 
   private closeRequests(run: string): void {
