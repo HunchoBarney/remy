@@ -11,7 +11,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
-import { AppBrowser } from "@/components/app-browser"
+import { AppBrowser, type PersonalApp } from "@/components/app-browser"
 import { AppConnections } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
@@ -269,19 +269,20 @@ function Permissions() {
   )
 }
 
-function Apps() {
+function Apps({ personal }: { personal?: PersonalApp }) {
   const client = useClient()
   const { apps, mutes, connection } = useRemyState()
   const [adding, setAdding] = useState(false)
   return (
     <>
       <Group title="Connected apps">
-        <AppConnections />
+        {!adding && personal?.row}
+        <AppConnections others={!adding && !!personal?.row} />
         <div className="px-3.5 py-2.5">
           <Button size="sm" variant="pill" className="rounded-full px-3" disabled={connection !== "online"} onClick={() => setAdding(true)}>Add an app…</Button>
         </div>
       </Group>
-      <AppBrowser open={adding} onOpenChange={setAdding} />
+      <AppBrowser open={adding} onOpenChange={setAdding} personal={personal} />
       {mutes.length > 0 && (
         <Group title="Muted in Needs you">
           {mutes.map((m) => (
@@ -537,7 +538,7 @@ function About() {
   )
 }
 
-export function SettingsView({ go, section }: { go?: (view: View) => void; section?: SettingsSection }) {
+export function SettingsView({ go, section, personal }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp }) {
   const client = useClient()
   const { settings, errors, features, appOnly } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
@@ -589,7 +590,7 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
-          {current === "apps" ? <Apps /> : !settings ? (
+          {current === "apps" ? <Apps personal={personal} /> : !settings ? (
             <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
             <>

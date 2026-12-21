@@ -222,6 +222,19 @@ describe("Managing one connection", () => {
     expect(el.textContent).toBe("")
   })
 
+  it("drops only the empty state when another connection row is shown beside the inventory", () => {
+    const { el, update } = mount(<AppConnections others />, { apps: [] })
+    expect(el.textContent).toBe("")
+    update({ connection: "offline" })
+    expect(el.textContent).toContain("Offline")
+    update({ connection: "online", errors: { "load-apps": "Couldn't load accounts." } })
+    expect(el.textContent).toContain("Couldn't load accounts.")
+    update({ errors: {}, apps: [app] })
+    expect(el.textContent).toContain("personal@example.test")
+    unmount()
+    expect(mount(settings, { apps: [] }).el.textContent).toContain("No apps yet")
+  })
+
   it("retries a failed cold inventory rather than showing skeletons or an empty list", () => {
     const { el, send } = mount(settings, {
       apps: [], loaded: { apps: false } as RemyState["loaded"], settings: null, errors: { "load-apps": "Couldn't load accounts." },

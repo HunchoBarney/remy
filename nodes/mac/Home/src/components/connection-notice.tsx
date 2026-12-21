@@ -150,7 +150,7 @@ function ConnectionRow({ row, notice = false }: { row: Connection; notice?: bool
   )
 }
 
-export function AppConnections() {
+export function AppConnections({ others = false }: { others?: boolean }) {
   const client = useClient()
   const { apps, loaded, errors, connection, stale } = useRemyState()
   const rows = apps.flatMap(connections)
@@ -164,7 +164,7 @@ export function AppConnections() {
       ) : !loaded.apps || stale.apps !== undefined ? (
         rows.length ? <p role="status" className="px-3.5 py-3 text-small text-muted-foreground">Checking connections…</p> :
           [0, 1].map((i) => <div key={i} className="flex items-center gap-3 px-3.5 py-3"><Skeleton className="size-6 rounded-md" /><Skeleton className="h-3 w-40" /></div>)
-      ) : !rows.length && (
+      ) : !rows.length && !others && (
         <p className="px-3.5 py-4 text-[13px] font-medium">No apps yet</p>
       )}
       {rows.map((row) => <ConnectionRow key={row.id} row={row} />)}
