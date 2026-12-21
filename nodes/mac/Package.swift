@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "RemyBuddy", targets: ["RemyBuddy"]),
     ],
     dependencies: [
+        .package(path: "RemyCode"),
         // Auto-update (Sources/Remy/Updates.swift, RELEASE.md). The release
         // tools in scripts/release/fetch-sparkle-tools.sh pin the same version.
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
@@ -25,6 +26,7 @@ let package = Package(
         .executableTarget(
             name: "Remy",
             dependencies: [
+                .product(name: "RemyCode", package: "RemyCode"),
                 "RemyBuddy", "LiveKitWebRTC", .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "PermissionFlow", package: "PermissionFlow"),

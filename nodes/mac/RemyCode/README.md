@@ -1,6 +1,6 @@
 # Code in Remy
 
-This is an offline-tested Swift package and a React projection, **not a live provider integration**. `swift test` from here runs on Linux with Swift 6 and system Git/Python. No Mac frameworks or npm packages in the runtime. The Mac app does not link this package yet. The native handoff is separate from the app-only change.
+This is an offline-tested Swift package and a React projection, **not a live provider integration**. `swift test` from here runs on Linux with Swift 6 and system Git/Python. No Mac frameworks or npm packages in the runtime. The app-only Mac Home links it through `CodeHost` (`nodes/mac/Sources/Remy/CodeHost.swift`) for a signed-in Home page only, with Codex reported as unavailable and a runner factory that throws: projects can be chosen and reviewed, but no task can start.
 
 ## Entry points
 
