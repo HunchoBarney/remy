@@ -12,6 +12,8 @@ import SwiftTerm
 final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, NSWindowDelegate {
     var home: URL = FileManager.default.homeDirectoryForCurrentUser
     var environment: [String: String] = ProcessInfo.processInfo.environment
+    /// Remy's own executable, which runs first to give `claude` its terminal. Tests point it at the built product.
+    var trampoline: URL? = Bundle.main.executableURL
     /// Puts the terminal on screen. Tests replace it so no window opens.
     var show: @MainActor (NSView, String) -> NSWindow? = ClaudeTerminalPane.window
     /// How long each of HUP, TERM and KILL gets before the next one.
@@ -21,6 +23,7 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, 
         let view: TerminalView
         let directory: URL
         let pid: pid_t
+        let claude: pid_t
         let io: DispatchIO
         var monitor: DispatchSourceProcess?
         var window: NSWindow?
@@ -34,6 +37,7 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, 
             self.view = view
             self.directory = directory
             pid = child.pid
+            claude = child.claude
             let master = child.master
             io = DispatchIO(type: .stream, fileDescriptor: master, queue: .main) { _ in close(master) }
         }
@@ -49,10 +53,16 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, 
         return session.directory
     }
 
-    /// The running process, for tests and diagnostics.
+    /// The running process, for tests and diagnostics: the session leader whose group Claude is in.
     var pid: pid_t? {
         guard let session, !confirm(session) else { return nil }
         return session.pid
+    }
+
+    /// `claude` itself, for tests and diagnostics.
+    var claudePID: pid_t? {
+        guard let session, !confirm(session) else { return nil }
+        return session.claude
     }
 
     func presentOfficialCLI(in workspace: URL) throws {
@@ -65,10 +75,11 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, 
             }
         }
         let launch = try ClaudeLaunch.make(in: workspace, home: home, environment: environment)
+        guard let trampoline else { throw TerminalRefusal.launch }
         retireWindow()
         let view = TerminalView(frame: NSRect(x: 0, y: 0, width: 880, height: 560))
         view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let child = try ClaudeSpawn.start(launch, size: Self.size(of: view))
+        let child = try ClaudeSpawn.start(launch, trampoline: trampoline, size: Self.size(of: view))
         let session = Session(view: view, directory: launch.directory, child: child)
         self.session = session
         view.terminalDelegate = self

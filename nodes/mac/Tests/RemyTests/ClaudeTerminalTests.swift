@@ -57,6 +57,7 @@ final class ClaudeTerminalTests: XCTestCase {
         pane.environment = ["HOME": home.path, "USER": "tester", "PATH": path ?? bin.path,
                             "ANTHROPIC_API_KEY": "sk-ant-fake", "REMY_TOKEN": "fake", "LANG": "en_US.UTF-8"]
         pane.show = { _, _ in nil }
+        pane.trampoline = Self.remy
         pane.grace = .milliseconds(400)
         return pane
     }
@@ -67,6 +68,11 @@ final class ClaudeTerminalTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+
+    /// The built Remy executable, which the terminal runs first as its trampoline.
+    private static var remy: URL {
+        Bundle(for: ClaudeTerminalTests.self).bundleURL.deletingLastPathComponent().appending(path: "Remy")
     }
 
     private static func real(_ url: URL?) -> String? {
@@ -134,13 +140,14 @@ final class ClaudeTerminalTests: XCTestCase {
 
     /// Remy's privacy grants don't reach Claude: macOS holds Claude itself responsible.
     @MainActor func testClaudeIsItsOwnResponsibleProcess() async throws {
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: Self.remy.path), "built Remy at \(Self.remy.path)")
         _ = try standIn()
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
         _ = try await Self.started(in: copy)
-        let pid = try XCTUnwrap(pane.pid)
-        XCTAssertEqual(ClaudeSpawn.responsible(for: pid), pid)
-        XCTAssertNotEqual(ClaudeSpawn.responsible(for: pid), ClaudeSpawn.responsible(for: getpid()))
+        let claude = try XCTUnwrap(pane.claudePID)
+        XCTAssertEqual(ClaudeSpawn.responsible(for: claude), claude)
+        XCTAssertNotEqual(ClaudeSpawn.responsible(for: claude), ClaudeSpawn.responsible(for: getpid()))
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
     }

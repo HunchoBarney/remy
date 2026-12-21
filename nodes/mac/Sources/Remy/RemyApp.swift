@@ -15,6 +15,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let pausedKey = "remy.paused"
 
     static func main() {
+        if CommandLine.arguments.dropFirst().first == ClaudeSpawn.flag { ClaudeSpawn.trampoline(CommandLine.arguments) }
         #if DEBUG
         if Services.isEvalBundle || CommandLine.arguments.contains("--eval") { EvalHarness.run(CommandLine.arguments) }
         #endif
