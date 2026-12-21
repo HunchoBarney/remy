@@ -150,3 +150,50 @@ test("Chat starts work and tracks an issue, and a client without the core gets t
   await it.until(() => it.asks.length > count);
   assert.ok(!it.asks[count].tools.some((tool) => ["start_work", "issues", "manage", "look"].includes(tool.name)));
 });
+
+test("Stop everything in Chat stops the work in every thread", async (t) => {
+  let hold = false;
+  const it = lab(t, () => hold ? new Promise(() => {}) : say("ok"));
+  const ws = await it.open();
+  const mac = new RunnerStandIn();
+  mac.act = (command) => { if (command.op === "start") mac.report(command.run, { type: "state", state: "running" }); };
+  const runner = await it.mac(mac);
+  hold = true;
+  const ask = (id: string, text: string) => void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" }));
+  const reply = async (id: string) => { await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === id), id); return ws.sent.find((message: any) => message.type === "reply" && message.id === id).text; };
+  const thread = (await it.change({ op: "thread.create", text: "Read the news" })).made;
+  const code = (await it.change({ op: "thread.create", text: "Fix the login", runner })).made;
+  await it.until(() => mac.started.length === 1 && it.asks.length === 1);
+  const asked = it.asks.length;
+  ask("alone", "Stop everything");
+  assert.equal(await reply("alone"), "Stopping “Fix the login” and “Read the news”.");
+  assert.equal(it.asks.length, asked, "the model wasn't needed for it");
+  await it.ended(thread);
+  assert.equal(it.object("run", mac.started[0].run).stopping, true, "the Mac hasn't confirmed");
+  mac.report(mac.started[0].run, { type: "state", state: "stopped" });
+  await it.ended(code);
+  const other = (await it.change({ op: "thread.create", text: "Read more news" })).made;
+  ask("chat", "What is the weather in Rome like");
+  await it.until(() => it.asks.length === asked + 2);
+  ask("both", "stop everything");
+  assert.match(await reply("both"), /^Stopped .+ Stopping “Read more news”\.$/);
+  await it.ended(other);
+});
+
+test("a bot kept to one mailbox can't reach another email by linking it to an issue or starting on one that has it", async (t) => {
+  const link = (thread: string) => ({ kind: "mail", account: "k1", thread });
+  const said: string[] = [];
+  const it = lab(t, (ask) => {
+    if (ask.input.at(-1)!.type !== "function_call_output") return [use("issues", { change: { op: "issue.create", issue: { title: "Mine", links: [link("private")] } } }), use("issues", { change: { op: "issue.update", issue: "TODO-1", set: { links: [link("private")] } } }),
+      start({ title: "x", text: "x", issue: "TODO-2" }), use("issues", { change: { op: "issue.create", issue: { title: "Part of it", links: [link("given")] } } })];
+    said.push(...ask.input.filter((item) => item.type === "function_call_output").map((item) => item.output));
+    return say("Done.");
+  });
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Clerk", instructions: "", tools: ["agents", "issues", "mail"], connections: [{ app: "gmail", key: "k2", access: "read" }] } })).made;
+  await it.change({ op: "issue.create", issue: { title: "Given", links: [link("given")] } } as never);
+  await it.change({ op: "issue.create", issue: { title: "Not given", links: [link("private")] } } as never);
+  await it.ended((await it.change({ op: "thread.create", agent, issue: "TODO-1", text: "Go" })).made);
+  assert.equal(said.filter((text) => /only he can link that email|isn't shared with Clerk/.test(text)).length, 3, said.join("\n"));
+  assert.deepEqual(it.list("issue").map((issue) => issue.title).sort(), ["Given", "Not given", "Part of it"]);
+});

@@ -123,7 +123,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
     case "thread.delete": work.deleteThread(command.thread); return {};
     case "thread.send": {
-      const going = command.queue ? undefined : work.activeRuns(command.thread).find((run) => !run.stopping);
+      const going = command.queue ? undefined : work.taker(command.thread);
       work.say(command.thread, command.text, "me", going);
       if (going) work.steer(going, command.text);
       else work.startRun(command.thread, { text: command.text });

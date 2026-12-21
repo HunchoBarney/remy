@@ -41,7 +41,9 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   /** The run its runner already began by itself. */
   begun?: string;
   /** What he chose on the device where he started it. */
-  access?: Run["access"] }
+  access?: Run["access"];
+  /** He already asked for this, so it waits while its agent is paused instead of being refused. */
+  owed?: true }
 
 type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
@@ -55,9 +57,9 @@ export class Work {
     if (!store.get("agent", REMY_AGENT)) {
       store.add("agent", { id: REMY_AGENT, kind: "remy", name: "Remy", avatar: 0, instructions: "", tools: "all", connections: "all" });
     }
-    if (!store.get("runner", BRAIN_RUNNER)) {
-      store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: BRAIN_PARALLEL, online: true });
-    }
+    const brain = store.get("runner", BRAIN_RUNNER);
+    if (!brain) store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: BRAIN_PARALLEL, online: true });
+    else if (brain.parallel !== BRAIN_PARALLEL) store.set("runner", brain, { parallel: BRAIN_PARALLEL });
   }
 
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
@@ -113,11 +115,11 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, owed }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = store.need("agent", agent ?? thread.agent);
-    if (who.paused) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
+    if (who.paused && !owed) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
@@ -181,7 +183,7 @@ export class Work {
       this.closeRequests(name);
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command.text] : []));
       store.dropOrders(name);
-      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.join("\n\n"), runner: run.runner });
+      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.join("\n\n"), runner: run.runner, owed: true });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     this.refresh(run.thread, state);
@@ -221,6 +223,12 @@ export class Work {
 
   activeRuns(thread?: string): Run[] {
     return this.store.all("run", { state: ACTIVE, thread });
+  }
+
+  /** The run that takes what is said in `thread`: the one at work, else the next to start. */
+  taker(thread: string): Run | undefined {
+    const active = this.activeRuns(thread).filter((run) => !run.stopping);
+    return active.find((run) => run.sent) ?? active.at(-1);
   }
 
   /** The thread's state is its runs': what needs him, then what is working, then `last`, how the one that just ended did. */

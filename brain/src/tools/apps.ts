@@ -102,7 +102,8 @@ const COUNT_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "n
 
 /** connect, connected, find and run over the home's cloud apps. */
 export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, undo?: (app: string) => Promise<UndoOffer>): Tool {
-  const scans: { tool: string; app: App; items: unknown[]; idField: string }[] = [];
+  const { scans } = turn;
+  const scanned = (number: unknown) => scans.found[Number(number) - scans.before - 1];
   const attempted = <T>(work: Promise<T>): Promise<T> => work.catch((error) => {
     if (unknownOutcome(error)) turn.uncertain = true;
     throw error;
@@ -297,8 +298,8 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
     }, { signal: turn.abort.signal, limits: SCAN, key: (item) => { const id = idField ? idOf(item, idField) : undefined; return id === undefined ? JSON.stringify(item) : String(id); } });
     const matched = result.items.filter((item) => matches(item, where));
     if (found) rememberMessages(found, matched);
-    scans.push({ tool, app, items: matched, idField });
-    const number = scans.length;
+    scans.found.push({ tool, app, items: matched, idField });
+    const number = scans.before + scans.found.length;
     turn.actions.push(`${app.name} ${tool}: read ${result.scanned}${result.stopped ? ` (stopped early: ${result.stopped})` : ""}, ${matched.length} matched`);
     const head = `Read ${fmt(result.scanned)} over ${result.pages} page${result.pages === 1 ? "" : "s"}${total !== undefined ? ` (the app's own total: ${fmt(total)})` : ""}${
       result.stopped ? `, then stopped early (${result.stopped === "error" ? `the app failed: ${result.error}` : result.stopped === "time" ? "out of time" : "at the limit"}), so this is only part` : result.pages && pageArg ? ", to the last page" : ", one page (no page_arg, so no more pages were read)"}. ${fmt(matched.length)} match${where.length ? " the conditions" : ""}.`;
@@ -320,9 +321,9 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
     const idArg = String(args.id_arg ?? "").trim();
     if (!idArg) return "Bulk needs id_arg: the tool's argument that takes the id.";
     const where = (Array.isArray(args.where) ? args.where : []) as Where[];
-    if (args.scan !== undefined && !scans[Number(args.scan) - 1]) return `There's no scan ${args.scan} in this request. Scan first.`;
+    if (args.scan !== undefined && !scanned(args.scan)) return `There's no scan ${args.scan} in this request. Scan first.`;
     const pick = (conditions: Where[], given: unknown): Id[] => {
-      const found = scans[Number(args.scan) - 1];
+      const found = scanned(args.scan);
       if (found) {
         const field = String(args.id_field ?? found.idField);
         const named = grouped && Array.isArray(given) ? new Set(given.map(String)) : undefined;

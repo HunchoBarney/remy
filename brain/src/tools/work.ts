@@ -1,7 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { object } from "../agent.ts";
-import type { Agent, CoreCommand, CoreKind, Run, Runner, Thread } from "../core-contract.ts";
+import type { Agent, CoreCommand, CoreKind, Issue, Run, Runner, Thread } from "../core-contract.ts";
 import type { Ask } from "../core/agents.ts";
 import { apply, changeSchema } from "../core/commands.ts";
 import type { Core } from "../core/core.ts";
@@ -83,11 +83,19 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
       return `Not done: ${error.message}`;
     }
   };
+  /**
+   * An email linked to an issue is one he handed to whoever works on it, whatever their connections allow. So an agent
+   * that can't use all of them may pass on only what is linked where it already is, and can't start on another such issue.
+   */
+  const handed = (links: Issue["links"], from: (string | undefined)[]) => agent.connections === "all" || links.every((link) => link.kind !== "mail"
+    || from.some((issue) => issue && store.need("issue", issue).links.some((known) => known.kind === "mail" && known.account === link.account && known.thread === link.thread)));
   const change = (ops: string[]) => guarded((args) => {
     const parsed = ops.includes(args.change?.op) ? changeSchema(args.change.op).safeParse(args.change) : undefined;
     if (!parsed?.success) return `Not done: ${parsed ? z.prettifyError(parsed.error).slice(0, 600) : `op must be one of ${ops.join(", ")}`}.`;
     const command = parsed.data as unknown as CoreCommand;
     if (command.op === "agent.create" && store.all("agent").some((other) => other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
+    const links = command.op === "issue.create" ? command.issue.links : command.op === "issue.update" ? command.set.links : undefined;
+    if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";
     const asked = question(core, command);
     if (asked) return ask(asked);
     const { ok, text } = actOnCore(core, asker, command);
@@ -141,6 +149,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
     const issue = args.issue ? store.need("issue", String(args.issue)) : undefined;
     const busy = issue && store.all("run", { issue: issue.id }).find((other) => isActive(other) && other.id !== run?.id);
     if (busy) throw new CoreError("conflict", `${issue!.id} is already being worked on in thread ${busy.thread}.`);
+    if (issue && !handed(issue.links, [run?.issue])) throw new CoreError("refused", `${issue.id} has an email linked that isn't shared with ${agent.name}. He can start it.`);
     if (issue?.blocked_by.some((id) => !["done", "canceled"].includes(store.need("issue", id).state))) throw new CoreError("refused", `${issue.id} waits for ${issue.blocked_by.join(", ")}.`);
     if (run) {
       if (run.depth + 1 > MAX_DEPTH) throw new CoreError("limit", "Helpers can't go deeper than this. Do this part yourself.");

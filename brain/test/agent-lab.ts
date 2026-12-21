@@ -85,7 +85,7 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
       const sent: any[] = [];
       const ws = { readyState: 1, sent, close: () => {}, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next: Record<string, unknown>) => { attachment = structuredClone(next); }, send: (message: string) => sent.push(JSON.parse(message)) };
       sockets = [ws];
-      await home.webSocketMessage(ws, JSON.stringify({ type: "hello", device: "mac", tools: [], appOnly: true, capabilities, timeZone: "UTC" }));
+      await home.webSocketMessage(ws, JSON.stringify({ type: "hello", device: "mac", tools: [], appOnly: true, runs: true, capabilities, timeZone: "UTC" }));
       return ws;
     },
     close() { sockets = []; },

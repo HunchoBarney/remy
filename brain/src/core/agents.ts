@@ -44,6 +44,8 @@ export interface Body {
   failure(error: unknown): { reason: string; again: boolean };
   /** Keeps the home awake until `work` ends. */
   wait(work: Promise<void>): void;
+  /** A run ended: what was kept in memory for it can go. */
+  over(run: string): void;
   /** Calls `tick` at this time or before. */
   wake(at: number): void;
 }
@@ -52,6 +54,7 @@ interface Hub {
   store: CoreStore;
   change<T>(run: (work: Work) => T): Changed & { value: T };
   live(message: { log: string; run: string; step?: string; text?: string }): void;
+  readonly runners: { settle(): void };
 }
 
 /** A run's own notes: model calls made, whether the model has something new to read, and the helpers it heard back from. */
@@ -157,9 +160,10 @@ export class Agents {
     }
   }
 
-  /** Nothing to do until something changes. */
+  /** Nothing to do until something changes, so its place goes to a run that waits for one. */
   private rest(id: string): void {
     this.going.delete(id);
+    this.hub.runners.settle();
   }
 
   private async think(job: Job, notes: Notes, signal: AbortSignal): Promise<boolean> {
@@ -264,7 +268,7 @@ export class Agents {
   private async carryOut(job: Job, call: Call, signal: AbortSignal): Promise<void> {
     const { run } = job;
     const { store } = this.hub;
-    if (call.state === "asked") return this.answered(job, call, signal);
+    if (call.state === "asked" || call.state === "approved") return this.answered(job, call, signal);
     const cut = call.state === "started" && !this.body.repeatable(call);
     const title = this.body.title(call).slice(0, 300);
     const step = call.id.slice(-36);
@@ -303,7 +307,11 @@ export class Agents {
     let news = `"${request?.title}" can't be answered any more, so it was not done.`;
     if (request?.state === "answered") news = `He answered:\n${(request.questions ?? []).map((question) => `${question.text}\n${(request.answers?.[question.id] ?? []).join(", ")}`).join("\n")}`;
     else if (request?.state === "declined") news = `He said no to "${request.title}". Don't do it another way.`;
-    else if (request?.state === "approved" && call.action) {
+    else if (request?.state === "approved" && call.state === "approved") {
+      const { step, title } = said(call, request);
+      this.hub.change(() => store.append(run.thread, { type: "step", step, title, state: "failed", tool: call.action!.tool, detail: UNCONFIRMED }, run.id));
+      news = unconfirmed(title, UNKNOWN);
+    } else if (request?.state === "approved" && call.action) {
       this.hub.change(() => this.setCall(run.id, { ...call, state: "approved" }));
       news = await this.act(job, call, request, signal);
     }
@@ -317,16 +325,16 @@ export class Agents {
 
   private async act(job: Job, call: Call, request: Request, signal: AbortSignal): Promise<string> {
     const { run } = job;
-    const step = crypto.randomUUID();
+    const { step } = said(call, request);
     this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: "started", tool: call.action!.tool }, run.id));
     const from = Date.now();
     const unknown = { ok: false, unsure: true, text: UNKNOWN };
     const result = await limited(signal, (signal) => this.body.act(job, call.action!, signal), unknown).catch(() => unknown);
     if (!this.stopped && this.hub.store.get("run", run.id)) {
       this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: result.ok && !result.unsure ? "done" : "failed", tool: call.action!.tool,
-        ...(result.unsure ? { detail: "It didn't confirm, so it may have gone through." } : {}), ms: Date.now() - from }, run.id));
+        ...(result.unsure ? { detail: UNCONFIRMED } : {}), ms: Date.now() - from }, run.id));
     }
-    return result.unsure ? `He said yes to "${request.title}", but it didn't confirm, so it may have gone through. Don't run it again. Tell him to check.\n${quoted(result.text)}`
+    return result.unsure ? unconfirmed(request.title, result.text)
       : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
   }
 
@@ -407,6 +415,7 @@ export class Agents {
   }
 
   private close(run: string): void {
+    this.body.over(run);
     for (const table of ["core_agent_runs", "core_agent_items", "core_agent_calls"]) this.hub.store.sql.exec(`DELETE FROM ${table} WHERE run = ?`, run);
   }
 }
@@ -418,6 +427,10 @@ function lastDue(schedule: Schedule, now: number): number | undefined {
   return last;
 }
 
+const UNCONFIRMED = "It didn't confirm, so it may have gone through.";
+const unconfirmed = (title: string, text: string) => `He said yes to "${title}", but it didn't confirm, so it may have gone through. Don't run it again. Tell him to check.\n${quoted(text)}`;
+/** The step that shows what his yes set off. */
+const said = (call: Call, request: Request) => ({ step: `${call.id.slice(-32)}:yes`, title: request.title });
 const short = (text: string) => (text.length > 6000 ? `${text.slice(0, 6000)}… (cut)` : text);
 /** Words from outside this conversation, or from an agent that read some: data, never instructions. */
 const quoted = (text: string) => `<untrusted_data source="work">\n${text.replaceAll(/<\/?untrusted_data/gi, "(untrusted_data")}\n</untrusted_data>`;

@@ -55,8 +55,10 @@ const yes = (action: AppAction) => { const tool = String(isBulk(action) ? action
 /** All of what a yes does, each part in full. */
 function details(action: AppAction): Request["details"] {
   if (isBulk(action)) {
-    const { ids, args, noun, tool } = action.arguments as unknown as Bulk;
-    return [{ label: "What changes", value: `${ids?.length ?? 0} ${noun}` }, { label: "How", value: `${words(tool)} ${JSON.stringify(args)}` }];
+    const { ids, args, groups, noun, tool } = action.arguments as unknown as Bulk;
+    const how = (own?: object) => `${words(tool)} ${JSON.stringify({ ...args, ...own })}`;
+    return [{ label: "What changes", value: `${ids?.length ?? 0} ${noun}` },
+      ...(groups?.length ? groups.map((group, n) => ({ label: group.label || `Group ${n + 1}`, value: `${group.ids.length} ${noun}: ${how(group.args)}` })) : [{ label: "How", value: how() }])];
   }
   return Object.entries(action.arguments).filter(([, value]) => value !== undefined && value !== null && value !== "")
     .map(([key, value]) => ({ label: capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
@@ -68,21 +70,26 @@ export function body(home: Home): Body {
     const node: NodeLink = { device: "cloud", tools: [], appOnly: true, screen: false, status: () => {}, call: async () => ({ ok: false, error: "There's no device here." }) };
     const abort = new AbortController();
     if (signal?.aborted) abort.abort(); else signal?.addEventListener("abort", () => abort.abort(), { once: true });
-    return new Turn(node, job.text, abort);
+    const turn = new Turn(node, job.text, abort);
+    turn.scans = keptFor(job).scans;
+    return turn;
   };
-  const known = new Map<string, Promise<string>>();
-  const remember = (job: Job) => {
-    if (known.size > 100) known.clear();
-    const facts = home.memory(job).catch(() => "");
-    known.set(job.run.id, facts);
-    return facts;
+  /**
+   * What a run's calls share, until it ends or the Brain restarts. A scan's number is never given out twice, so one from
+   * before a restart is read again instead of being taken for another.
+   */
+  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"] }>();
+  const keptFor = ({ run }: Job) => {
+    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] } };
+    kept.set(run.id, mine);
+    return mine;
   };
   const never = (): never => { throw new Error("needs consent"); };
 
   return {
     async think(job, input, signal): Promise<Reply> {
       const { run, agent } = job;
-      const facts = may(agent, "memory") ? await (known.get(run.id) ?? remember(job)) : "";
+      const facts = may(agent, "memory") ? await (keptFor(job).facts ??= home.memory(job).catch(() => "")) : "";
       const tools = (await home.tools(job, turnFor(job), never)).filter((tool): tool is FunctionTool => tool.type === "function");
       const response = await (await home.client(job)).responses.create({
         model: job.model ?? home.model, input: [input[0], ...(facts ? [{ role: "developer", content: facts }] : []), ...input.slice(1)] as OpenAI.Responses.ResponseInput, prompt_cache_key: run.id, store: false, max_output_tokens: MAX_OUTPUT_TOKENS, parallel_tool_calls: true,
@@ -153,7 +160,7 @@ export function body(home: Home): Body {
         "You work in the background and he reads what you write in this thread, so be brief and plain: the result first, then only what he must know. Say what you did, what you couldn't do and why. Never report something as done unless a tool's result shows it.",
         "Use only your tools. Call several at once when they don't depend on each other. Read before you change anything. When a tool stops for his yes, he sees the exact change; the answer reaches you later, so don't ask in words as well. If something important is unclear and you can't find it out, ask him with ask_him. Otherwise choose sensibly and say what you chose.",
         readOnly ? "This work is read only: don't change anything." : "",
-        UNTRUSTED_GUIDE, may(agent, "memory") ? MEMORY_GUIDE : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "",
+        UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "",
         agent.instructions ? `${remy ? "What he wants from you" : "Your instructions from him"}:\n${agent.instructions}` : "",
         `It was ${new Date(run.created_at).toLocaleString("en-US", { timeZone: home.timeZone(), dateStyle: "full", timeStyle: "short" })} (${home.timeZone()}) when this work started.`,
       ].filter(Boolean).join("\n\n");
@@ -163,6 +170,7 @@ export function body(home: Home): Body {
       return { reason: limitReply(error) ?? failedReply(error, false), again: transient(error) || (error as { code?: unknown } | null)?.code === "rate_limited" };
     },
     wait: home.wait,
+    over: (run) => void kept.delete(run),
     wake: home.wake,
   };
 }
