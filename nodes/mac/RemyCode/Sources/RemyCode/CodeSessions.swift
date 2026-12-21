@@ -121,6 +121,7 @@ public actor CodeSessions {
         let session = store.session(sessionId)
         let i: Int
         if let id {
+            if session?.status.active == true && turns[id] == nil { throw CodeError.unconfirmed }
             guard let index = position(id), snapshot.threads[index].folderId == folderId,
                   !snapshot.threads[index].status.active, session?.folderId == folderId,
                   session?.providerId != nil else { throw CodeError.stale }

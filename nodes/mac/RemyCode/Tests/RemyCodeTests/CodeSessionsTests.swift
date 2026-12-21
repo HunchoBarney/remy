@@ -169,6 +169,34 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
     #expect(await sessions.close())
 }
 
+@Test(arguments: [false, true]) func unresolvedOwnershipSurvivesReopen(stopUnconfirmed: Bool) async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let original = try trial.make(runner)
+    let picked = try await original.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first)
+    try await original.perform(request(["type": "send", "folderId": folder.id, "text": "Test"], revision: picked.revision))
+    let running = try await waitFor(.running, in: original)
+    let task = try #require(running.threads.first)
+    if stopUnconfirmed {
+        await runner.emit(.finished(.stopUnconfirmed))
+        _ = try await waitFor(.stopping, in: original)
+    }
+    let next = FixtureRunner()
+    let reopened = try trial.make(next)
+    let recovered = try #require(await reopened.snapshot.threads.first)
+    #expect(recovered.status == .interrupted)
+    #expect(recovered.error != nil)
+    await #expect(throws: CodeError.unconfirmed) {
+        try await reopened.perform(request(["type": "send", "threadId": task.id, "folderId": folder.id,
+                                            "text": "Continue"], revision: 0))
+    }
+    #expect(await next.starts.isEmpty)
+    #expect(await reopened.close())
+    #expect(await original.close())
+}
+
 @Test(.timeLimit(.minutes(1))) func signOutWhileConfirmingCannotAuthorizeAnotherTurn() async throws {
     let trial = try Fixture()
     defer { try? FileManager.default.removeItem(at: trial.directory) }

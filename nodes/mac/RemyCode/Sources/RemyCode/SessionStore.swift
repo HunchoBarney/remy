@@ -45,9 +45,6 @@ struct SessionStore {
                 throw CodeError.storage
             }
             index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: file))
-            for i in index.sessions.indices where index.sessions[i].status.active {
-                index.sessions[i].status = .interrupted
-            }
         } else {
             index = Index()
         }
@@ -58,8 +55,9 @@ struct SessionStore {
         index.sessions.map {
             CodeThread(
                 id: $0.id, folderId: $0.folderId, title: "Task · \($0.id.prefix(8))", branch: $0.workspace.branch,
-                turnId: $0.turnId, status: $0.status,
-                steps: [.init(kind: .notice, text: "Only task details are saved locally by Remy.")]
+                turnId: $0.turnId, status: $0.status.active ? .interrupted : $0.status,
+                steps: [.init(kind: .notice, text: "Only task details are saved locally by Remy.")],
+                error: $0.status.active ? "Exit not confirmed. This copy can’t be reused. Start a new task." : nil
             )
         }
     }
