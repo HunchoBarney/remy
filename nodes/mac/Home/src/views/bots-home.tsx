@@ -1,6 +1,7 @@
-import { useEffect } from "react"
+import { useEffect, useRef, type RefObject } from "react"
 import { Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { isNative } from "@/bridge/native"
 import type { BotRun } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 
@@ -9,14 +10,21 @@ export const botAvatar = (n: number) => avatars[`../assets/bots/${n}.svg`]
 export const active = (run: BotRun) => run.state === "running" || run.state === "waiting"
 export const requestedBot = new WeakMap<ReturnType<typeof useClient>, string>()
 
-export function useBotWork(visit = false) {
+export function useBotWork(view?: RefObject<HTMLElement | null>) {
   const client = useClient()
-  const { connection, features, bots, paused } = useRemyState()
+  const { connection, features, bots } = useRemyState()
   const online = connection === "online" && features.includes("bots.v1")
-  const running = bots?.history.some((r) => r.state === "running")
+  const running = bots?.history.some((r) => r.state === "running" || r.usage === "pending")
+  const entered = useRef(false)
   useEffect(() => {
-    if (online) void client.bots(visit && !paused ? { op: "visit" } : undefined)
-  }, [client, online, visit, paused])
+    const entry = !entered.current && view?.current
+    entered.current = true
+    if (!online) return
+    const signedIn = client.state.settings?.account_key ?? !isNative()
+    const visit = entry && entry.isConnected && signedIn && !client.state.paused && !document.hidden && document.hasFocus()
+      && !entry.closest("[hidden], [inert], [aria-hidden=true]") && entry.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false
+    void client.bots(visit ? { op: "visit" } : undefined)
+  }, [client, online, view])
   useEffect(() => {
     if (!online || !running) return
     const handle = setInterval(() => void client.bots(), 2500)

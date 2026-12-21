@@ -9,11 +9,23 @@ import { useClient, useRemyState } from "@/state"
 import type { Bot, BotAccess, BotDraft } from "@/bridge/types"
 import { botAvatar } from "./bots-home"
 
-export const grants = { tasks: "Open Remy tasks", calendar: "Remy calendar · today and tomorrow" }
+const grants = { tasks: "Open Remy tasks · titles and due dates", calendar: "Remy calendar · titles and times through tomorrow" }
 const levels = { off: "Off", ask: "Ask each run", allow: "Allow" }
 const access = Object.keys(grants) as (keyof typeof grants)[]
-export const sources = (bot: Bot, ask = false) => access.filter((key) => ask ? bot[key] === "ask" : bot[key] !== "off").map((key) => grants[key]).join(", ")
+const sources = (bot: BotDraft, level: BotAccess) => access.filter(key => bot[key] === level).map(key => grants[key]).join("; ")
 export const routine = (bot: Bot) => bot.trigger === "daily" ? "First visit to Bots each day" : "On demand"
+
+function HostedNotice() {
+  return <p className="text-small text-muted-foreground">Runs send instructions, requests and selected data to hosted AI and count toward your plan. Remy stores instructions and run history (requests and results) in the cloud.</p>
+}
+
+export function BotAccessSummary({ bot }: { bot: Bot }) {
+  return <div className="space-y-1 text-small">
+    <p>Allowed · {sources(bot, "allow") || "No sources"}</p>
+    <p>Ask each run · {[bot.confirmRun && "Start", sources(bot, "ask")].filter(Boolean).join("; ") || "None"}</p>
+    <HostedNotice />
+  </div>
+}
 
 export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: string) => void }) {
   const client = useClient()
@@ -31,10 +43,10 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
     if (reply) close(existing?.id ?? reply.bots.at(-1)?.id)
   }
   return <Dialog open onOpenChange={(open) => { if (!open) close() }}>
-    <DialogContent aria-describedby={undefined} className="max-h-[94dvh] overflow-y-auto p-5 sm:max-w-[490px]">
+    <DialogContent aria-describedby={undefined} className="max-h-[94dvh] gap-3 overflow-y-auto px-5 py-4 sm:max-w-[490px]">
       <DialogTitle>{existing ? "Edit bot" : "New bot"}</DialogTitle>
-      <form onSubmit={(e) => { e.preventDefault(); void save() }} className="space-y-4 text-body">
-        <fieldset disabled={disabled} className="min-w-0 space-y-4">
+      <form onSubmit={(e) => { e.preventDefault(); void save() }} className="min-w-0 space-y-3 text-body">
+        <fieldset disabled={disabled} className="min-w-0 space-y-3">
           <label className="grid gap-1.5 font-medium">Name
             <Input autoFocus required maxLength={48} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </label>
@@ -55,13 +67,15 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
             <label className="flex items-center justify-between gap-2 pr-3">Ask before running
               <Switch checked={!!draft.confirmRun} onCheckedChange={(confirmRun) => setDraft({ ...draft, confirmRun })} />
             </label>
-            {access.map((key) => <label key={key} className="flex items-center justify-between gap-2 text-muted-foreground">{grants[key]}
-              <select className="rounded-md bg-muted px-2 py-1.5 text-foreground" value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value as BotAccess })}>
+            {access.map((key) => <label key={key} className="flex items-center justify-between gap-3 text-muted-foreground">{grants[key]}
+              <select className="shrink-0 rounded-md bg-muted px-2 py-1.5 text-foreground" value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value as BotAccess })}>
                 {Object.entries(levels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>)}
           </div>
         </fieldset>
+        {draft.trigger === "daily" && <p className="text-small">{draft.confirmRun || sources(draft, "ask") ? "Asks before running" : "Runs automatically"} on your first visit to Bots each day, using these instructions.</p>}
+        <HostedNotice />
         {errors["bots-change"] && <p role="alert" className="text-small text-destructive">{errors["bots-change"]}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={() => close()}>Cancel</Button>

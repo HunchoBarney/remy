@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react"
 import { ArrowLeft, ArrowUp, Check, Code2, History, Mail, Pause, Play, Plus, RotateCw, Search, Settings2, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -8,7 +8,7 @@ import { ConfirmCard } from "@/components/cards"
 import type { Bot, BotRun } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
-import { BotEditor, routine, sources } from "./bot-editor"
+import { BotAccessSummary, BotEditor, routine } from "./bot-editor"
 import { active, botAvatar, requestedBot, useBotWork } from "./bots-home"
 
 type OpenCode = { openCode: () => void }
@@ -72,9 +72,13 @@ function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boole
   const stopping = writing[`bot-stop-${run.id}`]
   return <div className="space-y-1.5 py-3 wrap-anywhere">
     <p className="text-small text-muted-foreground">{time(run.at)} · {run.state === "waiting" ? "Needs you" : run.state === "running" ? "Working" : run.state}</p>
-    <p className="font-medium whitespace-pre-wrap">{run.request}</p>
+    {run.usage && !active(run) && <p className="text-small text-muted-foreground">{run.usage === "pending"
+      ? "Usage pending · The answer was dropped. The hosted request may still count."
+      : run.usage === "unknown" ? "Usage unconfirmed · Check your plan before trying again." : "Usage recorded"}</p>}
+    {run.state === "waiting" && run.request !== bot.instructions && <p className="whitespace-pre-wrap">Instructions · {bot.instructions}</p>}
+    <p className="font-medium whitespace-pre-wrap">{run.state === "waiting" && (run.request === bot.instructions ? "Instructions and request · " : "Request · ")}{run.request}</p>
     {run.result && <p className="leading-relaxed whitespace-pre-wrap select-text">{run.result}</p>}
-    {run.state === "waiting" && <p>{sources(bot, true) ? `Run and read ${sources(bot, true)}?` : "Allow this run?"}</p>}
+    {run.state === "waiting" && <BotAccessSummary bot={bot} />}
     {active(run) && <div className="flex gap-2">
       {run.state === "waiting" && <Button size="sm" disabled={disabled || paused || stopping} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>}
       <Button size="sm" variant="ghost" disabled={connection !== "online" || stopping} onClick={() => client.bots({ op: "stop", run: run.id })}>{run.state === "waiting" ? "Decline" : <><Square className="fill-current" /> Stop</>}</Button>
@@ -83,18 +87,23 @@ function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boole
   </div>
 }
 
-function Specialist({ bot, disabled, edit, recent }: { bot: Bot; disabled: boolean; edit: () => void; recent?: string }) {
+type Draft = { text: string }
+
+function Specialist({ bot, disabled, edit, recent, draft, update }: {
+  bot: Bot; disabled: boolean; edit: () => void; recent?: string
+  draft?: Draft; update: (next?: Draft) => void
+}) {
   const client = useClient()
   const { bots, paused, writing, errors, connection } = useRemyState()
-  const [request, setRequest] = useState("")
+  const request = draft?.text ?? ""
   const runs = bots?.history.filter((r) => r.bot === bot.id) ?? []
   const selected = runs.find((r) => r.id === recent)
-  const busy = runs.some(active)
+  const busy = runs.some(r => active(r) || r.usage === "pending")
   const blocked = connection !== "online" || writing[`bot-run-${bot.id}`] || paused || bot.paused || busy
   const run = async (message?: string) => {
     if (blocked || (message !== undefined && !message.trim())) return
     const reply = await client.bots({ op: "run", bot: bot.id, version: bot.version, request: message?.trim() })
-    if (reply && message) setRequest((text) => text === message ? "" : text)
+    if (reply && message) update()
   }
   return <>
     <Tabs defaultValue={selected ? "history" : "work"} className="min-h-0 flex-1">
@@ -103,26 +112,25 @@ function Specialist({ bot, disabled, edit, recent }: { bot: Bot; disabled: boole
       </TabsList>
       <TabsContent value="work" className="min-h-0 overflow-y-auto">
         {runs[0] && <RunRow bot={bot} run={runs[0]} disabled={disabled} />}
-        <div className="mt-5 flex items-center justify-between">
-          <h3 className={heading}>Routine</h3>
+        {runs[0]?.state !== "waiting" && <div className="mt-5 space-y-2">
+          <h3 className={heading}>Routine · {routine(bot)}</h3>
+          <p className="wrap-anywhere whitespace-pre-wrap">{bot.instructions}</p>
+          <BotAccessSummary bot={bot} />
           <Button variant="pill" size="sm" disabled={blocked} onClick={() => run()}><Play />Run now</Button>
-        </div>
-        <p className="mt-1 wrap-anywhere whitespace-pre-wrap">{bot.instructions}</p>
-        <p className="mt-1 text-small text-muted-foreground">{routine(bot)}</p>
+        </div>}
       </TabsContent>
       <TabsContent value="history" className="min-h-0 overflow-y-auto">
         {!runs.length && <p className="py-4 text-muted-foreground">No runs yet</p>}
         {(selected ? [selected, ...runs.filter((r) => r !== selected)] : runs).map((r) => <RunRow key={r.id} run={r} bot={bot} disabled={disabled} />)}
       </TabsContent>
       <TabsContent value="access" className="min-h-0 space-y-3 overflow-y-auto py-3">
-        <p>Reads · {sources(bot) || "Your request only"}</p>
-        <p>Ask each run · {[bot.confirmRun && "Start", sources(bot, true)].filter(Boolean).join(", ") || "None"}</p>
+        <BotAccessSummary bot={bot} />
         <Button size="sm" variant="pill" onClick={edit} disabled={disabled || paused || busy}>Edit bot</Button>
       </TabsContent>
     </Tabs>
     {errors[`bot-run-${bot.id}`] && <p role="alert" className="text-small text-destructive">{errors[`bot-run-${bot.id}`]}</p>}
     <form className="mt-3 flex items-center gap-2 rounded-full border bg-card p-1 pl-4 shadow-xs focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void run(request) }}>
-      <input maxLength={2000} aria-label={`Ask ${bot.name}`} placeholder={`Ask ${bot.name}`} className="min-w-0 flex-1 outline-none" value={request} onChange={(e) => setRequest(e.target.value)} />
+      <input maxLength={2000} aria-label={`Ask ${bot.name}`} placeholder={`Ask ${bot.name}`} className="min-w-0 flex-1 outline-none" value={request} onChange={(e) => update({ text: e.target.value })} />
       <Button size="icon-sm" className="rounded-full" disabled={blocked || !request.trim()} aria-label="Send to bot"><ArrowUp /></Button>
     </form>
   </>
@@ -130,16 +138,21 @@ function Specialist({ bot, disabled, edit, recent }: { bot: Bot; disabled: boole
 
 export function BotsView({ openCode, openChat }: { openCode?: () => void; openChat?: () => void }) {
   const client = useClient()
-  const online = useBotWork(true)
-  const { bots, waitingOn, writing, errors, paused, connection, features } = useRemyState()
+  const view = useRef<HTMLDivElement>(null)
+  const online = useBotWork(view)
+  const { bots, waitingOn, writing, errors, paused, connection, features, settings } = useRemyState()
   const [query, setQuery] = useState("")
   const [id, setId] = useState(() => requestedBot.get(client) ?? "followups")
   const [detail, setDetail] = useState(false)
   const [recent, setRecent] = useState<string>()
   const [editor, setEditor] = useState<Bot | "new">()
+  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>({})
+  const update = (next?: Draft) => setDrafts(current => !next && current[id] !== drafts[id] ? current : { ...current, [id]: next })
+  useLayoutEffect(() => { setDrafts({}) }, [client, settings?.account_key, settings?.epoch])
   useEffect(() => { requestedBot.delete(client) }, [client])
   useEffect(() => {
     if (!bots) {
+      setDrafts({})
       setEditor(undefined)
       setQuery("")
     }
@@ -161,7 +174,7 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
   const edit = (value: Bot | "new") => { client.clearError("bots-change"); setEditor(value) }
   const avatar = (n: number, size: number) => n === -1 ? <RemyMark size={size} /> : n === -2 ? <Code2 size={size} /> : <img className="shrink-0" width={size} height={size} alt="" src={botAvatar(n)} />
   const notice = errors["bots-change"] || errors["bots-load"]
-  return <div className="flex h-full min-w-0 gap-7 px-5 pb-5 text-body @min-[800px]/view:gap-11">
+  return <div ref={view} className="flex h-full min-w-0 gap-7 px-5 pb-5 text-body @min-[800px]/view:gap-11">
     <div className={cn("w-full shrink-0 overflow-y-auto px-0.5 pb-3 @min-[580px]/view:block @min-[580px]/view:w-[28%]", detail && "hidden")}>
       <div className="sticky top-0 z-10 mb-3 bg-transparent py-1.5">
         <label className="flex h-9 items-center gap-2 rounded-xl border bg-card/85 px-3 shadow-xs backdrop-blur-xl focus-within:ring-2 focus-within:ring-ring/50">
@@ -200,7 +213,7 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
         {id === "followups" && bots && <Button size="sm" variant="pill" disabled={disabled || paused} onClick={() => client.bots({ op: "tracking", enabled: !bots.tracking, revision: bots.revision })}>{bots.tracking ? <><Pause />Pause</> : <><Play />Track email</>}</Button>}
         {bot && <>
           <Button variant="pill" size="sm" disabled={disabled || paused} onClick={() => client.bots({ op: "pause", bot: bot.id, paused: !bot.paused, version: bot.version })}>{bot.paused ? <><Play />Resume</> : <><Pause />Pause</>}</Button>
-          <Button size="icon-sm" variant="ghost" aria-label="Edit bot settings" disabled={disabled || paused || bots?.history.some((r) => r.bot === id && active(r))} onClick={() => edit(bot)}><Settings2 /></Button>
+          <Button size="icon-sm" variant="ghost" aria-label="Edit bot settings" disabled={disabled || paused || bots?.history.some((r) => r.bot === id && (active(r) || r.usage === "pending"))} onClick={() => edit(bot)}><Settings2 /></Button>
         </>}
       </header>
       {notice && <div role="alert" className="mb-2 flex items-center gap-3 text-small text-destructive">{notice}<Button size="xs" variant="ghost" disabled={!online} onClick={() => { client.clearError("bots-change"); void client.bots() }}>Refresh</Button></div>}
@@ -209,7 +222,7 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
         !online && !bots ? <p>{connection !== "online" ? "Offline" : !features.includes("bots.v1") ? "Bots unavailable on this connection" : "Connecting…"}</p> :
         !bots ? <p role="status">{notice ? "Couldn’t load bots" : "Loading bots…"}</p> :
         id === "followups" ? <div className="min-h-0 flex-1 overflow-y-auto"><Followups disabled={disabled || paused} /></div> :
-        bot && <Specialist key={recent ?? bot.id} recent={recent} bot={bot} disabled={disabled} edit={() => edit(bot)} />}
+        bot && <Specialist key={recent ?? bot.id} recent={recent} bot={bot} disabled={disabled} edit={() => edit(bot)} draft={drafts[id]} update={update} />}
     </section>
     {editor && bots && <BotEditor existing={editor === "new" ? undefined : editor} close={(next) => {
       setEditor(undefined)
