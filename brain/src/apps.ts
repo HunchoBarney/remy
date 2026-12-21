@@ -168,6 +168,8 @@ export interface Apps {
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
   run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }>;
+  /** The account a call goes to, when these apps choose one: the one named, or the one this agent may use. */
+  route?(tool: string, args: Record<string, unknown>, account?: string): Promise<AccountRoute | undefined>;
   /** Runs `tool` and returns its data alone, throwing on a failure: for reads the brain does itself, such as a scan. */
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }

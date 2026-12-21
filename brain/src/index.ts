@@ -17,6 +17,11 @@ import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
+import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
+import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
+import { GrantedApps, may, usesApps } from "./core/grants.ts";
+import { RUNNER } from "./core/runners.ts";
+import type { CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -49,7 +54,12 @@ import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, 
 import { itemText, type Memory, mentionsForgotten, saved, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
+import { appsTool } from "./tools/apps.ts";
+import { gmailTool, MAIL_SEND, sendApproved } from "./tools/gmail.ts";
+import { askHimTool } from "./tools/ask-him.ts";
+import { memoryTools } from "./tools/memory.ts";
 import { messagingNote } from "./tools/messages.ts";
+import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
@@ -127,6 +137,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   RUN_LIMITS?: string;
   /** "on" offers Home the Mail view (src/mail-desk.ts); unset, nothing about it shows or answers. */
   MAIL_VIEW?: string;
+  /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`; unset is off. */
+  CORE?: string;
   /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
   BOT_SCHEDULES?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
@@ -232,6 +244,8 @@ type Inbound =
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }
   | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean }
+  | CoreInbound
+  | RunnerInbound
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: unknown }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
@@ -305,7 +319,8 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; bots?: boolean; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+/** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`. */
+interface Attachment { device: string; bots?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -317,6 +332,8 @@ const APP_ONLY = {
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
+/** Who the shared core works for while no window is open. */
+interface Seat { home: string; install?: string; timeZone: string }
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
@@ -661,7 +678,7 @@ const CALLS_REFUSED = {
   service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
 };
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
-const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
+const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
@@ -1288,12 +1305,17 @@ export class Home extends DurableObject<Env> {
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
+  private shared?: Core;
+  /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
+  private seat?: Seat;
+  private coreWakeAt = 0;
   private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
   private readonly prunedPushSockets = new WeakSet<WebSocket>();
   private readonly revokedScanSockets = new WeakSet<WebSocket>();
+  private readonly droppedSockets = new WeakSet<WebSocket>();
   private readonly weather = new Weather(this.ctx.storage);
   private readonly quick = new Quick(this.ctx.storage.sql);
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
@@ -2263,6 +2285,7 @@ export class Home extends DurableObject<Env> {
    */
   async signOut(): Promise<boolean> {
     this.bots.stopNode();
+    if (this.hasCore()) this.core().change((work) => work.stopRuns(work.activeRuns().map(({ id }) => id)));
     for (const ws of this.ctx.getWebSockets()) this.revokedScanSockets.add(ws);
     await this.invalidateGoogleScans();
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
@@ -2341,6 +2364,8 @@ export class Home extends DurableObject<Env> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
     this.bots.wipe();
+    this.shared?.agents?.end();
+    this.shared = undefined;
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -2423,6 +2448,10 @@ export class Home extends DurableObject<Env> {
     await this.scheduledBots();
     const outbox = (await this.homeMailDesk())?.outbox;
     if (outbox) this.ctx.waitUntil(outbox.run().finally(() => this.schedule()));
+    if (this.hasCore()) {
+      await this.coreSeat().catch(() => undefined);
+      this.core().agents!.tick();
+    }
     await this.schedule();
   }
 
@@ -2520,7 +2549,7 @@ export class Home extends DurableObject<Env> {
     const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -3021,6 +3050,8 @@ export class Home extends DurableObject<Env> {
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
+          core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
+          runner: this.env.CORE === "on" && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           localSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY),
@@ -3061,7 +3092,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -3353,6 +3384,27 @@ export class Home extends DurableObject<Env> {
       case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
+      case "core.get":
+      case "core.change":
+      case "core.watch":
+      case "core.fetch":
+        if (!(await this.allow("core"))) {
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST, code: "limit" }));
+          break;
+        }
+        await this.coreMessage(ws, message);
+        break;
+      case "runner.hello":
+      case "runner.accept":
+      case "runner.begin":
+      case "runner.report":
+      case "runner.live":
+      case "runner.part": {
+        const { runner, kind } = attached(ws);
+        if (!runner || this.wiped || this.env.CORE !== "on" || !this.mayApprove(ws) || !(await this.allow("runner")) || ws.readyState >= 2) break;
+        this.core().runners.handle(runner, kind === "windows" ? "pc" : "mac", message);
+        break;
+      }
       case "history.get":
       case "history.delete":
       case "apps.list":
@@ -3424,6 +3476,145 @@ export class Home extends DurableObject<Env> {
         this.ctx.waitUntil(ingress.admission ? handled.finally(ingress.admission.finish) : handled);
         break;
     }
+  }
+
+  /** The shared threads, runs, issues and agents, whose tables are made the first time a client that negotiated them needs them. */
+  private core(): Core {
+    return this.shared ??= new Core(this.ctx.storage.sql, (work) => this.ctx.storage.transactionSync(work), () => this.coreWindows(), {
+      online: () => this.ctx.getWebSockets().flatMap((ws) => this.reachable(ws) && attached(ws).runner || []),
+      send: (runner, message) => {
+        const ws = this.runnerSocket(runner);
+        return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
+      },
+    }, undefined, agentBody(this.agentHome()));
+  }
+
+  /** Whether this home has ever used the core. Asking must not make its tables. */
+  private hasCore(): boolean {
+    return this.env.CORE === "on" && !this.wiped
+      && (this.shared !== undefined || this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'core_objects'").toArray().length > 0);
+  }
+
+  private async takeSeat(ws: WebSocket): Promise<void> {
+    const { home, install, timeZone } = attached(ws);
+    if (!home) return;
+    const seat: Seat = { home, install, timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles" };
+    if (this.seat && JSON.stringify(this.seat) === JSON.stringify(seat)) return;
+    this.seat = seat;
+    await this.ctx.storage.put("coreSeat", seat);
+  }
+
+  private async coreSeat(): Promise<Seat> {
+    const seat = this.seat ??= await this.ctx.storage.get<Seat>("coreSeat");
+    if (!seat) throw new Error("no seat");
+    return seat;
+  }
+
+  /** What the shared core's agents get from this home: the same model client, memory, apps, calendar and tasks as Chat. */
+  private agentHome(): AgentHome {
+    const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
+      const apps = usesApps(job.agent) ? await this.apps((await this.coreSeat()).home) : undefined;
+      return apps && new GrantedApps(apps, job.agent, job.readOnly);
+    };
+    return {
+      model: this.env.MODEL,
+      timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
+      client: async ({ run }) => {
+        const { home, install } = await this.coreSeat();
+        const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
+        return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined, { family: "core" });
+      },
+      memory: async ({ text }) => {
+        const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
+        return facts && untrusted("memory", facts);
+      },
+      tools: async (job, turn, ask) => {
+        const { agent, readOnly } = job;
+        const { home, timeZone } = await this.coreSeat();
+        turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
+        const apps = await appsFor(job);
+        const plans: Plans = {
+          calendar: this.calendar, tasks: this.tasks, timeZone,
+          cloud: async (calendar) => agent.connections === "all" ? (calendar ? this.cloudReads(home, true, undefined, turn.abort.signal) : this.cloud(home, undefined, turn.abort.signal))
+            : apps ? { apps: (await apps.connected()).map(({ slug }) => slug), run: (tool, args) => apps.execute(tool, args, turn.abort.signal) } : { apps: [] },
+          changed: (item, what) => {
+            for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
+          },
+        };
+        const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
+        const about = this.core().store.get("thread", job.run.thread)?.about;
+        const mail = desk && gmailTool(desk, agent.connections, { given: about?.kind === "mail" && about.account ? [{ account: about.account, thread: about.id }] : [], readOnly, ask, signal: turn.abort.signal });
+        return [
+          askHimTool(ask),
+          ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => !readOnly || name === "recall") : []),
+          ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
+          ...(apps ? [appsTool(apps, turn, undefined)] : []),
+          ...(mail ? [mail] : []),
+        ];
+      },
+      act: async (job, action, signal) => {
+        if (action.tool === MAIL_SEND) {
+          const desk = this.mailDeskFor((await this.coreSeat()).home);
+          return desk ? sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments) : { ok: false, text: "Failed: Mail is off." };
+        }
+        const apps = await appsFor(job);
+        if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
+        const { home } = await this.coreSeat();
+        return this.local(action, { home, apps: apps as unknown as ComposioApps, signal }) ?? apps.run(action, signal);
+      },
+      wait: (work) => this.ctx.waitUntil(work),
+      wake: (at) => {
+        if (this.coreWakeAt > Date.now() && this.coreWakeAt <= at) return;
+        this.coreWakeAt = at;
+        this.ctx.waitUntil((async () => {
+          const set = await this.ctx.storage.getAlarm();
+          if (set === null || set > at) await this.ctx.storage.setAlarm(at);
+        })());
+      },
+    };
+  }
+
+  private runnerSocket(runner: string): WebSocket | undefined {
+    return this.ctx.getWebSockets().find((ws) => this.reachable(ws) && attached(ws).runner === runner);
+  }
+
+  private reachable(ws: WebSocket): boolean {
+    return !(ws.readyState >= 2) && !this.droppedSockets.has(ws) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws);
+  }
+
+  private *coreWindows(): Iterable<CoreWindow> {
+    if (this.wiped) return;
+    for (const ws of this.ctx.getWebSockets()) {
+      const { core, coreLogs = [] } = attached(ws);
+      if (core && this.mayApprove(ws) && this.reachable(ws)) {
+        yield { logs: coreLogs, send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
+      }
+    }
+  }
+
+  private async coreMessage(ws: WebSocket, message: CoreInbound): Promise<void> {
+    const { core, node } = attached(ws);
+    const refuse = (error: string) => ws.send(JSON.stringify({ type: "error", id: message.id, error, code: "refused" }));
+    if (!core || !node || this.wiped || this.env.CORE !== "on") return refuse("Update Remy to use this.");
+    if (!this.mayApprove(ws)) {
+      console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
+      return refuse("device_key_required");
+    }
+    if (message.type === "core.change" && message.command?.op === "request.answer" && !(await this.admitted(ws, true))) return refuse("Remy couldn't check this device. Try again in a moment.");
+    if (this.wiped || ws.readyState >= 2) return;
+    await this.takeSeat(ws);
+    const started = Date.now();
+    let reply: CoreOutbound;
+    try {
+      reply = message.type === "core.fetch" ? await this.core().fetch(message) : this.core().handle(message, node);
+    } catch (error) {
+      console.error(JSON.stringify({ event: "core_failed", type: message.type, error: error instanceof Error ? error.name : "error" }));
+      reply = { type: "error", id: message.id, error: "Remy hit an error on its side, and nothing was changed. Try again.", code: "refused" };
+    }
+    if (message.type === "core.watch" && reply.type === "core") ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+    const ms = Date.now() - started;
+    if (ms > 100) console.warn(JSON.stringify({ event: "core_slow", type: message.type, ms }));
+    ws.send(JSON.stringify(reply));
   }
 
   /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
@@ -5733,7 +5924,7 @@ export class Home extends DurableObject<Env> {
   private dropped(ws: WebSocket): void {
     this.botSessions.delete(ws);
     this.clarifications.delete(ws);
-    const { conn, registered, node, receiptGeneration } = attached(ws);
+    const { conn, registered, node, receiptGeneration, runner } = attached(ws);
     if (node && conn) this.bots.stopNode(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
@@ -5749,6 +5940,8 @@ export class Home extends DurableObject<Env> {
         run.alone = setTimeout(() => { if (!this.ctx.getWebSockets().some((other) => attached(other).node === run.node)) run.turn.abort.abort(); }, this.alone);
       } else if (run.from === conn) run.turn.abort.abort();
     }
+    this.droppedSockets.add(ws);
+    if (runner && !this.wiped && this.env.CORE === "on" && !this.runnerSocket(runner)) this.core().runners.gone(runner);
   }
 
   /**

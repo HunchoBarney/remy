@@ -1,0 +1,112 @@
+# The core: shared threads, runs, issues and agents
+
+One record of everything Remy, the bots and coding work do, kept in the home's Durable Object and shown by every client. The types are in [brain/src/core-contract.ts](../brain/src/core-contract.ts), which has no imports, so a client can use the file as it is. The connection itself is described in [node-protocol.md](node-protocol.md).
+
+## Negotiation
+
+A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
+
+A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it here too, and gets `error {error: "device_key_required"}` otherwise.
+
+## Objects
+
+| Kind | What it is |
+|---|---|
+| `project` | A name, its GitHub repos and where it lives on each runner. `folder` is that runner's own id, never a path |
+| `agent` | Remy (`remy`) or a bot: instructions, tools, connections, model, schedule. A coding bot is an agent with a project |
+| `thread` | One conversation, with or without a project and workspace. `state` and `active` come from its runs |
+| `run` | One agent working in a thread: `queued`, `running`, `needs_you`, `done`, `failed` or `stopped`. `parent`, `root` and `depth` place it under the run that started it |
+| `issue` | Its `id` is its key (`REMY-12`) and never changes. With no project it is a personal to-do (`TODO-3`) |
+| `request` | One approval or question. Answered once, from any device |
+| `result` | A draft, diff, pull request, file, call or note a run made |
+| `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
+
+A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
+
+## Messages
+
+| Client sends | Brain answers |
+|---|---|
+| `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
+| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?}` |
+| `core.watch {id, logs}` | `core {id, revision, heads}` |
+| `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
+
+Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
+
+The brain also sends, with no `id`:
+
+- `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
+- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them.
+
+## Keeping a copy
+
+1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads and up to 200 open issues. `more: true` means `list` has older ones.
+2. For each change, keep the copy with the higher `revision`. `{kind, gone, revision}` means it was deleted.
+3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
+4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
+5. A log's `seq` goes up by one. Drop an event you already have. If you see a gap, ask for `{op: "events", log, after}`.
+
+## Changing things
+
+- `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
+- In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
+- `thread.create` with `text` starts the first run. `thread.send` goes to the run in progress, or starts one.
+  With `queue: true` it always starts a new one that waits for what is going.
+- A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
+- `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
+- An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
+
+## Runners
+
+A device that executes runs, such as the Mac's coding helper, adds `runner.v1` to `capabilities` and uses the same socket. The brain keeps the record, decides what starts and when, and owns the queue. The device keeps the work, so nothing stops when the link drops.
+
+| Runner sends | Meaning |
+|---|---|
+| `runner.hello {name, engines, parallel, folders, runs}` | On every connection, and when its folders or engines change. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
+| `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
+| `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run |
+| `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
+| `runner.live {run, step?, text?}` | The current step or streaming words. Never stored |
+| `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |
+
+| Brain sends | Meaning |
+|---|---|
+| `runner.ready {runner, commands, acked}` | Answers `runner.hello` |
+| `runner.command {command}` | `start`, `message`, `answer` or `stop` |
+| `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
+| `runner.ask` | Send `runner.hello` again |
+| `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now |
+
+What a runner must do:
+
+1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Accept a command seen before again, and do nothing.
+2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. Send no report before `runner.ready`.
+3. **List honestly.** An active run the brain knows and `runs` leaves out ends as failed. An active run the brain doesn't want gets a `stop`.
+4. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.
+5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it.
+6. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
+
+What the brain does:
+
+- One run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for.
+- While a device is away, its runs keep their last state and get `lost: true`.
+- Stopping a run that is already `stopping` sends the stop again.
+- He can start and continue coding on the device with no connection. That run arrives later as `runner.begin` with `by: "me"`, in a new thread or one that runs on that device. Work the brain has queued in the same thread waits until it ends. What he types to a run that is going comes as a `message` report with `from: "me"`.
+- Any other run the device begins must be in that device's own work, at most 3 levels deep, and never gets more `access` than its parent. Otherwise it gets a `stop`.
+- `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
+- After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
+
+## Agents on the Brain
+
+Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). They use Chat's model client, memory, connected apps, calendar and tasks (`brain/src/core/body.ts`).
+
+- **What a bot may use** is its `tools`, then its `connections`: which apps, which account of each and whether it may change things (`grants.ts`). It is checked at every call, and again after a yes, so taking an account away works at once.
+- **Approvals.** A change that Chat would ask about becomes a `request` with the exact action in `details`. A yes runs that action once, as shown. The agent isn't held up: it goes on, and the answer reaches it as news. If he writes in the thread instead, the open approval is canceled.
+- **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
+- **At once:** 16 runs. One that waits for him or its helpers gives up its place.
+- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+
+## Not yet
+
+Agents can't start or follow other work, and issues aren't imported. Both come in the changes that follow. Words arrive as whole messages; `core.live` carries only the current step.
