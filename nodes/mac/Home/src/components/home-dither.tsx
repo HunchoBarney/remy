@@ -54,7 +54,7 @@ function useStirred(ms: number, enabled: boolean) {
  * canvas pixel per dither cell, at most 8 frames a second, rests where it is after 30 seconds without input and moves
  * again at the next, stops while the window is hidden or in the background, and stays still under Reduce Motion.
  */
-export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: boolean; theme?: "light" | "dark"; scale?: number }) {
+export function HomeDither({ still, theme: forced, scale = 3.2, palette }: { still?: boolean; theme?: "light" | "dark"; scale?: number; /** An area's own colours in place of the logo's four. */ palette?: string[] }) {
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()
   const stirred = useStirred(STIRRED_MS, awake && !reduce && !still)
@@ -80,7 +80,7 @@ export function HomeDither({ still, theme: forced, scale = 3.2 }: { still?: bool
       {((on && !reduce) || still) && (
         <Suspense fallback={null}>
           <Dither
-            palette={look.palette}
+            palette={palette ? [look.background, ...palette] : look.palette}
             backgroundColor={look.background}
             waveColor="#507EEC"
             colorNum={5}
