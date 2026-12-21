@@ -726,7 +726,7 @@ export class RemyClient {
     const revision = prompt === undefined ? this.composerDraftRevision : undefined
     const text = (prompt ?? this.state.composerDraft).trim()
     if (!text) return
-    if (/^(?:find|search|show|where|what|look up|open)\b/i.test(text) &&
+    if (/^(?:find|search|show|where|what|look up|open)\b/i.test(text) && !/\bnotes?\s+app\b/i.test(text) &&
         (/\b(?:my|the|that|saved|in) notes?\b/i.test(text) || (/\bsaved\b/i.test(text) && /\blinks?\b/i.test(text)))) {
       const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
       const query = words.filter(w => !/^(?:find|for|search|show|please|where|what|look|up|open|my|i|is|was|did|that|this|the|a|me|saved|in|with|about|from|on|of|notes?|links?)$/.test(w)).join(" ")

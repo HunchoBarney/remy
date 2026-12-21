@@ -66,6 +66,20 @@ it("finds a saved link from Ask Remy locally without sending the lookup to Brain
   }
 })
 
+it("sends a request to open the Notes app to Brain instead of searching notes", async () => {
+  const { client, sent } = setup()
+  const find = vi.fn((event: Event) => event.preventDefault())
+  window.addEventListener("remy:find-note", find)
+  try {
+    void client.submitDraft("Open the Notes app")
+    expect(find).not.toHaveBeenCalled()
+    expect(sent.some(m => m.type === "request" && m.text === "Open the Notes app")).toBe(true)
+  } finally {
+    window.removeEventListener("remy:find-note", find)
+    client.dispose()
+  }
+})
+
 it("does not acknowledge saving an excerpt from an unrelated Memory list", async () => {
   const { client, receive, sent } = setup()
   const result = client.write({ type: "memory.remember", text: "One line", session: "a" }, "remember", "memory")
