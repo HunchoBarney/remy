@@ -20,7 +20,7 @@ export function ContactSearch({ query, openContacts, fallback }: { query: string
   return (<>
     <CommandGroup heading="Contacts">
       {matches.map((person, index) => (
-        <CommandItem key={person.id} value={`contact ${index} ${query}`} onSelect={() => openContacts(person.id)}>
+        <CommandItem key={person.id} value={`contact ${index} ${query}`} keywords={[person.name]} onSelect={() => openContacts(person.id)}>
           <UserRound aria-hidden />
           <span className="truncate">{person.name}</span>
           <span className="ml-auto truncate text-meta text-muted-foreground">{person.subtitle}</span>
