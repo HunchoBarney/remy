@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { memorySql } from "./sqlite.ts";
 import { Bots, botInput } from "../src/bots.ts";
+import { BOT_TEMPLATES, NO_SEND } from "../src/bot-templates.ts";
 import { Calendar } from "../src/calendar.ts";
 import { Tasks } from "../src/tasks.ts";
 
@@ -418,4 +419,24 @@ test("with BOT_SCHEDULES unset the alarm starts nothing and sets no bot wake; a 
   assert.equal((await send()).history.length, 0);
   await send({ op: "visit" });
   assert.equal(calls.length, 1);
+});
+
+test("the OpenBot templates are tool-free drafts that save as bots and end with the no-send line", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 12) });
+  assert.deepEqual(BOT_TEMPLATES.map((t) => t.id), ["plan-my-day", "meeting-briefing", "status-update"]);
+  assert.match(NO_SEND, /^Never send, post, accept, decline, move or change anything\./);
+  const { change, store, work } = fixture();
+  for (const template of BOT_TEMPLATES) {
+    assert.deepEqual(template.tools, []);
+    assert.equal(template.draft.instructions.split("\n").at(-1), NO_SEND);
+    assert.doesNotMatch(template.draft.instructions, /render_ui|create_routine|remember_personal_fact|artifact_|ask_person|openbot/i);
+    assert.ok(template.draft.tasks !== "allow" && template.draft.calendar !== "allow", "a template asks before it reads");
+    change({ op: "save", bot: template.draft });
+    const saved = store.snapshot().bots.at(-1)!;
+    assert.equal(saved.name, template.draft.name);
+    assert.equal(saved.instructions, template.draft.instructions);
+  }
+  change({ op: "visit" });
+  assert.equal(work.length, 0, "a daily template only waits for approval");
+  assert.deepEqual(store.snapshot().history.map((r) => r.state), ["waiting"]);
 });
