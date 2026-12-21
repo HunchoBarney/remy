@@ -6,6 +6,9 @@ import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
 import { WorkStore } from "./store"
 
+/** Agents themselves never run here, so the package that runs them isn't needed. */
+vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResponsesModel: class {} }))
+
 /** The parts of the brain's core this test drives. It is loaded by path, so Home's types never have to cover the brain's. */
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
@@ -191,9 +194,20 @@ it("changes who may use an account without undoing a change made a moment before
     h.store.run({ type: "connection.allow", connection: "slack", agent: bot, access: "act" }),
   ])
   expect(h.error).not.toHaveBeenCalled()
+  expect(h.core.store.need("agent", bot).tools).toEqual(["mail", "memory", "web", "apps"])
   expect(h.core.store.need("agent", bot).connections).toEqual([{ app: "gmail", key: "home", access: "write" }, { app: "gmail", key: "work", access: "read" }, { app: "slack", access: "write" }])
   await h.store.run({ type: "connection.allow", connection: "gmail:home", agent: bot })
   expect(h.read().connections.map((c) => [c.id, c.allowed[bot], c.allowed.remy])).toEqual([["gmail:home", undefined, "act"], ["gmail:work", "read", "act"], ["slack", "act", "act"]])
+})
+
+it("tells Remy what was on screen, apart from his words", async () => {
+  const h = await open()
+  await h.connect()
+  const about = { kind: "mail" as const, id: "m1", label: "Kitchen quote", account: "home" }
+  const id = await h.start("Draft a reply", { about })
+  await h.start("Catch me up", { about: { kind: "area", id: "home", label: "Home" } })
+  expect(h.core.store.need("thread", id)).toMatchObject({ title: "Draft a reply", about })
+  expect(h.read().threads.map((t) => t.about?.id)).toEqual(expect.arrayContaining(["m1", undefined]))
 })
 
 it("names what Stop couldn't confirm", async () => {

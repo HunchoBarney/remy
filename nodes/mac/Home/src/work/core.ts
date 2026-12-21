@@ -1,7 +1,7 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
-import type { CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Result, Run } from "../../../../../brain/src/core-contract"
-import { grant, regrant, toolsFor } from "./agents"
+import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Result, Run } from "../../../../../brain/src/core-contract"
+import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
 import { emptyWork, type Answer, type Command, type Entry, type IssuePatch, type Work, type Workspace } from "./model"
@@ -145,7 +145,7 @@ export class CoreSource implements WorkSource {
     const { copy } = this
     switch (command.type) {
       case "thread.start": {
-        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue })
+        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, about: command.about?.kind === "area" ? undefined : command.about as About | undefined })
         return { id: made }
       }
       case "thread.say": await this.change({ op: "thread.send", thread: command.thread, text: command.text }); return {}
@@ -163,7 +163,7 @@ export class CoreSource implements WorkSource {
       case "agent.create": {
         const { name, instructions, face, kind, project, schedule, connections } = command.agent
         const grants = this.read().connections.flatMap((c) => (connections[c.id] ? [grant(c, connections[c.id])] : []))
-        const { made } = await this.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants.length), connections: grants, project, schedule } })
+        const { made } = await this.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants), connections: grants, project, schedule } })
         return { id: made }
       }
       case "agent.update": {
@@ -180,7 +180,8 @@ export class CoreSource implements WorkSource {
           const all = this.read().connections
           const connection = all.find((c) => c.id === command.connection)
           if (!agent || !connection) throw new Refused("That account is no longer connected.")
-          return this.change({ op: "agent.update", agent: agent.id, expect: agent.revision, set: { connections: regrant(agent.connections, all, connection, command.access) } })
+          const connections = regrant(agent.connections, all, connection, command.access)
+          return this.change({ op: "agent.update", agent: agent.id, expect: agent.revision, set: { connections, tools: withTools(agent.tools, connections) } })
         }
         // The list is replaced whole, so a change made meanwhile is read before this one is added to it.
         await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict") return allow(); throw error })

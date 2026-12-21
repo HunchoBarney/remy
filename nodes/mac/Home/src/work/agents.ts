@@ -1,17 +1,19 @@
 import type { Agent as CoreAgent, ConnectionGrant, ToolGroup } from "../../../../../brain/src/core-contract"
 import type { Access, AgentKind, Connection } from "./model"
 
-/** What each kind of bot is given to work with. Its accounts are chosen separately. */
+/** What each kind of bot is given to work with, its main one first. Its accounts are chosen separately. */
 const tools: Record<Exclude<AgentKind, "lead">, ToolGroup[]> = {
-  code: ["code", "issues", "web"], mail: ["mail", "memory", "web"], plan: ["calendar", "tasks", "mail", "memory"], research: ["web", "memory"], general: ["web", "memory", "tasks"],
+  code: ["code", "issues", "web"], mail: ["mail", "memory", "web"], plan: ["calendar", "tasks", "mail", "memory"], research: ["web", "memory"], general: ["memory", "web", "tasks"],
 }
-export const toolsFor = (kind: AgentKind, connections: number): ToolGroup[] | "all" => kind === "lead" ? "all" : [...tools[kind], ...(connections ? ["apps" as const] : [])]
+const groups: Record<string, ToolGroup[]> = { gmail: ["mail"], outlook: ["mail", "calendar"], googlecalendar: ["calendar"], todoist: ["tasks"], googletasks: ["tasks"], asana: ["tasks"] }
+/** An account is only usable with the tools it belongs to, so giving one gives those too. The account list still decides which. */
+export const withTools = (now: CoreAgent["tools"], grants: ConnectionGrant[]) => now === "all" ? now : [...new Set([...now, ...grants.flatMap((g) => groups[g.app] ?? ["apps" as const])])]
+export const toolsFor = (kind: AgentKind, grants: ConnectionGrant[]) => kind === "lead" ? "all" : withTools(tools[kind], grants)
 
 export function kindOf(agent: Pick<CoreAgent, "kind" | "tools" | "project">): AgentKind {
   if (agent.kind === "remy") return "lead"
   if (agent.tools === "all") return agent.project ? "code" : "general"
-  const has = (tool: ToolGroup) => agent.tools.includes(tool)
-  return has("code") ? "code" : has("calendar") ? "plan" : has("mail") ? "mail" : has("tasks") || !has("web") ? "general" : "research"
+  return ({ code: "code", mail: "mail", calendar: "plan", web: "research" } as Partial<Record<ToolGroup, AgentKind>>)[agent.tools[0]] ?? "general"
 }
 const roles: Record<AgentKind, string> = { lead: "Runs everything with you", code: "Codes", mail: "Handles mail", plan: "Keeps your day", research: "Finds things out", general: "Helps out" }
 export const roleOf = (kind: AgentKind, project?: string) => roles[kind] + (project && kind !== "lead" ? " in " + project : "")

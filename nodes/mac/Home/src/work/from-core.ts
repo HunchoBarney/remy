@@ -38,13 +38,13 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? live.get(run.id)?.step : run.reason
   return {
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step, started_at: going ? run.started_at ?? run.created_at : undefined,
-    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, pull: made && pull(made), added: diff?.added, removed: diff?.removed,
+    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.added, removed: diff?.removed,
     runner: runner?.kind === "brain" ? undefined : runner?.name, ...(unread && { unread }),
   }
 }
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
-export const request = (r: CoreRequest & { yes?: string }, from: Lookup): Request => ({
+export const request = (r: CoreRequest, from: Lookup): Request => ({
   id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
   title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
 })
