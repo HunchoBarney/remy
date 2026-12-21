@@ -79,10 +79,19 @@ final class AppConnections {
         return apps.filter { !shown.contains($0.slug) }
     }
 
-    /// Asks for the first page of the catalog again, for the current search.
-    func refresh() {
+    func reset() {
+        query = ""
         resetCatalog()
-        load(cursor: nil)
+        for wait in waits.values { wait.cancel() }
+        waits.removeAll()
+        pending.removeAll()
+        states.removeAll()
+        note = nil
+    }
+
+    func refresh(email: Bool = false) {
+        resetCatalog()
+        load(cursor: nil, email: email)
     }
 
     /// The next page, once the grid scrolls to its end.
@@ -93,14 +102,27 @@ final class AppConnections {
 
     func connect(_ slug: String) {
         guard state(slug) == .idle, !(app(slug)?.ready ?? false) else { return }
-        let id = "\(Self.prefix)-\(slug)-\(UUID().uuidString.prefix(8))"
-        pending[id] = slug
+        let id = "\(Self.prefix)-\(slug)-\(UUID().uuidString)"
+        pending[slug] = id
         states[slug] = .opening
         note = nil
         wait(slug, patience)
         send(["type": "apps.connect", "id": id, "slug": slug]) { [weak self] in
-            self?.fail(slug, "Remy can't reach its home. Try again.")
+            guard let self, self.pending[slug] == id, self.state(slug) == .opening else { return }
+            self.fail(slug, "Remy can't reach its home. Try again.")
         }
+    }
+
+    func cancelConnect(_ slug: String) {
+        pending.removeValue(forKey: slug)
+        waits.removeValue(forKey: slug)?.cancel()
+        if state(slug) == .opening || state(slug) == .signingIn { states[slug] = .idle }
+    }
+
+    /// Signs in again to an app that's connected: a fresh sign-in from this Mac, for when the brain wants it from here.
+    func reconnect(_ slug: String) {
+        if state(slug) == .connected { states[slug] = .idle }
+        connect(slug)
     }
 
     /// A brain message. Returns true when it answers this step alone.
@@ -109,6 +131,13 @@ final class AppConnections {
         let id = message["id"] as? String
         switch message["type"] as? String {
         case "apps":
+            if let id, id.hasPrefix("\(Self.prefix)-email-") {
+                guard id == asked else { return true }
+                guard message["apps"] is [[String: Any]] else { loadFailed(id); return true }
+                asked = nil
+                loadWait?.cancel()
+                catalog = .loaded
+            }
             for app in message["apps"] as? [[String: Any]] ?? [] {
                 guard let slug = app["slug"] as? String else { continue }
                 status(slug, app["status"] as? String)
@@ -127,7 +156,7 @@ final class AppConnections {
             next = message["next"] as? String
             catalog = .loaded
         case "apps.connect":
-            guard let id, let slug = pending.removeValue(forKey: id) else { break }
+            guard let id, let slug = pending.first(where: { $0.value == id })?.key else { break }
             guard state(slug) == .opening else { return true }
             if let link = message["url"] as? String, let url = URL(string: link), ["https", "http"].contains(url.scheme?.lowercased()) {
                 states[slug] = .signingIn
@@ -158,7 +187,7 @@ final class AppConnections {
 
     private func status(_ slug: String, _ status: String?) {
         if status == "connected" {
-            waits.removeValue(forKey: slug)?.cancel()
+            cancelConnect(slug)
             states[slug] = .connected
         } else if states[slug] == .connected {
             states[slug] = .idle
@@ -184,14 +213,17 @@ final class AppConnections {
         catalog = .loading
     }
 
-    private func load(cursor: String?) {
+    private func load(cursor: String?, email: Bool = false) {
         count += 1
-        let id = "\(Self.prefix)-catalog-\(count)"
+        let id = "\(Self.prefix)-\(email ? "email" : "catalog")-\(count)"
         asked = id
         askedFirst = cursor == nil
-        var message: [String: Any] = ["type": "apps.catalog", "id": id, "ready": true, "limit": Self.page]
-        if !query.isEmpty { message["query"] = query }
-        if let cursor { message["cursor"] = cursor }
+        var message: [String: Any] = ["type": "apps.list", "id": id]
+        if !email {
+            message = ["type": "apps.catalog", "id": id, "ready": true, "limit": Self.page]
+            if !query.isEmpty { message["query"] = query }
+            if let cursor { message["cursor"] = cursor }
+        }
         loadWait?.cancel()
         loadWait = Task { [weak self] in
             try? await Task.sleep(for: self?.loadPatience ?? .seconds(12))
@@ -220,8 +252,7 @@ final class AppConnections {
 
     private func fail(_ slug: String, _ why: String) {
         guard state(slug) != .connected else { return }
-        waits.removeValue(forKey: slug)?.cancel()
-        states[slug] = .idle
+        cancelConnect(slug)
         note = why
     }
 

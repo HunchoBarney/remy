@@ -198,3 +198,27 @@ it("keeps project destinations and lists reachable, counting decisions, not upda
   expect(buttons.map(b => b.getAttribute("aria-label"))).toEqual(["Home", "Chat", "Code", "Notes & Memory", "Calendar", "Bots", "Contacts", "Tasks", "Inbox", "Activity", "Devices", "Settings"])
   expect(buttons.filter(b => b.hasAttribute("data-decisions")).map(b => b.getAttribute("data-decisions"))).toEqual(["1"])
 })
+
+it("starts one sign-in when a first-day Connect chip in the Stream is double-clicked", () => {
+  const sent: { type: string; id?: string; slug?: string }[] = []
+  let receive: (m: Parameters<Parameters<ConstructorParameters<typeof RemyClient>[0]["subscribe"]>[0]>[0]) => void = () => {}
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  try {
+    act(() => {
+      receive({ type: "connection", state: "online" })
+      receive({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps: [] } as never)
+    })
+    act(() => root.render(<RemyProvider client={client}><TooltipProvider><HomeStream go={vi.fn()} needsConnect limit={2} /></TooltipProvider></RemyProvider>))
+    const chip = [...el.querySelectorAll<HTMLButtonElement>(".day-decisions button")].find(b => b.textContent === "Slack")!
+    act(() => { chip.click(); chip.click(); chip.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })) })
+    expect(sent.filter(m => m.type === "apps.connect").map(m => m.slug)).toEqual(["slack"])
+  } finally {
+    act(() => root.unmount())
+    el.remove()
+    client.dispose()
+  }
+})

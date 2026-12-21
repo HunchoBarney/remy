@@ -146,6 +146,7 @@ let seq = 0
 
 /** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
+const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join("-")
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run)\.)/
 
@@ -186,6 +187,7 @@ export class RemyClient {
   private pending = new Map<string, string>()
   private retiredConfirms = new Set<string>()
   private retiredRuns = new Set<string>()
+  private appSignIns = new Map<string, string>()
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -325,6 +327,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.cancelSignIns()
     this.refreshOnSignIn = true
     this.closeCalendarGrid()
     this.todayRead = undefined
@@ -366,7 +369,7 @@ export class RemyClient {
     this.unsureReplies.clear()
     this.set({
       homeGeneration: this.state.homeGeneration + 1, sent: {}, composerDraft: "", confirms: [], runs: [],
-      catchups: {}, errands: {}, travel: {},
+      catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], partial: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
@@ -379,6 +382,7 @@ export class RemyClient {
   }
 
   start() {
+    this.cancelSignIns()
     this.unsubscribe()
     this.unsubscribe = this.bridge.subscribe((message) => this.receive(message))
     this.awaitingHello = true
@@ -439,9 +443,25 @@ export class RemyClient {
     this.send({ type: "memory.list", id: "memory-load-" + nextId() }, "load-memory")
   }
 
+  connectApp(slug: string) {
+    if ([...this.appSignIns.values()].includes(slug)) return
+    this.send({ type: "apps.connect", slug }, "connect-" + slug)
+  }
+
+  private cancelSignIns(slug?: string) {
+    for (const [id, app] of this.appSignIns) {
+      if (slug !== undefined && slug !== app) continue
+      this.appSignIns.delete(id)
+      this.pending.delete(id)
+      this.requested.delete(id)
+    }
+  }
+
   loadApps() {
     this.cancelReads("load-apps")
-    this.send({ type: "apps.list", id: "apps-load-" + nextId() }, "load-apps")
+    if (this.freshAt.apps !== undefined) this.set({ stale: { ...this.state.stale, apps: this.freshAt.apps } })
+    if (this.state.connection !== "online") return
+    this.send({ type: "apps.list", id: "apps-load-" + appRequestId() }, "load-apps")
   }
 
   refreshTasks() {
@@ -466,6 +486,7 @@ export class RemyClient {
   }
 
   dispose() {
+    this.cancelSignIns()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -618,8 +639,18 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
-    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${nextId()}` : nextId())
+    const request = message.type === "apps.connect" ? "apps-connect-" + appRequestId() : nextId()
+    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}` : request)
     if (this.heldForStale(message)) return id
+    if (message.type === "apps.connect") {
+      target ??= "connect-" + message.slug
+      if (this.state.connection !== "online") {
+        this.fail(target, "Can't reach Remy's servers. It retries on its own; try again once it's back.")
+        return id
+      }
+      this.cancelSignIns(message.slug)
+      this.appSignIns.set(id, message.slug)
+    }
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
@@ -630,6 +661,7 @@ export class RemyClient {
       if (target !== "composer") {
         setTimeout(() => {
           this.billingPending.delete(id)
+          this.appSignIns.delete(id)
           this.feedDetailPreviews.delete(id)
           if (target.startsWith("load-")) this.requested.delete(id)
           if (!this.pending.delete(id)) return
@@ -977,6 +1009,26 @@ export class RemyClient {
     if (message.type === "feed" && id && target !== "load-feed") {
       if (!this.feedWrites.delete(id)) return
     }
+    if (id?.includes("-apps-connect-") && !this.appSignIns.has(id)) return
+    if (message.type === "apps" && id && target !== "load-apps") {
+      const mutation = this.requested.get(id)
+      this.requested.delete(id)
+      if (this.pending.delete(id)) {
+        this.release(target)
+        if (mutation !== undefined && ![...this.pending].some(([key, kind]) =>
+          kind === "load-apps" && (this.requested.get(key) ?? 0) > mutation)) this.loadApps()
+      }
+      if (this.state.scan) this.scanStatus()
+      return
+    }
+    if (message.type === "apps" && Array.isArray(message.apps)) {
+      for (const app of message.apps) if (app.status === "connected") this.cancelSignIns(app.slug)
+      const linked = message.apps.some((app) => app.slug === "gmail" && app.status === "connected")
+      if (!id && !linked) {
+        if (![...this.pending.values()].includes("load-apps")) this.loadApps()
+        return
+      }
+    }
     if (!this.acceptReplacement(message, id, load, mac)) {
       if (id && !load && this.requested.has(id) && this.state.connection === "online") {
         switch (message.type) {
@@ -1054,10 +1106,12 @@ export class RemyClient {
         }
         this.cancelReads("load-devices", "device-link")
         this.billingPending.clear()
+        this.cancelSignIns()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
-        this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
+        const stale = this.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: this.freshAt.apps }
+        this.set({ connection, stale, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {
           this.refreshTasks()
           this.refreshCalendar()
@@ -1306,7 +1360,7 @@ export class RemyClient {
         if (message.id !== this.linking) return
         return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
       case "apps.connect":
-        this.pending.delete(message.id)
+        if (!this.appSignIns.delete(message.id) || !this.pending.delete(message.id)) return
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
@@ -1369,6 +1423,7 @@ export class RemyClient {
         const detailPreview = this.feedDetailPreviews.get(message.id)
         this.pending.delete(message.id)
         this.billingPending.delete(message.id)
+        this.appSignIns.delete(message.id)
         this.feedDetailPreviews.delete(message.id)
         if (target === "open") return void toast.error(message.error || "Couldn't open that.")
         if (target.startsWith("task-complete-")) return void toast.error(message.error || "Couldn't change that task.")

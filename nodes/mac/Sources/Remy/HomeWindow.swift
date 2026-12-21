@@ -21,7 +21,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     var onMessage: (([String: Any]) -> Void)?
     private var window: NSWindow?
     private(set) var webView: WKWebView?
-    private var pageReady = false
+    private(set) var pageReady = false
     private var requestedView: (view: View, live: () -> Bool)?
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
@@ -42,6 +42,11 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
             loadContent(in: window)
         }
     }
+
+    #if DEBUG
+    private var offDisplay: NSWindow?
+    #endif
+    private var dataStore: WKWebsiteDataStore?
 
     func show() {
         let window = window ?? make()
@@ -163,7 +168,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.performDrag(with: event)
     }
 
-    private func make() -> NSWindow {
+    private func make(dataStore: WKWebsiteDataStore? = nil) -> NSWindow {
+        self.dataStore = dataStore
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -193,6 +199,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
             }
         }
         let config = WKWebViewConfiguration()
+        if let dataStore { config.websiteDataStore = dataStore }
         config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
         config.userContentController.add(self, name: "remy")
         installSavedHomeKey(config.userContentController)
@@ -205,8 +212,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     #if DEBUG
-    /// For the debug harness: the window renders but stays off screen and
-    /// never takes focus.
+    /// For the app-only check: the window renders but stays transparent, off
+    /// screen and never takes focus.
     func showHidden() {
         let window = window ?? make()
         window.alphaValue = 0
@@ -214,7 +221,37 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
         window.orderBack(nil)
     }
+
+    /// For the harnesses: the page in a borderless window placed off
+    /// every display, which macOS never pulls back onto a screen the way it
+    /// does a titled one, and never ordered to the front. WebKit stops
+    /// painting a page whose window is occluded, as one off every display
+    /// is, so the web view is told not to watch occlusion.
+    func showOffDisplay() {
+        let titled = window ?? make(dataStore: .nonPersistent())
+        guard let webView else { return }
+        let frame = Self.offDisplayFrame(CGSize(width: 1080, height: 720), screens: NSScreen.screens.map(\.frame))
+        let stage = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        stage.isReleasedWhenClosed = false
+        stage.ignoresMouseEvents = true
+        stage.appearance = NSAppearance(named: .aqua)
+        titled.contentView = NSView()
+        stage.contentView = webView
+        if webView.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) {
+            webView.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+        }
+        precondition(stage.frame == frame && !NSScreen.screens.contains { $0.frame.intersects(stage.frame) }, "the harness's Home must stay off every display")
+        stage.orderBack(nil)
+        offDisplay = stage
+    }
     #endif
+
+    /// A frame left of and below every display, by twice its own size, so nothing of it can show on any of them.
+    nonisolated static func offDisplayFrame(_ size: CGSize, screens: [CGRect]) -> CGRect {
+        let left = screens.map(\.minX).min() ?? 0
+        let bottom = screens.map(\.minY).min() ?? 0
+        return CGRect(x: left - 2 * size.width - 1000, y: bottom - 2 * size.height - 1000, width: size.width, height: size.height)
+    }
 
     func windowWillClose(_ notification: Notification) {
         if case .setup(let model) = surface?.page { model.hideSetup() }

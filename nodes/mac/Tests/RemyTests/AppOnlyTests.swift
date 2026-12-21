@@ -25,12 +25,25 @@ final class AppOnlyTests: XCTestCase {
         XCTAssertEqual(fresh.prefix(2), [.signIn, .privacy])
         XCTAssertFalse(fresh.contains(.permission(.microphone)))
         XCTAssertFalse(fresh.contains(.hello))
+        XCTAssertEqual(fresh, [.signIn, .privacy, .email, .watch, .apps, .devices])
+        defaults.set(true, forKey: Onboarding.emailConnectedKey)
+        XCTAssertEqual(launch(.signedOut), [.signIn, .privacy, .watch, .apps, .devices])
+        defaults.removeObject(forKey: Onboarding.emailConnectedKey)
         defaults.set("permission.microphone", forKey: Onboarding.stepKey)
         XCTAssertFalse(launch(.signedIn).contains(.permission(.microphone)))
         defaults.set(true, forKey: Onboarding.doneKey)
         defaults.removeObject(forKey: Onboarding.stepKey)
         XCTAssertTrue(launch(.signedIn).isEmpty)
         XCTAssertFalse(checked)
+    }
+
+    /// The app-only and legacy launches share first run's link lifecycle (JARA-383 383-A): each launch's brain hooks call it.
+    func testBothLaunchesRouteFirstRunThroughTheSharedLinkLifecycle() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/Remy/RemyApp.swift"), encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "onboarding.brainConnected(up)").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "onboarding.fromBrainLink(object)").count - 1, 2)
+        XCTAssertFalse(source.contains("onboarding.apps.fromBrain("))
     }
 
     func testOldWorkerCannotDispatchEvenUnknownTools() async {
