@@ -346,6 +346,25 @@ describe("verified removal", () => {
     expect(client.state.calendarGrid?.calendars.map(c => c.id)).toEqual(["home-cal"])
   })
 
+  it("removes a removed account's calendar from a Calendar grid that is refreshing, even if the refresh fails", () => {
+    const { client, push, sent } = harness()
+    const from = new Date(2026, 11, 1).getTime(), to = new Date(2026, 11, 8).getTime()
+    client.browseCalendar(from, to)
+    const grid = () => sent.filter(m => m.type === "calendar.get" && m.id.startsWith("grid-")).at(-1) as { id: string }
+    const calendars = [{ id: "work-cal", name: "Work", source: "googlecalendar", connection_key: work.key, color: "#000", writable: true, shown: true },
+      { id: "home-cal", name: "Home", source: "googlecalendar", connection_key: personal.key, color: "#000", writable: true, shown: true }]
+    const events = [{ id: "w", calendar: "work-cal", title: "Work sync", start: from + 3_600_000, end: from + 7_200_000 },
+      { id: "h", calendar: "home-cal", title: "Dinner", start: from + 3_600_000, end: from + 7_200_000 }]
+    push({ type: "calendar", id: grid().id, from, to, calendars, events })
+    client.browseCalendar(from, to, true)
+    expect(client.state.calendarGrid?.events.map(e => e.id)).toEqual(["w", "h"])
+    push({ type: "apps", apps: [{ ...calendar, accounts: [personal] }], removed: { slug: "googlecalendar", key: work.key } })
+    expect(client.state.calendarGrid?.events.map(e => e.id)).toEqual(["h"])
+    push({ type: "error", id: grid().id, error: "Timed out" })
+    expect(client.state.calendarGrid?.events.map(e => e.id)).toEqual(["h"])
+    expect(client.state.calendarGrid?.calendars.map(c => c.id)).toEqual(["home-cal"])
+  })
+
   it("retries a missed Home stream read past incomplete cache", () => {
     const { push, last, list, sent } = harness(<HomeStream go={() => {}} needsConnect={false} limit={5} />)
     list([{ ...gmail, accounts: [personal] }, calendar])

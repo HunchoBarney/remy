@@ -665,13 +665,14 @@ export class RemyClient {
       const events = cal.events.filter(e => !gone.has(e.calendar)).map(event => withoutPrep(event, slug))
       this.calParts.brain = { calendars: cal.calendars.filter(c => !gone.has(c.id)), events }
     }
-    const { brain: gridCal, mac: gridMac } = this.gridParts
+    const { brain: gridCal } = this.gridParts
     if (gridCal) {
       const gone = new Set(gridCal.calendars.filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
       const events = gridCal.events.filter(e => !gone.has(e.calendar)).map(event => withoutPrep(event, slug))
       this.gridParts.brain = { calendars: gridCal.calendars.filter(c => !gone.has(c.id)), events }
     }
-    const grid = [gridMac, this.gridParts.brain]
+    const shownGrid = s.calendarGrid
+    const gridGone = new Set((shownGrid?.calendars ?? []).filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
     const { brain: tasks, mac: local } = this.taskParts
     if (tasks) {
       const gone = new Set(tasks.lists.filter(l => l.connection_key ? l.connection_key === key : l.source === slug).map(l => l.id))
@@ -688,7 +689,8 @@ export class RemyClient {
       catchups: Object.fromEntries(Object.entries(s.catchups).filter(([id]) => suggestions.some(item => item.id === id))),
       scan: (s.scan?.connection_key ? s.scan.connection_key === key : s.scan?.source === slug) ? null : s.scan,
       calendar: s.calendar && { ...s.calendar, calendars: calendars.flatMap(c => c?.calendars ?? []), events: calendars.flatMap(c => c?.events ?? []) },
-      calendarGrid: s.calendarGrid && gridCal ? { ...s.calendarGrid, calendars: grid.flatMap(c => c?.calendars ?? []), events: grid.flatMap(c => c?.events ?? []) } : s.calendarGrid,
+      calendarGrid: shownGrid && { ...shownGrid, calendars: shownGrid.calendars.filter(c => !gridGone.has(c.id)),
+        events: shownGrid.events.filter(e => !gridGone.has(e.calendar)).map(event => withoutPrep(event, slug)) },
       tasks: s.tasks && { lists: lists.flatMap(l => l?.lists ?? []), tasks: lists.flatMap(l => l?.tasks ?? []) },
     })
   }

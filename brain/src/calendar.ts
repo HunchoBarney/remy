@@ -585,7 +585,7 @@ export class Calendar {
     const scope = google ? googleScope(google) : "";
     const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
     let page: ReturnType<typeof googleCalendarPage> | undefined;
-    return this.page(`${eventKey(calendar.source, google)}${id}:${checkToday ? `today:${from}` : `${from}:${to}`}`, async (partial) => {
+    return this.page(`${eventKey(calendar.source, google)}${id}:${checkToday ? `today:${from}:${to}` : `${from}:${to}`}`, async (partial) => {
       const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, partial, checkToday);
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end) || event.end <= event.start)) partial();
       return google ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
