@@ -27,6 +27,7 @@ import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
 import { appName } from "./evidence"
 import { AddToDo, asksForAToDo } from "./add-todo"
+import { homeCache } from "@/lib/home-cache"
 
 const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would" }
 const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply" | "rsvp" | "open" }>> = {
@@ -146,7 +147,7 @@ const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promi
 /** The brain drafts replies for Gmail and Slack items (feed.draft), so only those get one on their card. */
 const draftable = (item: FeedItem) => item.reply_expected !== false && replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
 /** Items Home has asked to draft this session; the brain keeps a draft for 7 days, so each is asked for once. */
-const asked = new Set<string>()
+const askedFor = homeCache(() => new Set<string>())
 const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
 
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
@@ -155,7 +156,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const { errors, writing, replyEdits } = useRemyState()
   const to = item.from?.name ?? name
   const target = `feed-${item.id}`
-  const drafting = item.draft === undefined && asked.has(item.id) && writing["auto-drafts"]
+  const drafting = item.draft === undefined && askedFor(client).has(item.id) && writing["auto-drafts"]
   const draft = replyEdits[item.id] ?? item.draft
   const send = () => {
     if (draft?.trim()) void client.sendReplies([{ item: item.id, text: draft.trim() }], target)
@@ -348,9 +349,10 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const [review, setReview] = useState<string[] | null>(null)
   const current = stale.feed === undefined && stale.apps === undefined
   const candidates = !current ? [] : stream ? main.slice(0, Math.min(2, limit)) : top
-  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
+  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !askedFor(client).has(i.id)).map((i) => i.id)
   useEffect(() => {
     if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
+    const asked = askedFor(client)
     unasked.forEach((id) => asked.add(id))
     void client.write({ type: "feed.draft", items: unasked }, "auto-drafts", "feed")
     // eslint-disable-next-line react-hooks/exhaustive-deps

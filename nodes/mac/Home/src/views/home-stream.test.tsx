@@ -82,6 +82,35 @@ it("keeps focus out of covered controls and dismisses the compact sidebar on esc
   }
 })
 
+it("asks a new Home to draft an item even when a previous Home already asked for the same ID", () => {
+  const sent: { type: string; items?: string[] }[] = []
+  let receive: (m: Parameters<Parameters<ConstructorParameters<typeof RemyClient>[0]["subscribe"]>[0]>[0]) => void = () => {}
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  const item = { ...reply, id: "shared", draft: undefined }
+  const home = () => act(() => {
+    receive({ type: "connection", state: "online" })
+    receive({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+    receive({ type: "feed", items: [item] })
+  })
+  const drafts = () => sent.filter(m => m.type === "feed.draft" && m.items?.includes("shared")).length
+  try {
+    act(() => root.render(<RemyProvider client={client}><TooltipProvider><HomeStream go={vi.fn()} needsConnect={false} limit={2} /></TooltipProvider></RemyProvider>))
+    home()
+    expect(drafts()).toBe(1)
+    act(() => receive({ type: "snapshot.clear" }))
+    home()
+    expect(drafts()).toBe(2)
+  } finally {
+    act(() => root.unmount())
+    el.remove()
+    client.dispose()
+  }
+})
+
 it.each(["apps", "feed"])("holds automatic drafts, bulk drafts and triage keys until %s is current", (part) => {
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   const write = vi.spyOn(client, "write").mockResolvedValue(undefined)
