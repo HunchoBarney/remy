@@ -54,6 +54,19 @@ struct HomeCloseTests {
         #expect(replies == [discard])
     }
 
+    @Test func aSaveThatNeverAnswersFallsBackToTheDiscardPrompt() async {
+        let gate = HomeClose()
+        gate.flushLimit = .milliseconds(20)
+        var events: [String] = []
+        _ = gate.request(flush: {
+            events.append("flush")
+            try? await Task.sleep(for: .seconds(3600))
+            return true
+        }, confirmDiscard: { events.append("discard"); return true }, close: { events.append("close") })
+        await gate.pending?.value
+        #expect(events == ["flush", "discard", "close"])
+    }
+
     @Test func retiringThePageDuringSaveDoesNotPromptOrClose() async {
         let gate = HomeClose()
         _ = gate.request(flush: { gate.cancel(); return false },

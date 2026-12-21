@@ -370,15 +370,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 final class HomeClose {
     private(set) var pending: Task<Void, Never>?
     private var replyToQuit: ((Bool) -> Void)?
+    var flushLimit: Duration = .seconds(5)
 
     func request(quit: ((Bool) -> Void)? = nil, flush: @escaping @MainActor () async -> Bool,
                  confirmDiscard: @escaping @MainActor () async -> Bool, close: @escaping () -> Void) -> Bool {
         guard replyToQuit == nil else { return false }
         replyToQuit = quit
         guard pending == nil else { return true }
-        pending = Task {
+        pending = Task { [flushLimit] in
             guard !Task.isCancelled else { return }
-            var allowed = await flush()
+            var allowed = await Self.answer(flush, within: flushLimit)
             if !allowed && !Task.isCancelled { allowed = await confirmDiscard() }
             guard !Task.isCancelled else { return }
             finish(allowed, close: close)
@@ -392,6 +393,18 @@ final class HomeClose {
         finish(false)
     }
 
+    private static func answer(_ flush: @escaping @MainActor () async -> Bool, within limit: Duration) async -> Bool {
+        let first = FirstAnswer()
+        return await withCheckedContinuation { continuation in
+            first.continuation = continuation
+            Task { @MainActor in first.give(await flush()) }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                first.give(false)
+            }
+        }
+    }
+
     private func finish(_ allowed: Bool, close: () -> Void = {}) {
         pending = nil
         if let replyToQuit {
@@ -400,6 +413,16 @@ final class HomeClose {
         } else if allowed {
             close()
         }
+    }
+}
+
+@MainActor
+private final class FirstAnswer {
+    var continuation: CheckedContinuation<Bool, Never>?
+
+    func give(_ saved: Bool) {
+        continuation?.resume(returning: saved)
+        continuation = nil
     }
 }
 
