@@ -46,9 +46,17 @@ interface Context {
   track: (item: string) => void;
 }
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
+const wallMinutes = (at: number, zone: string) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
+    .formatToParts(at).map((part) => [part.type, part.value]));
+  return Number(parts.hour) * 60 + Number(parts.minute);
+};
+/** `bot`'s time on `day` in `zone`. A time the clocks skip (2:30 on the spring-forward day) comes as late as the skip, never early. */
 const dueOn = (bot: Bot, day: string, zone: string) => {
   const minutes = bot.time ?? 0;
-  return instant(`${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`, zone);
+  const at = instant(`${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`, zone);
+  const wall = wallMinutes(at, zone);
+  return wall < minutes ? at + (minutes - wall) * 60_000 : at;
 };
 const changed = () => new Refusal("That bot changed. Refresh and check its settings.");
 

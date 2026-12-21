@@ -269,7 +269,7 @@ test("a daily bot runs at its local time from the alarm, with Home closed, bille
   assert.equal(calls.length, 0, "nothing runs before its time");
   t.mock.timers.setTime(at("2026-12-21T08:00:00"));
   await alarm();
-  assert.equal(sent.length, framesBefore, "Home sent nothing and was sent nothing");
+  assert.deepEqual(sent.slice(framesBefore).map((m) => m.type), ["bots.changed"], "an open Home is only told to load its bots again");
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].tools ?? [], []);
   assert.equal(calls[0].store, false);
@@ -443,4 +443,35 @@ test("the OpenBot templates are tool-free drafts that save as bots and end with 
   change({ op: "visit" });
   assert.equal(work.length, 0, "a daily template only waits for approval");
   assert.deepEqual(store.snapshot().history.map((r) => r.state), ["waiting"]);
+});
+
+test("a time the clocks skip runs as late as the skip, never early, and other days keep their local time", async () => {
+  const { store, change } = fixture();
+  change({ op: "save", bot: { ...draft, name: "Skip", tasks: "off", trigger: "daily", time: 2 * 60 + 30 } });
+  assert.equal(store.nextDue(Date.parse("2027-03-14T00:00:00-08:00"), LA), Date.parse("2027-03-14T03:30:00-07:00"));
+  assert.equal(store.nextDue(Date.parse("2027-03-15T00:00:00-07:00"), LA), Date.parse("2027-03-15T02:30:00-07:00"));
+  assert.equal(store.nextDue(Date.parse("2027-11-07T00:00:00-07:00"), LA), Date.parse("2027-11-07T02:30:00-08:00"));
+  const two = fixture();
+  two.change({ op: "save", bot: { ...draft, name: "Two", tasks: "off", trigger: "daily", time: 2 * 60 } });
+  assert.equal(two.store.nextDue(Date.parse("2027-03-14T00:00:00-08:00"), LA), Date.parse("2027-03-14T03:00:00-07:00"));
+});
+
+test("a Mac hears bots.schedule only while BOT_SCHEDULES is on", async () => {
+  for (const [flag, expected] of [["on", true], [undefined, false]] as const) {
+    const { home, ws, sent } = (() => {
+      const sent: any[] = [];
+      const attachment: Record<string, unknown> = { home: "owner", node: "mac", conn: "1", kind: "mac", keyed: true, timeZone: "UTC" };
+      const ws = {
+        deserializeAttachment: () => attachment, serializeAttachment: (next: Record<string, unknown>) => Object.assign(attachment, next),
+        send: (message: string) => sent.push(JSON.parse(message)),
+      };
+      const home = new Home({ getWebSockets: () => [ws], storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, delete: async () => {}, setAlarm: async () => {}, getAlarm: async () => null },
+        waitUntil: () => {} } as never, { BOT_SCHEDULES: flag, DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {} }) } } as never);
+      return { home, ws, sent };
+    })();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", node: "mac", kind: "mac", name: "Mac", capabilities: ["bots.v1"] }));
+    const features = sent.find((m) => m.type === "features")?.types ?? [];
+    assert.ok(features.includes("bots.v1"));
+    assert.equal(features.includes("bots.schedule"), expected);
+  }
 });

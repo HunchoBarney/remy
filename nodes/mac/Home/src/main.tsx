@@ -70,7 +70,7 @@ function PreviewApp({ mock }: { mock: MockBrain }) {
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
     const contacts = withContactFixtures(mock, scene === "denied" || scene === "unavailable" ? scene : mode === "worst" ? "long" : mode === "empty" ? "empty" : "default")
-    return new RemyClient(withBotFixtures(contacts, mode === "empty"))
+    return new RemyClient(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)
