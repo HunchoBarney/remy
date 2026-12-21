@@ -271,7 +271,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               {thread && <span role="status"><Status status={thread.status} /></span>}
               {thread && !running && <Forget key={thread.id} title={thread.title} disabled={sending || state.offline === true}
                 forget={() => void run({ type: "forget", threadId: thread.id })} />}
-              {client.openInClaude && thread && !running && <Button variant="ghost" size="xs"
+              {client.openInClaude && thread && !running && <Button variant="ghost" className="px-2 text-small font-normal"
                 title={state.claude === "ready" ? "Open this working copy in Claude Code" : "Claude Code isn’t connected on this Mac"}
                 disabled={sending || state.offline === true || state.claude !== "ready" || pending.includes(key)}
                 onClick={() => void run({ type: "openTerminal", threadId: thread.id })}>
