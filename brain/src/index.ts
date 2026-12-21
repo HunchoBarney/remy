@@ -1345,7 +1345,7 @@ export class Home extends DurableObject<Env> {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
       worked: { get: () => this.ctx.storage.get<string[]>("composioWorkedAccounts"), put: (ids) => this.ctx.storage.put("composioWorkedAccounts", ids) },
-      suspended: () => this.removals.unresolved(home).accounts,
+      suspended: () => this.removals.unresolved(home),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
   }
 

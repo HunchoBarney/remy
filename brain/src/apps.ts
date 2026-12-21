@@ -61,10 +61,11 @@ export class ConnectionRemovals {
 
   /** The accounts and opaque keys whose removal isn't resolved, which nothing may read. */
   unresolved(home: string) {
-    const rows = this.sql.exec("SELECT key, target FROM connection_removal_journal WHERE home = ? AND state IN ('pending', 'absent')", home).toArray();
-    const targets = rows.map(({ target }) => JSON.parse(String(target)) as RemovalTarget);
-    return { keys: new Set(rows.map(({ key }) => String(key))), accounts: new Set(targets.map(({ account }) => account)),
-      links: new Set(targets.flatMap(({ link }) => link ? [link] : [])) };
+    const rows = this.sql.exec("SELECT key, slug, target FROM connection_removal_journal WHERE home = ? AND state IN ('pending', 'absent')", home).toArray()
+      .map(({ key, slug, target }) => ({ key: String(key), slug: String(slug), target: JSON.parse(String(target)) as RemovalTarget }));
+    return { keys: new Set(rows.map(({ key }) => key)), accounts: new Set(rows.map(({ target }) => target.account)),
+      apps: new Set(rows.flatMap(({ slug, target }) => target.link ? [] : [slug])),
+      links: new Set(rows.flatMap(({ target }) => target.link ? [target.link] : [])) };
   }
 
   journal(home: string, slug: string, key: string, link?: string): RemovalJournal {
@@ -463,8 +464,8 @@ export interface SessionStore {
   get(): Promise<string | undefined>; put(id: string | undefined): Promise<void>;
   /** The ids of this home's connected accounts Remy has seen working. Without it, no account reads as lost. */
   worked?: { get(): Promise<string[] | undefined>; put(ids: string[]): Promise<void> };
-  /** Accounts whose removal isn't resolved: never read, routed or offered as connected. */
-  suspended?: () => Set<string>;
+  /** Accounts whose removal isn't resolved, and their apps: never read, routed or offered as connected, and no unscoped call reaches those apps. */
+  suspended?: () => { accounts: Set<string>; apps: Set<string> };
 }
 
 /** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
@@ -565,6 +566,9 @@ export class ComposioApps implements Apps {
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, account?: AccountRoute): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw stoppedBeforeDispatch();
+      if (method === "POST" && path === "/execute" && this.quarantined((body as { tool_slug?: unknown } | undefined)?.tool_slug, account)) {
+        throw new ComposioError(409, path, "That connection is being removed.");
+      }
       const session = await (account ? this.accountSession(account, signal) : this.session(signal)).catch((error) => {
         if (signal?.aborted) throw stoppedBeforeDispatch();
         throw error;
@@ -632,7 +636,14 @@ export class ComposioApps implements Apps {
   }
 
   private suspended(id: unknown): boolean {
-    return typeof id === "string" && this.store.suspended?.().has(id) === true;
+    return typeof id === "string" && this.store.suspended?.().accounts.has(id) === true;
+  }
+
+  /** An unscoped call reaches the provider's default account, which may be one whose removal isn't resolved. */
+  private quarantined(tool: unknown, account?: AccountRoute): boolean {
+    if (account) return this.suspended(account.id);
+    const apps = this.store.suspended?.().apps;
+    return typeof tool === "string" && [...apps ?? []].some((app) => tool.startsWith(app.toUpperCase() + "_"));
   }
 
   async connected(): Promise<App[]> {
@@ -962,7 +973,8 @@ export class ComposioApps implements Apps {
 
   async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return { ok: false, text: "Use the scoped Outlook mail reader." };
-    if (this.suspended(action.account?.id) || (!action.account && this.suspended(gmailAccount))) {
+    const route = action.account ?? (gmailAccount && action.tool.startsWith("GMAIL_") ? { app: "gmail", id: gmailAccount } : undefined);
+    if (this.quarantined(action.tool, route) || (!action.account && this.suspended(gmailAccount))) {
       return { ok: false, text: "The account this action was prepared for is no longer available." };
     }
     if (action.account) {
@@ -974,8 +986,7 @@ export class ComposioApps implements Apps {
     }
     const args = stripReserved(action.arguments, "connector");
     const done = await this.call<ExecutionReply>(
-      "POST", "/execute", { tool_slug: action.tool, arguments: args }, signal,
-      action.account ?? (gmailAccount && action.tool.startsWith("GMAIL_") ? { app: "gmail", id: gmailAccount } : undefined));
+      "POST", "/execute", { tool_slug: action.tool, arguments: args }, signal, route);
     checkWriteResult(action.tool, args, done);
     if (done.result_type !== "completed") return { ok: false, text: done.error ?? done.message ?? `The app answered ${done.result_type}.` };
     if ((done.data as { successful?: unknown } | undefined)?.successful === false) return { ok: false, text: JSON.stringify(done.data).slice(0, MAX_RESULT), data: done.data };

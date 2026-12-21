@@ -4037,6 +4037,40 @@ test("Home connections: an uncertain delete stays locked and unread until settle
   assert.doesNotMatch(JSON.stringify(sent), /ca_stuck|ca_other/);
 });
 
+test("Home connections: an unconfirmed removal blocks unscoped calls to its app, which could reach the default account", async (t) => {
+  const { instance, say } = home({ COMPOSIO_API_KEY: "fixture" });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const level of ["log", "warn", "error"] as const) t.mock.method(console, level, () => {});
+  const stuck = connectionFixture("ca_stuck");
+  const other = connectionFixture("ca_other");
+  const removed = { slug: "gmail", key: fixtureKey(stuck.id) };
+  const executed: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (init?.method === "DELETE") return new Response(null, { status: 503 });
+    if (url.pathname.endsWith("/connected_accounts")) return Response.json({ items: [stuck, other] });
+    if (url.pathname.endsWith("/session")) return Response.json({ session_id: "s" });
+    if (url.pathname.endsWith("/execute")) {
+      executed.push(JSON.parse(String(init?.body)).tool_slug);
+      return Response.json({ result_type: "completed", data: {} });
+    }
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  await say({ type: "apps.remove", id: "uncertain", ...removed });
+  const apps = await (instance as any).apps("owner");
+  await assert.rejects(apps.execute("GMAIL_FETCH_EMAILS", {}), /being removed/);
+  assert.equal((await apps.run({ tool: "GMAIL_FETCH_EMAILS", arguments: {} })).ok, false);
+  assert.deepEqual(executed, []);
+  await apps.execute("GMAIL_FETCH_EMAILS", {}, undefined, { app: "gmail", id: other.id });
+  await apps.execute("SLACK_LIST_CHANNELS", {});
+  assert.deepEqual(executed, ["GMAIL_FETCH_EMAILS", "SLACK_LIST_CHANNELS"]);
+  now += 11 * 60_000 + 60_000;
+  await say({ type: "apps.list", id: "released", removal_history: true });
+  await apps.execute("GMAIL_FETCH_EMAILS", {});
+  assert.deepEqual(executed, ["GMAIL_FETCH_EMAILS", "SLACK_LIST_CHANNELS", "GMAIL_FETCH_EMAILS"]);
+});
+
 test("Home connections: a restart mid-DELETE stays locked until the request deadline plus grace", async (t) => {
   const { instance, ws, sql, sent, work } = home({ COMPOSIO_API_KEY: "fixture" });
   let now = Date.now();
