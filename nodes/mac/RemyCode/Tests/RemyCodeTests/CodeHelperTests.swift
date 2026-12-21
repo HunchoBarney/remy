@@ -1039,7 +1039,7 @@ private final class Noted: @unchecked Sendable {
 }
 
 @Test func aHelperCodeThatIsNoCodeIsNotNoted() {
-    #expect(CodeEvent.helperFailed(reason: "at /Users/person/x").line == "helper did not start: other")
+    #expect(CodeEvent.helperFailed(reason: "at shop/cart.ts").line == "helper did not start: other")
     #expect(CodeEvent.refused(command: "send", reason: "authRequired").line == "refused send: authRequired")
 }
 
