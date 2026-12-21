@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, Issue, IssueDraft, IssueState, Project, ProjectDraft, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreObjects, Issue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
@@ -59,20 +59,21 @@ export class Work {
     return object;
   }
 
-  createThread(draft: { title?: string; agent?: string; project?: string; issue?: string; parent?: string; text?: string }): Thread {
+  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "base" | "read_only" | "model" | "effort">> & { text?: string }): Thread {
     const { store } = this;
     store.need("agent", draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
     const thread = store.add("thread", {
       id: id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
-      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, state: "idle", active: 0, last_at: store.now,
+      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent,
+      base: draft.base, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
     return thread;
   }
 
-  updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "pinned" | "archived">>, expect?: number): Thread {
+  updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
     const thread = this.current("thread", name, expect);
     const changed = cleared<Thread>(set);
     if ("agent" in changed) this.store.need("agent", (changed.agent ??= REMY_AGENT));
@@ -169,8 +170,9 @@ export class Work {
   }
 
   /** Asks him one thing. Its run waits in `needs_you` until it is answered. */
-  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "details" | "options" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
+  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "details" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
+    if ((request.kind === "question") !== Boolean(request.questions?.length)) throw new CoreError("invalid", "A question needs something to answer.");
     const run = request.run ? store.need("run", request.run) : undefined;
     if (run && (!isActive(run) || run.stopping)) throw new CoreError("refused", "That run has ended.");
     const asked = store.add("request", { details: [], ...request, id: id("req"), state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
@@ -180,14 +182,20 @@ export class Work {
   }
 
   /** His one answer. A second one, or one after it expired, is refused with what already happened. */
-  answer(name: string, answer: { yes: boolean } | { text: string }): Request {
+  answer(name: string, answer: { yes: boolean } | { answers: Record<string, string[]> }): Request {
     const request = this.store.need("request", name);
     if (request.state !== "open") {
       throw new CoreError("conflict", request.state === "expired" ? "That question expired. Ask Remy again." : "That was already answered.", { kind: "request", object: request });
     }
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
-    if ("text" in answer && request.options && !request.options.includes(answer.text)) throw new CoreError("invalid", "Choose one of the answers.");
-    return this.settle(request, "yes" in answer ? (answer.yes ? "approved" : "declined") : "answered", "text" in answer ? answer.text : undefined);
+    if ("yes" in answer) return this.settle(request, answer.yes ? "approved" : "declined");
+    const questions = request.questions ?? [];
+    const fits = ({ id, options, several, open }: Question) => {
+      const chosen = answer.answers[id] ?? [];
+      return chosen.length > 0 && (several || chosen.length === 1) && (!options || open || chosen.every((choice) => options.includes(choice)));
+    };
+    if (Object.keys(answer.answers).length !== questions.length || !questions.every(fits)) throw new CoreError("invalid", "Answer each question with one of its choices.");
+    return this.settle(request, "answered", answer.answers);
   }
 
   /** Closes what nobody answered in time. */
@@ -196,9 +204,9 @@ export class Work {
       .map((request) => this.settle(request, "expired"));
   }
 
-  private settle(request: Request, state: Exclude<Request["state"], "open">, answer?: string): Request {
+  private settle(request: Request, state: Exclude<Request["state"], "open">, answers?: Request["answers"]): Request {
     const { store } = this;
-    const settled = store.set("request", request, { state, answer, answered_at: store.now });
+    const settled = store.set("request", request, { state, answers, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
     if (run?.state === "needs_you" && !run.stopping && !store.list("request", { state: ["open"], thread: run.thread }).objects.some((other) => other.run === run.id)) {

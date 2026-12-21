@@ -133,7 +133,7 @@ test("Stop reaches every run underneath, ends what hasn't started and names what
     const child = start(lead.id), grandchild = start(child), queued = start(lead.id);
     work.moveRun(child, "running");
     work.moveRun(grandchild, "running");
-    work.ask({ kind: "question", title: "Which branch?", run: grandchild });
+    work.ask({ kind: "question", title: "Which branch?", questions: [{ id: "q", text: "Which branch?" }], run: grandchild });
     return { child, grandchild, queued };
   }).value;
   assert.deepEqual([object("run", grandchild).root, object("run", grandchild).depth], [lead.id, 2]);
@@ -141,7 +141,7 @@ test("Stop reaches every run underneath, ends what hasn't started and names what
   assert.deepEqual(new Set(stopped.unconfirmed), new Set([lead.id, child, grandchild]));
   assert.equal(object("run", queued).state, "stopped");
   assert.equal(core.store.list("request").objects[0].state, "canceled");
-  assert.throws(() => core.change((work) => work.ask({ kind: "question", title: "Again?", run: grandchild })), /ended/);
+  assert.throws(() => core.change((work) => work.ask({ kind: "approval", title: "Again?", run: grandchild })), /ended/);
   core.change((work) => work.moveRun(child, "stopped"));
   assert.equal(object("run", child).stopping, undefined);
   assert.equal(object("run", lead.id).stopping, true);
@@ -189,19 +189,25 @@ test("personal to-dos have no project, and search finds a title or a key", () =>
   assert.deepEqual(kinds(get({ op: "list", kind: "issue", project: "" }).changes, "issue"), [todo]);
 });
 
-test("a question is answered once, by one of its answers, before it expires", () => {
+test("a request's questions are answered together, once, by their own choices, before it expires", () => {
   const { change, refused, core, object, tick } = harness();
-  const ask = (extra: object) => core.change((work) => work.ask({ kind: "question", title: "Which one?", options: ["Red", "Blue"], ...extra })).value.id;
-  const first = ask({});
+  const questions = [{ id: "colour", text: "Which colour?", options: ["Red", "Blue"] }, { id: "sizes", text: "Which sizes?", options: ["S", "M", "L"], several: true as const }, { id: "why", text: "Why?" }];
+  const ask = (extra: object = {}) => core.change((work) => work.ask({ kind: "question", title: "Three things about the shirts", questions, ...extra })).value.id;
+  const first = ask();
+  const good = { colour: ["Red"], sizes: ["S", "L"], why: ["For the team"] };
   assert.equal(refused({ op: "request.answer", request: first, yes: true }).code, "invalid");
-  assert.equal(refused({ op: "request.answer", request: first, text: "Green" }).code, "invalid");
-  change({ op: "request.answer", request: first, text: "Red" });
-  const second = refused({ op: "request.answer", request: first, text: "Blue" });
-  assert.equal((second.current as { object: { answer: string } }).object.answer, "Red");
+  for (const wrong of [{ colour: ["Green"] }, { colour: ["Red", "Blue"] }, { sizes: [] }, { extra: ["x"] }]) {
+    assert.equal(refused({ op: "request.answer", request: first, answers: { ...good, ...wrong } }).code, "invalid", JSON.stringify(wrong));
+  }
+  assert.equal(refused({ op: "request.answer", request: first, answers: { colour: ["Red"] } }).code, "invalid");
+  change({ op: "request.answer", request: first, answers: good });
+  const second = refused({ op: "request.answer", request: first, answers: good });
+  assert.deepEqual((second.current as { object: { answers: object } }).object.answers, good);
   const late = ask({ expires_at: 1_000_050 });
   tick(60);
-  assert.equal(refused({ op: "request.answer", request: late, text: "Red" }).code, "conflict");
+  assert.equal(refused({ op: "request.answer", request: late, answers: good }).code, "conflict");
   assert.equal(object("request", late).state, "expired");
+  assert.throws(() => core.change((work) => work.ask({ kind: "question", title: "Nothing to answer" })), /something to answer/);
 });
 
 test("bots, projects and Remy keep what depends on them", () => {

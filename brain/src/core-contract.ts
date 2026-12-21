@@ -32,7 +32,7 @@ export interface Agent extends Row {
   tools: "all" | ToolGroup[];
   connections: "all" | ConnectionGrant[];
   model?: string;
-  effort?: "low" | "medium" | "high";
+  effort?: Effort;
   project?: string;
   runner?: string;
   schedule?: Schedule;
@@ -52,6 +52,13 @@ export interface Thread extends Row {
   /** The thread whose run started this one. */
   parent?: string;
   workspace?: Workspace;
+  /** The branch a new workspace starts from; without it, the project's default. */
+  base?: string;
+  /** Its runs may only read. */
+  read_only?: true;
+  /** What he chose for this thread over its agent's own. */
+  model?: string;
+  effort?: Effort;
   /** Its runs in one word: what needs him first, then what is working, then how the last run ended. */
   state: "idle" | RunState;
   /** Runs that haven't ended. */
@@ -66,6 +73,7 @@ export interface Thread extends Row {
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
 
+export type Effort = "low" | "medium" | "high";
 export interface Usage { input: number; output: number; cached?: number; cents?: number }
 
 export interface Run extends Row {
@@ -96,8 +104,11 @@ export type IssuePriority = "none" | "low" | "medium" | "high" | "urgent";
 export type Assignee = "me" | { agent: string };
 export type IssueLink =
   | { kind: "thread" | "run"; id: string }
-  | { kind: "pull_request"; url: string; title?: string; state?: "draft" | "open" | "merged" | "closed" }
+  | ({ kind: "pull_request"; url: string; title?: string } & PullRequest)
   | { kind: "url"; url: string; title?: string };
+
+/** `head` is the commit `checks` are about, and the only one a yes to merge covers. */
+export interface PullRequest { state?: "draft" | "open" | "merged" | "closed"; checks?: "pending" | "passing" | "failing"; head?: string }
 
 /** Work to track. One with no project is a personal to-do. Its `id` is its key, such as REMY-12, and never changes. */
 export interface Issue extends Row {
@@ -121,22 +132,26 @@ export interface Issue extends Row {
   closed_at?: number;
 }
 
+/** One question of a request. It takes one of `options`, or `several`, or his own words when it has none or is `open`. */
+export interface Question { id: string; text: string; options?: string[]; several?: true; open?: true }
 export type RequestState = "open" | "approved" | "declined" | "answered" | "expired" | "canceled";
 /** One "needs you" record, answered once from anywhere. */
 export interface Request extends Row {
   kind: "approval" | "question";
-  /** What a yes does, or the question, in one sentence. */
+  /** What a yes does, or what is being asked, in one sentence. */
   title: string;
   /** The exact scope of a yes: who, what, how much. */
   details: { label: string; value: string }[];
-  options?: string[];
+  /** At least one when it is a question. */
+  questions?: Question[];
   state: RequestState;
   run?: string;
   thread?: string;
   agent?: string;
   issue?: string;
   expires_at?: number;
-  answer?: string;
+  /** What he chose or wrote, by question. */
+  answers?: Record<string, string[]>;
   answered_at?: number;
 }
 
@@ -150,6 +165,7 @@ export interface Result extends Row {
   /** What to ask its runner for to see all of it. */
   ref?: { runner: string; id: string };
   stats?: { files: number; added: number; removed: number };
+  pull_request?: PullRequest;
 }
 
 export interface Runner extends Row {
@@ -203,11 +219,11 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string }
-  | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; pinned: true; archived: true }> }
+  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
-  /** Goes to the run in progress when there is one, and starts a run otherwise. */
-  | { op: "thread.send"; thread: string; text: string }
+  /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
+  | { op: "thread.send"; thread: string; text: string; queue?: true }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -216,7 +232,7 @@ export type CoreCommand =
   | { op: "issue.comment"; issue: string; text: string }
   | { op: "issue.delete"; issue: string }
   | { op: "request.answer"; request: string; yes: boolean }
-  | { op: "request.answer"; request: string; text: string }
+  | { op: "request.answer"; request: string; answers: Record<string, string[]> }
   | { op: "agent.create"; agent: AgentDraft }
   | { op: "agent.update"; agent: string; expect?: number; set: Patch<AgentDraft & { paused: true }> }
   | { op: "agent.delete"; agent: string }

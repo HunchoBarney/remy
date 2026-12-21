@@ -51,6 +51,8 @@ The brain also sends, with no `id`:
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: the first answer comes back and nothing happens twice. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
 - `thread.create` with `text` starts the first run. `thread.send` goes to the run in progress, or starts one.
+  With `queue: true` it always starts a new one that waits for what is going.
+- A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
