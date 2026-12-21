@@ -19,6 +19,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     var onMessage: (([String: Any]) -> Void)?
+    let notes = NotesBridge()
     private var window: NSWindow?
     private(set) var webView: WKWebView?
     private(set) var pageReady = false
@@ -202,11 +203,13 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         if let dataStore { config.websiteDataStore = dataStore }
         config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
         config.userContentController.add(self, name: "remy")
+        config.userContentController.addScriptMessageHandler(notes, contentWorld: .page, name: "remyNotes")
         installSavedHomeKey(config.userContentController)
         let webView = HomeWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
         self.webView = webView
+        notes.webView = webView
         window.contentView = surface?.host(webView: webView) ?? webView
         if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
     }
@@ -253,6 +256,29 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         return CGRect(x: left - 2 * size.width - 1000, y: bottom - 2 * size.height - 1000, width: size.width, height: size.height)
     }
 
+    private var flushingNotes = false
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let webView, pageReady else { return true }
+        guard !flushingNotes else { return false }
+        flushingNotes = true
+        Task { @MainActor in
+            defer { flushingNotes = false }
+            let saved = try? await webView.callAsyncJavaScript("return await window.remyFlushNotes?.() ?? true", in: nil, contentWorld: .page)
+            guard sender === window, self.webView === webView else { return }
+            if saved as? Bool == true { sender.close() }
+            else {
+                let alert = NSAlert()
+                alert.messageText = "Notes still has unsaved changes."
+                alert.informativeText = "Return to Notes to save them, or close and lose those edits."
+                alert.addButton(withTitle: "Keep Open")
+                alert.addButton(withTitle: "Close Without Saving")
+                if await alert.beginSheetModal(for: sender) == .alertSecondButtonReturn { sender.close() }
+            }
+        }
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
         if case .setup(let model) = surface?.page { model.hideSetup() }
         retirePage()
@@ -263,6 +289,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remyNotes", contentWorld: .page)
+        notes.webView = nil
         webView = nil
         pageReady = false
         requestedView = nil
