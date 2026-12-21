@@ -278,7 +278,7 @@ test("an approved GitHub change stopped, withdrawn or already used before it lea
   try { assert.equal(await run(() => live, approval()), "Refusal", "stopped while his sign-in was being renewed"); } finally { mock.timers.reset(); }
   assert.equal(await run(undefined, approval({ withdrawn: true })), "Refusal");
   const checked = approval();
-  checked.checks.add(Promise.resolve().then(() => { checked.checks.clear(); checked.withdrawn = true; }));
+  checked.checks.add(new Promise<void>((resolve) => setTimeout(resolve, 30)).then(() => { checked.checks.clear(); checked.withdrawn = true; }));
   assert.equal(await run(undefined, checked), "Refusal", "withdrawn by a check still running");
   assert.equal(await run(undefined, approval({ batches: [][Symbol.iterator](), batch: { args: "{}", count: 1, used: false } })), "Refusal");
   assert.equal(f.hub.seen(path), 0);
