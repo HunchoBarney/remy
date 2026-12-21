@@ -247,3 +247,57 @@ test("a lead works through issues in the order they depend on each other, side b
   assert.equal(it.said(thread).at(-1), "All three are done.");
   assert.equal(it.list("run", { issue: "TODO-3" }).length, 1);
 });
+
+test("a bot reads what waits for him only in its own work, and finds its older threads behind many others", async (t) => {
+  const said: string[] = [];
+  let request = "";
+  const it = lab(t, (ask) => {
+    if (!ask.all.includes("You are Scout")) return ask.all.includes("Write to my doctor") && !ask.all.includes("He has been asked") ? use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "doc@b.c", body: "It hurts" } }) : say("ok");
+    if (!last(ask.input).includes("Look")) { said.push(...ask.input.filter((item) => item.type === "function_call_output").map((item) => item.output)); return say("Done."); }
+    return [use("look", { kind: "request" }), use("look", { kind: "request", id: request }), use("look", { kind: "thread", text: "older" }), use("look", { kind: "issue" }), use("look", { kind: "agent" })];
+  });
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Scout", instructions: "", tools: ["agents"] } })).made;
+  await it.change({ op: "agent.create", agent: { name: "Diary", instructions: "He is seeing someone.", tools: [] } });
+  const mine = (await it.change({ op: "thread.create", agent, title: "My older thread" })).made;
+  await it.change({ op: "issue.create", issue: { title: "Buy a ring" } });
+  await it.change({ op: "thread.create", text: "Write to my doctor" });
+  request = (await it.asked())[0].id;
+  it.core.change((work: any) => { for (let i = 0; i < 60; i++) work.createThread({ title: `Other older thread ${i}` }); });
+  await it.ended((await it.change({ op: "thread.create", agent, text: "Look" })).made);
+  const all = said.join("\n");
+  assert.equal(said.length, 5);
+  assert.doesNotMatch(all, /doc@b\.c|It hurts|ring|seeing someone|Other older/);
+  assert.match(all, /That request isn't part of your work/);
+  assert.ok(all.includes(mine), "its own thread is found");
+});
+
+test("writing to other work keeps to the same rules as starting it", async (t) => {
+  const answers: Record<string, string> = {};
+  const it = lab(t, (ask) => {
+    const item = ask.input.at(-1)!;
+    const goal = /GOAL (\w+) (thr_[\w-]+)/.exec(ask.all);
+    if (item.type === "function_call_output") { if (goal) answers[goal[1]] ??= item.output; return say("ok"); }
+    return goal ? use("tell_work", { thread: goal[2], text: "go on" }) : say("ok");
+  });
+  await it.open();
+  const make = async (command: object) => { const id = (await it.change({ op: "thread.create", ...command } as never)).made; await it.ended(id); return id; };
+  await it.change({ op: "issue.create", issue: { title: "First" } });
+  await it.change({ op: "issue.create", issue: { title: "Second" } });
+  const plain = await make({ text: "Plain" });
+  const held = await make({ text: "Second try", issue: "TODO-2" });
+  await it.change({ op: "issue.update", issue: "TODO-2", set: { blocked_by: ["TODO-1"] } });
+  await make({ text: `GOAL readonly ${plain}`, read_only: true });
+  await make({ text: `GOAL blocked ${held}` });
+  const lead = await make({ text: `GOAL ok ${plain}` });
+  assert.match(answers.readonly, /may change nothing/);
+  assert.match(answers.blocked, /TODO-2 waits for TODO-1/);
+  assert.equal(answers.ok, "Told it.");
+  const [followed] = it.list("run", { thread: plain });
+  assert.deepEqual([followed.parent, followed.depth], [it.list("run", { thread: lead })[0].id, 1], "its result comes back, and stopping the lead stops it");
+  assert.equal(it.list("run", { thread: held }).length, 1);
+  const deep = it.core.change((work: any) => { let run = work.startRun(work.createThread({ text: "0" }).id, {}); for (let i = 1; i < 3; i++) run = work.startRun(work.createThread({ text: `${i}` }).id, { parent: run.id }); return work.startRun(work.createThread({ text: "deep" }).id, { parent: run.id, text: `GOAL deep ${plain}` }); }).value;
+  await it.until(() => answers.deep, "the deepest helper");
+  assert.match(answers.deep, /can't go deeper/);
+  assert.equal(it.object("run", deep.id).depth, 3);
+});
