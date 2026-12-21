@@ -48,4 +48,6 @@ rig.mac.frames, rig.mac.pageFrames                 // everything said to the Bra
 rig.model.override = (body) => "Exact words"       // make the model say this
 ```
 
+With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on and the Mac asks for `core.v1`. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
+
 A request the model has no script for gets an answer that says so, so a missing script never looks like a Remy bug.

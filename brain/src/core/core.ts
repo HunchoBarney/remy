@@ -1,5 +1,6 @@
 import type { CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
+import { Agents, type Body } from "./agents.ts";
 import { apply, inbound } from "./commands.ts";
 import { type Changed, CoreError, CoreStore } from "./store.ts";
 import { type Devices, Runners } from "./runners.ts";
@@ -30,17 +31,24 @@ export class Core {
   readonly work: Work;
   readonly runners: Runners;
   readonly listeners = new Set<Listener>();
+  /** Runs Remy and the bots here. Without it, their runs wait. */
+  readonly agents?: Agents;
   private settling = false;
   private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
   private timer?: ReturnType<typeof setTimeout>;
   private flushed = 0;
 
-  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number) {
+  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number, body?: Body) {
     this.store = new CoreStore(sql, transaction, clock);
     this.work = new Work(this.store);
     this.store.change(() => this.work.seed());
     this.runners = new Runners(this);
     this.runners.restore();
+    if (body) {
+      this.agents = new Agents(this, body);
+      this.agents.tick();
+      this.runners.settle();
+    }
   }
 
   /** Runs one change and tells every window. */
@@ -51,6 +59,7 @@ export class Core {
       this.settling = true;
       try { this.runners.settle(); } finally { this.settling = false; }
     }
+    if (changed.ordered || changed.changes.some(({ kind }) => kind === "run" || kind === "request" || kind === "agent")) this.agents?.pump(changed.changes);
     this.tell(changed.changes);
     return changed;
   }
