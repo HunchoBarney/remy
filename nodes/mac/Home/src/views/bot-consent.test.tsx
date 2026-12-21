@@ -165,3 +165,52 @@ it("keeps each specialist’s draft through switches, ignores stale acknowledgem
   expect(host.querySelector('input[aria-label^="Ask "]')).toBeNull()
   expect(host.textContent).not.toContain("In this home only")
 })
+
+it("keeps an unsent specialist draft when the user leaves Bots and comes back in the same Home, but not after a reset", async () => {
+  const { host, root, push, sent, client } = setup()
+  let start = "bots"
+  let go: (view: string) => void = () => {}
+  function Pane() {
+    const [view, setView] = useState(start)
+    go = setView
+    return view === "bots" ? <BotsView /> : <p>Home</p>
+  }
+  push(online)
+  push(features)
+  act(() => root.render(<StrictMode><RemyProvider client={client}><Pane /></RemyProvider></StrictMode>))
+  const snapshot = { type: "bots" as const, revision: 1, tracking: false, history: [], bots: [bot, { ...bot, name: "Writer", id: "writer" }] }
+  await act(async () => {
+    for (const m of sent.filter(m => m.type === "bots.get" || m.type === "bots.change")) push({ ...snapshot, id: m.id })
+  })
+  const click = (name: string) => act(() => [...host.querySelectorAll("button")].find(b => b.textContent?.includes(name))!.click())
+  const input = () => host.querySelector<HTMLInputElement>('input[aria-label^="Ask "]')!
+  const type = (text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), text)
+    input().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  click("Planner")
+  type("Unsent for Planner")
+  click("Writer")
+  type("Unsent for Writer")
+  await act(async () => go("home"))
+  expect(host.querySelector('input[aria-label^="Ask "]')).toBeNull()
+  await act(async () => go("bots"))
+  click("Planner")
+  expect(input().value).toBe("Unsent for Planner")
+  click("Writer")
+  expect(input().value).toBe("Unsent for Writer")
+  expect(sent.filter(m => m.type === "bots.change" && m.command.op === "run")).toHaveLength(0)
+  await act(async () => go("home"))
+  start = "home"
+  push({ type: "snapshot.clear" })
+  await act(async () => {
+    const load = client.bots()
+    push({ ...snapshot, id: sent.at(-1)!.id })
+    await load
+  })
+  await act(async () => go("bots"))
+  click("Planner")
+  expect(input().value).toBe("")
+  click("Writer")
+  expect(input().value).toBe("")
+})

@@ -88,6 +88,7 @@ function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boole
 }
 
 type Draft = { text: string }
+const keptDrafts = new WeakMap<ReturnType<typeof useClient>, { generation: number; drafts: Record<string, Draft | undefined> }>()
 
 function Specialist({ bot, disabled, edit, recent, draft, update }: {
   bot: Bot; disabled: boolean; edit: () => void; recent?: string
@@ -146,7 +147,11 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
   const [detail, setDetail] = useState(false)
   const [recent, setRecent] = useState<string>()
   const [editor, setEditor] = useState<Bot | "new">()
-  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>({})
+  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>(() => {
+    const kept = keptDrafts.get(client)
+    return kept?.generation === client.state.homeGeneration ? kept.drafts : {}
+  })
+  useEffect(() => { keptDrafts.set(client, { generation: client.state.homeGeneration, drafts }) }, [client, drafts])
   const update = (next?: Draft) => setDrafts(current => !next && current[id] !== drafts[id] ? current : { ...current, [id]: next })
   useEffect(() => {
     if (!bots) {
