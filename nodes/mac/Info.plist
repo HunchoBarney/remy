@@ -33,7 +33,7 @@
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Remy turns Bluetooth on or off when you ask.</string>
     <key>NSContactsUsageDescription</key>
-    <string>Remy looks up the person you ask it to message or email.</string>
+    <string>Remy shows names, email addresses and phone numbers in Contacts on this Mac and looks up people you ask it to message or email.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
     <string>Remy reads your reminders and adds or completes them when you ask.</string>
     <key>NSLocalNetworkUsageDescription</key>

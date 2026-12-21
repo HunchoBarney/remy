@@ -1,5 +1,7 @@
+import type { RemyClient } from "@/bridge/client"
 import type { Task } from "@/bridge/types"
 import { clock, dayLabel } from "./format"
+import { homeCache } from "./home-cache"
 
 /** How many dated to-dos Home's To do always shows. */
 export const TODO_ROWS = 3
@@ -26,3 +28,11 @@ export function nextToDos(tasks: Task[], checked: readonly string[], rows = TODO
   const shown = open.slice(0, rows)
   return { rows: [...shown, ...dated.filter((t) => t.done && checked.includes(t.id))].sort((a, b) => a.due! - b.due!), shown: shown.length, open: open.length }
 }
+
+export type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string }; unconfirmed?: { previousReceipt?: number; text: string } }
+export const emptyDraft: TaskDraft = { text: "", listId: "" }
+export type TaskFilter = "today" | "upcoming" | "undated" | "all"
+/** Tasks' unsent draft and the filter it opens on, kept per Home so Tasks can load on its own. */
+export const taskDrafts = homeCache((): { draft: TaskDraft; nextFilter?: TaskFilter } => ({ draft: emptyDraft }))
+/** Opens Tasks on this filter the next time it mounts, as Home's "N more" does to show to-dos past today. */
+export const openTasksOn = (client: RemyClient, filter: TaskFilter) => { taskDrafts(client).nextFilter = filter }

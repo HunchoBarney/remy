@@ -207,7 +207,7 @@ const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(val
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean; family?: string }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean; family?: string; dispatch?: () => void; settled?: () => void }): OpenAI {
   const send = keysFetch(env);
   let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
@@ -259,9 +259,13 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     }
     let cost = 0;
     let premium = 0;
+    let outstanding = false;
     try {
       for (let attempt = 0; ;) {
-        const reply = await send(new Request(input as RequestInfo, { ...init, body }));
+        const request = new Request(input as RequestInfo, { ...init, body });
+        options?.dispatch?.();
+        outstanding = !!options?.dispatch;
+        const reply = await send(request);
         if (baseline && parsed && reply.status === 400) {
           const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
           if (refused?.error?.code === "comparison_not_owned") {
@@ -290,6 +294,11 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
             cost = replyCents(model, json);
             premium = json?.service_tier && json.service_tier !== "default" ? cost - replyCents(model, { ...json, service_tier: "default" }) : 0;
           }
+          if (outstanding) {
+            const usage = (json as { usage?: { input_tokens?: number; output_tokens?: number } } | null)?.usage;
+            if ((reply.status >= 400 && reply.status < 500 && reply.status !== 408)
+                || (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens))) outstanding = false;
+          }
           if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
           if (observed && json) {
             observed.remember(json, Date.now());
@@ -311,7 +320,13 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         attempt++;
       }
     } finally {
-      budget?.charge(cost, hold, heldAt, premium);
+      if (!outstanding) {
+        const charged = budget?.charge(cost, hold, heldAt, premium);
+        if (options?.settled) {
+          await charged;
+          options.settled();
+        }
+      }
     }
   };
   return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });

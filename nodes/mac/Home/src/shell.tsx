@@ -5,6 +5,8 @@ import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ContactSearch } from "@/components/contact-search"
+import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
@@ -13,11 +15,11 @@ import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/app-browser"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
-import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
+import { inboxItems } from "@/lib/inbox"
 import { Chat } from "@/views/chat"
 import { Activity } from "@/views/activity"
-import { type SettingsSection, SettingsView } from "@/views/settings"
+import type { SettingsSection } from "@/views/settings"
 import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
@@ -36,9 +38,13 @@ const later = {
   calendar: () => import("@/views/calendar").then((m) => ({ default: m.CalendarView })),
   devices: () => import("@/views/devices").then((m) => ({ default: m.DevicesView })),
   memory: () => import("@/views/notes").then((m) => ({ default: m.NotesView })),
+  tasks: () => import("@/views/tasks").then((m) => ({ default: m.Tasks })),
+  settings: () => import("@/views/settings").then((m) => ({ default: m.SettingsView })),
 }
 const CalendarView = lazy(later.calendar)
 const DevicesView = lazy(later.devices)
+const Tasks = lazy(later.tasks)
+const SettingsView = lazy(later.settings)
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
 const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
 const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
@@ -139,9 +145,12 @@ function useMotions(reduce: boolean) {
 
 function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (view: View) => void; openApps: () => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
-  const { feed, confirms, stale } = useRemyState()
+  const state = useRemyState()
+  const { confirms, stale } = state
   const m = useMotions(Boolean(useReducedMotionConfig()))
-  const decisions = confirms.length + (stale.feed === undefined ? feed.filter(f => !f.bundle && f.kind !== "waiting" && f.kind !== "promised" && f.kind !== "due" && f.reply_expected !== false).length : 0)
+  const inbox = inboxItems(state)
+  const decisions = confirms.length + inbox.suggestions.filter((s) => s.kind !== "brief").length
+    + (stale.feed === undefined ? inbox.feed.filter(f => !f.bundle && f.kind !== "waiting" && f.kind !== "promised" && f.kind !== "due" && f.reply_expected !== false).length : 0)
   const label = { initial: false as const, animate: { opacity: collapsed ? 0 : 1 }, transition: collapsed ? m.hide : m.show }
   return (
     <motion.aside
@@ -201,12 +210,11 @@ const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
 
 function NoteResults({ query, select }: { query: string; select: (id: string) => void }) {
   const { notes } = useNotebook()
-  const matches = matchingNotes(notes, query).slice(0, 6)
-  return matches.length > 0 && <CommandGroup heading="Notes on this Mac">
-    {matches.map(note => <CommandItem key={note.id} value={`note ${note.id} ${query}`} onSelect={() => select(note.id)}>
+  return <PaletteGroup heading="Notes on this Mac" items={matchingNotes(notes, query)}>
+    {note => <CommandItem key={note.id} value={`note ${note.id} ${query}`} onSelect={() => select(note.id)}>
       <NotebookText /><span className="truncate">{noteTitle(note)}</span>
-    </CommandItem>)}
-  </CommandGroup>
+    </CommandItem>}
+  </PaletteGroup>
 }
 
 export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
@@ -341,6 +349,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   ) : []
   const openCode = () => setView("code")
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
+  const contacts = nav.find((item) => String(item.view) === "contacts")
 
   return (
     <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
@@ -377,7 +386,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
             >
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
-              {view === "tasks" && <Tasks />}
+              {view === "tasks" && <Suspense><Tasks /></Suspense>}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
               {view === "chat" && <ChatView openCode={openCode} target={chatTarget} />}
               {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
@@ -386,7 +395,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "devices" && <Suspense><DevicesView /></Suspense>}
               {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
               {view === "activity" && <Activity />}
-              {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
+              {view === "settings" && <Suspense><SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} /></Suspense>}
             </div>
         </div>
       </main>
@@ -399,33 +408,28 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
         <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
-          {memories.length > 0 && (
-            <CommandGroup heading="Memory">
-              {memories.map((fact) => (
-                <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
-                  <NotebookText /><span className="truncate">{fact.text}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          )}
-          {conversations.size > 0 && (
-            <CommandGroup heading="Chat">
-              {[...conversations.values()].reverse().map((turn) => (
-                <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
-                  <MessageCircle /><span className="truncate">{turn.text}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          )}
-          {threads.length > 0 && (
-            <CommandGroup heading="Inbox">
-              {threads.map((item) => (
-                <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
-                  <Inbox /><span className="truncate">{item.title}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          )}
+          {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
+          <PaletteGroup heading="Memory" items={memories}>
+            {(fact) => (
+              <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
+                <NotebookText /><span className="truncate">{fact.text}</span>
+              </CommandItem>
+            )}
+          </PaletteGroup>
+          <PaletteGroup heading="Chat" items={[...conversations.values()].reverse()}>
+            {(turn) => (
+              <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
+                <MessageCircle /><span className="truncate">{turn.text}</span>
+              </CommandItem>
+            )}
+          </PaletteGroup>
+          <PaletteGroup heading="Inbox" items={threads}>
+            {(item) => (
+              <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
+                <Inbox /><span className="truncate">{item.title}</span>
+              </CommandItem>
+            )}
+          </PaletteGroup>
           {palette && !!query.trim() && <NoteResults query={query} select={id => run(() => {
             setMemoryTarget({ tab: "notes", id })
             setView("memory")

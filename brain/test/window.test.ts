@@ -3738,6 +3738,36 @@ test("Home connections: removal checks every page before and after one delete, t
   assert.doesNotMatch(JSON.stringify(log.mock.calls.map(({ arguments: args }) => args)), /ca_old|ca_keep|same@example/);
 });
 
+test("Home connections: a verified Gmail removal names its mailbox to this home's specialist-capable sockets before the receipt", async (t) => {
+  const { ws, say, sent, connect } = home({ COMPOSIO_API_KEY: "fixture" });
+  ws.serializeAttachment({ home: "owner", bots: true });
+  const other = connect();
+  other.ws.serializeAttachment({ home: "owner", bots: true });
+  const plain = connect();
+  const foreign = connect();
+  foreign.ws.serializeAttachment({ home: "other", bots: true });
+  let listed = 0;
+  t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const { pathname } = new URL(url);
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (pathname.endsWith("/connected_accounts")) {
+      return Response.json({ items: listed++ === 0 ? [connectionFixture("ca_keep"), connectionFixture("ca_old")] : [connectionFixture("ca_keep")] });
+    }
+    if (pathname.endsWith("/session")) return Response.json({ session_id: "fresh" });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  const removed = { slug: "gmail", key: fixtureKey("ca_old") };
+  await say({ type: "apps.remove", id: "remove", ...removed });
+  const retired = { type: "apps", removed: { slug: "gmail", mailKey: accountKey("ca_old") } };
+  const frame = { type: "apps", removed, apps: [{ slug: "gmail", name: "Gmail", status: "connected", account: "same@example.test",
+    accounts: [{ key: fixtureKey("ca_keep"), status: "connected", account: "same@example.test" }] }] };
+  assert.deepEqual(sent, [retired, { ...frame, id: "remove" }]);
+  assert.deepEqual(other.sent, [retired, frame]);
+  assert.deepEqual(plain.sent, [frame]);
+  assert.deepEqual(foreign.sent, []);
+});
+
 test("Home connections: unverified, malformed, mismatched and stale removals fail closed without a slug fallback", async (t) => {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
@@ -5609,6 +5639,42 @@ test("a cached Gmail card never reads from the replacement mailbox after its own
   assert.equal(scoped("ca-first"), 1);
   await say({ type: "feed.get", id: "after", kinds: ["reply"] });
   assert.deepEqual(sent.find((frame) => frame.id === "after")?.items.map((item: FeedItem) => item.title), ["Mail from ca-first"]);
+});
+
+test("a Gmail card found disconnected retires its mailbox so a read already running cannot refill it", async (t) => {
+  const now = Date.now();
+  let hold: PromiseWithResolvers<void> | undefined;
+  const provider = homeReadProvider(async (tool, args, account) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    if (account === "ca-second") await hold?.promise;
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).includes("is:unread") ? [{
+      messageId: "same-message-id", threadId: "same-thread-id", messageTimestamp: new Date(now).toISOString(),
+      sender: "Sender <sender@example.test>", subject: "Mail from " + account,
+      payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
+    }] : [] } });
+  });
+  t.after(provider.restore);
+  const { instance, ws, work, say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+  const tell = async (message: Record<string, unknown> & { id: string }) => {
+    await instance.webSocketMessage(ws as never, JSON.stringify(message));
+    for (let tries = 0; !sent.some((frame) => frame.id === message.id) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "feed.get", id: "before", kinds: ["reply"] });
+  const removed = sent.find((frame) => frame.id === "before")?.items.find((item: FeedItem) => item.title === "Mail from ca-second");
+  assert.ok(removed);
+  const scoped = "items:gmail:v3:" + accountKey("ca-second");
+  sql.exec("UPDATE feed_cache SET at = ? WHERE key = ?", now - 2 * 60 * 60 * 1000, scoped);
+  hold = Promise.withResolvers<void>();
+  await tell({ type: "feed.get", id: "running", kinds: ["reply"] });
+  assert.ok(sent.find((frame) => frame.id === "running")?.partial?.includes("gmail"));
+  provider.removeGmail("ca-second");
+  await tell({ type: "feed.detail", id: "gone", item: removed.id });
+  assert.match(sent.find((frame) => frame.id === "gone")?.error, /Gmail mailbox isn't connected/);
+  hold.resolve();
+  while (work.length) await work.shift();
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key = ?", scoped).toArray(), []);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key LIKE ?", "gmail:" + accountKey("ca-second") + ":%").toArray(), []);
 });
 
 test("a capable Mac reads an accepted mail offer only through its originating Gmail account", async (t) => {

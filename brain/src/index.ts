@@ -1,4 +1,8 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import type { Bot } from "./bot-contract.ts";
+import { botAnswer, botInput, Bots } from "./bots.ts";
+import { BotFollowups, type Followup } from "./bot-followups.ts";
+import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
@@ -119,6 +123,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
+  /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
+  BOT_SCHEDULES?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
   /** Screens (src/screens.ts): "on" turns them on, and "staging" only where ENVIRONMENT is "staging"; unset is off. Every session still needs a yes on the sending device. */
@@ -178,6 +184,7 @@ type ClarificationPrompt = ClarificationSelection & {
   scope: ClarificationScope; run: string; at: number; address: string; question: string; recipient?: RecipientQuestion;
 };
 type RequestContext = {
+  botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
   withdrawal?: {
@@ -220,7 +227,9 @@ type Inbound =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }
-  | { type: "feed.get"; id: string; kinds?: string[]; retry?: true }
+  | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean }
+  | { type: "bots.get"; id: string }
+  | { type: "bots.change"; id: string; command: unknown }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
@@ -291,7 +300,7 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; bots?: boolean; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -615,6 +624,8 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+/** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
+const BOT_RETRY_MS = 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
 const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
@@ -1268,6 +1279,9 @@ export class Home extends DurableObject<Env> {
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
+  private readonly bots = new Bots(this.ctx.storage.sql);
+  private readonly botSessions = new WeakMap<WebSocket, object>();
+  private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
@@ -1435,9 +1449,19 @@ export class Home extends DurableObject<Env> {
     return typeof owner.generation === "string" && (await this.ctx.storage.get<ConnectOwner>(connectOwner(source)))?.generation === owner.generation;
   }
 
+  /** A removed mailbox, named to this home's specialist-capable Homes so they drop its people and tracked threads at once. */
+  private async retiredMailbox(home: string, slug: string, account: string): Promise<void> {
+    if (slug !== "gmail" && slug !== "outlook") return;
+    const retired = JSON.stringify({ type: "apps", removed: { slug, mailKey: await sha256(account) } });
+    for (const socket of this.ctx.getWebSockets()) {
+      if (attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, retired);
+    }
+  }
+
   private async connectionRemoved(slug: string, account: string): Promise<void> {
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
     this.feed.removeConnection(slug, hash);
+    if (slug === "gmail" || slug === "outlook") this.followups.disconnect(slug, hash);
     this.calendar.invalidate(slug, hash);
     this.tasks.invalidate(slug, true);
     this.suggestions.removeConnection(slug, hash, key);
@@ -1739,6 +1763,7 @@ export class Home extends DurableObject<Env> {
         if (target.link) await this.finishOutlookRemoval(target);
         if (this.wiped) return;
         await this.connectionRemoved(slug, target.link ?? target.account);
+        await this.retiredMailbox(home, slug, target.link ?? target.account);
         this.removals.verified(home, key);
         fresh.push({ slug, key });
       }
@@ -1766,7 +1791,8 @@ export class Home extends DurableObject<Env> {
     if (this.outlookRevocation) return this.outlookRevocation;
     const linked = this.outlookLinks.list().length > 0;
     this.outlookLinks.clear();
-    this.feed.invalidate("outlook");
+    this.feed.disconnect("outlook");
+    this.followups.disconnect("outlook");
     this.suggestions.found([], Date.now(), ["outlook"]);
     return this.outlookRevocation = (async () => {
       await this.mailConnectScan.clear("outlook");
@@ -1988,7 +2014,11 @@ export class Home extends DurableObject<Env> {
       },
       charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
-        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
+        if (cents || held) {
+          const charge = directory.spendCharge(home, cents, held, checkedAt, premium);
+          this.ctx.waitUntil(charge);
+          return charge;
+        }
       },
       ...(run ? { steps: (asked: number, light: boolean) => {
         run.progress.steps += asked;
@@ -2181,6 +2211,7 @@ export class Home extends DurableObject<Env> {
    * be revoked yet, which the alarm retries.
    */
   async signOut(): Promise<boolean> {
+    this.bots.stopNode();
     for (const ws of this.ctx.getWebSockets()) this.revokedScanSockets.add(ws);
     await this.invalidateGoogleScans();
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
@@ -2196,8 +2227,9 @@ export class Home extends DurableObject<Env> {
    * token, tools and last-seen entry go, as when another device removes it.
    */
   async installSignedOut(node: string): Promise<void> {
-    await this.ctx.storage.put(`retiredNode:${node}`, true);
+    this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
+    await this.ctx.storage.put(`retiredNode:${node}`, true);
     await this.invalidateGoogleScans(node);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -2215,6 +2247,7 @@ export class Home extends DurableObject<Env> {
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
+    if (node) this.bots.stopNode(node, conn);
     this.revokedScanSockets.add(ws);
     if (node) await this.invalidateGoogleScans(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
@@ -2233,6 +2266,7 @@ export class Home extends DurableObject<Env> {
    * credentials comes after, so a slow TURN provider never holds the old socket open.
    */
   async reverify(node: string, retired = false): Promise<void> {
+    this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
     await this.invalidateGoogleScans(node);
@@ -2255,6 +2289,7 @@ export class Home extends DurableObject<Env> {
   async wipe(home: string): Promise<void> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
+    this.bots.wipe();
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -2334,7 +2369,66 @@ export class Home extends DurableObject<Env> {
       }
     }
     if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !this.cleanupLive()) this.clearConfirm();
+    await this.scheduledBots();
     await this.schedule();
+  }
+
+  /** Whether `ws`, a Mac that negotiated bots, may still start and approve this home's bots: same connection, session and proof as when asked. */
+  private botLive(ws: WebSocket): () => boolean {
+    const session = this.botSessions.get(ws) ?? {};
+    this.botSessions.set(ws, session);
+    const { conn, node, home, install } = attached(ws);
+    return () => {
+      const current = attached(ws);
+      return !!conn && !!node && !!home && current.conn === conn && current.node === node && current.home === home
+        && current.install === install && current.bots === true && this.mayApprove(ws)
+        && this.botSessions.get(ws) === session && !this.wiped && !(ws.readyState >= 2)
+        && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
+    };
+  }
+
+  /** One bot run's model call: its granted reads, then one tool-free answer billed to the Mac's install and the home's allowance. */
+  private botAnswerer(home: string, install: string | undefined, timeZone: string, live: () => boolean) {
+    return async (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => {
+      const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted && live());
+      if (!live()) throw new Refusal("Reconnect this Mac to use bots.");
+      const budget = this.budget(home, { waited: () => false, progress: { handoff: true, steps: 0 } });
+      return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false, ...usage }), this.env.MODEL, input, signal);
+    };
+  }
+
+  /** The connected Mac that runs this home's daily bots while Home is closed, if one is online and negotiated bots. */
+  private botMac(): WebSocket | undefined {
+    if (this.env.BOT_SCHEDULES !== "on") return undefined;
+    return this.ctx.getWebSockets().find((ws) => {
+      const link = attached(ws);
+      return link.kind === "mac" && link.bots === true && !!link.home && !!link.node && !!link.conn && this.mayApprove(ws)
+        && !(ws.readyState >= 2) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws);
+    });
+  }
+
+  /**
+   * The alarm's daily bots: each one whose local time has come starts on the connected Mac, as a first visit to Bots
+   * would. One that asks first only waits there for approval; a paused one, or one that would need a full slot, doesn't run.
+   */
+  private async scheduledBots(): Promise<void> {
+    const ws = this.botMac();
+    if (!ws) return;
+    const { home, install, node, conn, timeZone } = attached(ws);
+    const zone = timeZoneOf(timeZone) ?? "America/Los_Angeles";
+    if (!home || !node || !this.bots.due(Date.now(), zone, true).length) return;
+    const live = this.botLive(ws);
+    const refuse = () => { throw new Refusal("Reconnect this Mac to use bots."); };
+    try {
+      const limit = runLimit(await this.tier(home), this.env.RUN_LIMITS);
+      if (!live() || !(await this.admitted(ws, true)) || !live()) return;
+      this.bots.scheduled({
+        node, conn, live, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
+        wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, live), resolve: refuse, track: refuse,
+      });
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "bot_schedule_failed", error: error instanceof Error ? error.name : "error" }));
+    }
   }
 
   /** One alarm serves the chat's expiry, the next proactive check and the request log's 30 days, whichever comes first. */
@@ -2357,8 +2451,11 @@ export class Home extends DurableObject<Env> {
     const cleanup = (this.savedCleanup || (this.pendingRun && isReceiptRun(this.pendingRun.id))) && this.pendingConfirm ? this.pendingConfirm.at + CONFIRM_TTL_MS : Infinity;
     const resumes = Math.min(...[...this.resumes.values()].map((resume) => resume.at + RESUME_MS));
     const mailAt = this.mailEnabled() ? await this.ctx.storage.get<number>("mailCheckAt") : undefined;
+    const botMac = this.botMac();
+    const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
+    const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -2532,6 +2629,7 @@ export class Home extends DurableObject<Env> {
       .map(attached).find((node) => node.mailActions && node.install && node.home === home);
     const expandedPartial = link?.install && !options.alreadyScanned ? await this.feed.scanMail(sources) : false;
     const items = this.feed.newMail(sources);
+    this.followups.observe({ enabled: this.bots.snapshot().tracking, sources, mail: items });
     const local = this.mail.candidates(items, now, {}, { timeZone, localOnly: true });
     if (options.localOnly) return local;
     const legacy = this.feed.newMail(sources, true);
@@ -2766,6 +2864,7 @@ export class Home extends DurableObject<Env> {
       admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id)
         : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node) : undefined,
     };
+    if (message.type === "bots.change" || message.type === "bots.get") ingress.botLive = this.botLive(ws);
     if (message.type === "request" && !Object.hasOwn(message, "clarification")) {
       const negotiated = voiceConfirmations && message.via === "voice";
       if (Object.hasOwn(message, "voice_confirmation")) {
@@ -2856,6 +2955,7 @@ export class Home extends DurableObject<Env> {
           voiceConfirmations: device.kind === "mac" && capabilities.includes(VOICE_CONFIRMATION_CAPABILITY),
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
+          bots: device.kind === "mac" && capabilities.includes("bots.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           localSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY),
@@ -2896,7 +2996,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -2960,6 +3060,10 @@ export class Home extends DurableObject<Env> {
         }
         const current = node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws);
         if (current) {
+          if (message.run === undefined) {
+            this.botSessions.delete(ws);
+            this.bots.stopNode(node, conn);
+          }
           const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
           for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
           if (pending && this.pendingConfirm === pending && !cloud && (!this.pendingRun || !isReceiptRun(this.pendingRun.id)) && stops(this.pendingNode, this.pendingRun?.id)) {
@@ -3178,6 +3282,8 @@ export class Home extends DurableObject<Env> {
       case "apps.disconnect":
       case "scan.status":
       case "scan.retry":
+      case "bots.get":
+      case "bots.change":
       case "feed.get":
       case "feed.act":
       case "feed.draft":
@@ -3247,15 +3353,15 @@ export class Home extends DurableObject<Env> {
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>,
-    { withdrawal, admission }: Pick<RequestContext, "withdrawal" | "admission"> = {}, inventoryRequest?: { order: number; generation: number }): Promise<void> {
+    { withdrawal, admission, botLive }: Pick<RequestContext, "withdrawal" | "admission" | "botLive"> = {}, inventoryRequest?: { order: number; generation: number }): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
     const disconnectAudit = message.type === "apps.disconnect" ? connectorRemoval(`home.${attached(ws).kind ?? "unknown"}.apps.disconnect`) : undefined;
     const generation = this.updateGeneration;
     const inventory = attached(ws).updateInventory;
-    const feedForWindow = async (kinds?: string[], reportFailure = false, retry = false) => {
-      const { gmailCurrent, ...feed } = await this.feedNow(home, timeZone, kinds, reportFailure, mailActions, retry);
+    const feedForWindow = async (kinds?: string[], reportFailure = false, retry = false, includeContacts = false) => {
+      const { gmailCurrent, ...feed } = await this.feedNow(home, timeZone, kinds, reportFailure, mailActions, retry, attached(ws).bots, includeContacts);
       if (this.gmailUnlinks || gmailCurrent?.() === false || generation !== this.updateGeneration || (inventory && inventory !== attached(ws).updateInventory)) {
         delete feed.updates;
         feed.updates_discarded = true;
@@ -3273,6 +3379,39 @@ export class Home extends DurableObject<Env> {
       return send({ type: "error", id: (message as { id?: unknown }).id, error: "device_key_required" });
     }
     switch (message.type) {
+      case "bots.get":
+      case "bots.change": {
+        if (!home || !node || !botLive?.()) throw new Refusal("Reconnect this Mac to use bots.");
+        let waitingOn: Followup[] | undefined;
+        if (message.type === "bots.change") {
+          const op = (message.command as { op?: unknown } | null)?.op;
+          const limit = op === "stop" ? 0 : runLimit(await this.tier(home), this.env.RUN_LIMITS);
+          if (!botLive() || (op !== "stop" && !(await this.admitted(ws, true))) || !botLive()) throw new Refusal("Reconnect this Mac to use bots.");
+          const sources: MailSource[] = [];
+          if (this.bots.snapshot().tracking && (op === "resolve" || op === "track")) {
+            const { gmail, outlook = [] } = await this.cloudReads(home, false);
+            sources.push(...gmail, ...outlook);
+          }
+          if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
+          this.bots.change(message.command, {
+            node, conn: attached(ws).conn, live: botLive, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
+            wait: (work) => this.ctx.waitUntil(work),
+            answer: this.botAnswerer(home, install, timeZone, botLive),
+            resolve: (id) => {
+              if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
+              waitingOn = this.followups.list(sources);
+            },
+            track: (id) => {
+              const item = this.feed.item(id, true);
+              if (!item || !this.followups.track(item, sources)) throw new Refusal("That email is no longer available.");
+              waitingOn = this.followups.list(sources);
+            },
+          });
+          if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
+        }
+        const snapshot = this.bots.snapshot();
+        return send({ type: "bots", id: message.id, ...snapshot, waitingOn: snapshot.tracking ? waitingOn : [] });
+      }
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
       case "history.delete": {
@@ -3428,6 +3567,7 @@ export class Home extends DurableObject<Env> {
             ? await this.removeOutlookConnection(home, key, audit, dispatch, apps)
             : await apps.remove(slug, key, audit, dispatch, this.removals.journal(home, slug, key));
           await this.connectionRemoved(slug, result.account);
+          await this.retiredMailbox(home, slug, result.account);
           this.removals.verified(home, key);
           const outlook = await this.outlookAccounts(home);
           if (this.wiped) return;
@@ -3470,10 +3610,18 @@ export class Home extends DurableObject<Env> {
           if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
           if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
           if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
-          this.feed.invalidate(String(message.slug ?? ""));
+          this.feed.disconnect(String(message.slug ?? ""));
+          this.followups.disconnect(String(message.slug ?? ""));
+          if (home && (message.slug === "gmail" || message.slug === "outlook")) {
+            const removed = JSON.stringify({ type: "apps", removed: { slug: message.slug } });
+            for (const socket of this.ctx.getWebSockets()) {
+              if (attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, removed);
+            }
+          }
           this.calendar.invalidate(String(message.slug ?? ""));
           this.tasks.invalidate(String(message.slug ?? ""), true);
-          return send({ type: "apps", id: message.id, apps: apps ? await apps.list("home") : [] });
+          const outlook = attached(ws).scanProgress && message.slug !== "outlook" ? await this.outlookAccounts(home) : [];
+          return send({ type: "apps", id: message.id, apps: this.withOutlookMailStatus(ws, apps ? await apps.list("home") : [], outlook) });
         } finally {
           if (message.slug === "gmail") {
             this.gmailUnlinks--;
@@ -3483,9 +3631,9 @@ export class Home extends DurableObject<Env> {
         }
       }
       case "feed.get": {
-        const feed = await feedForWindow(message.kinds, true, message.retry === true);
+        const feed = await feedForWindow(message.kinds, true, message.retry === true, attached(ws).kind === "mac" && message.contacts === true);
         send({ type: "feed", id: message.id, ...feed });
-        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft).map((item) => this.feed.item(item.id, true))
+        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft && !feed.waitingOn?.some((caseRow) => caseRow.item === item.id)).map((item) => this.feed.item(item.id, true))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
         if (!waiting.length) return;
         this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => {
@@ -3569,7 +3717,9 @@ export class Home extends DurableObject<Env> {
               throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
             });
             if (!active) {
-              this.feed.invalidateGmail(await sha256(route.id));
+              const key = await sha256(route.id);
+              try { this.feed.retireGmail(key); }
+              catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
               console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
               throw new Refusal("That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.");
             }
@@ -3583,6 +3733,7 @@ export class Home extends DurableObject<Env> {
         });
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+        if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
       }
@@ -4246,6 +4397,7 @@ export class Home extends DurableObject<Env> {
         if (typeof message.device !== "string" || message.device === node) return send({ type: "error", id: message.id, error: message.device === node ? "this_device" : "invalid" });
         const removed = await this.directory().deviceRemove(home, message.device).catch(() => "unavailable" as const);
         if (removed !== "removed") return send({ type: "error", id: message.id, error: removed });
+        this.bots.stopNode(message.device);
         for (const other of this.ctx.getWebSockets()) {
           if (attached(other).node !== message.device) continue;
           this.revokedScanSockets.add(other);
@@ -4334,12 +4486,12 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Every live suggestion, best first, leaving out any whose feed item he has already dealt with. */
-  private openSuggestions(ws?: WebSocket) {
+  private openSuggestions(ws?: WebSocket, order: "inbox" | "briefing" = "inbox") {
     const appOnly = ws && attached(ws).appOnly;
     const suggestions = this.suggestions.open(Date.now(), (item) => this.feed.hidden(item),
       (suggestion) => this.visibleSuggestion(suggestion.rule.id, !ws || attached(ws).mailActions === true)
         && (suggestion.rule.id !== CALENDAR_CONNECT_RULE.id || !ws || this.connectScanCapable(attached(ws)))
-        && (this.outlookMailEnabled() || !suggestion.source?.some((source) => source.app === "outlook")));
+        && (this.outlookMailEnabled() || !suggestion.source?.some((source) => source.app === "outlook")), order);
     const calendar = new Set(suggestions.filter(({ rule }) => rule.id === CALENDAR_CONNECT_RULE.id)
       .map(({ id }) => id.slice(CALENDAR_CONNECT_RULE.id.length + 1)));
     return suggestions.filter(({ event }) => !event || !calendar.has(event)).flatMap((suggestion) => {
@@ -4365,7 +4517,8 @@ export class Home extends DurableObject<Env> {
     preferredCalendar?: string, requireSelectedCalendar = false): Promise<{
     apps: string[]; feedApps: string[]; run?: Execute; gmail: MailSource[]; gmailCurrent?: () => boolean; outlook?: MailSource[]; google?: GoogleCalendarRoute; calendarUnavailable?: boolean;
   }> {
-    const unchanged = this.feed.current();
+    const current = this.feed.current();
+    const unchanged = () => current();
     const read = ++this.gmailInventoryRead;
     const generation = this.updateGeneration;
     const client = await this.apps(home, true, canDispatch);
@@ -4374,12 +4527,16 @@ export class Home extends DurableObject<Env> {
       requireSelectedCalendar ? [] : this.outlookSources(home, signal, canDispatch)]);
     const calendars = active.filter(({ app }) => app === "googlecalendar");
     const mailboxes = active.filter(({ app }) => app === "gmail");
-    const gmail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => ({
-      app: "gmail",
-      account: id, key: await sha256(id), multi: active.filter((account) => account.app === app).length > 1,
-      run: (tool: string, args: Record<string, unknown>, deadline?: AbortSignal) =>
-        client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, { app, id }),
-    })));
+    const gmail = await Promise.all(mailboxes.map(async ({ app, id }): Promise<MailSource> => {
+      const source: MailSource = {
+        app: "gmail", account: id, key: await sha256(id), multi: active.filter((account) => account.app === app).length > 1,
+        run: (tool: string, args: Record<string, unknown>, deadline?: AbortSignal) => {
+          if (source.allowed?.() === false) throw new Refusal("That Gmail connection changed. Refresh Inbox.");
+          return client.execute(tool, args, signal && deadline ? AbortSignal.any([signal, deadline]) : deadline ?? signal, { app, id });
+        },
+      };
+      return source;
+    }));
     const keys = new Set(gmail.map((source) => source.key));
     const previous = this.gmailInventory?.keys;
     const revision = previous && keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys;
@@ -4388,7 +4545,7 @@ export class Home extends DurableObject<Env> {
       this.gmailInventory = { read, keys: revision };
     }
     const gmailCurrent = () => !this.gmailUnlinks && generation === this.updateGeneration && this.gmailInventory?.keys === revision;
-    for (const source of gmail) source.allowed = gmailCurrent;
+    for (const source of gmail) source.allowed = () => gmailCurrent() && !this.wiped && current(`gmail:${source.key}:`);
     const defaultId = checkCalendar && calendars.length
       ? await client.connectedAccount("googlecalendar", signal).catch(() => undefined) : undefined;
     const selected = calendars.find(({ id }) => id === defaultId);
@@ -5000,14 +5157,14 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false): Promise<{ items: unknown[]; at: number; partial?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false): Promise<{ items: unknown[]; at: number; partial?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal) throw error;
       throw new Refusal("Couldn't check connected apps. Try again.");
     });
-    if (!run) return { items: [], at: Date.now(), gmailCurrent };
-    const { items, partial, failed, checks } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), [...gmail, ...outlook], google?.writable ? google : undefined, retry).catch((error) => {
+    if (!run) return { items: [], at: Date.now(), gmailCurrent, ...(bots ? { waitingOn: [], botRevision: this.bots.snapshot().revision } : {}), ...(includeContacts ? { contacts: [] } : {}) };
+    const { items, partial, failed, checks, contacts } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), [...gmail, ...outlook], google?.writable ? google : undefined, retry, includeContacts).catch((error) => {
       console.error(JSON.stringify({ event: "feed_assembly_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't load the feed. Try again.");
     });
@@ -5022,7 +5179,14 @@ export class Home extends DurableObject<Env> {
       const names = failed.map((app) => APP_NAMES[app] ?? CALENDAR_APPS[app]?.name ?? app).join(", ");
       throw new ReadFailure(new Refusal(`Couldn't check ${names}. Try again.`), checks);
     }
-    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(checks.length ? { checks } : {}) };
+    const { tracking, revision } = this.bots.snapshot();
+    const sources = [...gmail, ...outlook];
+    if (tracking && !this.wiped && gmailCurrent?.() !== false) {
+      const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
+      this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
+    }
+    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(checks.length ? { checks } : {}),
+      ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */
@@ -5484,8 +5648,10 @@ export class Home extends DurableObject<Env> {
 
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
+    this.botSessions.delete(ws);
     this.clarifications.delete(ws);
     const { conn, registered, node, receiptGeneration } = attached(ws);
+    if (node && conn) this.bots.stopNode(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     if (conn && registered !== "ios") {
@@ -6318,7 +6484,7 @@ export class Home extends DurableObject<Env> {
       const status = await this.mailConnectScan.status();
       if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || ws.readyState >= 2) return;
       const local = via === "voice" && speechTrusted && origin.localSpeech === true && (origin.itemSpeech === true || this.connectScanCapable(origin));
-      const ranked = this.openSuggestions(ws);
+      const ranked = this.openSuggestions(ws, "briefing");
       const briefing = homeBriefing(ranked, status?.state === "done", local);
       const items = local && origin.itemSpeech === true ? spokenItems(ranked, status?.state === "done", Date.now()) : undefined;
       return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
@@ -6554,9 +6720,10 @@ export class Home extends DurableObject<Env> {
     }
     if (!concurrent) for (const run of [...this.runs.values()]) if (run.from === from) this.replace(run, ws);
     const others = [...this.runs.values()];
-    if (others.length >= limit) {
+    const specialists = this.bots.slots;
+    if (others.length + specialists.length >= limit) {
       link.close();
-      await this.say(ws, id, text, via, `You've got ${others.length} agents working: ${listed(others.map(named))}. Stop one and I'll start this.`);
+      await this.say(ws, id, text, via, specialists.length ? "All agents are busy. Stop one in Bots to start this." : `You've got ${others.length} agents working: ${listed(others.map(named))}. Stop one and I'll start this.`);
       return undefined;
     }
     if (!clarification && recipient && this.pendingRecipient !== recipient && chosenRecipient) {
@@ -6564,7 +6731,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, "That recipient question is no longer current. I didn't send anything.");
     }
     if (pendingRecipient?.node === install && this.pendingRecipient === pendingRecipient) this.pendingRecipient = undefined;
-    const taken = others.map((run) => run.slot);
+    const taken = [...others.map((run) => run.slot), ...specialists];
     tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
     const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);
     const approvedCleanup = approveArchive && !unkeyed && cleanupPending === archive ? this.pendingAction : undefined;
