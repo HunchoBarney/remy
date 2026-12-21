@@ -138,6 +138,12 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
   const [recent, setRecent] = useState<string>()
   const [editor, setEditor] = useState<Bot | "new">()
   useEffect(() => { requestedBot.delete(client) }, [client])
+  useEffect(() => {
+    if (!bots) {
+      setEditor(undefined)
+      setQuery("")
+    }
+  }, [bots])
   const disabled = !online || writing["bots-change"]
   const members = [
     { id: "remy", name: "Remy", subtitle: "Personal assistant", avatar: -1 },
