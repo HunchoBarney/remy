@@ -36,6 +36,8 @@ const INTERRUPT_CONFIRM_MS = 15_000;
 const FORCE_STOP_CONFIRM_MS = 5_000;
 const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
+const SIGN_IN_HOLD_MS = 10 * 60_000;
+const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting", "verifying"]);
 const KEPT_FINISHED_TURNS = 256;
 
 interface Connection {
@@ -45,6 +47,11 @@ interface Connection {
 }
 
 type Handled = { readonly result: Record<string, unknown>; readonly after?: () => void };
+
+interface SignInHold {
+  readonly cancel: () => Promise<void>;
+  readonly timer: NodeJS.Timeout;
+}
 
 const within = <A>(promise: Promise<A>, ms: number): Promise<A | undefined> =>
   new Promise((resolve) => {
@@ -111,14 +118,18 @@ export class Adapter {
   private idleExiting = false;
   private idleTimer: NodeJS.Timeout | undefined;
   private approvalCounter = 0;
+  private signIn: SignInHold | undefined;
+  private readonly signInHoldMs: number;
 
   constructor(input: {
     options: Options;
     diagnostics: Diagnostics;
     write: (line: string) => void;
     exit: (code: number) => void;
+    signInHoldMs?: number;
   }) {
     this.options = input.options;
+    this.signInHoldMs = input.signInHoldMs ?? SIGN_IN_HOLD_MS;
     this.roots = new AllowedRoots(input.options.allowedRoots);
     this.diagnostics = input.diagnostics;
     this.write = input.write;
@@ -235,7 +246,7 @@ export class Adapter {
   // ---- idle
 
   private get busy() {
-    return this.inFlight > 0 || this.activeByThread.size > 0;
+    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined;
   }
 
   private armIdle() {
@@ -295,6 +306,7 @@ export class Adapter {
     if (this.connection !== connection) return;
     this.connection = undefined;
     if (!this.shutdownResult) this.diagnostics.log(`T3 exited unexpectedly (${exit.code ?? exit.signal})`);
+    this.releaseSignIn();
     for (const turn of this.activeByThread.values()) turn.finish("crashed");
     void connection.client.close().catch(() => {});
   }
@@ -326,6 +338,7 @@ export class Adapter {
 
   private async stopEverything(): Promise<boolean> {
     this.disarmIdle();
+    this.releaseSignIn();
     const turns = await Promise.all([...this.activeByThread.values()].map((turn) => this.stopTurn(turn)));
     const connection = this.connection ?? (await this.connecting?.catch(() => undefined));
     if (!connection) return turns.every(Boolean);
@@ -375,30 +388,60 @@ export class Adapter {
     return auth;
   }
 
+  /**
+   * Starts T3's sign-in and relays its URL. Until T3's flow leaves the in-progress phases, or
+   * the hold's cap passes, the helper stays busy: T3's loopback callback must outlive idle exit.
+   */
   private async authConnect(): Promise<Handled> {
+    this.releaseSignIn();
     const url = await this.call(async (client) => {
       const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
-      const immediate = signInUrl(started);
-      if (immediate || started.phase === "failed") return immediate;
-      return within(
-        new Promise<string | undefined>((resolve) => {
-          const cancel = client.subscribe(
-            client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }),
-            (state) => {
-              const found = signInUrl(state);
-              if (found || ["failed", "cancelled", "succeeded"].includes(state.phase)) {
-                resolve(found);
-                void cancel();
-              }
-            },
-            () => resolve(undefined),
-          );
-        }),
-        SIGN_IN_URL_WAIT_MS,
+      let phase: string = started.phase;
+      let holding = false;
+      let found!: (link: string | null | undefined) => void;
+      const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
+      const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
+        phase = state.phase;
+        const candidate = signInLink(state);
+        if (candidate !== undefined || !SIGN_IN_IN_PROGRESS.has(phase)) found(candidate);
+        if (holding && !SIGN_IN_IN_PROGRESS.has(phase)) this.releaseSignIn(cancel);
+      };
+      const cancel = client.subscribe(
+        client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }),
+        onState,
+        () => {
+          found(undefined);
+          if (holding) this.releaseSignIn(cancel);
+        },
       );
+      onState(started);
+      const relayed = await within(link, SIGN_IN_URL_WAIT_MS);
+      if (relayed && SIGN_IN_IN_PROGRESS.has(phase) && !this.shutdownResult) {
+        holding = true;
+        this.signIn = { cancel, timer: setTimeout(() => this.releaseSignIn(cancel), this.signInHoldMs) };
+        return relayed;
+      }
+      void cancel().catch(() => {});
+      if (relayed === null && started.flowId) {
+        this.diagnostics.log("refused a sign-in URL that is not a bare https://auth.openai.com link");
+        await client
+          .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: started.flowId }))
+          .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+      }
+      return undefined;
     }, "Could not start ChatGPT sign-in.");
     if (!url) fail("unavailable", "Could not start ChatGPT sign-in.");
     return { result: { url } };
+  }
+
+  /** Ends the sign-in hold (only `owner`'s, when given) and lets idle exit apply again. */
+  private releaseSignIn(owner?: () => Promise<void>) {
+    const hold = this.signIn;
+    if (!hold || (owner && hold.cancel !== owner)) return;
+    this.signIn = undefined;
+    clearTimeout(hold.timer);
+    void hold.cancel().catch(() => {});
+    this.armIdle();
   }
 
   private async authDisconnect(): Promise<AuthState> {
@@ -604,6 +647,10 @@ export class Adapter {
     if (typeof params.allow !== "boolean") fail("invalid", "allow must be a boolean.");
     const allow = params.allow as boolean;
     const approval = approvalId === undefined ? undefined : turn.approvals.get(approvalId);
+    if (turn.stopRequested) {
+      if (!approval) fail("invalid", "Unknown approval.");
+      fail("stale", "The turn is being stopped; its requests can no longer be answered.");
+    }
     if (!approval || approval.resolved || approval.answered) return { result: { accepted: false } };
     if (allow && (approval.kind === "question" || approval.kind === "other")) {
       fail("unsupported", "This request can only be declined.");
@@ -645,6 +692,7 @@ export class Adapter {
   }
 
   private stopTurn(turn: Turn): Promise<boolean> {
+    turn.stopRequested = true;
     if (!turn.running) return Promise.resolve(true);
     let stop = this.stops.get(turn.turnId);
     if (!stop) {
@@ -713,14 +761,25 @@ export class Adapter {
   }
 }
 
-const signInUrl = (state: { authorizationUrl: string | null; interaction?: unknown }): string | undefined => {
+const SIGN_IN_PREFIX = "https://auth.openai.com/";
+const SIGN_IN_HINTS = ["id_token_hint", "login_hint"];
+
+/**
+ * The sign-in URL Swift may open: `https://auth.openai.com/...` with no userinfo, no port and no
+ * identity or token hint. `undefined` while T3 has none yet; `null` for one that must not be relayed.
+ */
+export const signInLink = (state: { authorizationUrl: string | null; interaction?: unknown }): string | null | undefined => {
   const interaction = state.interaction as { type?: string; url?: string } | null | undefined;
   const candidate = state.authorizationUrl ?? (interaction?.type === "browser" ? interaction.url : undefined);
   if (!candidate) return undefined;
+  if (!candidate.startsWith(SIGN_IN_PREFIX)) return null;
   try {
-    return new URL(candidate).origin === "https://auth.openai.com" ? candidate : undefined;
+    const url = new URL(candidate);
+    if (url.origin !== "https://auth.openai.com" || url.username || url.password || url.port) return null;
+    const keys = [...url.searchParams.keys()].map((key) => key.toLowerCase());
+    return SIGN_IN_HINTS.some((hint) => keys.includes(hint)) ? null : candidate;
   } catch {
-    return undefined;
+    return null;
   }
 };
 

@@ -313,6 +313,36 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
   });
 });
 
+describe("Stop fences approval answers", { timeout: 120_000 }, () => {
+  test("an allow sent right after turn.stop is refused stale and never reaches Codex", async () => {
+    const run = scratch();
+    const helper = start(run);
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+    const stopId = helper.nextId++;
+    const answerId = helper.nextId++;
+    helper.child.stdin.write(
+      `${JSON.stringify({ id: stopId, method: "turn.stop", params: { turnId } })}\n` +
+        `${JSON.stringify({ id: answerId, method: "turn.answer", params: { turnId, approvalId: approval.params.approvalId, allow: true } })}\n`,
+    );
+    const answer = await helper.waitFor((line) => line.id === answerId, "reply to turn.answer");
+    assert.equal(answer.error?.code, "stale");
+    const stop = await helper.waitFor((line) => line.id === stopId, "reply to turn.stop", 30_000);
+    assert.deepEqual(stop.result, { stopped: true });
+    const unknown = await helper.request("turn.answer", { turnId, approvalId: "approval-999", allow: true });
+    assert.equal(unknown.error?.code, "invalid");
+    const late = await helper.request("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
+    assert.equal(late.error?.code, "stale");
+    assert.equal(helper.events("turn.finished", turnId).at(-1).params.outcome, "stopped");
+    const decisions = codexFrames(run)
+      .filter((entry) => entry.direction === "in" && entry.frame.result?.decision)
+      .map((entry) => entry.frame.result.decision);
+    assert.equal(decisions.includes("accept"), false, `Codex got ${JSON.stringify(decisions)}`);
+    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
+  });
+});
+
 describe("sandbox per turn", { timeout: 180_000 }, () => {
   test("workspaceWrite reaches Codex as a workspace-write sandbox and readOnly stays read-only", async () => {
     const run = scratch();

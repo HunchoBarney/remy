@@ -87,6 +87,7 @@ This section is for U6. Tokens never cross this pipe.
   - The helper starts T3's managed Sign in with ChatGPT flow (PKCE, loopback callback).
   - Swift opens the returned `https://auth.openai.com/...` URL in the person's browser.
   - T3's loopback callback completes the sign-in.
+  - `auth.connect`'s `url` is `https://auth.openai.com/...` with no userinfo and no port, and carries no identity or token hint (no `id_token_hint`, no `login_hint`, nothing derived from a stored token). Reconnect is the same as first sign-in; anything needed to resume stays inside the helper and never crosses stdio.
 - `auth.disconnect {}` → `AuthState`. It revokes and deletes the managed credentials for this account.
 - An `auth {AuthState}` event follows any change.
 - There is no API-key, device-code, `account/login/start` or borrowed `~/.codex` path.

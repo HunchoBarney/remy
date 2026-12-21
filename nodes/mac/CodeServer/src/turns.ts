@@ -88,6 +88,8 @@ export class Turn {
   readonly approvals = new Map<string, Approval>();
   readonly finished: Promise<TurnOutcome>;
   stopping = false;
+  /** Set once Swift's Stop is accepted: no answer for this turn reaches T3 after that. */
+  stopRequested = false;
 
   private readonly emit: Emit;
   private readonly onComplete: (turn: Turn) => Promise<void>;
