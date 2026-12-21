@@ -197,3 +197,27 @@ it("keeps Chat drafts local, opens the right thread and stops only active work",
     Reflect.deleteProperty(window, "webkit")
   }
 })
+
+it("says Code isn't connected on this Mac until a host answers, instead of Offline", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  const { CodeView } = await import("../views/code")
+  const client = new LocalCode()
+  const el = document.createElement("div")
+  const root = createRoot(el)
+  try {
+    await act(async () => root.render(<CodeView client={client} />))
+    expect(el.textContent).toContain("Code isn’t connected on this Mac.")
+    expect(el.textContent).not.toContain("Offline")
+    expect([...el.querySelectorAll("button")].some(b => b.textContent?.includes("Refresh"))).toBe(false)
+    const post = vi.fn().mockResolvedValueOnce(state(1)).mockRejectedValueOnce(new Error("lost"))
+    const hosted = new LocalCode(post)
+    await act(async () => root.render(<CodeView client={hosted} />))
+    expect(el.textContent).not.toContain("isn’t connected")
+    await act(async () => {
+      await expect(hosted.send({ type: "refresh" })).rejects.toThrow()
+    })
+    expect(el.textContent).toContain("Offline")
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
