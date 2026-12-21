@@ -1711,6 +1711,9 @@ export class RemyClient {
         const found = s.tv.found.find((t) => t.host === host)
         return this.set({ tv: { ...s.tv, pairing: { host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
       }
+      case "bots.changed":
+        if (message.revision > (s.bots?.revision ?? -1)) void this.bots()
+        return
       case "usage": {
         if (message.id) this.pending.delete(message.id)
         if (message.billing && s.billing && message.billing.revision < s.billing.revision) return

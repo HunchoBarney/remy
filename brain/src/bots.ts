@@ -1,13 +1,15 @@
 import { Agent, OpenAIResponsesModel, Runner } from "@openai/agents";
 import type OpenAI from "openai";
 import { z } from "zod";
-import type { Bot, BotRun, BotSnapshot } from "./bot-contract.ts";
+import type { Bot, BotDraft, BotRun, BotSnapshot } from "./bot-contract.ts";
 import { type Calendar, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
 import type { Tasks } from "./tasks.ts";
 import type { Sql } from "./memory.ts";
 import { freeSlot } from "./runs.ts";
 import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 
+/** How late the schedule may still start a timed bot, say after the Mac wakes; later than that it waits for a visit to Bots. */
+export const BOT_CATCHUP_MS = 60 * 60 * 1000;
 const id = z.string().min(1).max(64);
 const version = z.number().int().nonnegative();
 const access = z.enum(["off", "ask", "allow"]);
@@ -21,7 +23,7 @@ const draft = z.strictObject({
   tasks: access, calendar: access,
 });
 const commands = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("save"), bot: draft, edit: id.optional(), version: version.optional() }),
+  z.strictObject({ op: z.literal("save"), bot: draft, edit: id.optional(), version: version.optional(), consent: z.literal(true).optional() }),
   z.strictObject({ op: z.literal("pause"), bot: id, version, paused: z.boolean() }),
   z.strictObject({ op: z.literal("run"), bot: id, version, request: z.string().trim().min(1).max(2000).optional() }),
   z.strictObject({ op: z.literal("visit") }),
@@ -46,9 +48,18 @@ interface Context {
   track: (item: string) => void;
 }
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
+const wallClock = (at: number, zone: string) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+    .formatToParts(at).map((part) => [part.type, part.value]));
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
+};
+/** `bot`'s time on `day` in `zone`. A time the clocks skip (2:30 on the spring-forward day) comes as late as the skip, never early. */
 const dueOn = (bot: Bot, day: string, zone: string) => {
   const minutes = bot.time ?? 0;
-  return instant(`${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`, zone);
+  const local = `${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`;
+  const at = instant(local, zone);
+  const skipped = Date.parse(`${local}Z`) - wallClock(at, zone);
+  return skipped > 0 ? at + skipped : at;
 };
 const changed = () => new Refusal("That bot changed. Refresh and check its settings.");
 
@@ -102,7 +113,8 @@ export class Bots {
   due(now: number, zone: string, scheduled = false): Bot[] {
     const today = localDay(now, zone);
     return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
-      && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now && !this.busy(bot));
+      && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now
+      && (!scheduled || now - dueOn(bot, today, zone) <= BOT_CATCHUP_MS) && !this.busy(bot));
   }
 
   /**
@@ -114,7 +126,8 @@ export class Bots {
     let next: number | undefined;
     for (const bot of this.state.bots) {
       if (bot.paused || bot.trigger !== "daily" || bot.time === undefined || this.busy(bot)?.state === "waiting") continue;
-      const at = this.state.visits[bot.id] === today ? dueOn(bot, nextDay(today), zone) : dueOn(bot, today, zone);
+      const due = dueOn(bot, today, zone);
+      const at = this.state.visits[bot.id] === today || now - due > BOT_CATCHUP_MS ? dueOn(bot, nextDay(today), zone) : due;
       if (next === undefined || at < next) next = at;
     }
     return next;
@@ -172,6 +185,8 @@ export class Bots {
         if (!prior && bots.length >= 18) throw new Refusal("You can have up to 16 custom bots.");
         const names = ["Remy", "Follow-ups", "Code", ...bots.filter((b) => b !== prior).map((b) => b.name)];
         if (names.some((name) => name.toLowerCase() === cmd.bot.name.toLowerCase())) throw new Refusal("Choose a different bot name.");
+        const scheduled = (bot?: BotDraft) => bot?.trigger === "daily" ? bot.time : undefined;
+        if (scheduled(cmd.bot) !== undefined && scheduled(cmd.bot) !== scheduled(prior) && !cmd.consent) throw new Refusal("Confirm the daily time first.");
         if (prior) {
           Object.assign(prior, cmd.bot, { version: prior.version + 1 });
           if (cmd.bot.time === undefined) delete prior.time;

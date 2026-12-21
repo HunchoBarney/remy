@@ -1,6 +1,6 @@
 import type { Bot, BotRun, Bridge, Inbound, WaitingOn } from "./types"
 
-export function withBotFixtures(bridge: Bridge, empty: boolean): Bridge {
+export function withBotFixtures(bridge: Bridge, empty: boolean, schedules = true): Bridge {
   const bots: Bot[] = [
     { id: "planner", version: 1, paused: false, name: "Day planner", avatar: 1, instructions: "Plan my next 24 hours. Prioritize deadlines and flag conflicts.", trigger: "manual", tasks: "ask", calendar: "ask" },
     { id: "writer", version: 1, paused: false, name: "Brief writer", avatar: 2, instructions: "Summarize these notes in three lines.", trigger: "manual", tasks: "off", calendar: "off" },
@@ -23,7 +23,7 @@ export function withBotFixtures(bridge: Bridge, empty: boolean): Bridge {
     subscribe(listener) {
       receive = listener
       return bridge.subscribe((message) => {
-        if (message.type === "features") return listener({ ...message, types: [...message.types, "bots.v1"] })
+        if (message.type === "features") return listener({ ...message, types: [...message.types, "bots.v1", ...(schedules ? ["bots.schedule"] : [])] })
         if (message.type === "feed") {
           feed = message.items
           return listener({ ...message, waitingOn: tracking ? waitingOn : [], botRevision: revision })
@@ -44,7 +44,10 @@ export function withBotFixtures(bridge: Bridge, empty: boolean): Bridge {
               return
             }
             const prior = bots.find((b) => b.id === command.edit)
-            if (prior) Object.assign(prior, command.bot, { version: prior.version + 1 })
+            if (prior) {
+              Object.assign(prior, command.bot, { version: prior.version + 1 })
+              if (command.bot.time === undefined) delete prior.time
+            }
             else bots.push({ ...command.bot, id: crypto.randomUUID(), paused: false, version: 1 })
             break
           }

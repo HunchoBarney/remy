@@ -134,6 +134,7 @@ export interface ScanFrame { connection_key?: string; scan: string; source: "gma
 
 export type BrainIn =
   | ({ type: "bots"; id: string; waitingOn?: WaitingOn[] } & BotSnapshot)
+  | { type: "bots.changed"; revision: number }
   | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
