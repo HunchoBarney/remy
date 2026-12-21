@@ -12,6 +12,7 @@ import { MonthView } from "@/components/month-view"
 import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
+import { QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
@@ -77,6 +78,7 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
           <span className="font-semibold">{monthName} {year}</span>
           <CalendarPeriodLabel className="ml-2 hidden text-xs text-muted-foreground @lg/header:inline" />
         </h2>
+        <QuickEvent />
         {filter}
         <CalendarViewSwitcher />
         <CalendarNavigation buttonClassName="size-8" />

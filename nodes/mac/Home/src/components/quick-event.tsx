@@ -1,0 +1,136 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import { format } from "date-fns"
+import { Plus } from "lucide-react"
+import { toast } from "sonner"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { useCalendar } from "@/components/calendar-provider"
+import { InlineError } from "@/components/inline-error"
+import { clock } from "@/lib/clock"
+import { pickCalendar } from "@/lib/card-apply"
+import { todaySchedule } from "@/lib/calendar-adapt"
+import { getPeriodStart } from "@/lib/event-utils"
+import { parseQuickEvent } from "@/lib/quick-event"
+import { useClient, useRemyState } from "@/state"
+
+export function QuickEvent() {
+  const client = useClient()
+  const { writing, settings } = useRemyState()
+  const [open, setOpen] = useState(false)
+  return (
+    <Dialog open={open} onOpenChange={next => {
+      if (next) client.clearError("quick-event")
+      setOpen(next)
+    }}>
+      <DialogTrigger asChild>
+        <Button size="sm" aria-label="New event" disabled={writing["quick-event"]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
+      </DialogTrigger>
+      {open && <EventDraft key={settings?.epoch} close={() => setOpen(false)} />}
+    </Dialog>
+  )
+}
+
+const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+
+function EventDraft({ close }: { close: () => void }) {
+  const client = useClient()
+  const state = useRemyState()
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+  const { view, goToDate, weekStartsOn, numberOfDays } = useCalendar()
+  const { ready, sources } = todaySchedule(state, clock())
+  const [text, setText] = useState("")
+  const [date, setDate] = useState<string>()
+  const [time, setTime] = useState<string>()
+  const [duration, setDuration] = useState<number>()
+  const [target, setTarget] = useState(() => pickCalendar(sources)?.id)
+  const parsed = useMemo(() => parseQuickEvent(text, clock()), [text])
+  const day = date ?? (parsed ? format(parsed.start, "yyyy-MM-dd") : "")
+  const hour = time ?? (parsed ? format(parsed.start, "HH:mm") : "")
+  const start = new Date(`${day}T${hour}`).getTime()
+  const minutes = duration ?? (parsed ? (parsed.end - parsed.start) / 60_000 : 30)
+  const end = start + minutes * 60_000
+  const validTime = Number.isFinite(start) && start > clock() && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
+  const calendars = sources.filter(c => c.writable)
+  const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
+  const name = calendar && [calendar.name, calendar.account].filter(Boolean).join(" · ")
+  const overlap = [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
+    .find(e => !e.all_day && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
+  const epoch = state.settings?.epoch
+  const saving = state.writing["quick-event"]
+  const canSave = ready && parsed && calendar && validTime && !saving
+  const save = async () => {
+    const current = todaySchedule(client.state, clock())
+    if (!canSave || !current.ready || start <= clock() || client.state.writing["quick-event"] ||
+        epoch !== client.state.settings?.epoch || !current.sources.some(c => c.writable && c.id === calendar.id)) return
+    const event = { title: parsed.title, calendar: calendar.id, start, end }
+    const result = await client.write({ type: "calendar.create", event, dedupe: true, epoch }, "quick-event", "ok")
+    if (epoch !== client.state.settings?.epoch) return
+    client.refreshCalendar()
+    if (!result) {
+      if (!active.current) toast.error(client.state.errors["quick-event"] || "Not confirmed. Check your calendar.")
+      return
+    }
+    const made = result.made
+    if (made?.existing) return void toast("A matching event already exists. Nothing added.")
+    if (made?.verified !== true) return void toast.error("Not confirmed. Check your calendar before trying again.")
+    const activity = made.activity
+    const undo = async () => {
+      if (!activity || client.state.settings?.epoch !== epoch) return void toast.error("Calendar changed. Check the event before removing it.")
+      const type = calendar.id.startsWith("mac:") ? "undo" : "activity.undo"
+      const result = await client.write({ type, activities: [activity] }, `undo-${activity}`, "undone")
+      if (client.state.settings?.epoch !== epoch) return
+      client.refreshCalendar()
+      if (result?.undone?.includes(activity)) toast.success("Event removed")
+      else toast.error("Undo not confirmed. Check your calendar.")
+    }
+    if (active.current) {
+      close()
+      goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))
+    }
+    toast.success(`Added ${event.title}`, {
+      description: `${format(start, "EEE, MMM d · h:mm a")} · ${name}`,
+      duration: 10_000,
+      action: made.undo && activity ? { label: "Undo", onClick: undo } : undefined,
+    })
+  }
+  return (
+    <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-md">
+      <DialogTitle>New event</DialogTitle>
+      <Input aria-label="Event title and time" autoFocus placeholder="Guitar lesson Friday at 3" maxLength={240} value={text} disabled={saving}
+        onChange={e => {
+          setText(e.target.value)
+          setDate(undefined)
+          setTime(undefined)
+          setDuration(undefined)
+          client.clearError("quick-event")
+        }} />
+      <DialogDescription aria-live="polite" className="wrap-anywhere">
+        {!parsed ? "Include a title, day and time." : !validTime ? "Choose a future date and time." :
+          `${parsed.title} · ${format(start, "EEE, MMM d · h:mm a")} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
+      </DialogDescription>
+      {parsed && <div className="grid grid-cols-2 gap-2">
+        <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => setDate(e.target.value)} />
+        <Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => setTime(e.target.value)} />
+        <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => setDuration(Number(e.target.value))}>
+          {[...new Set([15, 30, 45, 60, 90, 120, (parsed.end - parsed.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
+        </select>
+        <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => setTarget(e.target.value)}>
+          {!calendar && <option value="">Choose calendar</option>}
+          {calendars.map(c => <option key={c.id} value={c.id}>{[c.name, c.account].filter(Boolean).join(" · ")}</option>)}
+        </select>
+      </div>}
+      {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : name ? `Add to ${name}` : "Choose a visible, writable calendar."}</p>}
+      {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
+      <InlineError message={state.errors["quick-event"]} />
+      <DialogFooter>
+        <DialogClose asChild><Button size="sm" variant="ghost">{saving ? "Close" : "Cancel"}</Button></DialogClose>
+        <Button size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>
+      </DialogFooter>
+    </DialogContent>
+  )
+}
