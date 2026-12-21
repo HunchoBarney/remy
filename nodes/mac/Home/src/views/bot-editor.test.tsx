@@ -110,6 +110,17 @@ it("clicking the chip that is already chosen keeps the draft", async () => {
   expect(ui.field<HTMLInputElement>("input[maxlength='48']").value).toBe("Mine")
 })
 
+it("unchecking consent on a scheduled bot holds Save until it is given again", async () => {
+  const existing: Bot = { ...plan.draft, id: "p", version: 3, paused: false, time: 9 * 60 }
+  const ui = await setup(["bots.v1", "bots.schedule"], [existing], existing)
+  expect(ui.button("Save changes")!.disabled).toBe(false)
+  act(() => ui.consent()!.click())
+  expect(ui.consent()?.getAttribute("aria-checked")).toBe("false")
+  expect(ui.button("Save changes")!.disabled).toBe(true)
+  act(() => ui.consent()!.click())
+  expect(ui.button("Save changes")!.disabled).toBe(false)
+})
+
 it("routine labels name the schedule", () => {
   const base = { ...plan.draft, trigger: "daily" as const }
   expect(routine({ ...base, trigger: "manual", time: undefined })).toBe("On demand")

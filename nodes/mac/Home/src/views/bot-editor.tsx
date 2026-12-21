@@ -38,14 +38,14 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
   const { connection, paused, errors, writing, features, bots } = useRemyState()
   const schedules = features.includes("bots.schedule")
   const [template, setTemplate] = useState("blank")
-  const [agreed, setAgreed] = useState<number>()
+  const [agreed, setAgreed] = useState(existing?.time)
   const [draft, setDraft] = useState<BotDraft>(() => {
     if (!existing) return BLANK
     const { name, instructions, tasks, calendar, avatar, trigger, confirmRun, time } = existing
     return { name, instructions, tasks, calendar, avatar, trigger, confirmRun, ...(time !== undefined ? { time } : {}) }
   })
   const timed = draft.trigger === "daily" && draft.time !== undefined
-  const consented = !timed || draft.time === existing?.time || draft.time === agreed
+  const consented = !timed || draft.time === agreed
   const valid = draft.name.trim() && draft.instructions.trim() && consented
   const run = draft.trigger === "manual" ? "manual" : timed ? "timed" : "visit"
   const setRun = (value: string) => {
