@@ -1,4 +1,4 @@
-import { Fragment, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { ArrowDown, Ellipsis, Keyboard, Mic } from "lucide-react"
 import { toast } from "sonner"
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
+import { LiveCalls } from "@/components/live-calls"
 import { AppIcon } from "@/components/app-icon"
 import { RemyCharacter } from "@/components/remy-character"
 import { RemyMark } from "@/components/remy-mark"
@@ -53,6 +54,11 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
     if (following && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   })
   useLayoutEffect(() => { followLatest() }, [last])
+  useEffect(() => {
+    const resized = new ResizeObserver(() => followLatest())
+    if (scroller.current) resized.observe(scroller.current)
+    return () => resized.disconnect()
+  }, [])
   useLayoutEffect(() => {
     if (!target) return
     anchor.current = null
@@ -175,6 +181,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
           <ArrowDown /> Jump to latest
         </Button>
       )}
+      <div className="mx-auto max-h-1/2 w-full max-w-[680px] shrink-0 overflow-y-auto px-8 empty:hidden"><LiveCalls view="chat" /></div>
       <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-5">
         <Composer autoFocus onSend={latest} />
       </div>

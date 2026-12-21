@@ -100,6 +100,20 @@ struct HomeLinkTests {
         #expect(!link.isTyped("mail-click"))
     }
 
+    @Test func phoneMessagesReachTheBrainUnchanged() {
+        var forwarded: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), forward: { message, _ in forwarded.append(message) },
+                            defaults: defaults)
+        let types = ["phone.get", "phone.set", "phone.ring", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+                     "phone.call.reply", "phone.request.answer"]
+        for type in types {
+            home.window.onMessage?(["type": type, "id": "phone-1", "call": "call-1", "yes": true, "action": "shown", "consent": true])
+        }
+        #expect(forwarded.compactMap { $0["type"] as? String } == types)
+        #expect(forwarded.allSatisfy { $0["action"] as? String == "shown" && $0["yes"] as? Bool == true && $0["consent"] as? Bool == true })
+        #expect(!home.isTyped("phone-1"))
+    }
+
     @Test func clearsTheMailOfferMarkerWhenItCannotComplete() throws {
         var failed: (() -> Void)?
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent()))) { _, onFailure in failed = onFailure }
