@@ -3,15 +3,15 @@ import { PhoneIncoming, PhoneOutgoing } from "lucide-react"
 import type { PhoneCall, PhoneCallDetail } from "@/bridge/types"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { usePhone } from "@/hooks/use-phone"
+import { usePhone, useSecond } from "@/hooks/use-phone"
 import { clock } from "@/lib/clock"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
-import { clock as timeOf, dayLabel } from "@/lib/format"
-import { callTitle, duration, onLine, outcomeText, over, talked } from "@/lib/phone"
+import { clock as timeOf, countdown, dayLabel } from "@/lib/format"
+import { callTitle, duration, outcomeText, over, talked } from "@/lib/phone"
 import { Confirm } from "@/views/settings"
 import { DetailCard, Group } from "./detail-card"
 import { InlineError } from "./inline-error"
-import { CallParty, FollowUps } from "./phone-cards"
+import { CallActions, CallParty, FollowUps } from "./phone-cards"
 
 /** What was said, as plain text whoever said it. */
 function Transcript({ call }: { call: PhoneCallDetail }) {
@@ -35,6 +35,7 @@ export function CallDetail({ id, container, open }: { id: string; container: HTM
   const current = useDetail()
   const { line, phone, detail, busy, errors, ready } = usePhone()
   const found = phone?.calls.find((c) => c.id === id)
+  const now = useSecond(open && (found?.state === "starting" || found?.state === "live"))
   const seen = useRef<{ call?: PhoneCall; detail?: PhoneCallDetail }>({})
   if (found) seen.current.call = found
   if (detail?.id === id) seen.current.detail = detail
@@ -50,6 +51,7 @@ export function CallDetail({ id, container, open }: { id: string; container: HTM
   if (!call) return null
   const Direction = call.direction === "in" ? PhoneIncoming : PhoneOutgoing
   const seconds = talked(call)
+  const status = call.state === "starting" && call.starts_at && call.starts_at > now ? `Calling in ${countdown(call.starts_at, now)}` : call.state === "live" && call.answered_at ? `On the call · ${countdown(now, call.answered_at)}` : outcomeText(call)
   const result = call.outcome === "declined" ? undefined : call.summary
   return (
     <DetailCard
@@ -59,25 +61,24 @@ export function CallDetail({ id, container, open }: { id: string; container: HTM
       layoutId={morphId({ kind: "call", id })}
       eyebrow={<><Direction className="size-3.5 shrink-0" aria-label={call.direction === "in" ? "Incoming" : "Outgoing"} /><span className="truncate tabular">{dayLabel(call.at, clock())}, {timeOf(call.at)}{seconds ? ` · ${duration(seconds)}` : ""}</span></>}
       title={<bdi>{callTitle(call)}</bdi>}
-      footer={
+      footer={over(call) && (
         <>
-          {onLine(call) && <Button size="sm" variant="destructive" className="rounded-full px-3.5" disabled={!ready || busy[`call-${id}`]} onClick={() => line.stop(id)}>{busy[`call-${id}`] ? "Hanging up…" : "Hang up"}</Button>}
-          {over(call) && (busy[`delete-${id}`] ? <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled>Deleting…</Button> : ready
+          {busy[`delete-${id}`] ? <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled>Deleting…</Button> : ready
             ? <Confirm label="Delete…" title="Delete this call?" text="Its summary and transcript go too." action="Delete" onConfirm={() => line.remove(id)} />
-            : <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled>Delete…</Button>)}
+            : <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled>Delete…</Button>}
         </>
-      }
+      )}
     >
       <CallParty call={call} />
-      <p className="mt-3 text-lead text-pretty whitespace-pre-line wrap-anywhere">{result || outcomeText(call)}</p>
+      <p className="mt-3 text-lead text-pretty whitespace-pre-line wrap-anywhere tabular">{result || status}</p>
       {result && call.outcome && call.outcome !== "answered" && <p className="mt-0.5 text-small text-muted-foreground">{outcomeText(call)}</p>}
       {call.purpose && <p className="mt-1 text-body whitespace-pre-line text-muted-foreground wrap-anywhere"><bdi>{call.purpose}</bdi></p>}
-      <InlineError message={errors[`delete-${id}`] ?? errors[`call-${id}`]} onDismiss={() => { line.clearError(`delete-${id}`); line.clearError(`call-${id}`) }} />
+      {over(call) ? <InlineError message={errors[`delete-${id}`]} onDismiss={() => line.clearError(`delete-${id}`)} /> : <CallActions call={call} now={now} />}
       <div className="mt-5 space-y-5">
         {call.follow_ups?.length ? <Group title="Follow-ups"><FollowUps call={call} /></Group> : null}
-        <Group title="Transcript">
+        {(over(call) || call.state === "live") && <Group title="Transcript">
           {said ? <Transcript call={said} /> : errors.detail ? <InlineError message={errors.detail} onRetry={() => line.open(id)} /> : <div className="space-y-1.5" aria-busy>{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 rounded-card" />)}</div>}
-        </Group>
+        </Group>}
       </div>
     </DetailCard>
   )

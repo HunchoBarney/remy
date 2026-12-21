@@ -1,20 +1,19 @@
 import type { Phone, PhoneCall, PhoneOutcome } from "@/bridge/types"
 import { clock as timeOf, dayLabel } from "./format"
 
-/** "(415) 555-0134" for a US or Canadian number, else the number as dialled. */
+/** "(415) 555-0134" for a +1 number, else the number as it came. */
 export function showNumber(number: string) {
   const us = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(number)
   return us ? `(${us[1]}) ${us[2]}-${us[3]}` : number
 }
 
-/** What he typed as E.164, or undefined when it isn't a whole number; ten digits are read as US only when Remy's own number is. */
-export function readNumber(text: string, own?: string) {
-  if (/[^\d\s().+-]/.test(text)) return undefined
-  const digits = text.replace(/\D/g, "")
-  const e164 = text.trim().startsWith("+") ? "+" + digits
-    : own?.startsWith("+1") && digits.length === 10 ? "+1" + digits
-    : own?.startsWith("+1") && digits.length === 11 && digits.startsWith("1") ? "+" + digits : ""
-  return /^\+[1-9]\d{7,14}$/.test(e164) ? e164 : undefined
+export const US_ONLY = "Use a US number with 10 digits, like (415) 555-0134."
+
+/** The US number he typed, as +1 and ten digits, or undefined when it isn't one. */
+export function readNumber(text: string) {
+  if (!/^\s*(\+\s*1)?[\d\s().-]*$/.test(text)) return undefined
+  const digits = text.replace(/\D/g, "").replace(/^1/, "")
+  return /^([2-9]\d\d){2}\d{4}$/.test(digits) ? "+1" + digits : undefined
 }
 
 /** Why a PIN can't be used, checked here so it never leaves the window. */
@@ -67,6 +66,10 @@ export function callWhen(call: PhoneCall, now: number) {
   return day === "Today" ? timeOf(call.at) : day
 }
 
+const urgency: PhoneCall["state"][] = ["live", "dialing", "starting", "asking"]
+/** The calls that aren't over, the one he may need to stop first. */
+export const openCalls = (phone: Phone | null) => (phone?.calls ?? []).filter((c) => !over(c)).sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))
+
 const FRESH_MS = 24 * 3_600_000
 /** How many finished calls Home keeps up at once; the rest are in Settings. */
 const RESULTS = 2
@@ -77,6 +80,6 @@ export function phoneNeeds(phone: Phone | null, dismissed: readonly string[], no
   const results = calls.filter((c) => (c.state === "done" || c.state === "failed") && (c.kind !== "you" ? c.direction === "out" : c.follow_ups?.length) && now - (c.ended_at ?? c.at) < FRESH_MS && !dismissed.includes(c.id))
   return {
     requests: (phone?.requests ?? []).filter((r) => r.expires_at > now),
-    calls: [...calls.filter((c) => !over(c)), ...results.slice(0, RESULTS)],
+    calls: [...openCalls(phone), ...results.slice(0, RESULTS)],
   }
 }

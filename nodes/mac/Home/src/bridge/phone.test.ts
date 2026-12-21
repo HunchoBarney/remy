@@ -3,7 +3,7 @@ import { RemyClient } from "./client"
 import { PHONE_ANSWER_MS } from "./phone"
 import type { Inbound, Outbound, Phone, PhoneCall } from "./types"
 
-const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Nopa", number: "+14155550142", action: "shown-1", state: "asking", at: 1_000, ...extra })
+const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", action: "shown-1", state: "asking", at: 1_000, ...extra })
 const phone = (extra: Partial<Phone> = {}): Phone => ({ number: "+14155550100", owner_number: "+14155550134", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 0, calls: [], requests: [], ...extra })
 
 let clients: RemyClient[] = []

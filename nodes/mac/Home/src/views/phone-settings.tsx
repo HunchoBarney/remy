@@ -11,7 +11,7 @@ import { Switch } from "@/components/ui/switch"
 import { usePhone } from "@/hooks/use-phone"
 import { clock } from "@/lib/clock"
 import { clock as timeOf } from "@/lib/format"
-import { callTitle, callWhen, outcomeText, over, pinProblem, readNumber, showNumber } from "@/lib/phone"
+import { callTitle, callWhen, outcomeText, over, pinProblem, readNumber, showNumber, US_ONLY } from "@/lib/phone"
 import { cn } from "@/lib/utils"
 import { Group, Row } from "./settings"
 
@@ -103,15 +103,14 @@ function Problem({ id, children }: { id: string; children?: string }) {
 }
 
 /** A text setting shown as its value, changed in a dialog. */
-function TextRow({ label, name, hint, value, suggested = "", note, read, problem, primary, inputProps }: {
+function TextRow({ label, name, hint, value, suggested = "", note, read, primary, inputProps }: {
   label: string
   name: "owner_number" | "owner_name" | "callback_number"
   hint?: string
   value?: string
   suggested?: string
   note?: string
-  read: (text: string) => string | undefined
-  problem: string
+  read: (text: string) => { value: string } | { problem: string }
   primary?: boolean
   inputProps?: React.ComponentProps<"input">
 }) {
@@ -121,21 +120,27 @@ function TextRow({ label, name, hint, value, suggested = "", note, read, problem
   const [checked, setChecked] = useState(false)
   const id = useId()
   const number = name !== "owner_name"
-  const shown = value && (number ? showNumber(value) : value)
-  const wrong = checked && read(text) === undefined
+  const show = (raw: string) => (number ? showNumber(raw) : raw)
+  const shown = value && show(value)
+  const answer = read(text)
+  const wrong = checked && "problem" in answer ? answer.problem : undefined
+  const typed = (input: HTMLInputElement) => {
+    const whole = number && input.selectionStart === input.value.length && readNumber(input.value)
+    setText(whole ? showNumber(whole) : input.value)
+    setChecked(false)
+  }
   return (
     <>
       <Row label={label} hint={hint}>
         {shown && <span className="max-w-[45%] min-w-0 truncate text-[12.5px] text-muted-foreground tabular" title={shown}>{shown}</span>}
-        <Button size="xs" variant={primary ? "default" : "pill"} className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setText(value ?? suggested); setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
+        <Button size="xs" variant={primary ? "default" : "pill"} className={small} disabled={!ready} aria-label={`${label}: ${value ? "change" : "add"}`} onClick={() => { setText(show(value ?? suggested)); setChecked(false); setOpen(true) }}>{value ? "Change…" : "Add…"}</Button>
       </Row>
       <Form open={open} close={() => setOpen(false)} title={label} note={note} target={`set-${name}`} valid={Boolean(text.trim())} submit={async () => {
-        const next = read(text)
         setChecked(true)
-        return next !== undefined && line.save({ [name]: next } as PhoneChanges)
+        return "value" in answer && line.save({ [name]: answer.value } as PhoneChanges)
       }}>
-        <Input autoFocus value={text} onChange={(event) => { setText(event.target.value); setChecked(false) }} aria-label={label} aria-invalid={wrong || undefined} aria-describedby={wrong ? id : undefined} autoComplete="off" {...inputProps} />
-        <Problem id={id}>{wrong ? problem : undefined}</Problem>
+        <Input autoFocus value={text} onChange={(event) => typed(event.target)} aria-label={label} aria-invalid={Boolean(wrong) || undefined} aria-describedby={wrong ? id : undefined} autoComplete="off" {...inputProps} />
+        <Problem id={id}>{wrong}</Problem>
       </Form>
     </>
   )
@@ -271,16 +276,18 @@ export function PhoneSettings() {
     if (!ready) return <p className="px-3 text-small text-muted-foreground">Offline</p>
     return <div className="space-y-3" aria-busy>{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
   }
-  const number = (text: string) => { const next = readNumber(text, phone.number); return next === phone.number ? undefined : next }
-  const wrongNumber = "Use a number other than Remy's, with its country code, like +1 415 555 0134."
+  const number = (text: string) => {
+    const value = readNumber(text)
+    return !value ? { problem: US_ONLY } : value === phone.number ? { problem: "That's Remy's own number." } : { value }
+  }
   const canCallOut = Boolean(phone.owner_name && phone.callback_number)
-  const tel = { type: "tel", placeholder: "+1 415 555 0134" } as const
+  const tel = { type: "tel", placeholder: "(415) 555-0134" } as const
   return (
     <>
       {locked && <Locked until={locked} />}
       <RemyNumber phone={phone} />
       <Group title="You">
-        <TextRow label="Your number" name="owner_number" value={phone.owner_number} read={number} problem={wrongNumber} primary={!phone.owner_number} inputProps={tel} />
+        <TextRow label="Your number" name="owner_number" value={phone.owner_number} read={number} primary={!phone.owner_number} inputProps={tel} />
         <PinRow set={phone.pin_set} primary={Boolean(phone.owner_number) && !phone.pin_set} />
         <SwitchRow label="Allow my PIN from other phones" name="other_phones" on={phone.other_phones} />
       </Group>
@@ -289,8 +296,8 @@ export function PhoneSettings() {
         <QuietRow quiet={phone.quiet} />
       </Group>
       <Group title="Calls for you">
-        <TextRow label="Name Remy gives" name="owner_name" value={phone.owner_name} read={(text) => { const name = text.trim(); return name && [...name].length <= 40 ? name : undefined }} problem="Use 1 to 40 characters." inputProps={{ maxLength: 80 }} />
-        <TextRow label="Callback number" name="callback_number" hint="Given to the businesses Remy calls" note="Given to the businesses Remy calls" value={phone.callback_number} suggested={phone.owner_number} read={number} problem={wrongNumber} inputProps={tel} />
+        <TextRow label="Name Remy gives" name="owner_name" value={phone.owner_name} read={(text) => { const name = text.trim(); return name && [...name].length <= 40 ? { value: name } : { problem: "Use 1 to 40 characters." } }} inputProps={{ maxLength: 80 }} />
+        <TextRow label="Callback number" name="callback_number" hint="Given to the businesses Remy calls" note="Given to the businesses Remy calls" value={phone.callback_number} suggested={phone.owner_number} read={number} inputProps={tel} />
         <SwitchRow label="Let Remy call businesses for me" name="calls_for_you" on={phone.calls_for_you} hint={canCallOut ? undefined : "Needs the name and callback number"} disabled={!canCallOut && !phone.calls_for_you} />
       </Group>
       <Group title="Limit">

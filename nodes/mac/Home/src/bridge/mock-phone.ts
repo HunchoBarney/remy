@@ -27,32 +27,32 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
   }
   const said = new Map<string, PhoneLineTurn[]>()
   const business = (extra: Partial<PhoneCall>): PhoneCall => ({
-    id: `call-${++sequence}`, direction: "out", kind: "business", who: "Nopa", number: "+14155550142", purpose: "Book a table for two, Friday at 7 pm. 7:30 is fine too.",
-    source_url: "https://www.example.com/nopa/contact", action: `shown-${sequence}`, state: "asking", at: clock(), ...extra,
+    id: `call-${++sequence}`, direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "Book a table for two, Friday at 7 pm. 7:30 is fine too.",
+    source_url: "https://www.example.com/juniper-room/contact", action: `shown-${sequence}`, state: "asking", at: clock(), ...extra,
   })
   const talk = (at: number): PhoneLineTurn[] => [
-    { who: "remy", text: "Hi, this is Remy, an AI assistant calling for Karanvir. I'd like to book a table for two on Friday at 7. Is it OK if I take notes?", at },
+    { who: "remy", text: "Hi, this is Remy, an AI assistant calling for Sam Rivera. I'd like to book a table for two on Friday at 7. Is it OK if I take notes?", at },
     { who: "them", text: "Sure. Friday at 7 is full, but I have 7:30.", at: at + 9_000 },
     { who: "note", text: "Remy checked with you", at: at + 14_000 },
-    { who: "remy", text: "7:30 works. It's under Karanvir.", at: at + 26_000 },
+    { who: "remy", text: "7:30 works. It's under Sam Rivera.", at: at + 26_000 },
     { who: "them", text: "You're all set. We hold tables for 15 minutes.", at: at + 33_000 },
   ]
   const finished = (extra: Partial<PhoneCall>): PhoneCall => {
-    const call = business({ state: "done", outcome: "answered", summary: "Booked for two on Friday at 7:30 pm, under Karanvir. They hold tables for 15 minutes.", follow_ups: ["Add dinner at Nopa to your calendar, Friday 7:30 pm", "Tell Maya it's 7:30, not 7"], at: now - 4 * MIN, answered_at: (extra.at ?? now - 4 * MIN) + 6_000, ended_at: (extra.at ?? now - 4 * MIN) + MIN, seconds: 48, ...extra })
+    const call = business({ state: "done", outcome: "answered", summary: "Booked for two on Friday at 7:30 pm, under Sam Rivera. They hold tables for 15 minutes.", follow_ups: ["Add dinner at Juniper Room to your calendar, Friday 7:30 pm", "Tell Maya it's 7:30, not 7"], at: now - 4 * MIN, answered_at: (extra.at ?? now - 4 * MIN) + 6_000, ended_at: (extra.at ?? now - 4 * MIN) + MIN, seconds: 48, ...extra })
     said.set(call.id, call.outcome === "answered" ? talk(call.answered_at ?? call.at) : [])
     return call
   }
   const history = () => [
     finished({ at: now - 26 * HOUR, seconds: 59 }),
     finished({ kind: "you", direction: "in", who: "You", number: "+14155550134", purpose: undefined, source_url: undefined, follow_ups: undefined, summary: "Moved lunch with Jordan to 1:30 and asked what's due tonight.", at: now - 2 * DAY, seconds: 134 }),
-    finished({ who: "Bright Smile Dental", number: "+14155550177", outcome: "voicemail", summary: "Left a message asking to move Thursday's cleaning.", follow_ups: undefined, at: now - 3 * DAY, seconds: 21 }),
+    finished({ who: "Maple Street Dental", number: "+14155550177", outcome: "voicemail", summary: "Left a message asking to move Thursday's cleaning.", follow_ups: undefined, at: now - 3 * DAY, seconds: 21 }),
     finished({ kind: "you", direction: "in", who: "Unknown caller", number: "+12125550108", purpose: undefined, source_url: undefined, follow_ups: undefined, state: "failed", outcome: "wrong_pin", summary: undefined, at: now - 5 * DAY, seconds: 12 }),
   ]
   const request = (extra: Partial<PhoneRequest>): PhoneRequest => ({ id: `request-${++sequence}`, call: "call-you", prompt: "Send Alex Chen: “Friday works. 3 pm at the office?”", app: "Mail", kind: "send", expires_at: clock() + 4 * MIN, ...extra })
   const question = (seconds = 40) => ({ id: `question-${++sequence}`, text: "7 is full. Would 7:30 on the patio work?", expires_at: clock() + seconds * 1000 })
 
   const phone: Phone = {
-    number: "+14155550100", owner_number: "+14155550134", owner_name: "Karanvir", callback_number: "+14155550134", pin_set: true, quiet: { from: "22:00", to: "08:00" },
+    number: "+14155550100", owner_number: "+14155550134", owner_name: "Sam Rivera", callback_number: "+14155550134", pin_set: true, quiet: { from: "22:00", to: "08:00" },
     call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: scene === "setup" || scene === "none" ? [] : history(), requests: [],
   }
   const add = (...calls: PhoneCall[]) => phone.calls.unshift(...calls)
@@ -68,14 +68,14 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
   if (scene === "failed") add(finished({ state: "failed", outcome: "no_answer", summary: undefined, follow_ups: undefined, seconds: undefined, answered_at: undefined }))
   if (scene === "request") phone.requests.push(request({}), request({ prompt: "Delete 3 calendar events on Friday: Standup, Weekly planning, Lunch with Jordan", app: "Calendar", kind: "delete", expires_at: clock() + 45_000 }))
   if (scene === "worst") {
-    phone.owner_name = "Hubert Blaine Wolfeschlegelsteinhausenbe"
-    phone.owner_number = phone.callback_number = "+881234567890123"
+    phone.owner_name = "Maximiliana Featherstonehaugh-Vandersteen"
+    phone.owner_number = phone.callback_number = "+15105550187"
     phone.used_minutes = 240
     phone.day_minutes = 240
     phone.requests.push(request({ prompt: `Send Aleksandra Wiśniewska-Kowalczyk: “${long}”`, app: "northwind-industries-holdings.example.com" }))
     add(
-      business({ who: "محمد عبد الرحمن", kind: "contact", number: "+966115550123", purpose: long, warning: "This number is on a mobile network, and calling it with an AI voice needs the person's own permission first.", consent: "needed", source_url: undefined }),
-      business({ state: "live", who: "Hubert Blaine Wolfeschlegelsteinhausenbergerdorff & Sons Restoration-and-Reupholstery", number: "+881234567890123", purpose: long, source_url: "https://northwind-industries-holdings-quarterly-reconciliation.example.com/contact", at: now - HOUR, answered_at: now - 62 * MIN, questions: [{ ...question(50), text: script }] }),
+      business({ who: "محمد عبد الرحمن", kind: "contact", number: "+13235550119", purpose: long, warning: "This number is on a mobile network, and calling it with an AI voice needs the person's own permission first.", consent: "needed", source_url: undefined }),
+      business({ state: "live", who: "Featherstonehaugh-Vandersteen, Okonkwo-Lindqvist & Daughters Restoration-and-Reupholstery", number: "+15105550187", purpose: long, source_url: "https://northwind-industries-holdings-quarterly-reconciliation.example.com/contact", at: now - HOUR, answered_at: now - 62 * MIN, questions: [{ ...question(50), text: script }] }),
       finished({ who: script, summary: `${long} ${long}`, follow_ups: [long, script, "Call back"], seconds: 3725 }),
     )
     said.set(phone.calls[2].id, [...talk(now - 4 * MIN), { who: "them", text: script, at: now - 3 * MIN }, { who: "you", text: long, at: now - 2 * MIN }])

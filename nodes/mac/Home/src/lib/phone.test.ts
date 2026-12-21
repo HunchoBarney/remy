@@ -2,17 +2,17 @@ import { describe, expect, it } from "vitest"
 import type { Phone, PhoneCall } from "@/bridge/types"
 import { callTitle, outcomeText, phoneNeeds, pinProblem, readNumber, showNumber, sourceSite } from "./phone"
 
-const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c", direction: "out", kind: "business", who: "Nopa", number: "+14155550142", state: "done", at: 1_000, outcome: "answered", ...extra })
+const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", state: "done", at: 1_000, outcome: "answered", ...extra })
 const phone = (extra: Partial<Phone>): Phone => ({ number: "+14155550100", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 0, calls: [], requests: [], ...extra })
 
 describe("phone numbers", () => {
-  it("reads what he types as E.164, and a bare ten digits only beside a US number", () => {
-    expect(readNumber("(415) 555-0134", "+14155550100")).toBe("+14155550134")
-    expect(readNumber("1 415 555 0134", "+14155550100")).toBe("+14155550134")
-    expect(readNumber("+44 20 7946 0123", "+14155550100")).toBe("+442079460123")
-    expect(readNumber("4155550134", "+442079460100")).toBeUndefined()
-    expect(readNumber("555-0134", "+14155550100")).toBeUndefined()
-    expect(readNumber("call 4155550134", "+14155550100")).toBeUndefined()
+  it.each(["(415) 555-0134", "415.555.0134", "4155550134", "1 415 555 0134", "+1 415-555-0134", " +14155550134 "])("reads %s as a US number", (text) => {
+    expect(readNumber(text)).toBe("+14155550134")
+  })
+  it.each(["", "555-0134", "+44 20 7946 0123", "+4155550134", "011 44 20 7946 0123", "115 555 0134", "415 155 0134", "41555501345", "call 4155550134", "4155550134 x2"])("takes %j for no US number", (text) => {
+    expect(readNumber(text)).toBeUndefined()
+  })
+  it("shows a US number the way it's read", () => {
     expect(showNumber("+14155550134")).toBe("(415) 555-0134")
     expect(showNumber("+442079460123")).toBe("+442079460123")
   })
@@ -42,7 +42,7 @@ it("says what happened in plain words, and never calls a stranger with a wrong P
   expect(callTitle(call({ kind: "you", direction: "in" }))).toBe("You called Remy")
 })
 
-it("keeps on Home what waits, what's under way and fresh results he hasn't put away", () => {
+it("keeps on Home what's under way first, then what waits and fresh results he hasn't put away", () => {
   const day = 86_400_000
   const now = 10 * day
   const calls = [
@@ -57,6 +57,6 @@ it("keeps on Home what waits, what's under way and fresh results he hasn't put a
   ]
   const requests = [{ id: "open", call: "live", prompt: "Send it", kind: "send" as const, expires_at: now + 1 }, { id: "expired", call: "live", prompt: "Send it", kind: "send" as const, expires_at: now }]
   const shown = phoneNeeds(phone({ calls, requests }), ["away"], now)
-  expect(shown.calls.map((c) => c.id)).toEqual(["asking", "live", "fresh", "his-follow-up"])
+  expect(shown.calls.map((c) => c.id)).toEqual(["live", "asking", "fresh", "his-follow-up"])
   expect(shown.requests.map((r) => r.id)).toEqual(["open"])
 })

@@ -1,3 +1,4 @@
+import { US_ONLY } from "@/lib/phone"
 import type { Inbound, Outbound, Phone, PhoneCall, PhoneCallDetail, PhoneChanges, PhoneRequest } from "./types"
 
 type PhoneOut = Extract<Outbound, { type: `phone.${string}` }>
@@ -13,7 +14,7 @@ const UNREAD = "Couldn't load this. Try again in a minute."
 const reads = (type: Ask["type"]) => type === "phone.get" || type === "phone.call.get"
 
 const reasons: Record<string, string> = {
-  bad_number: "Check that number. Include the country code, like +1 415 555 0134.",
+  bad_number: US_ONLY,
   bad_name: "Use a name of 1 to 40 characters.",
   weak_pin: "That PIN is too easy to guess. Pick another.",
   bad_hours: "Check those times.",

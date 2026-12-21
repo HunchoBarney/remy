@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound, Phone, PhoneCall, PhoneRequest } from "@/bridge/types"
 import { CallDetail } from "@/components/call-detail"
-import { PhoneCards } from "@/components/phone-cards"
+import { CallNotice, ChatCalls, PhoneCards } from "@/components/phone-cards"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openDetail, useDetail } from "@/lib/detail"
+import { Shell } from "@/shell"
 import { RemyProvider } from "@/state"
 import { HomeStream } from "./home-stream"
 import { SettingsView } from "./settings"
@@ -26,8 +27,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Nopa", number: "+14155550142", purpose: "Book a table for two", source_url: "https://www.example.com/contact", action: "shown-1", state: "asking", at: AT, ...extra })
-const phone = (extra: Partial<Phone> = {}): Phone => ({ number: "+14155550100", owner_number: "+14155550134", owner_name: "Karanvir", callback_number: "+14155550134", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: [], requests: [], ...extra })
+const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "Book a table for two", source_url: "https://www.example.com/contact", action: "shown-1", state: "asking", at: AT, ...extra })
+const phone = (extra: Partial<Phone> = {}): Phone => ({ number: "+14155550100", owner_number: "+14155550134", owner_name: "Sam Rivera", callback_number: "+14155550134", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: [], requests: [], ...extra })
 
 function mount(node: ReactNode, start?: Phone, features = ["phone.v1"]) {
   const sent: Outbound[] = []
@@ -74,16 +75,16 @@ describe("Home's phone cards", () => {
     await off.push({ type: "phone", phone: phone({ calls: [call()] }) })
     await off.push({ type: "feed", items: [] })
     await wait(50)
-    expect(off.text()).not.toContain("Nopa")
+    expect(off.text()).not.toContain("Juniper Room")
     unmounts.splice(0).forEach((unmount) => unmount())
     const on = mount(stream, phone({ calls: [call()] }))
     await on.push({ type: "feed", items: [] })
-    await vi.waitFor(async () => { await wait(20); expect(on.el.querySelector('[aria-label="Needs you"]')?.textContent).toContain("Nopa") })
+    await vi.waitFor(async () => { await wait(20); expect(on.el.querySelector('[aria-label="Needs you"]')?.textContent).toContain("Juniper Room") })
   })
 
   it("says who, the number, why and where the number is from, and calls once for a double press", async () => {
     const { text, click, get, of, reply } = mount(<PhoneCards />, phone({ calls: [call()] }))
-    for (const shown of ["Nopa", "(415) 555-0142", "Book a table for two", "from example.com"]) expect(text()).toContain(shown)
+    for (const shown of ["Juniper Room", "(415) 555-0142", "Book a table for two", "from example.com"]) expect(text()).toContain(shown)
     await act(async () => { const button = get("Call"); button.click(); button.click() })
     expect(of("phone.call.answer")).toEqual([expect.objectContaining({ call: "c1", yes: true, action: "shown-1" })])
     expect(get("Calling…").disabled).toBe(true)
@@ -101,7 +102,7 @@ describe("Home's phone cards", () => {
     expect(of("phone.call.answer")).toEqual([expect.objectContaining({ call: "c1", yes: false, action: "shown-1" })])
     await reply({ type: "phone.call", call: call({ state: "cancelled" }) }, "phone.call.answer")
     await wait(500)
-    expect(text()).not.toContain("Nopa")
+    expect(text()).not.toContain("Juniper Room")
   })
 
   it("shows a warning, and calls a person only with the box ticked for these details", async () => {
@@ -151,7 +152,7 @@ describe("Home's phone cards", () => {
     expect(get("In your to-dos: Tell Maya it's 7:30").disabled).toBe(true)
     await click("Done")
     await wait(500)
-    expect(text()).not.toContain("Nopa")
+    expect(text()).not.toContain("Juniper Room")
   })
 
   it("says plainly when they turned the call down", () => {
@@ -178,6 +179,74 @@ describe("Home's phone cards", () => {
     expect([get("Call").disabled, get("Cancel").disabled]).toEqual([true, false])
     await push({ type: "connection", state: "offline" })
     expect([get("Call").disabled, get("Cancel").disabled]).toEqual([true, true])
+  })
+})
+
+describe("a call while he's elsewhere", () => {
+  const go = (page: string) => act(async () => { document.querySelector<HTMLElement>(`nav[aria-label="Sections"] [aria-label="${page}"]`)!.click() })
+  const settle = async (ready: () => unknown) => { await vi.waitFor(async () => { await wait(20); expect(ready()).toBeTruthy() }) }
+  const notice = () => document.querySelector<HTMLElement>('[aria-label="Phone calls"]')
+  const card = () => document.querySelector<HTMLElement>('[aria-label="Phone call: Juniper Room"]')
+
+  it("is one line he can cancel on every page but Home and Chat, where it's the card", async () => {
+    const { of, click, reply } = mount(<Shell native={false} />, phone({ calls: [call({ state: "starting", starts_at: AT + 50_000 })] }))
+    await settle(card)
+    expect(notice()).toBeNull()
+    for (const page of ["Tasks", "Inbox", "Activity", "Devices", "Settings"]) {
+      await go(page)
+      await settle(notice)
+      expect(notice()!.textContent).toMatch(/Juniper Room\(415\) 555-0142· Calling in 0:\d\d/)
+      expect(card()).toBeNull()
+    }
+    await go("Chat")
+    await settle(card)
+    expect(notice()).toBeNull()
+    await go("Tasks")
+    await settle(notice)
+    await click("Cancel the call to Juniper Room")
+    expect(of("phone.call.answer")).toEqual([expect.objectContaining({ call: "c1", yes: false, action: "shown-1" })])
+    await reply({ type: "phone.call", call: call({ state: "cancelled" }) }, "phone.call.answer")
+    await wait(500)
+    expect(notice()).toBeNull()
+  })
+
+  it("has nothing on any page without phone.v1", async () => {
+    const { push } = mount(<Shell native={false} />, undefined, [])
+    await push({ type: "phone", phone: phone({ calls: [call({ state: "live", answered_at: AT })] }) })
+    for (const page of ["Tasks", "Chat"]) {
+      await go(page)
+      await wait(100)
+      expect([notice(), card()]).toEqual([null, null])
+    }
+  })
+
+  it("hangs up from the line, and says when they need an answer", async () => {
+    const { of, click, push } = mount(<CallNotice />, phone({ calls: [call({ state: "live", answered_at: AT - 45_000 })] }))
+    expect(notice()!.textContent).toContain("· On the call · 0:45")
+    await push({ type: "phone.call", call: call({ state: "live", answered_at: AT - 45_000, questions: [{ id: "q1", text: "Is 7:30 OK?", expires_at: AT + 30_000 }] }) })
+    expect(notice()!.textContent).toContain("· Needs your answer · 0:30")
+    await click("Hang up on Juniper Room")
+    expect(of("phone.call.stop")).toEqual([expect.objectContaining({ call: "c1" })])
+  })
+
+  it("opens from the line, where he can check it and say yes", async () => {
+    const asked = call({ kind: "contact", who: "Jordan Lee", consent: "needed", warning: "It's 9:40 pm there." })
+    const { get, click, of } = mount(<><CallNotice /><Details /></>, phone({ calls: [asked] }))
+    await click("Phone call: Jordan Lee. Needs your yes")
+    const dialog = document.querySelector("[data-detail-card]")!
+    for (const shown of ["(415) 555-0142", "Book a table for two", "It's 9:40 pm there."]) expect(dialog.textContent).toContain(shown)
+    expect(get("Call").disabled).toBe(true)
+    await act(async () => dialog.querySelector<HTMLElement>('[role="checkbox"]')!.click())
+    await click("Call")
+    expect(of("phone.call.answer")).toEqual([expect.objectContaining({ call: "c1", yes: true, consent: true, action: "shown-1" })])
+  })
+
+  it("keeps in Chat the result of a call he watched, but not one from before", async () => {
+    const before = call({ id: "c0", who: "Maple Street Dental", state: "done", outcome: "answered", ended_at: AT, summary: "Moved the cleaning." })
+    const { text, push } = mount(<ChatCalls />, phone({ calls: [call({ state: "live", answered_at: AT }), before] }))
+    expect(text()).not.toContain("Moved the cleaning.")
+    await push({ type: "phone.call", call: call({ state: "done", outcome: "answered", ended_at: AT, summary: "Booked for 7:30." }) })
+    expect(text()).toContain("Booked for 7:30.")
   })
 })
 
@@ -269,7 +338,7 @@ describe("Settings → Phone", () => {
     expect(get(businesses).disabled).toBe(true)
     expect(text()).toContain("Given to the businesses Remy calls")
     await click("Callback number: add")
-    expect(document.querySelector<HTMLInputElement>('input[aria-label="Callback number"]')!.value).toBe("+14155550134")
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Callback number"]')!.value).toBe("(415) 555-0134")
     await submit()
     expect(of("phone.set")[0].changes).toEqual({ callback_number: "+14155550134" })
     await reply({ type: "phone", phone: phone({ owner_name: undefined, calls_for_you: false }) }, "phone.set")
@@ -289,16 +358,23 @@ describe("Settings → Phone", () => {
     expect(text()).toContain("Add the callback number first.")
   })
 
-  it("won't take Remy's own number as his", async () => {
-    const { click, type, submit, of, text } = mount(settings, phone({ owner_number: undefined }))
+  it("takes only a US number for his, written the way it's read, and never Remy's own", async () => {
+    const { click, type, submit, of, reply, text } = mount(settings, phone({ owner_number: undefined }))
     await click("Your number: add")
     await type("Your number", "(415) 555-0100")
     await submit()
+    expect(text()).toContain("That's Remy's own number.")
+    await type("Your number", "+44 20 7946 0123")
+    await submit()
+    expect(text()).toContain("Use a US number with 10 digits, like (415) 555-0134.")
+    expect(text()).not.toMatch(/country code/i)
     expect(of("phone.set")).toHaveLength(0)
-    expect(text()).toContain("Use a number other than Remy's")
-    await type("Your number", "415 555 0134")
+    await type("Your number", "4155550134")
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Your number"]')!.value).toBe("(415) 555-0134")
     await submit()
     expect(of("phone.set")[0].changes).toEqual({ owner_number: "+14155550134" })
+    await reply({ type: "error", error: "bad_number" }, "phone.set")
+    expect(text()).toContain("Use a US number with 10 digits, like (415) 555-0134.")
   })
 
   it("keeps both ends of quiet hours when he changes one right after the other", async () => {
@@ -324,7 +400,7 @@ describe("Settings → Phone", () => {
 
   it("opens a past call from its row, and says so when there are none", async () => {
     const { get, push, text } = mount(<>{settings}<Details /></>, phone({ calls: [call({ state: "done", outcome: "answered", summary: "Booked.", ended_at: AT })] }))
-    const row = get("Nopa, 2:00 PM. Answered")
+    const row = get("Juniper Room, 2:00 PM. Answered")
     await act(async () => { row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
     expect(document.querySelector("[data-detail-card]")!.textContent).toContain("Booked.")
     await push({ type: "phone", phone: phone() })
@@ -335,6 +411,6 @@ describe("Settings → Phone", () => {
     const { push } = mount(settings, phone({ calls: [call()] }))
     await push({ type: "feed", items: [] })
     await wait(5_000)
-    expect(JSON.stringify({ ...localStorage })).not.toMatch(/Nopa|5550134|5550142/)
+    expect(JSON.stringify({ ...localStorage })).not.toMatch(/Juniper Room|5550134|5550142/)
   })
 })
