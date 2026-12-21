@@ -844,10 +844,11 @@ export async function admin(request: Request, deps: ApiDeps, via: AdminVia): Pro
     if (body instanceof Response) return body;
     const { nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion } = body;
     if (!deps.passkeys) return error(404, "not_found");
-    if (deps.passkeys.any() && (typeof assertion !== "object" || assertion === null)) return error(401, "passkey_required");
+    const unendorsed = typeof assertion !== "object" || assertion === null;
+    if (deps.passkeys.any() && unendorsed) return error(401, "passkey_required");
     const recovering = !deps.passkeys.any() && deps.approvals.locked(OWNER);
     if (recovering && !deps.approvals.recovery(deps.approvalRecovery ?? false)) return error(403, "home_locked");
-    if (!(await deps.passkeys.add({ nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion }))) return error(400, "invalid");
+    if (!(await deps.passkeys.add({ nonce, credential, key, authenticator_data, client_data_json, rp, origin, transports, assertion }))) return deps.passkeys.any() && unendorsed ? error(401, "passkey_required") : error(400, "invalid");
     if (recovering) console.log(JSON.stringify({ event: "approval_recovery_passkey_added" }));
     await notice(deps, OWNER, "A passkey was added to your Remy dashboard. If that wasn't you, remove it there.");
     return json({ credential: body.credential, added: true }, 201);

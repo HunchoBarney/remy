@@ -403,16 +403,48 @@ test("P-2: only the first passkey comes in on a registration alone; a later add 
   assert.deepEqual((await dashboard(`/admin/passkeys/${first.credential}/challenge`)).body, { error: "last_passkey" }, "R-2: the last passkey stays, so a bare first add never opens again");
 });
 
-test("P-2: two first adds racing across their awaits: one comes in and the other is refused without an assertion", async () => {
+test("P-2: a first add that loses the race at its commit is told to confirm with the passkey that came in, and only that one is kept", async (t) => {
   const { dashboard } = brain();
   const one = await ownerPasskey();
   const two = await ownerPasskey();
   const twoId = Buffer.from("cred-2").toString("base64url");
   const [a, b] = [(await dashboard("/admin/passkeys/challenge")).body!, (await dashboard("/admin/passkeys/challenge")).body!];
   assert.ok(a.endorse === false && b.endorse === false);
-  const [ra, rb] = await Promise.all([dashboard("/admin/passkeys", await one.create(a.nonce)), dashboard("/admin/passkeys", { ...(await two.create(b.nonce, { id: twoId })), credential: twoId })]);
-  assert.deepEqual([ra.status, rb.status].sort(), [201, 400]);
-  assert.equal((await dashboard("/admin/passkeys")).body!.passkeys.length, 1);
+  const winner = await one.create(a.nonce);
+  const loser = { ...(await two.create(b.nonce, { id: twoId })), credential: twoId };
+  const importKey = crypto.subtle.importKey.bind(crypto.subtle) as (...args: unknown[]) => Promise<CryptoKey>;
+  let verifying!: () => void;
+  const admitted = new Promise<void>((resolve) => { verifying = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  t.mock.method(crypto.subtle, "importKey", async (...args: unknown[]) => {
+    if (args[0] === "spki" && b64url(args[1] as Uint8Array) === two.key) {
+      verifying();
+      await held;
+    }
+    return importKey(...args);
+  });
+  const late = dashboard("/admin/passkeys", loser);
+  await admitted;
+  assert.equal((await dashboard("/admin/passkeys")).body!.passkeys.length, 0, "the losing add is past the gate while there's no passkey yet");
+  assert.equal((await dashboard("/admin/passkeys", winner)).status, 201);
+  release();
+  const lost = await late;
+  assert.deepEqual([lost.status, lost.body], [401, { error: "passkey_required" }]);
+  assert.deepEqual((await dashboard("/admin/passkeys")).body!.passkeys.map((p: Record<string, unknown>) => p.credential), [one.credential]);
+});
+
+test("P-2: a first add that reaches the gate after another came in is told to confirm with it, on a challenge issued while there was none", async () => {
+  const { dashboard } = brain();
+  const one = await ownerPasskey();
+  const two = await ownerPasskey();
+  const twoId = Buffer.from("cred-2").toString("base64url");
+  const [a, b] = [(await dashboard("/admin/passkeys/challenge")).body!, (await dashboard("/admin/passkeys/challenge")).body!];
+  assert.ok(a.endorse === false && b.endorse === false);
+  assert.equal((await dashboard("/admin/passkeys", await one.create(a.nonce))).status, 201);
+  const lost = await dashboard("/admin/passkeys", { ...(await two.create(b.nonce, { id: twoId })), credential: twoId });
+  assert.deepEqual([lost.status, lost.body], [401, { error: "passkey_required" }]);
+  assert.deepEqual((await dashboard("/admin/passkeys")).body!.passkeys.map((p: Record<string, unknown>) => p.credential), [one.credential]);
 });
 
 test("D-03: a fresh redeem claims its device key before it spends the code, and a failed redeem drops it", async () => {
