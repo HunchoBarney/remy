@@ -74,6 +74,8 @@ codex_dir="$VENDOR/codex-$CODEX_VERSION-$codex_target"
 # Only what T3 and a read-only turn run (README "Bundled Codex"); codex-exec-server and
 # codex-resources (voice) stay out, and test/codex-turn.mjs fails if a turn needs them.
 codex_keep=(codex-package.json bin/codex bin/codex-code-mode-host codex-path/rg)
+# Linux (CI) has no Seatbelt: Codex's sandbox there is the package's bubblewrap.
+case "$codex_target" in *-linux-*) codex_keep+=(codex-resources/bwrap) ;; esac
 if [ ! -x "$codex_dir/bin/codex" ] || [ "$(cat "$codex_dir/.pinned" 2>/dev/null)" != "$codex_sha ${codex_keep[*]}" ]; then
     curl -fsSL --retry 3 -o "$work/codex.tar.gz" \
         "https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/codex-package-$codex_target.tar.gz"

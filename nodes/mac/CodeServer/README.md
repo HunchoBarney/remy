@@ -62,13 +62,15 @@ node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
 - `codex-package.json` is the package's manifest.
 - `bin/codex-exec-server` stays out. It serves remote and deferred executors; local turns run their commands in `codex` itself.
 - `codex-resources/voice` stays out. It is Codex's own voice input, which Remy does not use.
+- `codex-resources/bwrap` is staged only on a Linux build (CI): Codex's sandbox there is bubblewrap, while a Mac uses Seatbelt.
 
-Codex's own install check (`app-server-daemon/src/prepare_install.rs`) asks for the same four files. After staging, `test/codex-turn.mjs` runs two turns on the staged `codex app-server` against a local stand-in for the Responses API, with no account and no network:
+Codex's own install check (`app-server-daemon/src/prepare_install.rs`) asks for the same four files. After staging, `test/codex-turn.mjs` runs three turns on the staged `codex app-server` against a local stand-in for the Responses API, with no account and no network:
 
 1. T3's read-only turn (`readOnly`, `untrusted`) with both checks allowed. It reads a note and runs the bundled `rg`.
-2. A turn with no approvals, where the read-only sandbox must refuse a write.
+2. A turn with no approvals, where the read-only sandbox must refuse a write itself (a sandbox that cannot start fails the check).
+3. A `workspaceWrite` turn with no approvals, where the sandbox must let a write in the workspace through.
 
-The build fails if either turn needs a dropped file.
+The build fails if any turn needs a dropped file.
 
 T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. Its stdin is a pipe that the adapter holds open and never writes, and its environment has `REMY_EXIT_ON_STDIN_CLOSE=1`. With U2's patch, T3 exits on that end of input, so a SIGKILLed adapter takes T3 down with it. The adapter sets that variable only on T3's environment and never reads or needs it itself. T3's environment also drops any inherited `CODEX_HOME`, because T3's agent-session scanner would follow it; the managed Codex home comes from `REMY_CODEX_HOME` or its default. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
 
