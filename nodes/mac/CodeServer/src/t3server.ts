@@ -14,6 +14,7 @@ export interface ServerOptions {
   readonly baseDir: string;
   readonly serverEntry: string | undefined;
   readonly diagnostics: Diagnostics;
+  readonly environment?: NodeJS.ProcessEnv;
 }
 
 export type ExitInfo = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
@@ -138,7 +139,7 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: t3Environment(process.env, codex),
+        env: t3Environment({ ...process.env, ...options.environment }, codex),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );

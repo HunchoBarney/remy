@@ -111,6 +111,9 @@ const finishTurn = (thread, status) =>
 const indexOf = (thread, method) =>
   thread.entries.findIndex((entry) => entry.type === "expect_outbound" && entry.frame.method === method);
 
+// Native item ids belong to one thread; a recording replayed on several must not share them.
+const itemIds = (entries) => new Set(entries.flatMap(({ frame }) => frame.params?.item?.id ?? []));
+
 const startTurn = (message) => {
   const thread = threads.get(message.params.threadId);
   if (!thread) return send({ id: message.id, error: { code: -32600, message: "unknown thread" } });
@@ -122,6 +125,7 @@ const startTurn = (message) => {
     [transcript.threadId, thread.id],
     [RECORDED_CWD, thread.cwd],
     [recordedTurnId, thread.turnId],
+    ...[...itemIds(transcript.entries)].map((id) => [id, `${id}-${thread.turnId}`]),
   ]);
   thread.interrupted = false;
   thread.cursor = indexOf(thread, "turn/start") + 1;

@@ -9,6 +9,7 @@
 - `src/turns.ts`: one turn, from T3's thread stream to `turn.*` events.
 - `src/t3server.ts`: starts and stops the T3 child (ephemeral loopback port, one-time bootstrap token on fd 3).
 - `src/t3client.ts`: the typed RPC socket.
+- `src/harness/`: the coding harness in [HARNESS.md](HARNESS.md), off without `--worktrees`. `harness.ts` is its front door, `projects.ts` opens repositories, `worktree.ts` makes and undoes a task's worktree, `state.ts` remembers tasks and commands across restarts, `git.ts` runs Git, and `tools.ts` finds the person's own tools without his shell.
 - `src/jsonl.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
 - `test/`: unit tests, end-to-end tests, the idle measurement, `fake-codex/`, and `codex-turn.mjs`, which the build runs on the staged Codex.
 
@@ -51,6 +52,8 @@ node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
 
 - `--server-entry`: how to start T3. A `.mjs` or `.js` file runs with this Node (in development, `vendor/t3code/apps/server/dist/bin.mjs`). Anything else is run as a helper executable, with `--remy-t3`. The default is `process.execPath --remy-t3`, the helper's own executable.
 - `--idle-exit-seconds`: defaults to 120. 0 turns idle exit off.
+- `--worktrees <dir>`: turns the coding harness on and says where tasks get their worktrees. The app doesn't pass it yet.
+- `--user-home <dir>`: the person's real home, read only to find his tools.
 
 **Codex.** The helper ships the Codex release T3 pins (0.166.0), as OpenAI publishes it, in `codex/` beside the real executable. `scripts/build-code-server.sh` fetches the package for the build machine's platform and checks it against the SHA-256 in T3's `CodexInstallation.ts`, refusing to build if T3's pin has moved. The adapter puts `codex/bin` first on T3's `PATH`, so T3 resolves it as a local Codex: nothing is downloaded at run time, T3's managed install and update checks never run, and the person's own `codex` is never on that `PATH`. Codex itself only runs when a task or sign-in needs it; T3 checks its version once and caches the result. Before starting T3, the adapter runs the bundled `codex --version` once in a scratch home (`warmCodex`, up to 30 s): macOS scans a newly signed binary on its first launch (the first hardened hello on the Mac took 7.7 s), which can outlast T3's 5 s probe. A Codex T3 cannot find reads `unavailable` in `hello` and `auth`, never `signedOut`. Licences (`nodes/mac/ThirdParty/Codex/`):
 

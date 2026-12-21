@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { bundle } from "../build.mjs";
+
+const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-harness-${process.pid}.mjs`);
+let harness;
+before(async () => {
+  await bundle("test/harness-exports.ts", outfile);
+  harness = await import(outfile);
+});
+after(() => rmSync(outfile, { force: true }));
+
+const model = (slug, ...efforts) => ({
+  slug,
+  name: slug.toUpperCase(),
+  capabilities: { optionDescriptors: [{ id: "reasoningEffort", label: "Reasoning", type: "select", options: efforts.map((id, index) => ({ id, label: id, ...(index === 1 ? { isDefault: true } : {}) })) }] },
+});
+const MODELS = [model("large", "low", "medium", "high"), model("small", "low", "medium")];
+
+test("models list their efforts and the default", () => {
+  assert.deepEqual(harness.listModels(MODELS), {
+    models: [
+      { id: "large", name: "LARGE", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+      { id: "small", name: "SMALL", efforts: ["low", "medium"], defaultEffort: "medium" },
+    ],
+    defaultModel: "large",
+  });
+  assert.deepEqual(harness.listModels([]), { models: [] });
+});
+
+test("the model asked for must exist, and the one used before gives way when it is gone", () => {
+  const pick = (...args) => {
+    const selection = harness.selectModel(...args);
+    return [selection.model, harness.effortOf(selection)];
+  };
+  assert.deepEqual(pick(MODELS, "readOnly", {}), ["large", undefined]);
+  assert.deepEqual(pick(MODELS, "readOnly", { model: "small", effort: "low" }), ["small", "low"]);
+  assert.throws(() => pick(MODELS, "readOnly", { model: "gone" }), (error) => error.extra.reason === "unknownModel");
+  assert.throws(() => pick(MODELS, "readOnly", { model: "small", effort: "high" }), (error) => error.extra.reason === "unknownEffort");
+  assert.deepEqual(pick(MODELS, "readOnly", {}, { model: "small", effort: "low" }), ["small", "low"]);
+  assert.deepEqual(pick(MODELS, "readOnly", { model: "large" }, { model: "small", effort: "low" }), ["large", undefined]);
+  assert.deepEqual(pick(MODELS, "readOnly", {}, { model: "gone", effort: "low" }), ["large", undefined]);
+  assert.deepEqual(pick([], "readOnly", { model: "small", effort: "high" }), ["small", "high"], "no list to check against");
+  assert.deepEqual(harness.selectModel(MODELS, "workspaceWrite", {}).options, [{ id: "remySandbox", value: "workspaceWrite" }]);
+});
+
+const at = { epochMilliseconds: Date.UTC(2026, 0, 2) };
+const item = (ordinal, type, fields) => ({ id: `item-${ordinal}`, ordinal, type, startedAt: at, updatedAt: at, nativeItemRef: {}, ...fields });
+
+test("a conversation is read a page at a time, oldest first, without the engine's own steps", () => {
+  const items = [
+    item(3, "assistant_message", { text: "done" }),
+    item(1, "user_message", { text: "do it" }),
+    item(2, "command_execution", { input: "npm test", output: "x".repeat(20_000) + "end" }),
+    item(0, "command_execution", { input: "Preparing workspace", nativeItemRef: null }),
+    item(4, "checkpoint", {}),
+  ];
+  const all = harness.page(items, undefined, 100);
+  assert.deepEqual(all.items.map(({ kind }) => kind), ["user", "step", "output", "assistant"]);
+  assert.equal(all.more, false);
+  assert.equal(all.items[0].at, "2026-01-02T00:00:00.000Z");
+  assert.ok(all.items[2].text.endsWith("end") && all.items[2].truncated, "output keeps its end");
+  const last = harness.page(items, undefined, 2);
+  assert.deepEqual([last.items.map(({ id }) => id), last.more], [["item-2:output", "item-3"], true]);
+  assert.deepEqual(harness.page(items, "item-2:output", 2).items.map(({ id }) => id), ["item-1", "item-2"]);
+  assert.throws(() => harness.page(items, "unknown", 2), { code: "invalid" });
+  const long = Array.from({ length: 100 }, (_, index) => item(index, "assistant_message", { text: "y".repeat(16_000) }));
+  const page = harness.page(long, undefined, 100);
+  assert.ok(page.more && page.items.length < 20, "a page stays far below one protocol line");
+});

@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { Harness } from "../src/harness/harness.ts";
+import { parseRemote } from "../src/harness/projects.ts";
+import { findTools } from "../src/harness/tools.ts";
+import { fingerprint, git, plainRepo, shapes, write } from "./repos.mjs";
+
+const roots = [];
+after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
+const scratch = () => {
+  const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-repos-")));
+  roots.push(root);
+  return root;
+};
+const makeHarness = (root, logs = []) =>
+  new Harness({ baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome: undefined, path: process.env.PATH, log: (line) => logs.push(line) });
+
+let made = 0;
+const startTask = async (harness, projectId, { workspace = {}, prompt = "Fix the thing", commandId } = {}) => {
+  const plan = await harness.plan({ projectId, ...workspace }, prompt, undefined);
+  const threadId = `thread-${++made}`;
+  harness.begin(plan, { threadId, turnId: `turn-${made}`, commandId, mode: "workspaceWrite", model: "m", effort: undefined });
+  const stages = [];
+  await harness.build(plan, new AbortController().signal, (...stage) => stages.push(stage));
+  return { plan, threadId, stages };
+};
+const refusal = async (promise) => {
+  const error = await promise.then(() => assert.fail("expected a refusal"), (caught) => caught);
+  assert.equal(typeof error.extra?.detail, "string", String(error.stack));
+  return error.extra;
+};
+
+describe("a task starts from every kind of repository and leaves the person's own copy alone", { concurrency: 4 }, () => {
+  for (const [name, make] of Object.entries(shapes)) {
+    test(name, async () => {
+      const root = scratch();
+      const folder = await make(root);
+      const before = fingerprint(folder);
+      const logs = [];
+      const harness = makeHarness(root, logs);
+      const project = await harness.handle("project.open", { path: folder });
+      assert.deepEqual(fingerprint(folder), before, "opening changes nothing");
+      const { plan, stages } = await startTask(harness, project.projectId);
+      assert.deepEqual(stages.map(([stage, status]) => `${stage} ${status}`), ["worktree running", "worktree done"], logs.join("\n"));
+      assert.deepEqual(fingerprint(folder), before, "starting changes nothing of his");
+      assert.equal(git(plan.path, "rev-parse", "HEAD"), git(folder, "rev-parse", "HEAD"));
+      assert.equal(git(plan.path, "symbolic-ref", "--short", "HEAD"), plan.branch);
+      assert.match(plan.branch, /^remy\/fix-the-thing-[a-z]{4}$/);
+      assert.equal(await harness.git.line(plan.path, ["status", "--porcelain", "--ignore-submodules=none"]), "", "the task starts clean");
+      assert.equal(existsSync(join(root, "hook-ran")), false, "no hook ran");
+      assert.doesNotMatch(JSON.stringify(project), /hunter2/);
+      if (name === "Git LFS set up locally") assert.equal(readFileSync(join(plan.path, "big.bin"), "utf8"), "large file\n");
+      if (name === "Git LFS files not downloaded") assert.match(stages[1][2], /1 large file isn't on this Mac/);
+      if (name === "submodules checked out") assert.equal(readFileSync(join(plan.path, "vendor/library/README.md"), "utf8"), "hello\n");
+      if (name === "submodules not checked out") assert.match(stages[1][2], /vendor\/library couldn't be copied/);
+      if (name === "sparse checkout") assert.equal(existsSync(join(plan.path, "other")), false);
+    });
+  }
+});
+
+test("uncommitted work comes along exactly, and his folder, index and stash stay as they were", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  write(folder, { "gone.txt": "x\n", "old name.txt": "a long enough file to be seen as renamed\n" });
+  git(folder, "add", ".");
+  git(folder, "commit", "-qm", "more");
+  write(folder, { "src/a.txt": "stashed\n" });
+  git(folder, "stash", "-q");
+  write(folder, { "src/a.txt": "one\nstaged\nthree\n" });
+  git(folder, "add", "src/a.txt");
+  write(folder, { "src/a.txt": "one\nstaged\nand more\n", "new/untracked.txt": "new\n", ".env": "SECRET=1\n", "node_modules/x/i.js": "x" });
+  git(folder, "rm", "-q", "--cached", "gone.txt");
+  rmSync(join(folder, "gone.txt"));
+  git(folder, "mv", "old name.txt", "new name.txt");
+  const before = fingerprint(folder);
+  const harness = makeHarness(root);
+  const { projectId, dirty } = await harness.handle("project.open", { path: folder });
+  assert.deepEqual(dirty, { staged: 3, unstaged: 1, untracked: 1 });
+  const { plan, stages } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+  assert.deepEqual(stages.at(-1).slice(0, 2), ["uncommitted", "done"]);
+  assert.deepEqual(fingerprint(folder), before);
+  assert.equal(readFileSync(join(plan.path, "src/a.txt"), "utf8"), "one\nstaged\nand more\n");
+  assert.equal(readFileSync(join(plan.path, "new/untracked.txt"), "utf8"), "new\n");
+  assert.equal(existsSync(join(plan.path, "gone.txt")), false);
+  assert.equal(existsSync(join(plan.path, "old name.txt")), false);
+  assert.ok(existsSync(join(plan.path, "new name.txt")));
+  assert.equal(existsSync(join(plan.path, ".env")), false, "ignored files, where secrets live, stay behind");
+  assert.equal(existsSync(join(plan.path, "node_modules")), false);
+  assert.equal(git(plan.path, "rev-parse", "HEAD"), git(folder, "rev-parse", "HEAD"), "nothing was committed");
+});
+
+test("uncommitted work is refused when it can't come along whole", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  git(folder, "branch", "older");
+  write(folder, { "b.txt": "b\n" });
+  git(folder, "add", ".");
+  git(folder, "commit", "-qm", "second");
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  assert.equal((await refusal(startTask(harness, projectId, { workspace: { base: "older", includeUncommitted: true } }))).reason, "uncommittedNeedsCurrent");
+  const { stages } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+  assert.deepEqual(stages.at(-1).slice(0, 2), ["uncommitted", "skipped"]);
+});
+
+test("a task survives a branch switch, new commits and a dependency install in either folder", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { plan, threadId } = await startTask(harness, projectId);
+  harness.update(threadId, { launched: true });
+  write(plan.path, { "node_modules/.bin/x": "x", "src/a.txt": "task\n" });
+  git(folder, "checkout", "-qb", "elsewhere");
+  git(folder, "commit", "-q", "--allow-empty", "-m", "mine");
+  git(folder, "gc", "-q", "--prune=now");
+  assert.equal(harness.folder(harness.task(threadId)), plan.path);
+  assert.equal((await harness.handle("project.open", { path: folder })).projectId, projectId, "the same project after a branch switch");
+  assert.equal(git(plan.path, "status", "--porcelain"), " M src/a.txt");
+});
+
+test("every worktree of one repository is the same project", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  git(folder, "worktree", "add", "-q", join(root, "second"));
+  const harness = makeHarness(root);
+  const first = await harness.handle("project.open", { path: folder });
+  const second = await harness.handle("project.open", { path: join(root, "second") });
+  assert.equal(first.projectId, second.projectId);
+  assert.equal(first.linkedWorktree, false);
+  assert.equal(second.linkedWorktree, true);
+  assert.equal(second.name, "repo");
+});
+
+test("many tasks start at once in one repository", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const before = fingerprint(folder);
+  const tasks = await Promise.all(Array.from({ length: 12 }, () => startTask(harness, projectId)));
+  assert.equal(new Set(tasks.map(({ plan }) => plan.path)).size, 12);
+  assert.equal(git(folder, "worktree", "list").split("\n").length, 13);
+  assert.deepEqual(fingerprint(folder), before);
+});
+
+test("folders that can't be used say why", async () => {
+  const root = scratch();
+  const harness = makeHarness(root);
+  const open = (path) => refusal(harness.handle("project.open", { path }));
+  assert.equal((await open(join(root, "missing"))).reason, "notFound");
+  assert.equal((await open("relative")).reason, "notFound");
+  write(root, { "file.txt": "x" });
+  assert.equal((await open(join(root, "file.txt"))).reason, "notFolder");
+  mkdirSync(join(root, "empty"));
+  assert.deepEqual((await open(join(root, "empty"))).repositories, []);
+  mkdirSync(join(root, "projects/group"), { recursive: true });
+  const [one, two] = [plainRepo(join(root, "projects"), "one"), plainRepo(join(root, "projects/group"), "two")];
+  const parent = await open(join(root, "projects"));
+  assert.equal(parent.reason, "notRepository");
+  assert.deepEqual(parent.repositories, [two, one].sort());
+  git(root, "init", "-q", "fresh");
+  assert.equal((await open(join(root, "fresh"))).reason, "noCommits");
+  git(root, "clone", "-q", "--bare", one, "bare.git");
+  assert.equal((await open(join(root, "bare.git"))).reason, "bareRepository");
+  writeFileSync(join(one, ".git/config"), "[broken\n");
+  assert.equal((await open(one)).reason, "unreadableRepository");
+  const good = await harness.handle("project.open", { path: two });
+  const { plan } = await startTask(harness, good.projectId);
+  assert.equal((await open(plan.path)).reason, "taskWorktree");
+  assert.equal((await refusal(startTask(harness, "repo-unknown"))).reason, "projectClosed");
+  for (const base of ["nope", "--upload-pack=x", "main..side"]) assert.equal((await refusal(startTask(harness, good.projectId, { workspace: { base } }))).reason, "unknownBase");
+});
+
+test("a task starts from a named branch, a remote branch, a tag or a commit", async () => {
+  const root = scratch();
+  const folder = shapes["ordinary clone"](root);
+  git(folder, "tag", "v1", "HEAD~1");
+  git(folder, "branch", "older", "HEAD~1");
+  git(folder, "commit", "-q", "--allow-empty", "-m", "local only");
+  const harness = makeHarness(root);
+  const { projectId, defaultBranch } = await harness.handle("project.open", { path: folder });
+  assert.equal(defaultBranch, "main");
+  const from = async (workspace) => git((await startTask(harness, projectId, { workspace })).plan.path, "rev-parse", "HEAD");
+  assert.equal(await from({ base: "older" }), git(folder, "rev-parse", "older"));
+  assert.equal(await from({ base: "v1" }), git(folder, "rev-parse", "v1"));
+  assert.equal(await from({ base: "origin/main" }), git(folder, "rev-parse", "origin/main"));
+  assert.equal(await from({ startFromOrigin: true }), git(folder, "rev-parse", "origin/main"));
+  assert.equal(await from({}), git(folder, "rev-parse", "HEAD"));
+  const { branches } = await harness.handle("project.branches", { projectId, query: "MAIN" });
+  assert.deepEqual(branches, [
+    { name: "main", remote: false, current: true, default: true },
+    { name: "origin/main", remote: true, current: false, default: false },
+  ]);
+});
+
+test("a helper that died while preparing a task undoes it, and the same command starts afresh", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const before = fingerprint(folder);
+  const first = makeHarness(root);
+  const { projectId } = await first.handle("project.open", { path: folder });
+  const lost = await startTask(first, projectId, { commandId: "press-1" });
+  const kept = await startTask(first, projectId, { commandId: "press-2" });
+  first.update(kept.threadId, { launched: true });
+  write(kept.plan.path, { "work.txt": "the agent's\n" });
+
+  const second = makeHarness(root);
+  let ran = 0;
+  assert.deepEqual((await second.once("press-1", () => ({ result: { again: ++ran } }))).result, { again: 1 });
+  assert.equal(existsSync(lost.plan.path), false);
+  assert.deepEqual(readFileSync(join(kept.plan.path, "work.txt"), "utf8"), "the agent's\n");
+  assert.deepEqual((await second.once("press-2", () => assert.fail("runs once"))).result, { turnId: second.task(kept.threadId).turnId, threadId: kept.threadId });
+  assert.deepEqual(git(folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/remy"), kept.plan.branch);
+  assert.deepEqual(fingerprint(folder), before);
+  const { threads } = await second.threads({}, () => undefined);
+  assert.deepEqual(threads.map(({ threadId, status, workspaceMissing }) => ({ threadId, status, workspaceMissing })), [{ threadId: kept.threadId, status: "stopped", workspaceMissing: false }]);
+});
+
+test("a repeated command runs once, a failed one may run again, and neither is forgotten by a restart", async () => {
+  const root = scratch();
+  const harness = makeHarness(root);
+  let ran = 0;
+  const slow = async () => {
+    await new Promise((done) => setTimeout(done, 50));
+    return { result: { ran: ++ran } };
+  };
+  const [a, b] = await Promise.all([harness.once("same", slow), harness.once("same", slow)]);
+  assert.deepEqual([a.result, b.result], [{ ran: 1 }, { ran: 1 }]);
+  await assert.rejects(harness.once("fails", () => Promise.reject(new Error("no"))), /no/);
+  assert.deepEqual((await harness.once("fails", slow)).result, { ran: 2 });
+  assert.deepEqual((await makeHarness(root).once("same", slow)).result, { ran: 1 });
+  await assert.rejects(harness.once("", slow), { code: "invalid" });
+});
+
+test("stopping while a worktree is made leaves nothing behind", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const before = fingerprint(folder);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const plan = await harness.plan({ projectId }, "Stop me", undefined);
+  harness.begin(plan, { threadId: "stopped", turnId: "t", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+  const abort = new AbortController();
+  const stages = [];
+  const building = harness.build(plan, abort.signal, (...stage) => stages.push(stage));
+  abort.abort();
+  await assert.rejects(building);
+  assert.deepEqual(stages.at(-1), ["worktree", "failed", "Stopped."]);
+  await harness.abandon("stopped");
+  assert.equal(existsSync(plan.path), false);
+  assert.equal(git(folder, "for-each-ref", "refs/heads/remy"), "");
+  assert.equal(git(folder, "worktree", "list").split("\n").length, 1);
+  assert.deepEqual(fingerprint(folder), before);
+});
+
+test("remote addresses are read without their passwords", () => {
+  const plain = { host: "github.com", owner: "some-one", repo: "thing", url: "https://github.com/some-one/thing" };
+  for (const url of [
+    "https://github.com/some-one/thing.git", "https://user:secret@github.com/some-one/thing", "git@github.com:some-one/thing.git",
+    "ssh://git@github.com:22/some-one/thing.git", "https://GitHub.com/some-one/thing/",
+  ]) {
+    assert.deepEqual(parseRemote("origin", url), { name: "origin", ...plain }, url);
+  }
+  for (const url of ["/local/path", "../elsewhere", "file:///x/y"]) assert.equal(parseRemote("origin", url), undefined, url);
+});
+
+test("his tools are found where version managers put them, without his shell", () => {
+  const home = scratch();
+  const tool = (path) => {
+    write(home, { [path]: "#!/bin/sh\n" });
+    chmodSync(join(home, path), 0o755);
+  };
+  for (const path of [".nvm/versions/node/v20.1.0/bin/node", ".nvm/versions/node/v22.3.0/bin/node", ".nvm/versions/node/v9.0.0/bin/node", "Library/pnpm/pnpm", ".cargo/bin/cargo"]) tool(path);
+  write(home, { ".zshrc": "export TOKEN=secret; exit 1\n" });
+  assert.equal(findTools(home, "").find("node"), join(home, ".nvm/versions/node/v22.3.0/bin/node"));
+  write(home, { ".nvm/alias/default": "20\n" });
+  const tools = findTools(home, "/usr/bin:/bin");
+  assert.equal(tools.find("node"), join(home, ".nvm/versions/node/v20.1.0/bin/node"));
+  assert.equal(tools.find("pnpm"), join(home, "Library/pnpm/pnpm"));
+  assert.equal(tools.find("cargo"), join(home, ".cargo/bin/cargo"));
+  assert.ok(tools.path.endsWith("/usr/bin:/bin"));
+  assert.equal(findTools(undefined, "/usr/bin").path.includes(home), false);
+});
