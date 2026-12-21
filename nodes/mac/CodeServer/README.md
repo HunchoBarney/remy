@@ -85,7 +85,7 @@ T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <
   - assistant messages become `turn.delta`;
   - reasoning summaries, commands and file edits become `turn.step`;
   - finished command output becomes `turn.output` (last 64 KiB);
-  - T3 runtime requests become `turn.approval` and `turn.resolved`;
+  - T3 runtime requests become `turn.approval` and `turn.resolved`. In a `readOnly` turn, which never asks, the adapter declines any request but a question itself, and Swift never sees it;
   - on completion, `orchestration.getTurnDiff` becomes `turn.diff` (512 KiB cap);
   - `turn.finished` is always last.
   
