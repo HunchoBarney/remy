@@ -791,3 +791,19 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(spawned.released == 3, "a replaced helper, its process handle and its descriptors are freed")
     #expect(await sessions.close())
 }
+
+@Test func aStartTurnedAwayTwiceFailsInsteadOfWaiting() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.idleOnStart = true }
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.threads.first?.status == .failed }
+    #expect(spawned.count == 2, "a start turned away by an idle exit is retried once, not more")
+    #expect(spawned[1].calls("turn.start").count == 1)
+    #expect(await sessions.close())
+}
