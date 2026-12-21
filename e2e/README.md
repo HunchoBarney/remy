@@ -23,7 +23,7 @@ Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path). The fir
 
 ## Testing your branch
 
-Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass.
+Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass; a passing journey still marked `todo` shows as ✔ with its old reason.
 
 ## Writing a journey
 
