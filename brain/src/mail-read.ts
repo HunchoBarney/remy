@@ -1,3 +1,4 @@
+import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
@@ -25,8 +26,15 @@ function bytes(data: string): Uint8Array<ArrayBuffer> | undefined {
   }
 }
 
-function decode(data: Uint8Array | undefined, charset = "utf-8"): string {
+function decode(data: Uint8Array | undefined, charset = ""): string {
   if (!data) return "";
+  if (/^(?:|utf-?8|us-ascii|ascii)$/i.test(charset)) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(data);
+    } catch {
+      return new TextDecoder(/^utf/i.test(charset) ? "utf-8" : "windows-1252").decode(data);
+    }
+  }
   try {
     return new TextDecoder(charset).decode(data);
   } catch {
@@ -108,41 +116,45 @@ const attached = (raw: Raw): MailFile[] => list(raw.attachmentList).filter((file
   id: text(file.attachmentId), name: headerText(file.filename).slice(0, 255), mime: text(file.mimeType) || "application/octet-stream", ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}),
 }));
 
+/** A small file whose bytes Gmail put in the message itself, by where its part is: "part:0.2". */
+const PART = /^part:(\d{1,4}(?:\.\d{1,4}){0,12})$/;
+const partAt = (raw: Raw, path: string): Raw | undefined => path.split(".").slice(1).reduce<Raw | undefined>((part, n) => list(part?.parts)[Number(n)], raw.payload);
+
 interface Body { html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
 
 /** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
 function parts(raw: Raw): Body {
   const found: Body = { files: [], inline: {} };
-  const walk = (part: Raw, depth: number) => {
+  const walk = (part: Raw, depth: number, path: string) => {
     if (depth > 12) return;
     const mime = text(part.mimeType).toLowerCase();
     const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
     const name = headerText(part.filename);
     const attachment = text(part.body?.attachmentId);
-    if (name || attachment) {
-      const file = { id: attachment, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(Number(part.body?.size) > 0 ? { size: Number(part.body.size) } : {}) };
+    if ((name || attachment) && !mime.startsWith("multipart/")) {
+      const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(Number(part.body?.size) > 0 ? { size: Number(part.body.size) } : {}) };
       const cid = of("content-id").replace(/^<|>$/g, "").trim();
       if (cid && mime.startsWith("image/") && !/^\s*attachment/i.test(of("content-disposition"))) found.inline[cid] = file;
-      else if (attachment) found.files.push(file);
+      else found.files.push(file);
       return;
     }
     if ((mime === "text/html" || mime === "text/plain") && text(part.body?.data)) {
       const key = mime === "text/html" ? "html" : "text";
-      const body = decode(bytes(part.body.data));
+      const body = decode(bytes(part.body.data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
       found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
     }
-    for (const inner of list(part.parts)) walk(inner, depth + 1);
+    list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
   };
-  if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0);
+  if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0, "0");
   const html = found.html;
   if (html !== undefined) {
     for (const [cid, file] of Object.entries(found.inline)) {
       if (html.includes(`cid:${cid}`) || html.includes(`cid:${encodeURIComponent(cid)}`)) continue;
       delete found.inline[cid];
-      if (file.id) found.files.push(file);
+      found.files.push(file);
     }
   } else {
-    found.files.push(...Object.values(found.inline).filter((file) => file.id));
+    found.files.push(...Object.values(found.inline));
     found.inline = {};
   }
   return found;
@@ -176,16 +188,30 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
 
 const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });
 
-/** Leaves out bodies, oldest read ones first, until the answer fits the Mac's socket. */
+function fewer(message: MailMessage, most: number): MailMessage {
+  const cut = { to: message.to.slice(0, most), cc: message.cc.slice(0, most), ...(message.bcc ? { bcc: message.bcc.slice(0, most) } : {}) };
+  const count = (one: Pick<MailMessage, "to" | "cc" | "bcc">) => one.to.length + one.cc.length + (one.bcc?.length ?? 0);
+  const left = count(message) - count(cut);
+  return left ? { ...message, ...cut, hidden: (message.hidden ?? 0) + left } : message;
+}
+
+/** Leaves out bodies, then long recipient lists, then whole messages, oldest first each time, until the answer fits the Mac's socket. */
 export function fitThread(thread: MailThread, limit = FRAME_BYTES): MailThread {
   const messages = [...thread.messages];
   let size = jsonBytes(thread);
-  for (let i = 0; i < messages.length && size > limit; i++) {
-    const smaller = bare(messages[i]);
-    size -= jsonBytes(messages[i]) - jsonBytes(smaller);
-    messages[i] = smaller;
+  for (const shrink of [bare, (one: MailMessage) => fewer(one, 20), (one: MailMessage) => fewer(one, 3)]) {
+    for (let i = 0; i < messages.length && size > limit; i++) {
+      const smaller = shrink(messages[i]);
+      size -= jsonBytes(messages[i]) - jsonBytes(smaller);
+      messages[i] = smaller;
+    }
   }
-  return { ...thread, messages };
+  let older = 0;
+  while (size > limit && messages.length > 1) {
+    size -= jsonBytes(messages.shift()) + 1;
+    older++;
+  }
+  return { ...thread, messages, ...(older ? { older } : {}) };
 }
 
 /** One page of a mailbox, its messages joined into conversations, newest first. */
@@ -287,7 +313,10 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const drafts = raws.some((raw) => gmailLabels(raw).has("DRAFT")) ? draftIds(run, signal).catch(() => new Map<string, string>()) : undefined;
   const open = new Set(raws.filter((raw, i) => !hasParts(raw) && (i === raws.length - 1 || gmailLabels(raw).has("UNREAD"))).slice(-FULL_READS).map(messageId));
   const messages = await Promise.all(raws.map(async (raw) => {
-    if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch(() => message(raw, true));
+    if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
+      if (error instanceof Refusal) throw error;
+      return message(raw, true);
+    });
     return message(raw, hasParts(raw));
   }));
   const ids = await drafts;
@@ -346,18 +375,33 @@ function fileUrl(data: unknown, depth = 0): string | undefined {
   }
 }
 
-/** A link that downloads one attachment, or, for a picture inside a message, the picture itself. */
+const PICTURE = /^image\/(?:png|jpe?g|gif|webp|avif|bmp|heic)$/;
+function dataUrl(mime: string, data: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < data.length; i += 0x8000) binary += String.fromCharCode(...data.subarray(i, i + 0x8000));
+  return `data:${/^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream"};base64,${btoa(binary)}`;
+}
+
+/** A link that downloads one attachment. A picture inside a message, and a file Gmail put in the message itself, come as a data: URL. */
 export async function mailFile(run: MailRun, message: string, file: MailFile, inline: boolean, signal?: AbortSignal, send: typeof fetch = (input, init) => fetch(input, init)) {
   const name = file.name.replace(/[/\\\p{Cc}]/gu, "_").slice(0, 255) || "Attachment";
+  const part = PART.exec(file.id)?.[1];
+  if (part) {
+    if (inline && !PICTURE.test(file.mime)) throw new Error("Not a picture Remy shows");
+    const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: message, format: "full" }, signal));
+    const said = raw && partAt(raw, part)?.body?.data;
+    const data = typeof said === "string" ? bytes(said) : undefined;
+    if (!data) throw new Error("Gmail did not return that file");
+    if (data.length > INLINE_BYTES) throw new Refusal("That file is too large to open here");
+    return { name, mime: file.mime, url: dataUrl(file.mime, data) };
+  }
   const url = fileUrl(await run("GMAIL_GET_ATTACHMENT", { message_id: message, attachment_id: file.id, file_name: name }, signal));
   if (!url) throw new Error("Gmail did not return that file");
   if (!inline) return { name, mime: file.mime, url };
-  if (!/^image\/(?:png|jpe?g|gif|webp|avif|bmp|heic)$/.test(file.mime)) throw new Error("Not a picture Remy shows");
+  if (!PICTURE.test(file.mime)) throw new Error("Not a picture Remy shows");
   const reply = await send(url, { signal });
   if (!reply.ok || Number(reply.headers.get("content-length") ?? 0) > INLINE_BYTES) throw new Error("The picture is too large");
   const data = new Uint8Array(await reply.arrayBuffer());
   if (data.length > INLINE_BYTES) throw new Error("The picture is too large");
-  let binary = "";
-  for (let i = 0; i < data.length; i += 0x8000) binary += String.fromCharCode(...data.subarray(i, i + 0x8000));
-  return { name, mime: file.mime, url: `data:${file.mime};base64,${btoa(binary)}` };
+  return { name, mime: file.mime, url: dataUrl(file.mime, data) };
 }

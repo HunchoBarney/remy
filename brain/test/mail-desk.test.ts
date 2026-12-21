@@ -176,6 +176,63 @@ test("no answer is ever too big for the Mac's socket", async () => {
   assert.equal(body.message.clipped, true);
 });
 
+test("a conversation too big even without its bodies still opens, and says what it left out", async () => {
+  const { mine, ask } = setup();
+  const crowd = (n: number) => Array.from({ length: n }, (_, i) => `Person Number ${i} <person.number.${i}@a-long-company-name.example>`).join(", ");
+  for (let i = 0; i < 100; i++) mine.add({ id: `a${i}`, thread: "a", from: "a@b.example", at: i + 1, to: crowd(500), text: `text ${i}` });
+  const [answer] = await ask({ type: "mail.thread", account: work, thread: "a" });
+  assert.ok(jsonBytes(answer) < FRAME_BYTES + 1000);
+  const { messages, older } = answer.thread as MailThread;
+  assert.deepEqual([messages.length, older, messages[0].to.length, messages[0].hidden, messages[0].more], [100, undefined, 20, 480, true]);
+  assert.equal((await ask({ type: "mail.body", account: work, message: "a0" }))[0].message.to.length, 500);
+  const long = "x".repeat(250);
+  for (let i = 0; i < 100; i++) mine.add({ id: `b${i}`, thread: "b", from: "a@b.example", at: i + 1, files: Array.from({ length: 40 }, (_, n) => ({ id: `${n}`, name: long, mime: "application/pdf" })) });
+  const [huge] = await ask({ type: "mail.thread", account: work, thread: "b" });
+  assert.ok(jsonBytes(huge) < FRAME_BYTES + 1000);
+  assert.equal(huge.thread.older + huge.thread.messages.length, 100);
+  assert.equal(huge.thread.messages.at(-1).id, "b99");
+});
+
+test("text in an older charset reads as it was written, declared or not", async () => {
+  const { mine, ask } = setup();
+  const said = async (bytes: number[], charset?: string) => {
+    const { id } = mine.add({ from: "a@b.example", text: "", bytes: Uint8Array.from(bytes), charset });
+    return (await ask({ type: "mail.thread", account: work, thread: id }))[0].thread.messages[0].text;
+  };
+  const latin = [0x63, 0x61, 0x66, 0xe9], utf8 = [0x63, 0x61, 0x66, 0xc3, 0xa9];
+  assert.deepEqual([await said(latin, "iso-8859-1"), await said(latin), await said(utf8), await said(utf8, "us-ascii"), await said(utf8, "UTF-8"), await said(utf8, "nonsense")], Array(6).fill("café"));
+  assert.equal(await said([0x82, 0xb1, 0x82, 0xf1], "shift_jis"), "こん");
+});
+
+test("a small file Gmail puts in the message itself is listed and opens, as is a picture in its HTML", async () => {
+  const { composio, mine, ask } = setup();
+  mine.add({ id: "a", from: "a@b.example", html: '<img src="cid:dot">', files: [{ id: "f", name: "big.pdf", mime: "application/pdf" }, { id: "", name: "notes.txt", mime: "text/plain", data: "café" }, { id: "", name: "dot.png", mime: "image/png", cid: "dot", data: "png" }] });
+  const { files, inline } = (await ask({ type: "mail.thread", account: work, thread: "a" }))[0].thread.messages[0];
+  assert.deepEqual(files.map((file: any) => file.name), ["big.pdf", "notes.txt"]);
+  const open = (file: unknown, more = {}) => ask({ type: "mail.file", account: work, message: "a", file, ...more }).then(([answer]) => answer);
+  assert.equal((await open(files[1])).url, `data:text/plain;base64,${Buffer.from("café").toString("base64")}`);
+  assert.equal((await open(inline.dot, { inline: true })).url, `data:image/png;base64,${Buffer.from("png").toString("base64")}`);
+  assert.equal((await open(files[1], { inline: true })).type, "error");
+  assert.equal((await open({ ...files[1], id: "part:0.9.9" })).type, "error");
+  assert.equal(composio.of("GMAIL_GET_ATTACHMENT").length, 0);
+});
+
+test("a mailbox removed while a conversation's bodies are being read shows nothing of it", async () => {
+  for (const fails of [false, true]) {
+    const { composio, mine, desk, ask } = setup();
+    mine.whole = false;
+    mine.add({ id: "a", from: "a@b.example", text: "private words" });
+    composio.delay = async (tool) => {
+      if (tool !== "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") return;
+      composio.mailboxes.delete("ca_work");
+      await desk.forget();
+      if (fails) composio.fault = () => ({ status: 401 });
+    };
+    const [answer] = await ask({ type: "mail.thread", account: work, thread: "a" });
+    assert.deepEqual([answer.type, answer.error], ["error", "That mailbox isn't connected"]);
+  }
+});
+
 test("each mailbox says who he is there, his labels with what's unread, and his signature as text", async () => {
   const { composio, mine, ask } = setup();
   mine.signature = "<div>Kay<br>Acme &amp; Co</div><style>p{}</style>";

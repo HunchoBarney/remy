@@ -2,7 +2,7 @@
 
 export interface FakeMessage {
   id: string; thread: string; from: string; to?: string; cc?: string; bcc?: string; replyTo?: string; subject: string; at: number; labels: string[];
-  text?: string; html?: string; files?: { id: string; name: string; mime: string; size?: number; cid?: string }[]; headers?: Record<string, string>;
+  text?: string; html?: string; files?: { id: string; name: string; mime: string; size?: number; cid?: string; /** Its bytes, when Gmail puts them in the message itself. */ data?: string }[]; /** The text exactly as sent, in its own charset. */ bytes?: Uint8Array; charset?: string; headers?: Record<string, string>;
 }
 type Args = Record<string, any>;
 type Fault = { status: number } | "hang" | "refused" | "lost";
@@ -40,10 +40,11 @@ export class FakeMailbox {
       attachmentList: (one.files ?? []).filter((file) => !file.cid).map((file) => ({ attachmentId: file.id, filename: file.name, mimeType: file.mime })),
       payload: parts ? { mimeType: "multipart/mixed", headers, parts: [
         { mimeType: "multipart/alternative", parts: [
-          ...(one.text !== undefined ? [{ mimeType: "text/plain", filename: "", body: { data: base64url(one.text) } }] : []),
+          ...(one.text !== undefined ? [{ mimeType: "text/plain", filename: "", body: { data: one.bytes ? Buffer.from(one.bytes).toString("base64url") : base64url(one.text) },
+            ...(one.charset !== undefined ? { headers: [{ name: "Content-Type", value: `text/plain; charset="${one.charset}"; format=flowed` }] } : {}) }] : []),
           ...(one.html !== undefined ? [{ mimeType: "text/html", filename: "", body: { data: base64url(one.html) } }] : []),
         ] },
-        ...(one.files ?? []).map((file) => ({ mimeType: file.mime, filename: file.name, body: { attachmentId: file.id, size: file.size ?? 10 },
+        ...(one.files ?? []).map((file) => ({ mimeType: file.mime, filename: file.name, body: file.data !== undefined ? { data: base64url(file.data), size: file.data.length } : { attachmentId: file.id, size: file.size ?? 10 },
           headers: file.cid ? [{ name: "Content-ID", value: `<${file.cid}>` }, { name: "Content-Disposition", value: "inline" }] : [] })),
       ] } : {},
     };

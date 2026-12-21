@@ -108,6 +108,14 @@ export class MailDesk {
     };
   }
 
+  /** Something put together from a mailbox's reads, given up if the mailbox was removed while it was made. */
+  private async from<T>(route: Route, make: (run: MailRun) => Promise<T>): Promise<T> {
+    const revision = this.revision;
+    const made = await make(this.reader(route));
+    if (revision !== this.revision) await this.route(route.key);
+    return made;
+  }
+
   private async failed(type: string, error: unknown): Promise<string> {
     const reason = mailFailure(error);
     console.warn(JSON.stringify({ event: "mail_failed", type, error: error instanceof ComposioError ? error.summary : error instanceof Error ? error.name : "error" }));
@@ -128,7 +136,7 @@ export class MailDesk {
     const { id } = message;
     switch (message.type) {
       case "mail.accounts": {
-        const accounts = await Promise.all((await this.accounts()).map((route) => mailAccount(this.reader(route), route.key)
+        const accounts = await Promise.all((await this.accounts()).map((route) => this.from(route, (run) => mailAccount(run, route.key))
           .catch(async (error) => ({ key: route.key, labels: [], error: await this.failed(message.type, error) }))));
         return send({ type: "mail.accounts", id, accounts });
       }
@@ -142,7 +150,7 @@ export class MailDesk {
         if (!left) return send({ type: "mail.page", id, left });
         await Promise.all(routes.map(async (route) => {
           const cursor = cursors?.[route.key];
-          const page = await mailPage(this.reader(route), route.key, view, typeof cursor === "string" ? cursor : undefined)
+          const page = await this.from(route, (run) => mailPage(run, route.key, view, typeof cursor === "string" ? cursor : undefined))
             .catch(async (error) => ({ account: route.key, rows: [], error: await this.failed(message.type, error) }));
           send({ type: "mail.page", id, page, left: --left });
         }));
@@ -150,18 +158,17 @@ export class MailDesk {
       }
       case "mail.thread": {
         if (!gmailId(message.thread)) throw new Refusal("That conversation is gone");
-        return send({ type: "mail.thread", id, thread: await mailThread(this.reader(await this.route(message.account)), message.account, message.thread) });
+        return send({ type: "mail.thread", id, thread: await this.from(await this.route(message.account), (run) => mailThread(run, message.account, message.thread)) });
       }
       case "mail.body": {
         if (!gmailId(message.message)) throw new Refusal("That message is gone");
-        return send({ type: "mail.body", id, message: await mailBody(this.reader(await this.route(message.account)), message.message) });
+        return send({ type: "mail.body", id, message: await this.from(await this.route(message.account), (run) => mailBody(run, message.message)) });
       }
       case "mail.file": {
         const file = message.file as Partial<MailFile> | undefined;
         if (!gmailId(message.message) || typeof file?.id !== "string" || !file.id || file.id.length > 4096) throw new Refusal("That file is gone");
-        const run = this.reader(await this.route(message.account));
         const wanted = { id: file.id, name: typeof file.name === "string" ? file.name : "", mime: typeof file.mime === "string" ? file.mime.toLowerCase() : "" };
-        return send({ type: "mail.file", id, ...await mailFile(run, message.message, wanted, message.inline === true, AbortSignal.timeout(this.host.readMs ?? READ_MS), this.host.fetch) });
+        return send({ type: "mail.file", id, ...await this.from(await this.route(message.account), (run) => mailFile(run, message.message, wanted, message.inline === true, AbortSignal.timeout(this.host.readMs ?? READ_MS), this.host.fetch)) });
       }
     }
   }

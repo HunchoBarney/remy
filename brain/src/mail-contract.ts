@@ -85,12 +85,14 @@ export interface MailMessage {
   inline?: Record<string, MailFile>;
   /** The body was left out to keep the answer small: ask for it with mail.body. */
   more?: true;
+  /** How many recipients were left out too, in a conversation with very many: mail.body has them all, so ask before replying to everyone. */
+  hidden?: number;
   /** The body was longer than Remy shows. */
   clipped?: true;
   /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
   draft?: string;
 }
-export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; sort?: MailSort }
+export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort }
 
 /** `untrash` and `not_spam` put it back in the inbox. */
 export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "unstar" | "trash" | "untrash" | "spam" | "not_spam" | { label: string; on: boolean };
@@ -163,6 +165,7 @@ export type MailAnswer =
   | { type: "mail.page"; id: string; page?: MailPage; left: number }
   | { type: "mail.thread"; id: string; thread: MailThread }
   | { type: "mail.body"; id: string; message: MailMessage }
+  /** `url` is an https link, or a data: URL for a picture asked for `inline` and for a small file Gmail sent inside the message. */
   | { type: "mail.file"; id: string; name: string; mime: string; url: string }
   | { type: "mail.changed"; id: string; done: string[]; failed: { thread: string; error: string }[] }
   /** A draft was discarded. */
