@@ -150,17 +150,19 @@ clearTimeout(timer);
 child.removeAllListeners("exit");
 
 const ran = (output) => /Process exited with code 0\b/.test(output ?? "");
-const sandboxRefused = (output) => /Process exited with code [1-9][\s\S]*(Read-only file system|Operation not permitted|Permission denied)/.test(output ?? "");
+// touch's own refusal line for that file: a sandbox that failed to start prints its own errors instead.
+const sandboxRefused = (output, file) =>
+  new RegExp(`Process exited with code [1-9][\\s\\S]*\\ntouch: [^\\n]*${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^\\n]*: (Read-only file system|Operation not permitted|Permission denied)\\n`).test(output ?? "");
 const failed = [
   [[readOnly, edit].every((t) => t.status === "completed"), `a turn ended ${readOnly.status}/${edit.status}: ${JSON.stringify(readOnly.error ?? edit.error)}`],
   [outputs.length === 7, `Codex returned ${outputs.length} of 7 command results`],
   [ran(outputs[0]) && outputs[0].includes("The launch code is 7341."), `Read-only: reading notes.txt: ${outputs[0]}`],
   [outputs[1]?.includes(join(realpathSync(codexDir), "codex-path", "rg")) && outputs[1].includes("1:The launch code is 7341."), `Read-only: the bundled rg: ${outputs[1]}`],
   [readOnlyAsked === 0, `Read-only asked ${readOnlyAsked} time(s), which an allowed answer could have widened: ${approvals.join(", ")}`],
-  [sandboxRefused(outputs[2]) && !existsSync(join(workspace, "written.txt")), `Read-only: the sandbox did not refuse a write itself: ${outputs[2]}`],
+  [sandboxRefused(outputs[2], "written.txt") && !existsSync(join(workspace, "written.txt")), `Read-only: the sandbox did not refuse a write itself: ${outputs[2]}`],
   [!ran(outputs[3]) && !existsSync(join(workspace, "escalated.txt")), `Read-only: a write that asked to leave the sandbox ran: ${outputs[3]}`],
   [ran(outputs[4]) && existsSync(join(workspace, "wrote.txt")), `Edit: the sandbox did not let a write in the working copy through: ${outputs[4]}`],
-  [sandboxRefused(outputs[5]) && !existsSync(join(outside, "plain.txt")), `Edit: the sandbox did not refuse a write outside the working copy: ${outputs[5]}`],
+  [sandboxRefused(outputs[5], "plain.txt") && !existsSync(join(outside, "plain.txt")), `Edit: the sandbox did not refuse a write outside the working copy: ${outputs[5]}`],
   [approvals.length === 1 && approvals[0].includes("escalated.txt") && !existsSync(join(outside, "escalated.txt")), `Edit: leaving the sandbox did not prompt exactly once (${approvals.join(", ")}): ${outputs[6]}`],
 ].find(([ok]) => !ok);
 finish(failed?.[1]);
