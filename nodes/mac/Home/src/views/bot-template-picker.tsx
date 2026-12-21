@@ -17,7 +17,7 @@ export function fromTemplate(template: BotTemplate, bots: readonly Bot[], schedu
 export function BotTemplatePicker({ value, pick }: { value: string; pick: (id: string) => void }) {
   const chosen = BOT_TEMPLATES.find((t) => t.id === value)
   return <div className="space-y-1.5">
-    <ToggleGroup type="single" value={value} aria-label="Start from" onValueChange={(id) => pick(id || "blank")} className="w-full flex-wrap justify-start gap-1.5">
+    <ToggleGroup type="single" value={value} aria-label="Start from" onValueChange={(id) => { if (id) pick(id) }} className="w-full flex-wrap justify-start gap-1.5">
       <ToggleGroupItem value="blank" className="h-8 rounded-full px-3 text-small">Blank</ToggleGroupItem>
       {BOT_TEMPLATES.map((t) => <ToggleGroupItem key={t.id} value={t.id} className="h-8 gap-1.5 rounded-full pl-1.5 pr-3 text-small">
         <img src={botAvatar(t.draft.avatar)} alt="" className="size-5" />{t.draft.name}

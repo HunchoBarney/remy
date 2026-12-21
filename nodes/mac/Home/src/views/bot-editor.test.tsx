@@ -97,6 +97,19 @@ it("Blank clears a template, and choosing a daily visit or on-demand run takes a
   expect(document.querySelectorAll("textarea")[1].value).toBe("")
 })
 
+it("clicking the chip that is already chosen keeps the draft", async () => {
+  const ui = await setup(["bots.v1", "bots.schedule"])
+  act(() => ui.option("Plan my day").click())
+  ui.change(ui.field<HTMLInputElement>("input[maxlength='48']"), "Mornings")
+  act(() => ui.option("Plan my day").click())
+  expect(ui.field<HTMLInputElement>("input[maxlength='48']").value).toBe("Mornings")
+  expect(ui.field<HTMLTextAreaElement>("textarea").value).toBe(plan.draft.instructions)
+  act(() => ui.option("Blank").click())
+  ui.change(ui.field<HTMLInputElement>("input[maxlength='48']"), "Mine")
+  act(() => ui.option("Blank").click())
+  expect(ui.field<HTMLInputElement>("input[maxlength='48']").value).toBe("Mine")
+})
+
 it("routine labels name the schedule", () => {
   const base = { ...plan.draft, trigger: "daily" as const }
   expect(routine({ ...base, trigger: "manual", time: undefined })).toBe("On demand")
