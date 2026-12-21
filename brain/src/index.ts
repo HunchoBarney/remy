@@ -237,7 +237,7 @@ type Inbound =
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
-  | { type: "calendar.get"; id: string; from: number; to: number }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true }
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
@@ -3593,8 +3593,9 @@ export class Home extends DurableObject<Env> {
         if (calendarUnavailable) throw new Refusal("Couldn't check Google Calendar on this connection. Try again.");
         const from = Number(message.from);
         const to = Number(message.to);
-        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google);
-        await this.ctx.storage.put("calendarRange", { from, to });
+        const checkToday = message.check_today === true;
+        const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, checkToday);
+        if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
       case "calendar.create":
