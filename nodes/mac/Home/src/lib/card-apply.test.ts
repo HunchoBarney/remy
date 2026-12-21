@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
-import type { CalendarSource, Inbound, TaskList, TypedCard } from "@/bridge/types"
+import { RemyClient } from "@/bridge/client"
+import type { CalendarSource, Inbound, Outbound, TaskList, TypedCard } from "@/bridge/types"
 import { afterUndo, applyCard, cardRef, destinations, loadExact, pickCalendar, pickList, sameTask, saveExact, undoCard, UNDO_MS } from "./card-apply"
 
 const cal = (id: string, source: string, extra: Partial<CalendarSource> = {}): CalendarSource => ({ id, name: id, source, color: "#000", writable: true, shown: true, ...extra })
@@ -102,6 +103,60 @@ describe("Undo", () => {
 describe("what a yes is bound to", () => {
   const where = { calendars: [cal("mac:home", "mac", { default: true, name: "Home" })], lists: [list("mac:reminders", "mac", { default: true, name: "Reminders" })], tasks: [] }
   const ok = (m: Record<string, any>): Inbound => ({ type: "ok", id: "x", made: { id: m.type, activity: "mac-" + (m.event?.title ?? m.task?.title), verified: true, undo: true } })
+
+  function pendingCard() {
+    const sent: Outbound[] = []
+    let push!: (message: Inbound) => void
+    const client = new RemyClient({
+      subscribe(listener) { push = listener; return () => {} },
+      send(message) {
+        if (message.type === "hello") return
+        sent.push(message)
+        if (sent.length > 1) push({ type: "error", id: message.id, error: "Unexpected write" })
+      },
+    })
+    client.start()
+    push({ type: "settings", settings: { epoch: "one", account_key: "a", apps: [], hotkey: "" } })
+    return { client, sent, push, reset: () => push({ type: "snapshot.clear" }) }
+  }
+
+  it("doesn't add the next checked step after a reset while the old epoch is still displayed", async () => {
+    const { client, sent, reset } = pendingCard()
+    const adding = applyCard(client, "s1", card, new Set(["checkin", "pack"]), where, 1000,
+      { account: "one", alive: () => client.state.settings?.epoch === "one" })
+    expect(sent.map((m) => m.type)).toEqual(["tasks.create"])
+    reset()
+    const done = await adding
+    client.dispose()
+    expect(sent).toHaveLength(1)
+    expect(done.steps[0].error).toBeTruthy()
+  })
+
+  it("keeps the first receipt but stops a multi-event step if reset beats the next write", async () => {
+    const { client, sent, push, reset } = pendingCard()
+    const progress = vi.fn()
+    const adding = applyCard(client, "s1", card, new Set(["flights"]), where, 1000, { account: "one", progress })
+    expect(progress).toHaveBeenCalledOnce()
+    push({ type: "ok", id: sent[0].id, made: { activity: "first", verified: true, undo: true } })
+    reset()
+    const done = await adding
+    client.dispose()
+    expect(sent.map((m) => m.type)).toEqual(["calendar.create"])
+    expect(done.steps[0].made.map((m) => m.id)).toEqual(["first"])
+    expect(progress).toHaveBeenCalledOnce()
+  })
+
+  it("doesn't send the Brain half of Undo if Home resets during the Mac half", async () => {
+    const { client, sent, reset } = pendingCard()
+    const made = (["mac", "brain"] as const).map((part) => ({ part, kind: "task" as const, id: part, title: "", undo: true }))
+    const undoing = undoCard(client, { account: "one", suggestion: "s1", at: 1000, steps: [{ step: "pack", label: "", made }] }, 2000, "one")
+    expect(sent.map((m) => m.type)).toEqual(["undo"])
+    reset()
+    const result = await undoing
+    client.dispose()
+    expect(sent).toHaveLength(1)
+    expect(result).toEqual({ undone: 0, failed: 2, removed: [] })
+  })
 
   it("names the calendar and list before the tap, only for what is checked", () => {
     expect(destinations(card, new Set(["flights", "pack"]), where)).toEqual(["Home calendar", "Reminders list"])

@@ -28,7 +28,7 @@ export interface Applied { suggestion: string; at: number; steps: AppliedStep[];
  */
 export interface ApplyScope { account?: string; alive?: () => boolean; progress?: (applied: Applied) => void; exact?: boolean }
 
-export type CardClient = Pick<RemyClient, "cardWrite">
+export type CardClient = Pick<RemyClient, "cardWrite" | "state">
 
 /**
  * Where a card's events go (KAR-319): the Mac's default calendar, then any calendar on the Mac he can change,
@@ -77,10 +77,12 @@ const madeFrom = (response: Inbound | undefined): CardMade | undefined =>
  */
 export async function applyCard(client: CardClient, suggestion: string, card: TypedCard, chosen: Set<string>,
   where: { calendars: CalendarSource[]; lists: TaskList[]; tasks: Task[] }, now = Date.now(), scope: ApplyScope = {}): Promise<Applied> {
+  const generation = client.state?.homeGeneration
   const calendar = pickCalendar(where.calendars)
   const list = pickList(where.lists)
   const steps: AppliedStep[] = []
   const applied: Applied = { suggestion, at: now, steps, ...(scope.account ? { account: scope.account } : {}) }
+  const current = () => client.state?.homeGeneration === generation
   type CardAdd = Extract<Parameters<CardClient["cardWrite"]>[0], { type: "calendar.create" | "tasks.create" }>
   const write = async (message: CardAdd, key: string) => {
     const frame = { ...message, dedupe: true as const, key: suggestion + ":" + now + ":" + key, ...(scope.account ? { epoch: scope.account } : {}) }
@@ -90,11 +92,12 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
   const generic = (item: { exact?: object }) => Boolean(item.exact) && !scope.exact
   const detail = <T extends { exact?: object }>(item: T) => sent(item, Boolean(scope.exact))
   const gone = (done: AppliedStep) => {
-    if (!scope.alive || scope.alive()) return false
+    if (current() && (!scope.alive || scope.alive())) return false
     done.error = "Stopped: your Remy account changed."
     return true
   }
   for (const step of card.steps.filter((one) => chosen.has(one.id))) {
+    if (!current()) break
     if (steps.some((one) => one.error === "Stopped: your Remy account changed.")) break
     const done: AppliedStep = { step: step.id, label: step.label, made: [] }
     steps.push(done)
@@ -109,7 +112,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
         const made = madeFrom(response)
         if (!made) { done.error = response?.type === "error" ? response.error : response ? "Calendar didn't confirm it." : unsure; break }
         done.made.push(item(calendar.id, "event", event.title, made))
-        scope.progress?.(applied)
+        if (current()) scope.progress?.(applied)
       }
       continue
     }
@@ -126,7 +129,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     const made = madeFrom(response)
     if (!made) { done.error = response?.type === "error" ? response.error : response ? "Reminders didn't confirm it." : unsure; continue }
     done.made.push(item(list.id, "task", task.title, made))
-    scope.progress?.(applied)
+    if (current()) scope.progress?.(applied)
   }
   return applied
 }
@@ -165,12 +168,14 @@ function item(target: string, kind: "event" | "task", title: string, made: CardM
 /** Takes back what a card's yes added, and nothing it found already there; within the day only. */
 export async function undoCard(client: CardClient, applied: Applied, now = Date.now(), account?: string): Promise<{ undone: number; failed: number; removed: string[] }> {
   if (now - applied.at >= UNDO_MS || (applied.account !== undefined && applied.account !== account)) return { undone: 0, failed: 0, removed: [] }
+  const generation = client.state?.homeGeneration
   const items = applied.steps.flatMap((step) => step.made).filter((one) => one.undo)
   let failed = 0
   const removed: string[] = []
   for (const part of ["mac", "brain"] as const) {
     const activities = items.filter((m) => m.part === part).map((m) => m.id)
     if (!activities.length) continue
+    if (client.state?.homeGeneration !== generation) { failed += activities.length; continue }
     const response = await client.cardWrite(part === "mac" ? { type: "undo", activities } : { type: "activity.undo", activities })
     if (response?.type === "undone") { removed.push(...response.undone); failed += response.failed.length }
     else failed += activities.length
