@@ -18,7 +18,8 @@ on:
         default: false
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # A closed pull request's github.ref is main, so its number names the group.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   # A newer push, or closing the pull request, stops the run before it. A run on main finishes, and only the newest waits.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
