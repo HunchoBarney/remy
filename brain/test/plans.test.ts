@@ -195,7 +195,8 @@ test("a Google calendar is listed and cached, an event is added with its link as
   });
 });
 
-test("calendar.get checks today's calendar list and events afresh only on explicit opt-in", async () => {
+test("calendar.get checks today's calendar list and events afresh only on explicit opt-in", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   let changed = false;
   const fake = composio({
     GOOGLECALENDAR_LIST_CALENDARS: () => changed ? CALENDARS : { items: [CALENDARS.items[0]] },
