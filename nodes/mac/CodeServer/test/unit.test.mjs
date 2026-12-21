@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,7 +7,7 @@ import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
 import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
-import { bundledCodex, t3Environment } from "../src/t3server.ts";
+import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
 import { Turn } from "../src/turns.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
@@ -113,6 +113,40 @@ test("the pinned Codex staged beside the shipped helper goes first on T3's PATH,
     assert.equal(t3Environment({ PATH: "/usr/bin:/bin" }, bin).PATH, `${bin}:/usr/bin:/bin`);
     assert.equal(t3Environment({}, bin).PATH, bin);
     assert.equal(bundledCodex(join(root, "missing")), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the bundled Codex runs once before T3 probes it, in a scratch home, and a slow or failing run never blocks the start", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-warm-")));
+  try {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const record = join(root, "record");
+    const slowMarker = join(root, "slow");
+    const started = join(root, "started");
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\nprintf '%s\\n' "$HOME" > "${started}"\n[ -f "${slowMarker}" ] && sleep 30\nprintf '%s\\n' "$*" "$HOME" "$CODEX_HOME" "$PATH" > "${record}"\nmkdir -p "$HOME/.codex/tmp"\necho codex-cli 0.166.0\n`);
+    chmodSync(join(bin, "codex"), 0o755);
+    const begun = Date.now();
+    await warmCodex(bin);
+    const [args, home, codexHome, path] = readFileSync(record, "utf8").trim().split("\n");
+    assert.equal(args, "--version");
+    assert.match(home, /remy-codex-warm-/, "a scratch home, never the person's, so their Codex home is untouched");
+    assert.equal(codexHome, home);
+    assert.equal(path, "/usr/bin:/bin:/usr/sbin:/sbin");
+    assert.equal(existsSync(home), false, "the scratch home is removed");
+    assert.ok(Date.now() - begun < 5_000);
+    rmSync(record);
+    writeFileSync(slowMarker, "");
+    const slow = Date.now();
+    await warmCodex(bin, 300);
+    assert.ok(Date.now() - slow < 5_000, "a run past its window is abandoned, not awaited");
+    assert.equal(existsSync(record), false, "the slow run was killed before it finished");
+    const slowHome = readFileSync(started, "utf8").trim();
+    assert.match(slowHome, /remy-codex-warm-/);
+    assert.equal(existsSync(slowHome), false, "the scratch home is removed after a killed run too");
+    await warmCodex(join(root, "missing"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

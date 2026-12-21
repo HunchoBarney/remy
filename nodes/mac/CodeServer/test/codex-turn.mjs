@@ -86,18 +86,23 @@ const child = spawn(
 );
 let stderr = "";
 child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr = (stderr + chunk).slice(-4096)));
-const finish = (message) => {
-  child.kill("SIGKILL");
+const finish = async (message) => {
+  if (child.exitCode === null && child.signalCode === null) {
+    child.removeAllListeners("exit");
+    const gone = new Promise((done) => child.once("exit", done));
+    child.kill("SIGKILL");
+    await gone;
+  }
   model.close();
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   if (message) {
     console.error(`codex-turn: ${message}`);
     if (stderr) console.error(stderr);
     process.exit(1);
   }
 };
-const timer = setTimeout(() => finish("timed out"), 60_000);
-child.once("exit", (code, signal) => finish(`codex app-server exited (${code ?? signal}) mid-turn`));
+const timer = setTimeout(() => void finish("timed out"), 60_000);
+child.once("exit", (code, signal) => void finish(`codex app-server exited (${code ?? signal}) mid-turn`));
 
 const replies = new Map();
 const approvals = [];
@@ -124,7 +129,7 @@ const request = async (method, params) => {
     replies.set(id, done);
     send({ id, method, params });
   });
-  if (reply.error) finish(`${method} failed: ${JSON.stringify(reply.error)}`);
+  if (reply.error) await finish(`${method} failed: ${JSON.stringify(reply.error)}`);
   return reply.result;
 };
 const turn = async (threadId, approvalPolicy, sandboxPolicy) => {
@@ -165,5 +170,5 @@ const failed = [
   [sandboxRefused(outputs[5], "plain.txt") && !existsSync(join(outside, "plain.txt")), `Edit: the sandbox did not refuse a write outside the working copy: ${outputs[5]}`],
   [approvals.length === 1 && approvals[0].includes("escalated.txt") && !existsSync(join(outside, "escalated.txt")), `Edit: leaving the sandbox did not prompt exactly once (${approvals.join(", ")}): ${outputs[6]}`],
 ].find(([ok]) => !ok);
-finish(failed?.[1]);
+await finish(failed?.[1]);
 console.log("codex-turn: Read-only read the note, ran the bundled rg and refused both writes unasked; Edit wrote its working copy, refused a write outside it and prompted to leave the sandbox");

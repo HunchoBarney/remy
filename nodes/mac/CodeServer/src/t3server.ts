@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -64,6 +65,29 @@ export const bundledCodex = (execPath: string): string | undefined => {
   }
 };
 
+/**
+ * Runs the bundled Codex once before T3 probes it. macOS scans a newly signed binary on its first
+ * launch (JARA-368's first hardened hello on the Mac took 7.7 s), which can outlast the 5 s T3 gives
+ * its version probe, so the first Code open after an install could read Codex as unavailable. Later launches take about
+ * 50 ms. It runs in a scratch home, never the person's ~/.codex. A run that fails is ignored, and one
+ * that outlasts its window is killed; T3 starts either way.
+ */
+export const warmCodex = async (codexBin: string, timeoutMs = 30_000): Promise<void> => {
+  const home = mkdtempSync(join(tmpdir(), "remy-codex-warm-"));
+  try {
+    await new Promise<void>((resolve) => {
+      execFile(
+        join(codexBin, "codex"),
+        ["--version"],
+        { env: { HOME: home, CODEX_HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }, timeout: timeoutMs, killSignal: "SIGKILL" },
+        () => resolve(),
+      );
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+};
+
 /** The T3 server child: loopback only, ephemeral port, one-time bootstrap token on fd 3. */
 export class T3Server {
   readonly exited: Promise<ExitInfo>;
@@ -98,6 +122,8 @@ export class T3Server {
     const bootstrap = randomBytes(32).toString("base64url");
     options.diagnostics.redact(bootstrap);
     const { file, args } = command(options.serverEntry);
+    const codex = bundledCodex(process.execPath);
+    if (codex) await warmCodex(codex);
     const child = spawn(
       file,
       [
@@ -112,7 +138,7 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: t3Environment(process.env, bundledCodex(process.execPath)),
+        env: t3Environment(process.env, codex),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );
