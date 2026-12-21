@@ -90,7 +90,7 @@ export function CalendarRail() {
         ) : !ready ? (
           !calendarError && <Skeleton className="mx-3 h-9 rounded-row" />
         ) : (
-          <p className="px-3 text-small text-muted-foreground">Nothing coming up</p>
+          <p className="px-3 text-small text-muted-foreground">{schedule.holdIssue ? "Couldn’t confirm what’s next" : "Nothing coming up"}</p>
         )}
         {!offline && <div className="px-3"><InlineError message={calendarError} onRetry={() => client.refreshCalendar()} /></div>}
       </section>

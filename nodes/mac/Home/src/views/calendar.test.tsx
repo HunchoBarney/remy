@@ -230,10 +230,13 @@ it("uses one operation identity across windows for the same destination and inte
 it("requires an explicit current coverage check, not an old Brain or truncated source", () => {
   const { client, reads, push, button, el, answer } = open([])
   expect(reads()[0]).toMatchObject({ check_today: true })
+  const next = el.querySelector('[aria-label="Next"]')!
+  expect(next.textContent).toContain("Nothing coming up")
   for (const incomplete of [undefined, ["Google Calendar"]]) {
     act(() => client.refreshCalendar())
     push({ ...reads().at(-1)!, type: "calendar", events: [], calendars: [work], incomplete })
     expect(button("Hold")).toBeUndefined()
+    expect(next.textContent).toContain("Couldn’t confirm what’s next")
     if (incomplete) expect(el.textContent).toContain("Google Calendar")
   }
   act(() => client.refreshCalendar())
@@ -241,6 +244,7 @@ it("requires an explicit current coverage check, not an old Brain or truncated s
   expect(button("Hold")).toBeDefined()
   act(() => vi.advanceTimersByTime(305_000))
   expect(button("Hold")).toBeUndefined()
+  expect(next.textContent).toContain("Couldn’t confirm what’s next")
 })
 
 it("a newly visible conflict invalidates the earlier Hold even if it came from the grid", () => {
