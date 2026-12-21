@@ -85,10 +85,14 @@ jobs:
           explicit="$("$helper" --remy-adapter probe)"
           hidden="$("$helper" __remy-probe 2>&1 || true)"
           if "$helper" --remy-t3 --help > "$RUNNER_TEMP/t3-help.txt" 2>&1; then t3=ok; else t3=failed; fi
+          printf 'console.log(process.version, process.execArgv.join(" "));\n' > "$adapter"
+          runtime="$("$helper" --base-dir probe)"
           rm "$adapter"
           if "$helper" --base-dir probe > /dev/null 2>&1; then missing=ran; else missing=refused; fi
           mv "$adapter.real" "$adapter"
-          printf '%s\n' "$out" "$explicit" "$t3" "$missing"
+          printf '%s\n' "$out" "$explicit" "$t3" "$missing" "$runtime"
+          # Read back from inside the built helper: the pinned Node, and patch 0016's young generation.
+          test "$runtime" = "v$NODE_VERSION --require-module --max-semi-space-size=1"
           test "$out" = "adapter-loaded --remy-adapter --base-dir probe"
           test "$explicit" = "adapter-loaded --remy-adapter probe"
           if grep -q adapter-loaded <<<"$hidden"; then exit 1; fi
