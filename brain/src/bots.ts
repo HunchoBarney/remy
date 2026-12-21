@@ -54,7 +54,7 @@ const wallClock = (at: number, zone: string) => {
   return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
 };
 /** `bot`'s time on `day` in `zone`. A time the clocks skip (2:30 on the spring-forward day) comes as late as the skip, never early. */
-const dueOn = (bot: Bot, day: string, zone: string) => {
+export const dueOn = (bot: Pick<Bot, "time">, day: string, zone: string) => {
   const minutes = bot.time ?? 0;
   const local = `${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`;
   const at = instant(local, zone);

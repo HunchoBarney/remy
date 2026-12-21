@@ -5,6 +5,8 @@ import { CoreError, type CoreStore } from "./store.ts";
 
 export const REMY_AGENT = "remy";
 export const BRAIN_RUNNER = "brain";
+/** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
+export const BRAIN_PARALLEL = 16;
 export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
 const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 /** What an issue with no project's key starts with. */
@@ -55,9 +57,9 @@ export class Work {
     if (!store.get("agent", REMY_AGENT)) {
       store.add("agent", { id: REMY_AGENT, kind: "remy", name: "Remy", avatar: 0, instructions: "", tools: "all", connections: "all" });
     }
-    if (!store.get("runner", BRAIN_RUNNER)) {
-      store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: 0, online: true });
-    }
+    const brain = store.get("runner", BRAIN_RUNNER);
+    if (!brain) store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: BRAIN_PARALLEL, online: true });
+    else if (brain.parallel !== BRAIN_PARALLEL) store.set("runner", brain, { parallel: BRAIN_PARALLEL });
   }
 
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
@@ -68,7 +70,7 @@ export class Work {
     return object;
   }
 
-  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
+  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
     store.need("agent", draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
@@ -76,7 +78,7 @@ export class Work {
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
     const thread = store.add("thread", {
       id: draft.id ?? id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
-      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, runner: draft.runner,
+      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, about: draft.about, runner: draft.runner,
       base: draft.base, include_uncommitted: draft.include_uncommitted, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
@@ -159,9 +161,9 @@ export class Work {
     this.order(run, { op: "answer", request, yes: false });
   }
 
-  /** Asks the device a run is on to do something; the Brain's own runs are told directly. */
+  /** Asks whoever runs `run` to do something. The Brain's own runs take it from storage the same way (agents.ts). */
   private order(run: Run, order: Order): void {
-    if (run.sent && run.runner && run.runner !== BRAIN_RUNNER) {
+    if (run.sent && run.runner) {
       this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, ...order } as RunnerCommand);
     }
   }
@@ -231,7 +233,7 @@ export class Work {
   }
 
   /** Asks him one thing. Its run waits in `needs_you` until it is answered. */
-  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
+  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "yes" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
     if ((request.kind === "question") !== Boolean(request.questions?.length)) throw new CoreError("invalid", "A question needs something to answer.");
     const run = request.run ? store.need("run", request.run) : undefined;
@@ -424,6 +426,7 @@ export class Work {
     for (const key of ["name", "avatar"] as const) if (key in changed && changed[key] === undefined) delete changed[key];
     if ("instructions" in changed) changed.instructions ??= "";
     this.checkAgent(changed, name);
+    if (changed.schedule) this.store.setFired(name, this.store.now);
     return this.store.set("agent", agent, changed);
   }
 

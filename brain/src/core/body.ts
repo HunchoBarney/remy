@@ -1,0 +1,169 @@
+import { RunContext, type Tool } from "@openai/agents";
+import type OpenAI from "openai";
+import { type NodeLink, Turn } from "../agent.ts";
+import { type AppAction, appRead, settle } from "../apps.ts";
+import { type Bulk, isBulk } from "../bulk.ts";
+import type { Request } from "../core-contract.ts";
+import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
+import { MEMORY_GUIDE } from "../tools/memory.ts";
+import { UNTRUSTED_GUIDE } from "../untrusted.ts";
+import type { Ask, Body, Done, Job, Reply, ToolCall } from "./agents.ts";
+import { may } from "./grants.ts";
+import { REMY_AGENT } from "./work.ts";
+
+/** What the home gives: its model client, its tools and its own actions. */
+export interface Home {
+  model: string;
+  client(job: Job): Promise<OpenAI>;
+  /** What Remy knows about him that fits this work. */
+  memory(job: Job): Promise<string>;
+  timeZone(): string;
+  /** The tools this agent may use now. `turn` is this one call's; `ask` stops it for his answer. */
+  tools(job: Job, turn: Turn, ask: (ask: Ask) => never): Promise<Tool[]>;
+  /** Runs an action he said yes to, checked again against what this agent may use. */
+  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
+  wait(work: Promise<void>): void;
+  wake(at: number): void;
+}
+
+type FunctionTool = Extract<Tool, { type: "function" }>;
+const MODEL_MS = 4 * 60_000;
+const NAMES: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", googledrive: "Google Drive", googletasks: "Google Tasks", github: "GitHub" };
+const appName = (tool: string) => { const app = tool.split("_")[0].toLowerCase(); return NAMES[app] ?? app.charAt(0).toUpperCase() + app.slice(1); };
+const words = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase().trim();
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const parsed = (args: string): any => { try { return JSON.parse(args) ?? {}; } catch { return {}; } };
+
+/** Reads and the brain's own lists: running one twice changes nothing. */
+const REPEATABLE = new Set(["recall", "look", "check_work"]);
+
+function actionTitle({ tool, arguments: args }: AppAction): string {
+  const to = [args.recipient_email ?? args.to ?? []].flat().join(", ");
+  const subject = args.subject ? `: ${args.subject}` : "";
+  if (tool === "GMAIL_SEND_EMAIL") return `Send an email to ${to || "someone"}${subject}`;
+  if (tool === "GMAIL_REPLY_TO_THREAD") return `Reply by email${to ? ` to ${to}` : ""}`;
+  if (tool === "GMAIL_SEND_DRAFT") return "Send a draft email";
+  if (/^GOOGLECALENDAR_CREATE_EVENT/.test(tool)) return `Add to Google Calendar: ${args.summary ?? "an event"}`;
+  return `${appName(tool)}: ${words(tool.slice(tool.indexOf("_") + 1))}`;
+}
+
+const YES: [RegExp, string][] = [[/SEND|REPLY|FORWARD/, "Send"], [/DELETE|TRASH|REMOVE/, "Delete"], [/MERGE/, "Merge"], [/ARCHIVE/, "Archive"], [/CREATE|INSERT|ADD/, "Create"], [/UPDATE|PATCH|EDIT|MODIFY|MOVE/, "Change"]];
+/** The word on the yes button; "Approve" when none fits. */
+const yes = (action: AppAction) => { const tool = String(isBulk(action) ? action.arguments.tool : action.tool); return YES.find(([test]) => test.test(tool))?.[1]; };
+
+/** All of what a yes does, each part in full. */
+function details(action: AppAction): Request["details"] {
+  if (isBulk(action)) {
+    const { ids, args, groups, noun, tool } = action.arguments as unknown as Bulk;
+    const how = (own?: object) => `${words(tool)} ${JSON.stringify({ ...args, ...own })}`;
+    return [{ label: "What changes", value: `${ids?.length ?? 0} ${noun}` },
+      ...(groups?.length ? groups.map((group, n) => ({ label: group.label || `Group ${n + 1}`, value: `${group.ids.length} ${noun}: ${how(group.args)}` })) : [{ label: "How", value: how() }])];
+  }
+  return Object.entries(action.arguments).filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .map(([key, value]) => ({ label: capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
+}
+
+/** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
+export function body(home: Home): Body {
+  const turnFor = (job: Job, signal?: AbortSignal) => {
+    const node: NodeLink = { device: "cloud", tools: [], appOnly: true, screen: false, status: () => {}, call: async () => ({ ok: false, error: "There's no device here." }) };
+    const abort = new AbortController();
+    if (signal?.aborted) abort.abort(); else signal?.addEventListener("abort", () => abort.abort(), { once: true });
+    const turn = new Turn(node, job.text, abort);
+    turn.scans = keptFor(job).scans;
+    return turn;
+  };
+  /**
+   * What a run's calls share, until it ends or the Brain restarts. A scan's number is never given out twice, so one from
+   * before a restart is read again instead of being taken for another.
+   */
+  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"] }>();
+  const keptFor = ({ run }: Job) => {
+    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] } };
+    kept.set(run.id, mine);
+    return mine;
+  };
+  const never = (): never => { throw new Error("needs consent"); };
+
+  return {
+    async think(job, input, signal): Promise<Reply> {
+      const { run, agent } = job;
+      const facts = may(agent, "memory") ? await (keptFor(job).facts ??= home.memory(job).catch(() => "")) : "";
+      const tools = (await home.tools(job, turnFor(job), never)).filter((tool): tool is FunctionTool => tool.type === "function");
+      const response = await (await home.client(job)).responses.create({
+        model: job.model ?? home.model, input: [input[0], ...(facts ? [{ role: "developer", content: facts }] : []), ...input.slice(1)] as OpenAI.Responses.ResponseInput, prompt_cache_key: run.id, store: false, max_output_tokens: MAX_OUTPUT_TOKENS, parallel_tool_calls: true,
+        reasoning: { effort: job.effort ?? "low" }, include: ["reasoning.encrypted_content"],
+        tools: [
+          ...tools.map(({ name, description, parameters }) => ({ type: "function" as const, name, description, parameters: parameters as Record<string, unknown>, strict: false })),
+          ...(may(agent, "web") ? [{ type: "web_search" as const, search_context_size: "low" as const, user_location: { type: "approximate" as const, timezone: home.timeZone() } }] : []),
+        ],
+      }, { signal, timeout: MODEL_MS });
+      if (response.status === "failed") throw Object.assign(new Error("model failed"), { status: 500, code: response.error?.code });
+      const { usage, output } = response;
+      const calls = output.flatMap((item) => (item.type === "function_call" ? [{ id: item.call_id, name: item.name, args: item.arguments }] : []));
+      if (!output.length) throw Object.assign(new Error(`empty reply for ${run.id}`), { status: 500 });
+      return {
+        items: output, calls,
+        text: output.flatMap((item) => (item.type === "message" ? item.content.map((part) => (part.type === "output_text" ? part.text : part.refusal)) : [])).join("\n").trim(),
+        searches: output.flatMap((item) => (item.type === "web_search_call" && item.action?.type === "search" ? [item.action.query ?? "the web"] : [])),
+        usage: { input: usage?.input_tokens ?? 0, output: usage?.output_tokens ?? 0, cached: usage?.input_tokens_details?.cached_tokens ?? 0, cents: replyCents(job.model ?? home.model, response) },
+      };
+    },
+
+    async use(job, call, signal): Promise<Done> {
+      const turn = turnFor(job, signal);
+      let asked: Ask | undefined;
+      const tools = await home.tools(job, turn, (ask) => { asked = ask; return never(); });
+      const tool = tools.find((tool): tool is FunctionTool => tool.type === "function" && tool.name === call.name);
+      if (!tool) return { failed: true, text: `There's no tool called ${call.name}.` };
+      const said = await tool.invoke(new RunContext(), call.args).catch((error: unknown) => {
+        if (asked || turn.consentAction) return "";
+        throw error;
+      });
+      const action = turn.consentAction;
+      if (action) asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action };
+      if (asked) return { text: "", ask: asked };
+      const text = typeof said === "string" ? said : JSON.stringify(said);
+      return { text: turn.uncertain ? `${text}\nIt may have gone through. Check before doing it again.` : text, ...(/^(Failed|Not done)/.test(text) ? { failed: true as const } : {}) };
+    },
+
+    repeatable({ name, args }: ToolCall) {
+      if (REPEATABLE.has(name)) return true;
+      const { action, tool, arguments: given } = parsed(args);
+      return name === "apps" && (["find", "scan", "connected"].includes(action) || (action === "run" && appRead(String(tool), given ?? {})));
+    },
+
+    title({ name, args }: ToolCall) {
+      const given = parsed(args);
+      if (name === "apps") {
+        if (given.action === "find") return `Looked for a way to ${String(given.task ?? "do that").slice(0, 120)}`;
+        if (given.action === "connected") return "Checked his connected apps";
+        if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
+        return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
+      }
+      return given.title ? `${capital(words(name))}: ${String(given.title).slice(0, 120)}` : capital(words(name));
+    },
+
+    act: (job, action, signal) => settle(home.act(job, action, signal)),
+
+    guide({ agent, run, readOnly }) {
+      const remy = agent.id === REMY_AGENT;
+      return [
+        remy ? "You are Remy, his personal assistant." : `You are ${agent.name}, one of his bots in Remy.`,
+        "You work in the background and he reads what you write in this thread, so be brief and plain: the result first, then only what he must know. Say what you did, what you couldn't do and why. Never report something as done unless a tool's result shows it.",
+        "Use only your tools. Call several at once when they don't depend on each other. Read before you change anything. When a tool stops for his yes, he sees the exact change; the answer reaches you later, so don't ask in words as well. If something important is unclear and you can't find it out, ask him with ask_him. Otherwise choose sensibly and say what you chose.",
+        readOnly ? "This work is read only: don't change anything." : "",
+        UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "",
+        agent.instructions ? `${remy ? "What he wants from you" : "Your instructions from him"}:\n${agent.instructions}` : "",
+        `It was ${new Date(run.created_at).toLocaleString("en-US", { timeZone: home.timeZone(), dateStyle: "full", timeStyle: "short" })} (${home.timeZone()}) when this work started.`,
+      ].filter(Boolean).join("\n\n");
+    },
+
+    failure(error) {
+      return { reason: limitReply(error) ?? failedReply(error, false), again: transient(error) || (error as { code?: unknown } | null)?.code === "rate_limited" };
+    },
+    wait: home.wait,
+    over: (run) => void kept.delete(run),
+    wake: home.wake,
+  };
+}
