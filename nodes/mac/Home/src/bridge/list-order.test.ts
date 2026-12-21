@@ -169,3 +169,78 @@ it("does not retire a newer inventory read when a disconnect answers before it",
   receive({ type: "apps", id: newer, apps: [gmail] })
   expect(client.state.apps).toEqual([gmail])
 })
+
+it("keeps the Mac reads through another offline retry notice", () => {
+  const { client, read, receive } = open()
+  const { from, to } = client.state.calendar!
+  receive({ type: "connection", state: "offline" })
+  client.refreshTasks()
+  client.refreshCalendar()
+  receive({ type: "connection", state: "offline", retry_at: Date.now() + 1_000 })
+  const task = { id: "mac:call", title: "Call", done: false, list: "mac:work" }
+  const event = { id: "mac:review", title: "Review", start: from, end: to, calendar: "mac:work" }
+  receive({ type: "tasks", part: "mac", id: read("tasks.get"), lists: [], tasks: [task] })
+  receive({ type: "calendar", part: "mac", id: read("calendar.get"), from, to, calendars: [], events: [event] })
+  expect(client.state.tasks?.tasks).toEqual([task])
+  expect(client.state.calendar?.events).toEqual([event])
+})
+
+it("clears searchable facts and turns and retires their reads in an open page", () => {
+  const { client, read, receive } = open()
+  const facts = [{ id: "old", text: "Previous account", kind: "note" as const, at: 1, source: "saved" as const }]
+  const turns = [{ id: "old", conversation: "mac", at: 1, who: "you", via: "typed", text: "Previous account" }] as const
+  receive({ type: "memory", id: read("memory.list"), facts, learning: true })
+  receive({ type: "history", id: read("history.get"), turns: [...turns], more: true })
+  expect(client.state).toMatchObject({ facts, turns })
+  client.loadMemory()
+  client.loadHistory()
+  const memory = read("memory.list")
+  const history = read("history.get")
+  const edit = client.send({ type: "memory.update", fact: "old", text: "Correction" }, "fact-old")
+  client.searchMemory("previous")
+  receive({ type: "memory", id: read("memory.list"), facts, learning: true })
+  expect(client.state.memorySearch?.facts).toEqual(facts)
+  receive({ type: "snapshot.clear" })
+  receive({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
+  receive({ type: "memory", id: memory, facts, learning: true })
+  receive({ type: "history", id: history, turns: [...turns], more: true })
+  receive({ type: "error", id: edit, error: "Couldn't save" })
+  expect(client.state.errors).toEqual({})
+  expect(client.state.memorySearch).toBeNull()
+  expect(client.state).toMatchObject({ facts: [], turns: [], moreHistory: false, loaded: { memory: false, history: false } })
+  expect(read("memory.list")).not.toBe(memory)
+  expect(read("history.get")).not.toBe(history)
+})
+
+it("keeps a newer Mac read when the calendar visibility change answers first", () => {
+  const { client, read, receive } = open()
+  const { from, to } = client.state.calendar!
+  const show = client.send({ type: "calendar.show", calendar: "mac:work", shown: true }, "calendar")
+  client.refreshCalendar()
+  const id = read("calendar.get")
+  const event = { id: "mac:review", title: "Review", start: from, end: to, calendar: "mac:work" }
+  receive({ type: "calendar", part: "mac", id: show, from, to, calendars: [], events: [] })
+  receive({ type: "calendar", part: "mac", id, from, to, calendars: [], events: [event] })
+  receive({ type: "calendar", part: "brain", id, from, to, calendars: [], events: [] })
+  expect(client.state.calendar).toMatchObject({ events: [event], loading: false })
+})
+
+it("retires direct feed errors and muted senders with their Home, not current answers", () => {
+  const { client, receive } = open()
+  const accept = () => client.send({ type: "feed.act", action: "rsvp", item: "old", answer: "yes" }, "feed-old")
+  const unmute = () => client.send({ type: "feed.unmute", sender: "sender", app: "gmail" }, "settings")
+  const old = [accept(), unmute()]
+  const muted = [client.send({ type: "feed.mutes" }), unmute()]
+  const senders = [{ app: "gmail", id: "sender", name: "Sender" }]
+  receive({ type: "snapshot.clear" })
+  receive({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
+  for (const id of old) receive({ type: "error", id, error: "Old error" })
+  for (const id of muted) receive({ type: "feed.mutes", id, senders })
+  expect(client.state).toMatchObject({ errors: {}, mutes: [] })
+  expect(client.state.errors.global).toBeUndefined()
+  receive({ type: "error", id: accept(), error: "Check the invite" })
+  receive({ type: "error", id: unmute(), error: "Still muted" })
+  receive({ type: "feed.mutes", id: client.send({ type: "feed.mutes" }), senders })
+  expect(client.state.errors).toEqual({ "feed-old": "Check the invite", settings: "Still muted" })
+  expect(client.state.mutes).toEqual(senders)
+})
