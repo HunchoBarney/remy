@@ -130,8 +130,9 @@ export default mergeConfig(
               // Node SEA useCodeCache breaks import(), which the server needs.
               seaConfig: {
                 useCodeCache: false,
-                // The bootstrap loads the embedded CLI with require(esm).
-                execArgv: ["--require-module"],
+                // The bootstrap loads the embedded CLI with require(esm). Remy: a 1 MiB young
+                // generation; V8 otherwise grows it to 64 MiB that an idle helper keeps but barely uses.
+                execArgv: ["--require-module", "--max-semi-space-size=1"],
                 assets: cliAssets(cliAssetDir),
               },
             },

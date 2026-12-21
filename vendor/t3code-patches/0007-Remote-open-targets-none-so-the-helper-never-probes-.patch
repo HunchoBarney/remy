@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Remy vendor <vendor@invalid>
 Date: Mon, 21 Dec 2026 08:22:39 +0000
-Subject: [PATCH 07/15] Remote-open targets: none, so the helper never probes
+Subject: [PATCH 07/16] Remote-open targets: none, so the helper never probes
  tailscaled, sshd or mDNS when a client connects
 
 
