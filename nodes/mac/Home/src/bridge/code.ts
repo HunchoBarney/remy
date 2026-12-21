@@ -60,7 +60,7 @@ export type CodeClient = {
   wake?(): Promise<void>
   /** The Code surface closed. */
   sleep?(): void
-  /** Offer Open in Claude for a finished task. Off until signed native attribution evidence lands (JARA-368). */
+  /** Offer Open in Claude for a finished task. */
   openInClaude?: boolean
 }
 
@@ -82,6 +82,8 @@ const disconnected: CodeSnapshot = {
 
 export class LocalCode implements CodeClient {
   handoff?: CodeClient["handoff"]
+  /** The Mac opens Claude as its own responsible process (JARA-368's signed TCC check on remy#485). */
+  openInClaude = true
   kept: CodeKept = { drafts: {} }
   private state = disconnected
   private listeners = new Set<() => void>()

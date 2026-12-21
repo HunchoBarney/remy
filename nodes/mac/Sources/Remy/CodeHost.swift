@@ -81,12 +81,12 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
             let link = HelperLink { try CodeHelper(executable: executable, baseDirectory: base, allowedRoots: [copies]) }
             sessions = try CodeSessions(
-                directory: directory, account: account, link: link, claude: claude, pick: pick, confirm: confirm,
+                directory: directory, account: account, link: link, claude: claude, openInClaude: true, pick: pick, confirm: confirm,
                 present: present, terminal: terminal, open: { @MainActor url in _ = NSWorkspace.shared.open(url) }
             )
         } else {
             sessions = try CodeSessions(
-                directory: directory, account: account, codex: .unavailable, claude: claude, pick: pick, confirm: confirm,
+                directory: directory, account: account, codex: .unavailable, claude: claude, openInClaude: true, pick: pick, confirm: confirm,
                 makeRunner: { throw CodeError.unavailable }, present: present, terminal: terminal
             )
         }
