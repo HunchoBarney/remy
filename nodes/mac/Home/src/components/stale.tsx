@@ -95,7 +95,7 @@ export function StaleLine({ parts }: { parts: readonly [keyof typeof sections] }
     }
   }
   return (
-    <div data-live className="flex shrink-0 items-center justify-between gap-2 px-3 text-small text-muted-foreground">
+    <div data-live data-stale-line={part} className="flex shrink-0 items-center justify-between gap-2 px-3 text-small text-muted-foreground">
       <span role="status" className="min-w-0 wrap-anywhere">
         <strong className="font-medium text-foreground">{sections[part]}</strong> · <span data-stale>Updated {ago(since, Date.now())}{!offline && !error ? " · refreshing" : ""}</span>
         {offline ? " · Offline" : error ? " · Refresh failed" : null}
