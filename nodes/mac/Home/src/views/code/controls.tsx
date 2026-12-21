@@ -89,7 +89,11 @@ export function Projects({ state, folder, thread, select, choose, choosing }: {
   )
 }
 
-export function Engine({ state, refresh, busy }: { state: CodeSnapshot; refresh: () => void; busy: boolean }) {
+export function Engine({ state, refresh, busy, connect, disconnect, signingIn, working }: {
+  state: CodeSnapshot; refresh: () => void; busy: boolean
+  connect: () => void; disconnect: () => void; signingIn: boolean; working: boolean
+}) {
+  const connected = state.codex === "ready" || state.codex === "limit"
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -102,7 +106,19 @@ export function Engine({ state, refresh, busy }: { state: CodeSnapshot; refresh:
           <Button size="sm" variant="ghost" disabled={busy} onClick={refresh}><RefreshCw /> Refresh</Button>
         </div>
         <div className="flex items-center gap-2"><Check className="size-4" /> Codex <span className="ml-auto">{engines[state.codex]}</span></div>
-        <p className="text-muted-foreground">ChatGPT plan · Check usage and extra credits in ChatGPT. Prompts, files and tool output may go to OpenAI.</p>
+        {state.codex === "signedOut" && <>
+          <Button size="sm" disabled={busy || signingIn || !!state.offline} onClick={connect}>Connect ChatGPT</Button>
+          <p role="status" className="text-muted-foreground">
+            {signingIn ? "Finish signing in in your browser." : "Uses your ChatGPT plan. Prompts, files and tool output go to OpenAI."}
+          </p>
+        </>}
+        {connected && <>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-muted-foreground" title={state.codexAccount}>{state.codexAccount ?? "ChatGPT"}</span>
+            <Button size="xs" variant="ghost" className="ml-auto" disabled={busy || working || !!state.offline} onClick={disconnect}>Disconnect</Button>
+          </div>
+          <p className="text-muted-foreground">Check usage and extra credits in ChatGPT. Prompts, files and tool output go to OpenAI.</p>
+        </>}
         <div className="flex justify-between" aria-disabled>Claude Code <span>{engines[state.claude]}</span></div>
         <p className="text-muted-foreground">Official terminal not connected</p>
       </PopoverContent>
@@ -148,7 +164,7 @@ export function Forget({ title, forget, disabled }: { title: string; forget: () 
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
           <AlertDialogTitle className="line-clamp-3 wrap-anywhere">Forget “{title}”?</AlertDialogTitle>
-          <AlertDialogDescription>Removes this thread from Remy on this Mac. Files and provider history stay.</AlertDialogDescription>
+          <AlertDialogDescription>Removes this thread and its saved conversation from Remy on this Mac. The working copy and any history at OpenAI stay.</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>

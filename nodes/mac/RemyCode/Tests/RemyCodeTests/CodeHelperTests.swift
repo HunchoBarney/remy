@@ -23,6 +23,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     private var heldForget: Int?
     private var heldStart: Int?
     var signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
+    /// auth.disconnect goes unanswered until `answerDisconnect()`.
+    var holdDisconnect = false
+    private var heldDisconnect: Int?
     private var exitedFlag = false
     private(set) var terminations = 0
 
@@ -54,6 +57,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             reply(id, ["forgotten": true])
         case "auth.connect": reply(id, ["url": signInURL])
         case "auth.disconnect":
+            if holdDisconnect { return lock.withLock { heldDisconnect = id } }
             event("auth", ["state": "signedOut"])
             reply(id, ["state": "signedOut"])
         case "shutdown":
@@ -61,6 +65,12 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             if shutdownConfirms, exitsAfterShutdown { lock.withLock { exitedFlag = true } }
         default: error(id, "unsupported")
         }
+    }
+
+    func answerDisconnect() {
+        guard let id = lock.withLock({ heldDisconnect }) else { return }
+        event("auth", ["state": "signedOut"])
+        reply(id, ["state": "signedOut"])
     }
 
     func answerForget() {
@@ -387,6 +397,70 @@ private func pending(_ fake: FakeHelper) async throws {
     #expect(await flooding.shutdown(), "an oversized line ends the helper, confirmed")
 }
 
+private actor Opened {
+    var urls: [URL] = []
+    func add(_ url: URL) { urls.append(url) }
+}
+
+@Test func connectOpensTheSignInPageAndDisconnectClearsTheAccount() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.auth = ["state": "signedOut"]
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let opened = Opened()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    pick: { trial.project }, confirm: { _ in true }, open: { await opened.add($0) })
+    #expect(await sessions.snapshot.codexAccount == nil)
+    try await perform(sessions, ["type": "connect"])
+    #expect(await opened.urls.map(\.host) == ["auth.openai.com"])
+    fake.event("auth", ["state": "connected", "account": "ChatGPT Plus"])
+    let connected = try await until(sessions) { $0.codex == .ready }
+    #expect(connected.codexAccount == "ChatGPT Plus")
+    try await perform(sessions, ["type": "disconnect"])
+    #expect(fake.calls("auth.disconnect").count == 1)
+    let signedOut = try await until(sessions) { $0.codex == .signedOut }
+    #expect(signedOut.codexAccount == nil)
+    fake.signInURL = "https://example.com/phish"
+    await #expect(throws: CodeError.unavailable) { try await perform(sessions, ["type": "connect"]) }
+    #expect(await opened.urls.count == 1)
+    #expect(await sessions.close())
+}
+
+@Test func aQuestionShowsAsDeclineOnly() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let (sessions, _) = try await trial.sessions(fake)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    fake.event("turn.approval", ["turnId": "turn-1", "approvalId": "q1", "kind": "question", "cwd": "/", "reason": "Which file?"])
+    let waiting = try await until(sessions) { $0.threads.first?.status == .waiting }
+    #expect(waiting.threads.first?.approval?.kind == .question)
+    #expect(await sessions.close())
+}
+
+@Test func connectAndDisconnectRefuseTheWrongStateARunningTurnAndAStaleRevision() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let (sessions, _) = try await trial.sessions(fake)
+    await #expect(throws: CodeError.stale) { try await perform(sessions, ["type": "connect"]) }
+    #expect(fake.calls("auth.connect").isEmpty)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    await #expect(throws: CodeError.stale) { try await perform(sessions, ["type": "disconnect"]) }
+    let stale = await sessions.snapshot.revision - 1
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "disconnect"], revision: stale))
+    }
+    #expect(fake.calls("auth.disconnect").isEmpty)
+    #expect(await sessions.close())
+}
+
 private actor OpenCopy {
     var copy: URL?
     func set(_ copy: URL?) { self.copy = copy }
@@ -415,6 +489,32 @@ private actor OpenCopy {
     await open.set(nil)
     try await perform(sessions, ["type": "forget", "threadId": task.id])
     #expect(fake.calls("thread.forget").count == 1)
+    #expect(await sessions.close())
+}
+
+@Test func whileSignOutIsWithTheHelperNoTurnStartsAndNoOtherAuthChangeBegins() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.holdDisconnect = true
+    let (sessions, _) = try await trial.sessions(fake)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    let folder = try #require(picked.folders.first?.id)
+    let revision = await sessions.snapshot.revision
+    let signingOut = Task { try await sessions.perform(request(["type": "disconnect"], revision: revision)) }
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("auth.disconnect").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    await #expect(throws: CodeError.unavailable) {
+        try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Task"], revision: revision))
+    }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "disconnect"], revision: revision))
+    }
+    fake.answerDisconnect()
+    _ = try await signingOut.value
+    #expect(fake.calls("turn.start").isEmpty)
+    #expect(fake.calls("auth.disconnect").count == 1)
+    _ = try await until(sessions) { $0.codex == .signedOut }
     #expect(await sessions.close())
 }
 

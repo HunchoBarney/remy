@@ -9,7 +9,7 @@ export type CodeThread = {
   status: "starting" | "running" | "waiting" | "stopping" | "interrupted" | "completed" | "failed"
   turnId?: string
   steps: { kind: "user" | "assistant" | "tool" | "notice"; text: string }[]
-  approval?: { id: string; kind: "command" | "file"; detail: string }
+  approval?: { id: string; kind: "command" | "file" | "question"; detail: string }
   diff?: string
   baseline?: string
   context?: string
@@ -19,6 +19,8 @@ export type CodeSnapshot = {
   folders: CodeFolder[]
   threads: CodeThread[]
   codex: EngineState
+  /** The connected ChatGPT account's display label. */
+  codexAccount?: string
   claude: EngineState
   modes: Permission[]
   revision: number
@@ -34,6 +36,8 @@ export type CodeCommand =
   | { type: "refresh" }
   | { type: "forget"; threadId: string }
   | { type: "review"; threadId: string }
+  | { type: "connect" }
+  | { type: "disconnect" }
 export type CodeClient = {
   handoff?: { nonce: number; folderId?: string; text: string }
   getSnapshot(): CodeSnapshot

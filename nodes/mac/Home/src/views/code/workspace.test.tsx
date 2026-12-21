@@ -285,4 +285,63 @@ describe("Code workspace", () => {
     } else expect(v.button("Choose folder")).toBeTruthy()
     expect(v.send).not.toHaveBeenCalled()
   })
+
+  it("connects ChatGPT from the engine menu, waits for the browser, then shows the account and disconnects", async () => {
+    const v = mount({ codex: "signedOut" })
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    expect(v.send).toHaveBeenLastCalledWith({ type: "connect" })
+    expect(document.body.textContent).toContain("Finish signing in in your browser.")
+    act(() => v.push({ codex: "ready", codexAccount: "ChatGPT Plus" }))
+    expect(document.body.textContent).toContain("ChatGPT Plus")
+    expect(document.body.textContent).not.toContain("Finish signing in")
+    await v.click("Disconnect")
+    expect(v.send).toHaveBeenLastCalledWith({ type: "disconnect" })
+  })
+
+  it("lets a sign-in abandoned in the browser start again after Refresh", async () => {
+    const v = mount({ codex: "signedOut" })
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    await v.click("Refresh")
+    expect(document.body.textContent).not.toContain("Finish signing in")
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
+  })
+
+  it("holds Send while Disconnect is with the helper", async () => {
+    const v = mount({ codexAccount: "ChatGPT Plus" })
+    v.type("Check")
+    expect(v.button("Send").disabled).toBe(false)
+    let resolve = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Engine")
+    await v.click("Disconnect")
+    expect(v.button("Send").disabled).toBe(true)
+    await act(async () => { resolve() })
+    expect(v.button("Send").disabled).toBe(false)
+  })
+
+  it("keeps ChatGPT connected while a task runs", async () => {
+    const v = mount({ threads: [{ ...thread, status: "running" }], codexAccount: "ChatGPT Plus" })
+    await v.click("Engine")
+    expect(v.button("Disconnect").disabled).toBe(true)
+  })
+
+  it("offers only Decline for a question", () => {
+    const v = mount({ threads: [{ ...waiting, approval: { id: "q", kind: "question", detail: "Which file should change?" } }] })
+    expect(v.el.textContent).toContain("Codex asked a question")
+    expect([...v.el.querySelectorAll("button")].some(b => b.textContent === "Allow once")).toBe(false)
+    expect(v.button("Decline").disabled).toBe(false)
+  })
+  it("offers Connect again after a connected account is disconnected", async () => {
+    const v = mount({ codex: "signedOut" })
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    act(() => v.push({ codex: "ready", codexAccount: "ChatGPT Plus" }))
+    v.send.mockImplementationOnce(async () => v.push({ codex: "signedOut", codexAccount: undefined }))
+    await v.click("Disconnect")
+    expect(document.body.textContent).not.toContain("Finish signing in")
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
+  })
 })
