@@ -88,4 +88,7 @@ BETA_DAILY_CENTS = "2500"
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
 # The Mail view (src/mail-desk.ts): his Gmail inside Home. Unset is off, and Home shows nothing of it.
 # MAIL_VIEW = "on"
+# The Remy GitHub App (docs/github-app.md): "on" gives the owner's home one GitHub sign-in for Remy, bots and coding. Unset is off, and GitHub
+# stays with Composio. It needs the secret GITHUB_APP_KEY, which seals what GitHub hands over.
+# GITHUB_APP = "on"
 # Outlook mail is off. No broker is bound. See README.md ("Outlook mail grant") for the pre-provisioning requirements.
