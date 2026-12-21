@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { mock, test } from "node:test";
+import { GitHubApp } from "../src/github.ts";
+import { sha256 } from "../src/homes.ts";
+import { StandInGitHub } from "./github-server.ts";
+import { RUNNER, runnerHome } from "./runner-home.ts";
+import { memorySql } from "./sqlite.ts";
+
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: "data:text/javascript,export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} } export class WorkerEntrypoint {}", shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+const { RunnerGate } = await import("../src/runner-gate.ts");
+
+const BASE = "https://brain.example.test";
+
+/** The owner's home with GitHub connected, a runner, and a run it was given in `repo`. */
+async function setup(repo = "octo-owner/first", report: object | undefined = { branch: "remy/fix", base: "main" }) {
+  for (const level of ["log", "warn"] as const) mock.method(console, level, () => {});
+  const it = runnerHome(Home, { GITHUB_APP: "on", BRAIN_URL: BASE }, "owner");
+  const hub = new StandInGitHub();
+  hub.now = Date.now();
+  const github = new GitHubApp({ sql: it.sql, base: BASE, key: "k".repeat(40), changed: () => it.home.runnerTokens.clear(), defer: () => {}, fetch: hub.fetch, now: () => hub.now, timeout: 20 } as never);
+  const browser = "b".repeat(43);
+  const step = await github.start(new URL(await github.connect()).searchParams.get("ticket")!, browser) as any;
+  const { go } = await github.created(hub.create(JSON.parse(step.create.manifest)), step.create.state, browser) as any;
+  const back = await github.callback(hub.allow(go), browser) as any;
+  hub.install([1]);
+  await github.installed(new URL(back.go).searchParams.get("state")!, browser, false);
+  it.home.gitHubApp = github;
+
+  await it.home.runnerAdded(RUNNER, "His PC", "pc");
+  await it.hello();
+  const { core } = it;
+  const change = <T>(work: (work: any) => T): T => core().change(work).value;
+  const project = change((work) => work.createProject({ name: "First", repos: [{ repo: "octo-owner/first", default_branch: "main" }, { repo: "octo-owner/second" }] })).id;
+  const begin = (more: object = {}) => {
+    const thread = change((work) => work.createThread({ title: "Fix it", runner: RUNNER, project, ...more })).id;
+    return change((work) => work.startRun(thread, { text: "Fix it" })).id as string;
+  };
+  const tell = (run: string, seq: number, ...reports: object[]) => it.home.runnerSays(RUNNER, "pc", { type: "runner.report", run, seq, reports });
+  const run = begin();
+  if (report) await tell(run, 1, { type: "workspace", id: "w1", repo, ...report });
+  const ask = (id = run, refused = false, runner = RUNNER) => it.home.runnerGit(runner, id, refused);
+  const minted = () => hub.calls.filter(({ path }) => path.endsWith("/token/scoped")).length;
+  return { ...it, it, hub, github, change, begin, tell, run, ask, minted };
+}
+
+test("a run gets a token for its own repository and branch, and none once it has ended", async () => {
+  const { ask, tell, run, hub, minted } = await setup();
+  const grant = await ask();
+  assert.deepEqual({ ...grant, token: undefined, expiresAt: undefined }, { repo: "octo-owner/first", branch: "remy/fix", access: "write", token: undefined, expiresAt: undefined });
+  assert.deepEqual(hub.tokens.get(grant.token)?.repositories, [1]);
+  assert.ok(grant.expiresAt > Date.now() + 60_000);
+  for (let i = 0; i < 200; i++) assert.equal((await ask()).token, grant.token, "a busy runner isn't held to GitHub's hourly limits");
+  assert.equal(minted(), 1);
+  const next = await ask(run, true);
+  assert.ok(next.token && next.token !== grant.token, "one GitHub refused is replaced");
+
+  assert.equal((await ask(run, false, `rnr_${"2".repeat(32)}`)).status, 404, "another runner can't ask for it");
+  assert.equal((await ask("run_x")).status, 404);
+  await tell(run, 2, { type: "state", state: "running" }, { type: "state", state: "done" });
+  assert.equal((await ask()).status, 404);
+});
+
+test("a stop takes a run's Git away at once, also while a token is on its way", async () => {
+  const { ask, change, run, hub } = await setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  hub.hold = (path) => (path.endsWith("/token/scoped") ? promise : undefined);
+  const asked = ask();
+  change((work) => work.stopRuns([run]));
+  resolve();
+  assert.equal((await asked).status, 404);
+  assert.equal((await ask()).status, 404);
+});
+
+test("the project decides the repository, and work never goes on the branch it started from", async () => {
+  assert.equal((await (await setup("octo-owner/elsewhere")).ask()).status, 403);
+  assert.equal((await (await setup(undefined, { branch: "main", base: "release" })).ask()).status, 403, "the default branch");
+  assert.equal((await (await setup("octo-owner/second", { branch: "release", base: "release" })).ask()).status, 403);
+  const waiting = await setup(undefined, {});
+  assert.equal((await waiting.ask()).status, 503, "its branch is still on the way");
+  const closed = await setup("octo-owner/second");
+  assert.deepEqual([(await closed.ask()).status, typeof (await closed.ask()).detail], [403, "string"], "he didn't choose that repository on GitHub");
+  const reading = await setup();
+  const run = reading.begin({ read_only: true });
+  await reading.tell(run, 1, { type: "workspace", id: "w2", repo: "octo-owner/first", branch: "remy/look", base: "main" });
+  assert.equal((await reading.ask(run)).access, "read");
+});
+
+test("removing the computer or disconnecting GitHub ends the tokens", async () => {
+  const removed = await setup();
+  const { token } = await removed.ask();
+  await removed.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  assert.equal(removed.hub.tokens.has(token), false);
+  assert.equal((await removed.ask()).status, 404);
+  const left = await setup();
+  await left.ask();
+  await left.github.disconnect();
+  assert.equal((await left.ask()).status, 403);
+});
+
+test("the gateway has a sign-in of its own, which opens nothing else", async () => {
+  (globalThis as any).WebSocketRequestResponsePair = class {};
+  const asked: unknown[][] = [];
+  let answer: object = { repo: "octo-owner/first", branch: "remy/fix", access: "write", token: "t", expiresAt: 1 };
+  const home = { runnerAdded: async () => {}, runnerGit: async (...args: unknown[]) => { asked.push(args); return answer; } };
+  const gate = new RunnerGate({ storage: { sql: memorySql() }, setWebSocketAutoResponse() {}, getWebSockets: () => [] } as never, { HOME: { idFromName: String, get: () => home } } as never);
+  const post = (path: string, body: object, token?: string) => gate.fetch(new Request(`${BASE}/v1/runner${path}`, { method: "POST", body: JSON.stringify(body), headers: token ? { authorization: `Bearer ${token}` } : {} }));
+  const { code } = await gate.invite("owner") as { code: string };
+  const secret = "s".repeat(43), git = "g".repeat(43);
+  const same = await post("/join", { code, name: "PC", kind: "pc", key: await sha256(secret), git: await sha256(secret) });
+  assert.equal(same.status, 400, "two secrets, not one twice");
+  const { runner } = await (await post("/join", { code, name: "PC", kind: "pc", key: await sha256(secret), git: await sha256(git) })).json() as { runner: string };
+  assert.equal((await post("/git", { run: "run_1" }, `${runner}.${secret}`)).status, 401);
+  assert.equal((await post("/git", { run: "run_1" })).status, 401);
+  assert.equal((await post("/git", {}, `${runner}.${git}`)).status, 400);
+  assert.deepEqual(await (await post("/git", { run: "run_1", refused: true }, `${runner}.${git}`)).json(), answer);
+  assert.deepEqual(asked, [[runner, "run_1", true]]);
+  answer = { status: 503, detail: "Later." };
+  assert.equal((await post("/git", { run: "run_1" }, `${runner}.${git}`)).status, 503);
+  const socket = await gate.fetch(new Request(`${BASE}/v1/runner`, { headers: { upgrade: "websocket", authorization: `Bearer ${runner}.${git}` } }));
+  assert.equal(socket.status, 401);
+});

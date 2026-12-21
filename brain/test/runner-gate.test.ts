@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { RunnerOutbound } from "../src/core-contract.ts";
 import { sha256 } from "../src/homes.ts";
+import { HOME, RUNNER, runnerHome } from "./runner-home.ts";
 import { memorySql } from "./sqlite.ts";
 
 registerHooks({
@@ -14,7 +13,7 @@ registerHooks({
 const { default: worker, Home } = await import("../src/index.ts");
 const { CODE_MS, RunnerSignIns } = await import("../src/runner-gate.ts");
 
-const HOME = "acct_a", RUNNER = `rnr_${"1".repeat(32)}`;
+const home = (env: object = {}) => runnerHome(Home, env);
 const code = async (signIns: InstanceType<typeof RunnerSignIns>, home = HOME, now?: number) => {
   const made = await signIns.invite(home, now);
   assert.ok("code" in made, JSON.stringify(made));
@@ -53,42 +52,6 @@ test("a home makes ten codes an hour", async () => {
   await code(signIns, "acct_b", 1_000);
   await code(signIns, HOME, 1_000 + 61 * 60_000);
 });
-
-/** A home whose memory can be lost, and a gate that is only what the home may ask of it. */
-function home(env: object = {}) {
-  const db = new DatabaseSync(":memory:");
-  const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings); return { toArray: () => rows }; } };
-  const kept = new Map<string, unknown>(), kv = new Map<string, unknown>();
-  const heard: RunnerOutbound[] = [], work: Promise<unknown>[] = [], sent: any[] = [];
-  let up = true;
-  let attachment: Record<string, unknown> = { home: HOME, node: "a".repeat(64), conn: "1", keyed: true };
-  const ws = { readyState: 1, close() {}, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next: any) => { attachment = structuredClone(next); }, send: (text: string) => sent.push(JSON.parse(text)) };
-  const gate = {
-    send: async (_: string, message: RunnerOutbound) => { if (up) heard.push(message); return up; },
-    invite: async () => ({ code: "AAAA-BBBB-CCCC", expires: 1 }), remove: async () => true, clear: async () => {},
-  };
-  const ctx = {
-    getWebSockets: () => [ws], waitUntil: (p: Promise<unknown>) => work.push(p.catch(() => {})),
-    storage: {
-      sql, setAlarm: async () => {}, delete: async () => true, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => void kept.set(key, value),
-      kv: { get: (key: string) => structuredClone(kv.get(key)), put: (key: string, value: unknown) => void kv.set(key, structuredClone(value)) },
-      transactionSync: (run: () => unknown) => { db.exec("BEGIN"); try { const value = run(); db.exec("COMMIT"); return value; } catch (error) { db.exec("ROLLBACK"); throw error; } },
-    },
-  };
-  const all = { CORE: "on", RUNNERS: "on", RUNNER_GATE: { idFromName: String, get: () => gate }, DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) }, ...env };
-  const make = () => new Home(ctx as never, all as never);
-  const it = {
-    home: make(), heard, sent,
-    restart() { it.home = make(); },
-    link(on: boolean) { up = on; },
-    set keyed(on: boolean) { attachment = { ...attachment, keyed: on }; },
-    async settle() { while (work.length) await work.shift(); },
-    core: () => (it.home as any).core(),
-    say: async (message: object) => { await it.home.webSocketMessage(ws as never, JSON.stringify(message)); await it.settle(); return sent.at(-1); },
-    hello: (runs: object[] = []) => it.home.runnerSays(RUNNER, "pc", { type: "runner.hello", name: "His PC", engines: ["codex"], parallel: 2, folders: [], runs } as never),
-  };
-  return it;
-}
 
 test("a home that restarts still knows its runner, asks what it holds, and notices one that is gone", async () => {
   const it = home();
