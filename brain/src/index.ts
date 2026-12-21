@@ -86,7 +86,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsCalls, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -887,6 +887,10 @@ export class PhoneLine extends DurableObject<Env> {
 
   message(message: PhoneMessage): Promise<Record<string, unknown>> {
     return this.line.message(message);
+  }
+
+  stopCalls(): Promise<{ who: string; dialed: boolean }[]> {
+    return this.line.stopCalls();
   }
 
   async propose(errand: PhoneErrand): Promise<{ call: PhoneCall } | { refused: string }> {
@@ -2254,6 +2258,14 @@ export class Home extends DurableObject<Env> {
   private phoneLine() {
     const lines = this.env.PHONE_LINE;
     return lines && phoneSetup(this.env) ? lines.get(lines.idFromName(OWNER)) : undefined;
+  }
+
+  /** Stops the calls Remy is making for him and says so; "" when there were none. */
+  private async hangUp(ws: WebSocket): Promise<string> {
+    const line = attached(ws).home === OWNER ? this.phoneLine() : undefined;
+    const calls = await line?.stopCalls().catch(() => undefined);
+    if (line && !calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
+    return (calls ?? []).map(({ who, dialed }) => dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
   }
 
   private async phoneMessage(ws: WebSocket, message: PhoneMessage): Promise<void> {
@@ -6931,7 +6943,7 @@ export class Home extends DurableObject<Env> {
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
     if (steer.kind === "stop") {
       for (const run of runs) this.stopRun(run);
-      const threads = stopsEverything(text) ? this.stopThreads(ws) : "";
+      const threads = [stopsEverything(text) ? this.stopThreads(ws) : "", stopsCalls(text) ? await this.hangUp(ws) : ""].filter(Boolean).join(" ");
       if (threads && !runs.length) return this.say(ws, id, text, via, prefix + threads);
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = stopped ?? (steer.clarifyExclusion && runs.length === 1
@@ -7279,12 +7291,20 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, recipient.question, !clarification, presented);
     }
     let carried: Pick<Run, "label" | "slot" | "sendHints" | "editOf"> | undefined;
+    const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
+    if (!clarification && fresh === undefined && (stopsCalls(text) ? !stopsEverything(text) : !answering && !steerable().length && stopsCalls(text, true))) {
+      const said = await this.hangUp(ws);
+      if (said) return void await this.say(ws, id, text, via, said);
+    }
     if (!clarification && concurrent && fresh === undefined) {
-      const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
       const steer = resuming || approveArchive ? undefined : control(text, steerable(), answering, held.length > 0);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws, text);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
       else if (!answering && stopsEverything(text) && this.usesCore(ws) && this.hasCore() && this.core().work.activeRuns().length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: [] });
+    }
+    if (!clarification && fresh === undefined && stopsEverything(text)) {
+      const said = await this.hangUp(ws);
+      if (said) return void await this.say(ws, id, text, via, said);
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
     carried ??= admittedCard ? this.pendingRun : undefined;
@@ -7582,7 +7602,16 @@ export class Home extends DurableObject<Env> {
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
     const line = attachment.home === OWNER ? this.phoneLine() : undefined;
-    if (line) turn.calls = { propose: (errand) => line.propose(errand), callHim: (brief, at) => line.callHim(brief, at),
+    if (line) turn.calls = {
+      propose: async (errand) => {
+        const proposed = await line.propose(errand);
+        // Stopping or replacing this request stops the call it placed. One that only lost its window leaves the call going.
+        if ("call" in proposed) turn.abort.signal.addEventListener("abort", () => queueMicrotask(() => {
+          if (run.stopped || run.replaced) this.ctx.waitUntil(line.message({ type: "phone.call.stop", id: "stopped", call: proposed.call.id } as PhoneMessage));
+        }));
+        return proposed;
+      },
+      callHim: (brief, at) => line.callHim(brief, at),
       stop: async (call) => { await line.message({ type: "phone.call.stop", id: "stopped", call } as PhoneMessage); } };
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);

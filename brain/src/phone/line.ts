@@ -639,6 +639,26 @@ export class Line {
     await this.place(row, twiml(pause(1), say(opening), this.join(row)), seconds);
   }
 
+  private async stop(row: Row): Promise<void> {
+    if (row.state === "asking" || row.state === "starting") return void this.cancel(row);
+    const call = this.active.get(row.id);
+    if (call) this.finish(call, {});
+    if (!OPEN.includes(row.state)) return;
+    this.update(row.id, (now) => {
+      now.inner.stopped = true;
+      now.inner.ticket = undefined;
+      if (row.state === "dialing") now.summary = "You stopped this call before anyone answered.";
+    });
+    if (row.inner.sid) await this.deps.twilio.end(row.inner.sid);
+  }
+
+  /** Stops every call for him to someone else, dialed or not, and says who they were to. One Twilio can't be told about now is ended by `tick`. */
+  async stopCalls(): Promise<{ who: string; dialed: boolean }[]> {
+    const rows = [...this.store.waiting(), ...this.store.open()].filter((row) => row.kind !== "you");
+    await Promise.all(rows.map((row) => this.stop(row).catch(() => this.log("phone_stop_failed"))));
+    return rows.map(({ who, state }) => ({ who, dialed: OPEN.includes(state) }));
+  }
+
   /** Calls his own number. `ask`: nobody asked for it now, so his settings and quiet hours decide. */
   async callHim(brief: string | undefined, asked: boolean): Promise<Call> {
     const settings = this.store.settings();
@@ -879,16 +899,7 @@ export class Line {
           return shows(row!.id);
         }
         case "phone.call.stop": {
-          const { state, inner } = need();
-          if (state === "asking" || state === "starting") this.cancel(row!);
-          const call = this.active.get(row!.id);
-          if (call) this.finish(call, {});
-          if (OPEN.includes(state)) this.update(row!.id, (now) => {
-            now.inner.stopped = true;
-            now.inner.ticket = undefined;
-            if (state === "dialing") now.summary = "You stopped this call before anyone answered.";
-          });
-          if (OPEN.includes(state) && inner.sid) await this.deps.twilio.end(inner.sid);
+          await this.stop(need());
           return shows(row!.id);
         }
         case "phone.call.delete":

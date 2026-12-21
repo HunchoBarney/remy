@@ -552,6 +552,23 @@ test("stopping a call while Twilio is still placing it hangs it up", async (t) =
   assert.match(world.line.store.get(call.id)!.summary!, /You stopped this call/);
 });
 
+test("stopping every call reaches one that is counting down and one that is live, and leaves his own call with Remy", async (t) => {
+  const world = setup(t);
+  await ready(world.line, { calls_for_you: true });
+  await talking(world);
+  const first = await world.line.propose(ERRAND);
+  assert.deepEqual(await world.line.stopCalls(), [{ who: first.who, dialed: false }]);
+  await pass(9_000);
+  assert.deepEqual([world.line.store.get(first.id)!.state, world.placed.length], ["cancelled", 0]);
+  const second = await world.line.propose(ERRAND);
+  await pass(8_100);
+  await until(() => world.placed.length);
+  assert.deepEqual(await world.line.stopCalls(), [{ who: second.who, dialed: true }]);
+  assert.equal(world.ended.length, 1);
+  assert.equal(world.line.store.open().length, 2, "his own call goes on, and the other ends when Twilio says so");
+  assert.equal(world.ended.includes(sidOf(1)), false);
+});
+
 test("Remy refuses calls it shouldn't make", async (t) => {
   const world = setup(t);
   await ready(world.line);

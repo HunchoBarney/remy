@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { Turn } from "../src/agent.ts";
 import type { Calls } from "../src/tools/calls.ts";
 import { memorySql } from "./sqlite.ts";
+import { stopsCalls } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}";
 registerHooks({
@@ -78,4 +79,45 @@ test("without the phone's storage the Brain works as before and says the phone i
   const ws = { deserializeAttachment: () => ({ home: "owner" }), send: (message: string) => { sent.push(JSON.parse(message)); } };
   await (Home.prototype as any).phoneMessage.call(home, ws, { type: "phone.get", id: "p" });
   assert.equal(sent[0].error, "Remy's phone isn't set up.");
+});
+
+test("what counts as asking to stop a call", () => {
+  for (const text of ["Hang up", "hang up on them", "Stop the call", "Cancel that phone call.", "end the call to Juniper Room", "stop calling them", "Don't call them", "no, don't call the store", "Stop everything", "Remy, cancel all calls"]) assert.ok(stopsCalls(text), text);
+  for (const text of ["Cancel the call with Dana tomorrow", "Stop", "never mind", "Call them back", "Don't call me after nine", "stop the timer", "When is the call?", "Cancel my meetings"]) assert.ok(!stopsCalls(text), text);
+  for (const text of ["Stop", "stop it", "Never mind", "cancel that"]) assert.ok(stopsCalls(text, true), text);
+  for (const text of ["stop the timer", "Never mind the weather"]) assert.ok(!stopsCalls(text, true), text);
+});
+
+test("Stop in Chat stops the call too: while Remy is still answering, and long after", async (t) => {
+  let hold = false;
+  const { lab, say, use } = await import("./agent-lab.ts");
+  const it = lab(t, (ask) => ask.input.at(-1)!.type !== "function_call_output" ? use("call_for_him", { who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "https://hardware.test", purpose: "ask", find_out: "", may_share: "" })
+    : hold ? new Promise(() => {}) : say("Calling them."));
+  const ws = await it.open();
+  const going = new Set<string>(), stopped: string[] = [];
+  let made = 0;
+  (it.home as any).phoneLine = () => ({
+    propose: async () => { going.add(`c${++made}`); return { call: { id: `c${made}`, state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
+    message: async ({ call }: { call: string }) => { if (going.delete(call)) stopped.push(call); return {}; },
+    stopCalls: async () => { const ended = [...going].map((id) => { stopped.push(id); return { who: "Main Street Hardware", dialed: true }; }); going.clear(); return ended; },
+  });
+  const ask = (id: string, text: string) => void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" }));
+  const reply = async (id: string) => { const found = () => ws.sent.find((message: any) => message.type === "reply" && message.id === id); await it.until(found, id); return (found() as any).text; };
+  let n = 0;
+  for (const words of ["Stop", "Hang up", "stop the call", "Stop everything"]) {
+    ask(`call${++n}`, "Call Main Street Hardware and ask for a charger");
+    assert.equal(await reply(`call${n}`), "Calling them.");
+    assert.equal(going.size, 1);
+    const asked = it.asks.length;
+    ask(`stop${n}`, words);
+    assert.equal(await reply(`stop${n}`), "I hung up the call to Main Street Hardware.", words);
+    assert.deepEqual([going.size, it.asks.length], [0, asked], "stopped without the model");
+  }
+  hold = true;
+  ask("held", "Call Main Street Hardware and ask for a charger");
+  await it.until(() => going.size === 1);
+  ask("halt", "Stop");
+  await reply("halt");
+  await it.until(() => going.size === 0);
+  assert.deepEqual(stopped, ["c1", "c2", "c3", "c4", "c5"]);
 });
