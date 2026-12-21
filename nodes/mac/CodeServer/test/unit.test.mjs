@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
-import { turnDiffText } from "../src/t3results.ts";
+import { isUnknownThread, turnDiffText } from "../src/t3results.ts";
 import { t3Environment } from "../src/t3server.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
@@ -151,4 +151,17 @@ test("a turn diff keeps tracked repositories' patches beside the root patch, und
     turnDiffText({ diff: "", repositories: [{ name: "lib", repositoryPath: "/w/lib", relativePath: "lib", diff: "diff --git a/x b/x\n--- a/x\n+++ b/x\n" }] }),
     "diff --git a/lib/x b/lib/x\n--- a/lib/x\n+++ b/lib/x\n",
   );
+});
+
+test("only T3's thread-not-found reply counts as an unknown thread for Forget", () => {
+  const threadId = "00000000-0000-4000-8000-000000000000";
+  const notFound = `No orchestration projection exists for thread ${threadId}.`;
+  const reply = (fields) => ({ _tag: "OrchestrationV2DispatchCommandError", commandType: "thread.delete", ...fields });
+  assert.equal(isUnknownThread(reply({ message: notFound, detail: notFound }), threadId), true);
+  assert.equal(isUnknownThread(reply({ message: notFound }), threadId), true);
+  assert.equal(isUnknownThread(reply({ message: "Failed to dispatch orchestration V2 command" }), threadId), false);
+  assert.equal(isUnknownThread(reply({ message: `Failed to read orchestration projection for thread ${threadId}.` }), threadId), false);
+  assert.equal(isUnknownThread(reply({ message: notFound.replace(threadId, "00000000-0000-4000-8000-000000000001") }), threadId), false);
+  assert.equal(isUnknownThread(new Error("socket closed"), threadId), false);
+  assert.equal(isUnknownThread(undefined, threadId), false);
 });

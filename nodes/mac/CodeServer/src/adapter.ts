@@ -25,7 +25,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { turnDiffText } from "./t3results.ts";
+import { isUnknownThread, turnDiffText } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { Turn } from "./turns.ts";
 
@@ -705,11 +705,8 @@ export class Adapter {
         );
         return true;
       } catch (error) {
-        const known = await client
-          .call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId) }))
-          .then(() => true, () => false);
-        if (known) throw error;
-        return true;
+        if (isUnknownThread(error, threadId)) return true;
+        throw error;
       }
     }, "Could not forget the thread.");
     return { result: { forgotten } };

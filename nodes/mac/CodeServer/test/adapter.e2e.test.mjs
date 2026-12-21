@@ -175,6 +175,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
 
     assert.deepEqual(await helper.ok("thread.forget", { threadId: params.threadId }), { forgotten: true });
     assert.deepEqual(await helper.ok("thread.forget", { threadId: params.threadId }), { forgotten: true });
+    assert.deepEqual(await helper.ok("thread.forget", { threadId: "00000000-0000-4000-8000-0000000000ff" }), { forgotten: true });
     const gone = await helper.request("turn.start", { cwd: run.workspace, prompt: "hi", mode: "readOnly", threadId: params.threadId });
     assert.equal(gone.error.code, "stale");
   });
