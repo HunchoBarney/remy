@@ -1,0 +1,933 @@
+import { clockMinute, decentHour, dialable, quietAt, shown, usNumber } from "./numbers.ts";
+import { checkPin, Gate, hashPin, PIN, TRIES_PER_CALL, weakPin } from "./gate.ts";
+import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
+import { OPEN, type Call, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall } from "./store.ts";
+import { CALL_SID, connect, hangup, pause, pressKey, reject, say, type Twilio, type TwilioAccount, TwilioError, twiml } from "./twilio.ts";
+import { PhoneError, Voice, type Socket } from "./voice.ts";
+import { closing, disclosure, errandStart, farewell, ownerStart } from "./words.ts";
+import type { Report, Step } from "./errand.ts";
+import type { Sql } from "../memory.ts";
+
+/**
+ * Remy's phone line: answers his calls, calls him, and calls businesses and people for him. Twilio carries the call,
+ * the voice model talks, and what he asks for goes to the same Remy as everywhere else through a connection to his home
+ * that is opened only after he has proved it's him. A call for him to someone else never gets that connection.
+ */
+
+/** What the Home object does for the line. */
+export interface HomeSide {
+  /** The end of his last conversation with Remy, and his time zone. */
+  context(): Promise<{ talk: { who: "you" | "remy"; text: string }[]; timeZone?: string }>;
+  /** Shows these frames in every open window. */
+  show(frames: Record<string, unknown>[]): Promise<void>;
+  /** A call moved on. `lines` comes once, when it's over and written up. */
+  call(call: Call, lines?: Said[]): Promise<void>;
+  /** How the question waiting on the phone may be answered: by voice, only in the app, or not at all any more. */
+  consent(id: string): Promise<"voice" | "app" | undefined>;
+  /** No window of his is open, so a result would wait unseen. */
+  away(): Promise<boolean>;
+}
+
+export interface LineDeps {
+  sql: Sql;
+  account: TwilioAccount;
+  /** The Brain's public address, which Twilio signs. */
+  base: string;
+  /** The server's own secret that PIN hashes need. */
+  secret: string;
+  twilio: Pick<Twilio, "place" | "end" | "call" | "lineType">;
+  /** A connection to the voice model. */
+  live(): Promise<Socket>;
+  /** A connection to his home, as him. */
+  remy(): Promise<Socket>;
+  home: HomeSide;
+  next(row: Row, lines: Said[]): Promise<Step>;
+  report(row: Row, lines: Said[]): Promise<Report>;
+  alarm(at: number): void;
+  wait(work: Promise<unknown>): void;
+  now?(): number;
+  log?(event: string, fields?: Record<string, unknown>): void;
+}
+
+export interface Errand {
+  kind: "business" | "contact";
+  who: string;
+  number: string;
+  /** Finishes "I'm calling to …", said to the other side first. */
+  purpose: string;
+  find_out?: string;
+  may_share?: string;
+  /** Where the number was found. */
+  source_url?: string;
+  /** He asked for this call himself, in his own words, so it doesn't need another yes. */
+  asked: boolean;
+}
+
+/** How long he sees who Remy is about to call, and why, before it dials. */
+export const SHOWN_MS = 8_000;
+const ASK_MS = 10 * 60_000;
+const TICKET_MS = 90_000;
+const PIN_WAIT_MS = 6_000;
+const PIN_MOST_MS = 25_000;
+const QUIET_LINE_MS = 90_000;
+const HOLD_MS = 6 * 60_000;
+const QUESTION_MS = 60_000;
+const REJOINS = 3;
+const OWNER_SECONDS = 60 * 60;
+/** The longest call Remy makes for him, and how many. */
+const ERRAND_SECONDS = 10 * 60;
+const ERRANDS_PER_DAY = 10;
+const DAY_MS = 24 * 60 * 60_000;
+const RINGS_PER_DAY = 10;
+const CHECK_MS = 30_000;
+const STRANGER = "Hi, this is Remy, an AI assistant. I can't take calls from this number. Goodbye.";
+
+type Link = { socket: Socket; waiting: Map<string, { delegation: string; timer: ReturnType<typeof setInterval> }>; confirm?: { id: string; prompt: string; app?: string; kind: PhoneRequest["kind"]; expires_at: number }; open: Set<string> };
+interface Active { id: string; ws: Socket; voice: Voice; pin: string; verified: boolean; since: number; timers: Set<ReturnType<typeof setTimeout>>; link?: Promise<Link>; thinking?: boolean; again?: { delegation: string }; bye?: boolean; closed?: boolean }
+
+const text = (value: unknown, most: number) => typeof value === "string" ? value.replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, most) : "";
+
+export class Line {
+  readonly store: PhoneStore;
+  readonly gate: Gate;
+  private readonly active = new Map<string, Active>();
+  private readonly links = new Set<Link>();
+  private readonly questions = new Map<string, { call: string; delegation: string; timer: ReturnType<typeof setTimeout> }>();
+  private readonly dialing = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly warmed = new Map<string, Promise<Socket>>();
+  private readonly now: () => number;
+  private readonly deps: LineDeps;
+
+  constructor(deps: LineDeps) {
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+    this.store = new PhoneStore(deps.sql);
+    this.gate = new Gate(deps.sql, this.now);
+  }
+
+  private log(event: string, fields: Record<string, unknown> = {}): void {
+    (this.deps.log ?? ((name, more) => console.log(JSON.stringify({ event: name, ...more }))))(event, fields);
+  }
+
+  private url(path: string, call?: string): string {
+    return `${this.deps.base}/v1/phone/${path}${call ? `?call=${call}` : ""}`;
+  }
+
+  private get left(): number {
+    return Math.max(0, Math.floor(this.store.settings().day_minutes * 60 - this.store.usedSeconds(this.now())));
+  }
+
+  /** Follows the call's audio to this line. The ticket works once, for this call, for a short while. */
+  private join(row: Row): string {
+    const value = crypto.randomUUID();
+    row.inner.ticket = { value, expires: this.now() + TICKET_MS };
+    this.store.save(row);
+    return connect(this.url("stream").replace(/^http/, "ws"), value, this.url("after", row.id));
+  }
+
+  // ---- Twilio's webhooks, whose signature the Worker has already checked
+
+  /** Answers one webhook with TwiML, or with nothing for a status. */
+  async webhook(kind: string, call: string | null, params: URLSearchParams): Promise<string> {
+    const sid = params.get("CallSid") ?? "";
+    if (!CALL_SID.test(sid) || params.get("AccountSid") !== this.deps.account.sid) return reject();
+    if (kind === "voice") return this.incoming(sid, params);
+    const row = call ? this.store.get(call) : this.store.bySid(sid);
+    if (!row || (row.inner.sid && row.inner.sid !== sid)) return kind === "status" ? "" : hangup();
+    if (!row.inner.sid) {
+      row.inner.sid = sid;
+      this.store.save(row);
+    }
+    if (kind === "status") {
+      await this.status(row, params);
+      return "";
+    }
+    if (!OPEN.includes(row.state)) return hangup();
+    if (kind === "key") return this.key(row, params);
+    return kind === "after" ? this.after(row) : hangup();
+  }
+
+  private async incoming(sid: string, params: URLSearchParams): Promise<string> {
+    if (params.get("To") !== this.deps.account.number) return reject();
+    const known = this.store.bySid(sid);
+    if (known) return OPEN.includes(known.state) && !this.active.has(known.id) ? twiml(this.join(known)) : hangup();
+    if (!this.store.rang(sid, this.now())) return hangup();
+    const settings = this.store.settings();
+    const from = usNumber(params.get("From"));
+    const owner = from !== undefined && from === settings.owner_number;
+    if (!this.gate.called(owner || (settings.other_phones && from) ? from! : "stranger")) return reject("busy");
+    if (!settings.owner_number || !settings.pin || (!owner && !(settings.other_phones && from))) return hangup(STRANGER);
+    if (this.gate.lockedUntil()) {
+      if (!owner || !this.gate.callBack()) return hangup("This line is locked for now. Unlock it in the Remy app.");
+      this.deps.wait(new Promise((resolve) => setTimeout(resolve, 5_000)).then(() => this.callHim("Someone typed the wrong PIN too many times on your Remy number, so it's locked to incoming calls for up to an hour. This call came to your own phone, so you can talk now. If it wasn't you, nobody got in.", true)).catch(() => {}));
+      return hangup("This line is locked for now. I'll call you right back.");
+    }
+    if (this.left < 60) return hangup("You've used today's phone minutes. You can raise the limit in the Remy app.");
+    if (this.store.open().some((row) => row.kind === "you" && row.state === "live")) return hangup("I'm already on another call with you. Try again in a moment.");
+    const now = this.now();
+    const row = this.store.add({ id: crypto.randomUUID(), direction: "in", kind: "you", who: "You", number: from!, state: "live", at: now, answered_at: now, inner: { sid, opened: now } });
+    this.deps.alarm(now + CHECK_MS);
+    this.changed(row);
+    return twiml(this.join(row));
+  }
+
+  /** He pressed a key on a call Remy made to his own number, so a person has the phone, not voicemail. */
+  private key(row: Row, params: URLSearchParams): string {
+    if (row.kind !== "you" || row.direction !== "out" || !/^[0-9*#]$/.test(params.get("Digits") ?? "")) return hangup();
+    row.inner.verified = true;
+    if (row.inner.callback) this.gate.right();
+    this.warm(row.id);
+    return twiml(this.join(this.live(row)));
+  }
+
+  /** The audio ended while the call goes on: Remy is done, wants the PIN said in words, or dropped and comes back. */
+  private after(row: Row): string {
+    if (row.inner.ending) return hangup(row.inner.ending.say);
+    if (row.inner.prompt === "next") {
+      row.inner.prompt = "said";
+      return twiml(say("Hi, it's Remy. Type your PIN."), this.join(row));
+    }
+    row.inner.rejoins = (row.inner.rejoins ?? 0) + 1;
+    if (row.inner.rejoins > REJOINS) {
+      row.outcome = "dropped";
+      row.inner.ending = {};
+      this.store.save(row);
+      return hangup("Sorry, I'm having trouble with this call. Goodbye.");
+    }
+    return twiml(this.join(row));
+  }
+
+  /** Connects to the voice model while Twilio still says the opening line, so the first answer isn't kept waiting. */
+  private warm(id: string): void {
+    const socket = this.deps.live();
+    socket.catch(() => {});
+    this.warmed.set(id, socket);
+    setTimeout(() => {
+      if (this.warmed.get(id) !== socket) return;
+      this.warmed.delete(id);
+      void socket.then((unused) => unused.close(1000)).catch(() => {});
+    }, 30_000);
+  }
+  private takeWarm(id: string): Promise<Socket> | undefined {
+    const socket = this.warmed.get(id);
+    this.warmed.delete(id);
+    return socket;
+  }
+
+  private live(row: Row): Row {
+    if (row.state !== "live") {
+      row.state = "live";
+      row.answered_at ??= this.now();
+      this.store.save(row);
+      this.changed(row);
+    }
+    return row;
+  }
+
+  private async status(row: Row, params: URLSearchParams): Promise<void> {
+    const status = params.get("CallStatus");
+    if (!OPEN.includes(row.state)) return;
+    if (status === "in-progress" && row.direction === "out" && row.kind !== "you" && row.state === "dialing") {
+      this.live(row);
+      this.warm(row.id);
+    }
+    if (status === "completed") await this.over(row.id, undefined, Number(params.get("CallDuration")));
+    if (status === "busy") await this.over(row.id, "busy");
+    if (status === "no-answer") await this.over(row.id, "no_answer");
+    if (status === "failed" || status === "canceled") await this.over(row.id, status === "failed" ? "dropped" : "no_answer", 0, true);
+  }
+
+  // ---- The call's audio
+
+  /** Takes Twilio's audio socket. Nothing is known about it until its first message carries a ticket. */
+  stream(ws: Socket): void {
+    let call: Active | undefined;
+    const late = setTimeout(() => ws.close(1008), 5_000);
+    ws.addEventListener("message", ({ data }) => {
+      let message: any;
+      try { message = JSON.parse(String(data)); } catch { return; }
+      if (call) return this.fromPhone(call, message);
+      if (message?.event !== "start") return;
+      clearTimeout(late);
+      const row = this.store.bySid(String(message.start?.callSid ?? ""));
+      const ticket = row?.inner.ticket;
+      const { encoding, sampleRate } = message.start?.mediaFormat ?? {};
+      if (!row || !ticket || !OPEN.includes(row.state) || ticket.expires < this.now() || ticket.value !== message.start?.customParameters?.ticket || this.active.has(row.id)
+        || encoding !== "audio/x-mulaw" || Number(sampleRate) !== 8000 || typeof message.start?.streamSid !== "string") {
+        this.log("phone_stream_refused");
+        return ws.close(1008);
+      }
+      const again = row.inner.rejoins !== undefined && row.inner.rejoins > 0;
+      row.inner.ticket = undefined;
+      this.store.save(row);
+      call = this.begin(row, ws, message.start.streamSid, again);
+    });
+    const gone = () => {
+      clearTimeout(late);
+      if (call) this.dropped(call);
+    };
+    ws.addEventListener("close", gone);
+    ws.addEventListener("error", gone);
+  }
+
+  private begin(row: Row, ws: Socket, stream: string, again: boolean): Active {
+    const you = row.kind === "you";
+    this.live(row);
+    if (!you && !again) this.store.say(row.id, { who: "remy", text: disclosure(this.store.settings().owner_name ?? "", row.purpose ?? ""), at: this.now() });
+    let context: Awaited<ReturnType<HomeSide["context"]>> | undefined;
+    const seconds = Math.max(60, Math.min(you ? OWNER_SECONDS : ERRAND_SECONDS, this.left));
+    const voice = new Voice(ws, stream, () => this.deps.live(), (resumed) => {
+      const now = this.store.get(row.id) ?? row;
+      const settings = this.store.settings();
+      const lines = this.store.lines(row.id);
+      if (!you) return errandStart(now, settings.owner_name ?? "", lines, resumed || again, seconds);
+      const clock = `It's ${new Date(this.now()).toLocaleString("en-US", { timeZone: settings.time_zone, weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })} where he is.`;
+      return ownerStart(settings, context?.talk ?? [], lines, resumed || again, seconds, clock, now.inner.brief);
+    }, {
+      said: (who, words, at) => this.heard(row.id, who, words, at),
+      asked: (delegation, words) => {
+        if (you) this.deps.wait(this.forRemy(call, delegation, words));
+        else this.deps.wait(this.decide(call, delegation));
+      },
+      lost: () => this.finish(call, { say: you ? "Sorry, I lost my voice connection. Call me again in a moment." : undefined }, "dropped"),
+      log: (event, fields) => this.log(event, { call: row.id.slice(0, 8), ...fields }),
+    }, this.now);
+    const call: Active = { id: row.id, ws, voice, pin: "", verified: !you || row.inner.verified === true, since: this.now(), timers: new Set() };
+    this.active.set(row.id, call);
+    this.later(call, seconds * 1000 - (this.now() - (row.answered_at ?? this.now())), () => {
+      this.finish(call, { say: you ? "That's the time limit for this call. Goodbye." : undefined }, "limit");
+    });
+    if (call.verified) void voice.warm(this.takeWarm(row.id)).catch(() => {});
+    if (call.verified) this.talk(call, you ? async () => { context = await this.context(); } : undefined);
+    else {
+      voice.tone(PIN_TONE);
+      this.later(call, row.inner.prompt ? PIN_MOST_MS : PIN_WAIT_MS, () => this.waitedForPin(call));
+      this.ready.set(call, async () => { context = await this.context(); });
+    }
+    return call;
+  }
+
+  /** What to load once the caller has proved it's him. */
+  private readonly ready = new WeakMap<Active, () => Promise<void>>();
+
+  private async context(): ReturnType<HomeSide["context"]> {
+    const found = await Promise.race([this.deps.home.context().catch(() => undefined), new Promise<undefined>((resolve) => setTimeout(resolve, 1_500))]);
+    if (found?.timeZone && found.timeZone !== this.store.settings().time_zone) this.store.set({ time_zone: found.timeZone });
+    return found ?? { talk: [] };
+  }
+
+  private talk(call: Active, load?: () => Promise<void>): void {
+    if (load) call.link = this.connect(call).catch((error) => { call.link = undefined; throw error; });
+    call.link?.catch(() => {});
+    this.deps.wait((load?.() ?? Promise.resolve()).then(() => { if (!call.closed) return call.voice.open(); }));
+    const watch = () => this.later(call, 10_000, () => {
+      const quiet = this.now() - Math.max(call.voice.lastSound, call.since);
+      if (quiet > (load ? QUIET_LINE_MS : HOLD_MS) && !call.thinking) return this.finish(call, { say: load ? "I'll let you go. Call me any time." : undefined });
+      watch();
+    });
+    watch();
+  }
+
+  private later(call: Active, ms: number, then: () => void): void {
+    const timer = setTimeout(() => {
+      call.timers.delete(timer);
+      if (!call.closed) then();
+    }, Math.max(0, ms));
+    call.timers.add(timer);
+  }
+
+  private fromPhone(call: Active, message: any): void {
+    if (call.closed) return;
+    if (message.event === "media") {
+      if (call.verified && message.media?.track !== "outbound" && typeof message.media?.payload === "string" && /^[\w+/=]{1,4096}$/.test(message.media.payload)) call.voice.hear(message.media.payload);
+    } else if (message.event === "dtmf" && !call.verified) this.digit(call, String(message.dtmf?.digit ?? ""));
+    else if (message.event === "stop") this.dropped(call);
+  }
+
+  private digit(call: Active, key: string): void {
+    const settings = this.store.settings();
+    if (call.thinking || !settings.pin) return;
+    void call.voice.warm().catch(() => {});
+    if (key === "*") call.pin = "";
+    else if (/^\d$/.test(key)) call.pin += key;
+    if (call.pin.length < settings.pin.length && !(key === "#" && call.pin)) return;
+    const pin = call.pin;
+    call.pin = "";
+    const row = this.store.get(call.id)!;
+    this.gate.tried(row.number);
+    row.inner.tries = (row.inner.tries ?? 0) + 1;
+    this.store.save(row);
+    call.thinking = true;
+    this.deps.wait(checkPin(pin, settings.pin, this.deps.secret).then((right) => {
+      call.thinking = false;
+      if (call.closed) return;
+      if (right) {
+        this.gate.right(row.number);
+        call.verified = true;
+        call.since = this.now();
+        this.store.save({ ...this.store.get(call.id)!, inner: { ...this.store.get(call.id)!.inner, verified: true } });
+        call.voice.tone(RIGHT_TONE);
+        return this.talk(call, this.ready.get(call));
+      }
+      this.log("phone_pin_wrong", { tries: row.inner.tries });
+      call.voice.tone(WRONG_TONE);
+      if (this.gate.lockedUntil()) {
+        this.push();
+        return this.finish(call, { say: "That PIN isn't right, so I've locked this line for an hour. You can unlock it in the Remy app. Goodbye." }, "wrong_pin");
+      }
+      if (row.inner.tries! >= TRIES_PER_CALL) this.finish(call, { say: "That PIN isn't right. Goodbye." }, "wrong_pin");
+    }));
+  }
+
+  private waitedForPin(call: Active): void {
+    if (call.verified) return;
+    const row = this.store.get(call.id)!;
+    if (row.inner.prompt || call.pin || row.inner.tries) {
+      if (row.inner.prompt || this.now() - call.since > PIN_MOST_MS) return this.finish(call, { say: "I didn't get your PIN. Goodbye." }, "wrong_pin");
+      return this.later(call, PIN_MOST_MS, () => this.waitedForPin(call));
+    }
+    this.store.save({ ...row, inner: { ...row.inner, prompt: "next" } });
+    this.shut(call);
+  }
+
+  private heard(id: string, who: "remy" | "caller", words: string, at: number): void {
+    const row = this.store.get(id);
+    if (!row) return;
+    this.store.say(id, { who: who === "remy" ? "remy" : row.kind === "you" ? "you" : "them", text: words, at });
+    const call = this.active.get(id);
+    if (row.kind === "you" && who === "caller" && call && farewell(words)) {
+      call.bye = true;
+      call.voice.afterSpeech(() => { if (call.bye) this.finish(call, {}); }, 4_000);
+    } else if (call && who === "caller") call.bye = false;
+  }
+
+  // ---- What he asks for, through his home
+
+  private async connect(call: Active): Promise<Link> {
+    const socket = await this.deps.remy();
+    const link: Link = { socket, waiting: new Map(), open: new Set() };
+    this.links.add(link);
+    socket.addEventListener("message", ({ data }) => {
+      let frame: any;
+      try { frame = JSON.parse(String(data)); } catch { return; }
+      this.deps.wait(this.fromHome(call, link, frame).catch((error) => this.log("phone_home_failed", { error: error instanceof Error ? error.name : "error" })));
+    });
+    const gone = () => {
+      this.links.delete(link);
+      for (const [id, { delegation, timer }] of link.waiting) {
+        clearInterval(timer);
+        link.waiting.delete(id);
+        call.voice.tell("Something went wrong on your side. Say you lost track of that request and he should check whether it went through before asking again.", delegation);
+      }
+      for (const id of link.open) this.store.settle(id);
+      if (link.open.size) this.push();
+      if (call.link) call.link = undefined;
+    };
+    socket.addEventListener("close", gone);
+    socket.addEventListener("error", gone);
+    return link;
+  }
+
+  private async forRemy(call: Active, delegation: string, words: string): Promise<void> {
+    if (!words) return call.voice.tell("You didn't catch what he wants. Ask him to say it again.", delegation);
+    let link: Link;
+    try {
+      link = await (call.link ??= this.connect(call));
+    } catch {
+      call.link = undefined;
+      return call.voice.tell("You can't reach your tools right now. Say so, and that he can try again in a minute.", delegation);
+    }
+    if (call.closed) return;
+    const id = crypto.randomUUID();
+    let beats = 0;
+    const timer = setInterval(() => {
+      beats += 1;
+      if (beats === 1 || beats % 4 === 0) call.voice.tell("Still working on it. Say so in three or four words.", delegation);
+    }, 9_000);
+    link.waiting.set(id, { delegation, timer });
+    link.socket.send(JSON.stringify({ type: "request", id, text: words, via: "voice", final: true }));
+  }
+
+  private async fromHome(call: Active, link: Link, frame: any): Promise<void> {
+    if (frame?.type === "turn" || frame?.type === "activity" || frame?.type === "history.deleted") return this.deps.home.show([frame]);
+    if (frame?.type === "confirm" && typeof frame.id === "string") {
+      link.confirm = { id: frame.id, prompt: text(frame.prompt, 600), app: text(frame.app, 60) || undefined, kind: ["send", "delete", "pay"].includes(frame.kind) ? frame.kind : "other", expires_at: Number(frame.expires_at) || this.now() + 5 * 60_000 };
+      return;
+    }
+    if (frame?.type === "confirm.cleared") {
+      if (link.confirm?.id === frame.id) link.confirm = undefined;
+      link.open.delete(frame.id);
+      if (this.store.settle(String(frame.id))) this.push();
+      if (call.closed && !link.waiting.size && !link.open.size) this.drop(link);
+      return;
+    }
+    if (frame?.type !== "reply" || typeof frame.text !== "string") return;
+    const waiting = link.waiting.get(frame.id);
+    if (waiting) clearInterval(waiting.timer);
+    link.waiting.delete(frame.id);
+    const delegation = waiting?.delegation ?? null;
+    const confirm = frame.state === "confirm" ? link.confirm : undefined;
+    const how = confirm && await this.deps.home.consent(confirm.id);
+    if (confirm && how === "app") {
+      this.store.ask({ id: confirm.id, call: call.id, prompt: confirm.prompt, ...(confirm.app ? { app: confirm.app } : {}), kind: confirm.kind, expires_at: confirm.expires_at });
+      link.open.add(confirm.id);
+      this.push();
+      setTimeout(() => {
+        link.open.delete(confirm.id);
+        if (this.store.settle(confirm.id)) this.push();
+        if (call.closed && !link.waiting.size && !link.open.size) this.drop(link);
+      }, Math.max(0, confirm.expires_at - this.now()));
+      if (!call.closed) call.voice.tell(`This one needs a tap in the Remy app, where it's waiting for him now. It isn't done yet: ${confirm.prompt}`, delegation);
+    } else if (!call.closed) call.voice.tell(confirm ? `Ask him exactly this and wait for a clear yes or no. It isn't done yet: ${confirm.prompt}` : frame.text, delegation);
+    if (call.closed && !link.waiting.size && !link.open.size) this.drop(link);
+  }
+
+  private drop(link: Link): void {
+    this.links.delete(link);
+    for (const { timer } of link.waiting.values()) clearInterval(timer);
+    link.waiting.clear();
+    try { link.socket.close(1000); } catch {}
+  }
+
+  // ---- Calls for him
+
+  private async decide(call: Active, delegation: string): Promise<void> {
+    if (call.thinking) {
+      call.again = { delegation };
+      return;
+    }
+    call.thinking = true;
+    let step: Step;
+    try {
+      step = await this.deps.next(this.store.get(call.id)!, this.store.lines(call.id));
+    } catch (error) {
+      this.log("phone_step_failed", { error: error instanceof Error ? error.name : "error" });
+      step = { do: "say", text: "Say you didn't catch that, and ask them to repeat it." };
+    }
+    call.thinking = false;
+    if (call.closed) return;
+    const { voice } = call;
+    const newer = call.again;
+    call.again = undefined;
+    const name = this.store.settings().owner_name ?? "him";
+    if (step.do === "press") {
+      voice.press(step.digits);
+      this.store.say(call.id, { who: "note", text: `Pressed ${step.digits.replace(/w/gi, " ").trim()}`, at: this.now() });
+      voice.note("The keys were pressed. Stay silent until something needs an answer. If a person answers, introduce yourself again first.", delegation);
+    } else if (step.do === "say") voice.tell(step.text, delegation);
+    else if (step.do === "ask") {
+      const question = { id: crypto.randomUUID(), text: step.question, expires_at: this.now() + QUESTION_MS };
+      this.update(call.id, (row) => { row.questions = [...(row.questions ?? []), question].slice(-5); });
+      this.questions.set(question.id, { call: call.id, delegation, timer: setTimeout(() => {
+        this.questions.delete(question.id);
+        if (!call.closed) voice.tell(`${name} couldn't be reached to answer that. Carry on without it, or say he'll get back to them.`, delegation);
+      }, QUESTION_MS) });
+      voice.tell(`Ask them to hold on a moment while you check with ${name}.`, delegation);
+      this.beside(`On the call to ${this.store.get(call.id)!.who}, this came up and needs his answer in the app: ${step.question}`);
+    } else if (step.do === "finish") {
+      const { outcome, summary, follow_ups } = step;
+      const row = this.update(call.id, (now) => {
+        now.outcome = outcome;
+        now.summary = outcome === "declined" ? "" : summary;
+        now.follow_ups = outcome === "declined" ? [] : follow_ups;
+      });
+      if (outcome === "declined") this.store.block(row.number, this.now());
+      const last = { say: outcome === "voicemail" ? undefined : closing(name, this.store.settings().callback_number ?? this.deps.account.number) };
+      if (outcome === "voicemail") return this.finish(call, last);
+      voice.tell(outcome === "declined" ? "Say sorry for the trouble. Don't say goodbye yet." : "Thank them in one short sentence. Don't say goodbye yet.", delegation);
+      voice.afterSpeech(() => this.finish(call, last), 6_000);
+      return;
+    }
+    if (newer) await this.decide(call, newer.delegation);
+  }
+
+  /** Tells him on the call he's having with Remy at the same time, if there is one. */
+  private beside(words: string): boolean {
+    for (const call of this.active.values()) {
+      if (call.closed || !call.verified || this.store.get(call.id)?.kind !== "you") continue;
+      call.voice.tell(words);
+      return true;
+    }
+    return false;
+  }
+
+  /** Checks a call he asked for and shows it to him. It dials by itself only when he asked for exactly this kind of call and nothing about it needs a warning. */
+  async propose(errand: Errand): Promise<Call> {
+    const settings = this.store.settings();
+    const now = this.now();
+    const refuse = (why: string): never => { throw new PhoneError(why); };
+    if (!settings.calls_for_you || !settings.owner_name || !settings.callback_number) refuse("Calling for him is off. He can turn it on in Settings, under Phone.");
+    const who = text(errand.who, 60), purpose = text(errand.purpose, 160).replace(/[.!?\s]+$/, "").replace(/^to\s+/i, "");
+    if (!who || !purpose) refuse("Say who to call and what for.");
+    const target = dialable(errand.number, [this.deps.account.number, settings.owner_number, settings.callback_number]);
+    if (!target.ok) {
+      throw new PhoneError({ emergency: "Remy never calls emergency or other three-digit services. Tell him to dial it himself.", not_us: "Remy can only call US numbers.",
+        special: "That number charges extra or isn't an ordinary phone, so Remy won't call it.", own_number: "That's his own number or Remy's." }[target.reason]);
+    }
+    const { number } = target;
+    if (this.store.blocked(number)) refuse("They asked not to be called by Remy, so it won't call this number again.");
+    if (this.store.open().some((row) => row.kind !== "you")) refuse("Remy is already on a call for him. Wait until that one ends.");
+    if (this.left < 60) refuse("Today's phone minutes are used up.");
+    if (!decentHour(number, now, settings.time_zone)) refuse("It's outside 9 in the morning to 8 in the evening where that number is, so Remy won't call now.");
+    const recent = this.store.dialed(now).filter((at) => at > now - DAY_MS).length;
+    if (recent >= ERRANDS_PER_DAY) refuse(`Remy has made ${ERRANDS_PER_DAY} calls for him in the last day, which is its limit.`);
+    let type: string | undefined;
+    try { type = await this.deps.twilio.lineType(number); } catch (error) {
+      this.log("phone_lookup_failed", { status: error instanceof TwilioError ? error.status : 0 });
+    }
+    if (!type || !["landline", "fixedVoip", "mobile", "nonFixedVoip", "tollFree"].includes(type)) refuse(`Remy couldn't confirm what kind of number ${shown(number)} is, so it won't call it. Give him the number instead.`);
+    const cell = type === "mobile" || type === "nonFixedVoip";
+    const before = this.store.dialed(now, number);
+    if (before.length >= 3 || before.filter((at) => at > now - DAY_MS).length >= (cell || errand.kind === "contact" ? 1 : 2)) refuse("Remy has called this number as often as it may for now. Give him the number instead.");
+    const source = /^https?:\/\/[^\s<>"]{4,400}$/.test(errand.source_url ?? "") ? errand.source_url : undefined;
+    const consent = errand.kind === "contact" ? this.store.consented(number) ? "given" as const : "needed" as const : undefined;
+    const warning = errand.kind === "contact" ? undefined
+      : !source ? "Remy couldn't find a page that lists this number. Check it's right before calling."
+      : cell ? "This looks like a cell phone. US law wants the person's yes before an AI calls one. Only go ahead if they give this number to customers."
+      : type === "tollFree" ? "The rules on AI calls to toll-free numbers aren't settled. Only go ahead if they give this number to customers." : undefined;
+    const starts = errand.asked && !warning && errand.kind === "business";
+    const row: Row = {
+      id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, ...(source ? { source_url: source } : {}),
+      state: starts ? "starting" : "asking", ...(starts ? { starts_at: now + SHOWN_MS } : {}), at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
+      action: crypto.randomUUID(), inner: { brief: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined },
+    };
+    if (this.store.open().some((other) => other.kind !== "you")) refuse("Remy is already on a call for him. Wait until that one ends.");
+    for (const other of this.store.waiting()) this.cancel(other);
+    this.store.add(row);
+    if (starts) this.countDown(row.id, SHOWN_MS);
+    this.deps.alarm(now + (starts ? SHOWN_MS : CHECK_MS));
+    this.changed(row);
+    return shownCall(row);
+  }
+
+  private countDown(id: string, ms: number): void {
+    clearTimeout(this.dialing.get(id));
+    this.dialing.set(id, setTimeout(() => this.deps.wait(this.dial(id)), ms));
+  }
+
+  private cancel(row: Row): Row {
+    clearTimeout(this.dialing.get(row.id));
+    this.dialing.delete(row.id);
+    return this.update(row.id, (now) => {
+      now.state = "cancelled";
+      now.ended_at = this.now();
+      now.starts_at = undefined;
+    });
+  }
+
+  private async dial(id: string): Promise<void> {
+    clearTimeout(this.dialing.get(id));
+    this.dialing.delete(id);
+    const row = this.store.get(id);
+    if (!row || (row.state !== "starting" && row.state !== "asking")) return;
+    const settings = this.store.settings();
+    const seconds = Math.min(ERRAND_SECONDS, this.left);
+    if (!settings.calls_for_you || this.store.blocked(row.number) || seconds < 60) return void this.cancel(row);
+    const now = this.now();
+    this.store.countDialed(row.number, now);
+    Object.assign(row, { state: "dialing", at: now, starts_at: undefined });
+    row.inner.opened = now;
+    const opening = disclosure(settings.owner_name!, row.purpose!);
+    await this.place(row, twiml(pause(1), say(opening), this.join(row)), seconds);
+  }
+
+  /** Calls his own number. `ask`: nobody asked for it now, so his settings and quiet hours decide. */
+  async callHim(brief: string | undefined, asked: boolean): Promise<Call> {
+    const settings = this.store.settings();
+    const now = this.now();
+    if (!settings.owner_number) throw new PhoneError("Add his phone number in Settings, under Phone, first.");
+    if (!asked && (!settings.call_me || quietAt(settings.quiet, now, settings.time_zone))) throw new PhoneError("He doesn't want calls now.");
+    if (this.store.open().some((row) => row.kind === "you")) throw new PhoneError("Remy is already on a call with him.");
+    if (this.store.dialed(now, "him").filter((at) => at > now - DAY_MS).length >= RINGS_PER_DAY) throw new PhoneError(`Remy has called him ${RINGS_PER_DAY} times in the last day, which is its limit.`);
+    if (this.left < 60) throw new PhoneError("Today's phone minutes are used up.");
+    this.store.countDialed("him", now);
+    const row: Row = { id: crypto.randomUUID(), direction: "out", kind: "you", who: "You", number: settings.owner_number, state: "dialing", at: now,
+      inner: { opened: now, brief: brief && text(brief, 900), callback: this.gate.lockedUntil() !== undefined } };
+    this.store.add(row);
+    await this.place(row, twiml(pressKey("Hi, it's Remy, your AI assistant. Press any key to talk.", this.url("key", row.id))), Math.min(OWNER_SECONDS, this.left));
+    const placed = this.store.get(row.id)!;
+    if (placed.state === "failed") throw new PhoneError("The call didn't go through. Try again in a minute.");
+    return shownCall(placed);
+  }
+
+  private async place(row: Row, answer: string, seconds: number): Promise<void> {
+    this.store.save(row);
+    this.changed(row);
+    this.deps.alarm(this.now() + CHECK_MS);
+    try {
+      const sid = await this.deps.twilio.place({ to: row.number, twiml: answer, status: this.url("status", row.id), seconds });
+      this.update(row.id, (now) => { now.inner.sid = sid; }, true);
+    } catch (error) {
+      this.log("phone_dial_failed", error instanceof TwilioError ? { status: error.status, code: error.code } : { error: "unreachable" });
+      if (error instanceof TwilioError && error.status < 500) await this.over(row.id, "dropped", 0, true);
+    }
+  }
+
+  // ---- Endings
+
+  /** Ends the audio; Twilio then asks what to do next and hears `ending`. If it doesn't, the call is hung up anyway. */
+  private finish(call: Active, ending: { say?: string }, outcome?: Outcome): void {
+    if (call.closed) return;
+    this.update(call.id, (row) => {
+      row.inner.ending = ending;
+      if (outcome) row.outcome ??= outcome;
+    }, true);
+    this.shut(call);
+    const sid = this.store.get(call.id)?.inner.sid;
+    if (sid) setTimeout(() => { if (OPEN.includes(this.store.get(call.id)?.state ?? "done")) this.deps.wait(this.deps.twilio.end(sid).catch(() => {})); }, 20_000);
+  }
+
+  private shut(call: Active): void {
+    if (call.closed) return;
+    call.voice.close();
+    call.closed = true;
+    this.active.delete(call.id);
+    for (const timer of call.timers) clearTimeout(timer);
+    for (const [id, question] of this.questions) if (question.call === call.id) {
+      clearTimeout(question.timer);
+      this.questions.delete(id);
+    }
+    const timing = call.voice.timing();
+    if (Object.keys(timing).length) this.update(call.id, (row) => { row.timing = { ...row.timing, ...timing, ...(row.inner.rejoins ? { reconnects: (timing.reconnects ?? 0) + row.inner.rejoins } : {}) }; }, true);
+    try { call.ws.close(1000); } catch {}
+    void call.link?.then((link) => { if (!link.waiting.size && !link.open.size) this.drop(link); }).catch(() => {});
+  }
+
+  /** Twilio's audio went away. The call may be over, or it asks for the audio again in a moment. */
+  private dropped(call: Active): void {
+    this.shut(call);
+  }
+
+  /** The call is over. Runs once however many times Twilio says so. */
+  private async over(id: string, outcome?: Outcome, seconds = 0, failed = false): Promise<void> {
+    const call = this.active.get(id);
+    if (call) this.shut(call);
+    const row = this.store.get(id);
+    if (!row || row.inner.told) return;
+    const now = this.now();
+    const talked = row.answered_at !== undefined;
+    row.state = failed ? "failed" : "done";
+    row.ended_at = now;
+    row.seconds = Number.isFinite(seconds) && seconds > 0 ? seconds : talked && !failed ? Math.round((now - row.answered_at!) / 1000) : 0;
+    row.outcome ??= outcome ?? (!talked ? "no_answer" : row.kind === "you" || row.inner.ending ? "answered" : "dropped");
+    row.inner.told = true;
+    row.inner.ticket = undefined;
+    row.questions = undefined;
+    this.store.save(row);
+    this.changed(row);
+    this.log("phone_call_over", { kind: row.kind, direction: row.direction, outcome: row.outcome, seconds: row.seconds, ...row.timing });
+    if (row.outcome === "declined") this.store.unsay(id);
+    const lines = this.store.lines(id);
+    if (!row.summary && lines.filter((line) => line.who === "them" || line.who === "you").length) {
+      const found = await this.deps.report(row, lines).catch(() => undefined);
+      if (found) this.update(id, (now) => Object.assign(now, found), true);
+    }
+    const told = this.update(id, (now) => { now.summary ||= plain(now); });
+    await this.deps.home.call(shownCall(told), lines).catch((error) => this.log("phone_record_failed", { error: error instanceof Error ? error.name : "error" }));
+    if (told.kind === "you") return;
+    if (this.beside(`The call to ${told.who} is finished. Tell him: ${told.summary}`)) return;
+    if (this.store.settings().call_me && await this.deps.home.away().catch(() => false)) await this.callHim(`The call to ${told.who} is finished. ${told.summary}`, false).catch(() => {});
+  }
+
+  /** Looks after what a timer or a lost webhook could leave behind; returns when to look again. */
+  async tick(): Promise<void> {
+    const now = this.now();
+    for (const row of this.store.waiting()) {
+      if (row.state === "starting" && (row.starts_at ?? 0) <= now) {
+        if ((row.starts_at ?? 0) < now - 60_000) this.cancel(row);
+        else await this.dial(row.id);
+      } else if (row.state === "asking" && row.at + ASK_MS <= now) this.cancel(row);
+    }
+    for (const row of this.store.open()) {
+      if (!["dialing", "live"].includes(row.state) || now - row.at < 20_000) continue;
+      if (!row.inner.sid) {
+        if (now - row.at > 2 * 60_000) await this.over(row.id, "dropped", 0, true);
+        continue;
+      }
+      const found = await this.deps.twilio.call(row.inner.sid).catch(() => null);
+      if (found === null) continue;
+      if (!found || ["completed", "failed", "canceled", "busy", "no-answer"].includes(found.status)) {
+        await this.over(row.id, found?.status === "busy" ? "busy" : found?.status === "no-answer" ? "no_answer" : undefined, 0, found?.status === "failed");
+      } else if (now - (row.answered_at ?? row.at) > (row.kind === "you" ? OWNER_SECONDS : ERRAND_SECONDS) * 1000 + 60_000) await this.deps.twilio.end(row.inner.sid).catch(() => {});
+    }
+    for (const due of this.store.rings(now)) await this.callHim(due, true).catch((error) => this.log("phone_ring_skipped", { reason: error instanceof PhoneError ? "refused" : "failed" }));
+    const next = this.store.nextRing();
+    if (this.store.open().length || this.store.waiting().length) this.deps.alarm(now + CHECK_MS);
+    else if (next !== undefined) this.deps.alarm(Math.max(next, now + 1_000));
+  }
+
+  /** Calls him at a time he asked for. */
+  ringAt(at: number, brief: string): void {
+    if (!Number.isFinite(at) || at < this.now() - 60_000 || at > this.now() + 30 * DAY_MS) throw new PhoneError("Pick a time in the next 30 days.");
+    if (!this.store.settings().owner_number) throw new PhoneError("Add his phone number in Settings, under Phone, first.");
+    this.store.addRing(at, text(brief, 900));
+    this.deps.alarm(at);
+  }
+
+  // ---- The Home window
+
+  private update(id: string, change: (row: Row) => void, quiet = false): Row {
+    const row = this.store.get(id)!;
+    change(row);
+    this.store.save(row);
+    if (!quiet) this.changed(row);
+    return row;
+  }
+
+  private changed(row: Row): void {
+    this.deps.wait(Promise.all([
+      this.deps.home.show([{ type: "phone.call", call: shownCall(row) }]),
+      row.inner.told ? undefined : this.deps.home.call(shownCall(row)),
+    ]).catch(() => {}));
+  }
+
+  private push(): void {
+    this.deps.wait(this.deps.home.show([{ type: "phone", phone: this.phone() }]).catch(() => {}));
+  }
+
+  async check(): Promise<Record<string, unknown>> {
+    const { owner_number, pin, calls_for_you } = this.store.settings();
+    const voice = await this.deps.live().then((socket) => { socket.close(1000); return "ready"; }, (error) => error instanceof PhoneError ? error.message : "unreachable");
+    return { number: this.deps.account.number, voice, owner_number_set: owner_number !== undefined, pin_set: pin !== undefined, calls_for_you };
+  }
+
+  phone() {
+    const { pin, time_zone: _zone, ...settings } = this.store.settings();
+    const locked = this.gate.lockedUntil();
+    return {
+      number: this.deps.account.number, ...settings, pin_set: pin !== undefined, used_minutes: Math.ceil(this.store.usedSeconds(this.now()) / 60),
+      ...(locked ? { locked_until: locked } : {}), calls: this.store.recent(30).map(shownCall), requests: this.store.requests(this.now()),
+    };
+  }
+
+  private async change(changes: Record<string, unknown>): Promise<void> {
+    const set: Partial<Settings> = {};
+    const settings = this.store.settings();
+    const number = (value: unknown, own: (string | undefined)[]) => {
+      const found = dialable(value, own);
+      if (!found.ok) throw new PhoneError("bad_number");
+      return found.number;
+    };
+    if ("owner_name" in changes) {
+      const name = text(changes.owner_name, 41).replace(/[^\p{L}\p{M}\p{N} .'’-]/gu, "").trim();
+      if (!name || name.length > 40) throw new PhoneError("bad_name");
+      set.owner_name = name;
+    }
+    if ("owner_number" in changes) set.owner_number = number(changes.owner_number, [this.deps.account.number]);
+    if ("callback_number" in changes) set.callback_number = number(changes.callback_number, [this.deps.account.number]);
+    if ("pin" in changes) {
+      const pin = String(changes.pin);
+      if (!PIN.test(pin) || weakPin(pin)) throw new PhoneError("weak_pin");
+      set.pin = await hashPin(pin, this.deps.secret);
+    }
+    if ("quiet" in changes) {
+      const { from, to } = (changes.quiet ?? {}) as Record<string, unknown>;
+      if (clockMinute(from) === undefined || clockMinute(to) === undefined) throw new PhoneError("bad_hours");
+      set.quiet = { from: String(from), to: String(to) };
+    }
+    if ("day_minutes" in changes) {
+      const minutes = Number(changes.day_minutes);
+      if (!Number.isInteger(minutes) || minutes < 5 || minutes > 240) throw new PhoneError("bad_minutes");
+      set.day_minutes = minutes;
+    }
+    for (const key of ["call_me", "other_phones", "calls_for_you"] as const) if (key in changes) set[key] = changes[key] === true;
+    if (set.calls_for_you && !(set.owner_name ?? settings.owner_name)) throw new PhoneError("need_name");
+    if (set.calls_for_you && !(set.callback_number ?? settings.callback_number)) throw new PhoneError("need_callback");
+    this.store.set(set);
+    if (changes.unlock === true || set.pin) this.gate.right();
+    this.push();
+  }
+
+  /** Answers a window's `phone.*` message. The Home object has checked that this device may approve things. */
+  async message(message: Record<string, any>): Promise<Record<string, unknown>> {
+    const { id } = message;
+    const row = typeof message.call === "string" ? this.store.get(message.call) : undefined;
+    const need = () => { if (!row) throw new PhoneError("not_found"); return row; };
+    const shows = (call: string) => ({ type: "phone.call", id, call: { ...shownCall(this.store.get(call)!), transcript: this.store.lines(call) } });
+    try {
+      switch (message.type) {
+        case "phone.get": break;
+        case "phone.set":
+          await this.change((message.changes ?? {}) as Record<string, unknown>);
+          break;
+        case "phone.ring": return shows((await this.callHim(undefined, true)).id);
+        case "phone.call.get": return shows(need().id);
+        case "phone.call.answer": {
+          const { state, action, consent, number, who } = need();
+          if (state !== "asking" && state !== "starting") throw new PhoneError("gone");
+          if (message.yes !== true) this.cancel(need());
+          else {
+            if (message.action !== action) throw new PhoneError("changed");
+            if (consent === "needed") {
+              if (message.consent !== true) throw new PhoneError("need_consent");
+              this.store.consent(number, who, this.now());
+              this.update(need().id, (now) => { now.consent = "given"; }, true);
+            }
+            if (this.store.open().some((other) => other.kind !== "you" && other.id !== row!.id)) throw new PhoneError("busy");
+            await this.dial(need().id);
+          }
+          return shows(row!.id);
+        }
+        case "phone.call.stop": {
+          const { state, inner } = need();
+          if (state === "asking" || state === "starting") this.cancel(row!);
+          const call = this.active.get(row!.id);
+          if (call) this.finish(call, {});
+          if (OPEN.includes(state) && inner.sid) await this.deps.twilio.end(inner.sid);
+          return shows(row!.id);
+        }
+        case "phone.call.delete":
+          if (OPEN.includes(need().state)) throw new PhoneError("still_going");
+          this.store.remove(row!.id);
+          this.push();
+          break;
+        case "phone.call.reply": {
+          const question = this.questions.get(message.question);
+          const answer = text(message.text, 500);
+          if (!question || question.call !== need().id || !answer) throw new PhoneError("gone");
+          clearTimeout(question.timer);
+          this.questions.delete(message.question);
+          this.update(row!.id, (now) => { for (const one of now.questions ?? []) if (one.id === message.question) one.answer = answer; });
+          this.store.say(row!.id, { who: "note", text: `You answered: ${answer}`, at: this.now() });
+          this.active.get(row!.id)?.voice.tell(`Back to them with his answer: ${answer}`, question.delegation);
+          return shows(row!.id);
+        }
+        case "phone.request.answer": {
+          const link = [...this.links].find((one) => one.open.has(message.request));
+          if (!link || typeof message.yes !== "boolean") throw new PhoneError("gone");
+          link.socket.send(JSON.stringify({ type: "confirm.answer", id: message.request, yes: message.yes }));
+          break;
+        }
+        default: throw new PhoneError("unknown");
+      }
+      return { type: "phone", id, phone: this.phone() };
+    } catch (error) {
+      if (!(error instanceof PhoneError)) this.log("phone_message_failed", { type: message.type, error: error instanceof Error ? error.name : "error" });
+      return { type: "error", id, error: error instanceof PhoneError ? error.message : "phone_failed" };
+    }
+  }
+
+  /** Forgets everything and hangs up, when his home is wiped or the phone is turned off for good. */
+  async wipe(): Promise<void> {
+    for (const row of this.store.open()) if (row.inner.sid) await this.deps.twilio.end(row.inner.sid).catch(() => {});
+    for (const call of [...this.active.values()]) this.shut(call);
+    for (const link of [...this.links]) this.drop(link);
+    for (const timer of this.dialing.values()) clearTimeout(timer);
+    this.dialing.clear();
+    this.store.wipe();
+    this.gate.right();
+  }
+}
+
+/** What to tell him about a call nobody could sum up. */
+function plain(row: Row): string {
+  const who = row.kind === "you" ? "You" : row.who;
+  if (row.outcome === "no_answer") return row.kind === "you" ? "You didn't pick up." : `${who} didn't answer.`;
+  if (row.outcome === "busy") return row.kind === "you" ? "Your line was busy." : `${who}'s line was busy.`;
+  if (row.outcome === "voicemail") return `${who} went to voicemail. Remy didn't leave a message.`;
+  if (row.outcome === "declined") return `${who} didn't want to talk to an AI. Remy won't call this number again.`;
+  if (row.outcome === "wrong_pin") return "Someone called and didn't give the right PIN. They got nothing.";
+  if (row.outcome === "dropped") return row.kind === "you" ? "The call dropped." : `The call to ${who} dropped before Remy got an answer.`;
+  if (row.outcome === "limit") return "The call reached its time limit.";
+  return row.kind === "you" ? "You talked with Remy." : `Remy talked to ${who} but couldn't write up what they said. The transcript has it.`;
+}

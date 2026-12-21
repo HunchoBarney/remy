@@ -1,0 +1,244 @@
+import type { Sql } from "../memory.ts";
+import type { PinHash } from "./gate.ts";
+import { localDay } from "./numbers.ts";
+
+/** Remy's phone settings and calls, kept in the phone's own object so a call never waits on the home. */
+
+export interface Settings {
+  owner_number?: string;
+  owner_name?: string;
+  /** Read out at the end of a call for him: US rules ask for a number other than the one that placed the call. */
+  callback_number?: string;
+  pin?: PinHash;
+  quiet: { from: string; to: string };
+  call_me: boolean;
+  other_phones: boolean;
+  calls_for_you: boolean;
+  day_minutes: number;
+  time_zone: string;
+}
+export const DEFAULTS: Settings = {
+  quiet: { from: "22:00", to: "08:00" }, call_me: false, other_phones: false, calls_for_you: false, day_minutes: 60, time_zone: "America/Los_Angeles",
+};
+
+export type CallState = "asking" | "starting" | "dialing" | "live" | "done" | "failed" | "cancelled";
+export type Outcome = "answered" | "no_answer" | "busy" | "voicemail" | "dropped" | "refused" | "wrong_pin" | "limit" | "declined";
+export interface Question { id: string; text: string; expires_at: number; answer?: string }
+export interface Call {
+  id: string;
+  direction: "in" | "out";
+  kind: "you" | "business" | "contact";
+  who: string;
+  number: string;
+  purpose?: string;
+  source_url?: string;
+  /** Changes with the number, the purpose or the warning, so a yes only ever covers what was shown. */
+  action?: string;
+  /** Why this call needs a tap; one with a warning never starts by itself. */
+  warning?: string;
+  consent?: "needed" | "given";
+  state: CallState;
+  starts_at?: number;
+  at: number;
+  answered_at?: number;
+  ended_at?: number;
+  seconds?: number;
+  outcome?: Outcome;
+  summary?: string;
+  follow_ups?: string[];
+  questions?: Question[];
+  timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number };
+}
+/** What only the phone needs to know about a call; the window never sees it. */
+export interface Inner {
+  sid?: string;
+  /** The caller typed the right PIN on this call. */
+  verified?: boolean;
+  /** One use, for the next audio connection of this call. */
+  ticket?: { value: string; expires: number };
+  /** Times the audio was connected again after it dropped. */
+  rejoins?: number;
+  tries?: number;
+  /** He heard the tone, typed nothing, and is asked for the PIN in words next. */
+  prompt?: "next" | "said";
+  /** Remy has finished: what Twilio says before it hangs up, if anything. */
+  ending?: { say?: string };
+  /** What Remy tells him first when it calls him, or what to find out on a call for him. */
+  brief?: string;
+  may_share?: string;
+  opened?: number;
+  /** The call has been written up in the thread. */
+  told?: boolean;
+  callback?: boolean;
+}
+export type Row = Call & { inner: Inner };
+export interface Line { who: "remy" | "you" | "them" | "note"; text: string; at: number }
+export interface PhoneRequest { id: string; call: string; prompt: string; app?: string; kind: "send" | "delete" | "pay" | "other"; expires_at: number }
+
+/** Calls Twilio has. */
+export const OPEN: readonly CallState[] = ["dialing", "live"];
+const KEEP = 200;
+const DAY_MS = 24 * 60 * 60_000;
+
+export class PhoneStore {
+  private readonly sql: Sql;
+  constructor(sql: Sql) {
+    this.sql = sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_settings (slot INTEGER PRIMARY KEY, json TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_calls (id TEXT PRIMARY KEY, sid TEXT, state TEXT NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL)");
+    sql.exec("CREATE INDEX IF NOT EXISTS phone_calls_sid ON phone_calls (sid)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_rings (at INTEGER NOT NULL, brief TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_dialed (at INTEGER NOT NULL, number TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_people (number TEXT PRIMARY KEY, blocked INTEGER, consent TEXT)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_rang (sid TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_requests (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, json TEXT NOT NULL)");
+  }
+
+  settings(): Settings {
+    const row = this.sql.exec("SELECT json FROM phone_settings WHERE slot = 1").toArray()[0];
+    return { ...DEFAULTS, ...(row ? JSON.parse(String(row.json)) as Partial<Settings> : {}) };
+  }
+
+  set(changes: Partial<Settings>): Settings {
+    const next = { ...this.settings(), ...changes };
+    this.sql.exec("INSERT OR REPLACE INTO phone_settings (slot, json) VALUES (1, ?)", JSON.stringify(next));
+    return next;
+  }
+
+  save(row: Row): Row {
+    this.sql.exec("INSERT OR REPLACE INTO phone_calls (id, sid, state, at, json) VALUES (?, ?, ?, ?, ?)", row.id, row.inner.sid ?? null, row.state, row.at, JSON.stringify(row));
+    return row;
+  }
+
+  add(row: Row): Row {
+    this.sql.exec("DELETE FROM phone_calls WHERE id IN (SELECT id FROM phone_calls WHERE state IN ('done', 'failed', 'cancelled') ORDER BY at DESC LIMIT -1 OFFSET ?)", KEEP);
+    this.sql.exec("DELETE FROM phone_lines WHERE call NOT IN (SELECT id FROM phone_calls)");
+    return this.save(row);
+  }
+
+  get(id: string): Row | undefined {
+    const row = this.sql.exec("SELECT json FROM phone_calls WHERE id = ?", id).toArray()[0];
+    return row && JSON.parse(String(row.json)) as Row;
+  }
+
+  bySid(sid: string): Row | undefined {
+    const row = this.sql.exec("SELECT json FROM phone_calls WHERE sid = ?", sid).toArray()[0];
+    return row && JSON.parse(String(row.json)) as Row;
+  }
+
+  /** Whether this is the first time this call rings. Twilio's signature has no date, so a copied request would otherwise open its call again. */
+  rang(sid: string, now: number): boolean {
+    this.sql.exec("DELETE FROM phone_rang WHERE at <= ?", now - 90 * DAY_MS);
+    if (this.sql.exec("SELECT sid FROM phone_rang WHERE sid = ?", sid).toArray().length) return false;
+    this.sql.exec("INSERT INTO phone_rang (sid, at) VALUES (?, ?)", sid, now);
+    return true;
+  }
+
+  recent(limit = 30): Row[] {
+    return this.sql.exec("SELECT json FROM phone_calls ORDER BY at DESC, rowid DESC LIMIT ?", limit).toArray().map((row) => JSON.parse(String(row.json)) as Row);
+  }
+
+  open(): Row[] {
+    return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('dialing', 'live')").toArray().map((row) => JSON.parse(String(row.json)) as Row);
+  }
+
+  /** Calls shown to him that haven't been dialed. */
+  waiting(): Row[] {
+    return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('asking', 'starting')").toArray().map((row) => JSON.parse(String(row.json)) as Row);
+  }
+
+  addRing(at: number, brief: string): void {
+    this.sql.exec("INSERT INTO phone_rings (at, brief) VALUES (?, ?)", at, brief);
+  }
+  /** Takes the calls to him that are due. One more than ten minutes late is dropped: the moment has passed. */
+  rings(now: number): string[] {
+    const due = this.sql.exec("SELECT at, brief FROM phone_rings WHERE at <= ? ORDER BY at", now).toArray();
+    this.sql.exec("DELETE FROM phone_rings WHERE at <= ?", now);
+    return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => String(row.brief));
+  }
+  nextRing(): number | undefined {
+    const at = this.sql.exec("SELECT MIN(at) AS at FROM phone_rings").toArray()[0]?.at;
+    return at ? Number(at) : undefined;
+  }
+
+  /** Everything but the numbers that asked not to be called. */
+  wipe(): void {
+    for (const table of ["phone_settings", "phone_calls", "phone_lines", "phone_requests", "phone_rings"]) this.sql.exec(`DELETE FROM ${table}`);
+    this.sql.exec("UPDATE phone_people SET consent = NULL");
+  }
+
+  remove(id: string): void {
+    this.sql.exec("DELETE FROM phone_calls WHERE id = ?", id);
+    this.sql.exec("DELETE FROM phone_lines WHERE call = ?", id);
+  }
+
+  say(call: string, line: Line): void {
+    this.sql.exec("INSERT INTO phone_lines (call, who, text, at) VALUES (?, ?, ?, ?)", call, line.who, line.text.slice(0, 4_000), line.at);
+  }
+
+  unsay(call: string): void {
+    this.sql.exec("DELETE FROM phone_lines WHERE call = ?", call);
+  }
+
+  lines(call: string): Line[] {
+    return this.sql.exec("SELECT who, text, at FROM phone_lines WHERE call = ? ORDER BY at, seq", call).toArray()
+      .map((row) => ({ who: row.who as Line["who"], text: String(row.text), at: Number(row.at) }));
+  }
+
+  /** Seconds used today, with calls still going counted to `now`. */
+  usedSeconds(now: number): number {
+    const zone = this.settings().time_zone;
+    const today = localDay(now, zone);
+    return this.sql.exec("SELECT json FROM phone_calls WHERE at > ?", now - 48 * 60 * 60_000).toArray().map((row) => JSON.parse(String(row.json)) as Row)
+      .filter((row) => localDay(row.at, zone) === today)
+      .reduce((total, row) => total + (row.seconds ?? (row.state === "live" && row.answered_at ? (now - row.answered_at) / 1000 : 0)), 0);
+  }
+
+  /** When Remy dialed these kinds of call in the last 30 days, newest first. Kept apart from the calls, so deleting one doesn't earn another. */
+  dialed(now: number, number?: string): number[] {
+    this.sql.exec("DELETE FROM phone_dialed WHERE at <= ?", now - 30 * DAY_MS);
+    return (number === undefined ? this.sql.exec("SELECT at FROM phone_dialed WHERE number != 'him' ORDER BY at DESC")
+      : this.sql.exec("SELECT at FROM phone_dialed WHERE number = ? ORDER BY at DESC", number)).toArray().map((row) => Number(row.at));
+  }
+
+  countDialed(number: string, now: number): void {
+    this.sql.exec("INSERT INTO phone_dialed (at, number) VALUES (?, ?)", now, number);
+  }
+
+  /** They asked not to be called, so Remy never calls this number again, whatever else is deleted. */
+  block(number: string, now: number): void {
+    this.sql.exec("INSERT INTO phone_people (number, blocked) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET blocked = excluded.blocked, consent = NULL", number, now);
+  }
+  blocked(number: string): boolean {
+    return this.sql.exec("SELECT number FROM phone_people WHERE number = ? AND blocked IS NOT NULL", number).toArray().length > 0;
+  }
+
+  /** He said this person agreed to calls from his AI assistant: who, and when he said so. */
+  consent(number: string, who: string, now: number): void {
+    this.sql.exec("INSERT INTO phone_people (number, consent) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET consent = excluded.consent", number, JSON.stringify({ who, at: now }));
+  }
+  consented(number: string): boolean {
+    return this.sql.exec("SELECT number FROM phone_people WHERE number = ? AND consent IS NOT NULL AND blocked IS NULL", number).toArray().length > 0;
+  }
+
+  ask(request: PhoneRequest): void {
+    this.sql.exec("INSERT OR REPLACE INTO phone_requests (id, expires, json) VALUES (?, ?, ?)", request.id, request.expires_at, JSON.stringify(request));
+  }
+
+  settle(id: string): boolean {
+    const had = this.sql.exec("SELECT id FROM phone_requests WHERE id = ?", id).toArray().length > 0;
+    this.sql.exec("DELETE FROM phone_requests WHERE id = ?", id);
+    return had;
+  }
+
+  requests(now: number): PhoneRequest[] {
+    this.sql.exec("DELETE FROM phone_requests WHERE expires <= ?", now);
+    return this.sql.exec("SELECT json FROM phone_requests ORDER BY expires").toArray().map((row) => JSON.parse(String(row.json)) as PhoneRequest);
+  }
+}
+
+/** A call as the Home window sees it. */
+export function shownCall({ inner: _inner, ...call }: Row): Call {
+  return call;
+}
