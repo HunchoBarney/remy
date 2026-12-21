@@ -72,6 +72,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   })
   const [panel, setPanel] = useState<"Changes" | "Context">()
   const [signingIn, setSigningIn] = useState(false)
+  if (signingIn && state.codex !== "signedOut") setSigningIn(false)
   const panelTrigger = useRef<HTMLButtonElement | null>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => client.handoff
