@@ -25,8 +25,6 @@ export const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
     : __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
 );
 
-export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
-  (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
-  (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
-);
+// Remy: the T3 Connect cloud relay is not part of this build. No build-time value or
+// environment variable can configure it.
+export const hasCloudPublicConfig = false;

@@ -346,7 +346,9 @@ export const layerQueryRunner: Layer.Layer<
     const cache = yield* Cache.makeWith(
       (_key: "runner") =>
         Effect.tryPromise({
-          try: () => import("./ClaudeAdapter.ts"),
+          // Remy: the agent-SDK runner is not part of this build (JARA-360).
+          try: (): Promise<typeof import("./ClaudeAdapter.ts")> =>
+            Promise.reject(new Error("Claude sessions are not available in Remy's Code helper.")),
           catch: (cause) => new ClaudeAgentSdkQueryRunnerError({ cause, method: "load" }),
         }).pipe(
           Effect.flatMap(({ makeClaudeQueryRunner }) =>

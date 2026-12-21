@@ -1657,7 +1657,7 @@ export const ClientRequest__GetAccountParams = Schema.suspend(() =>
     refreshToken: Schema.optionalKey(
       Schema.Boolean.annotate({
         description:
-          "When `true`, requests a proactive token refresh before returning.\n\nIn managed auth mode this triggers the normal refresh-token flow. In external auth mode this flag is ignored. Clients should refresh tokens themselves and call `account/login/start` with `chatgptAuthTokens`.",
+          "When `true`, requests a proactive token refresh before returning.\n\nIn managed auth mode this triggers the normal refresh-token flow. In external auth mode this flag is ignored.",
       }),
     ),
   }).annotate({ identifier: "ClientRequest__GetAccountParams" }),
@@ -50448,11 +50448,6 @@ export type ClientRequest =
     }
   | {
       readonly id: ClientRequest__RequestId;
-      readonly method: "account/login/start";
-      readonly params: ClientRequest__LoginAccountParams;
-    }
-  | {
-      readonly id: ClientRequest__RequestId;
       readonly method: "account/login/cancel";
       readonly params: ClientRequest__CancelLoginAccountParams;
     }
@@ -51077,13 +51072,6 @@ export const ClientRequest = Schema.suspend(() =>
         }),
         params: Schema.optionalKey(Schema.Null),
       }).annotate({ title: "WindowsSandbox/readinessRequest" }),
-      Schema.Struct({
-        id: ClientRequest__RequestId,
-        method: Schema.Literal("account/login/start").annotate({
-          title: "Account/login/startRequestMethod",
-        }),
-        params: ClientRequest__LoginAccountParams,
-      }).annotate({ title: "Account/login/startRequest" }),
       Schema.Struct({
         id: ClientRequest__RequestId,
         method: Schema.Literal("account/login/cancel").annotate({
@@ -56260,7 +56248,7 @@ export const V2GetAccountParams = Schema.suspend(() =>
     refreshToken: Schema.optionalKey(
       Schema.Boolean.annotate({
         description:
-          "When `true`, requests a proactive token refresh before returning.\n\nIn managed auth mode this triggers the normal refresh-token flow. In external auth mode this flag is ignored. Clients should refresh tokens themselves and call `account/login/start` with `chatgptAuthTokens`.",
+          "When `true`, requests a proactive token refresh before returning.\n\nIn managed auth mode this triggers the normal refresh-token flow. In external auth mode this flag is ignored.",
       }),
     ),
   }).annotate({ title: "GetAccountParams" }),

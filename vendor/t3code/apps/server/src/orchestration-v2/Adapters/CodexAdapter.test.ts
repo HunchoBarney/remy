@@ -296,6 +296,48 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
+  it.effect("lets Remy's remySandbox option open only an approval-required working copy", () =>
+    Effect.gen(function* () {
+      const build = (
+        runtimeMode: "approval-required" | "auto-accept-edits" | "full-access",
+        remySandbox: string | undefined,
+      ) =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: `native-remy-${runtimeMode}`,
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app" },
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+            ...(remySandbox === undefined
+              ? {}
+              : { options: [{ id: "remySandbox", value: remySandbox }] }),
+          },
+          hasT3Mcp: false,
+        });
+
+      const write = yield* build("approval-required", "workspaceWrite");
+      assert.equal(write.approvalPolicy, "untrusted");
+      assert.equal(write.approvalsReviewer, "user");
+      assert.deepEqual(write.sandboxPolicy, {
+        type: "workspaceWrite",
+        writableRoots: [],
+        networkAccess: false,
+      });
+      for (const value of [undefined, "readOnly", "dangerFullAccess", "workspace-write"]) {
+        const params = yield* build("approval-required", value);
+        assert.equal(params.approvalPolicy, "untrusted");
+        assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
+      }
+      assert.deepEqual((yield* build("full-access", "workspaceWrite")).sandboxPolicy, {
+        type: "dangerFullAccess",
+      });
+      assert.deepEqual((yield* build("auto-accept-edits", "workspaceWrite")).sandboxPolicy, {
+        type: "workspaceWrite",
+      });
+    }),
+  );
+
   it.effect("sends MCP app model context as untrusted Codex context", () =>
     Effect.gen(function* () {
       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;

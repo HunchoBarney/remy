@@ -3,7 +3,7 @@ import {
   type AcpRegistryDriverEnv,
 } from "@t3tools/provider-acp-registry/server/driver";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
-import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
+import { ClaudeUsageDriver } from "./Drivers/ClaudeUsageDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import { CursorDriver, type CursorDriverEnv } from "@t3tools/provider-cursor/server";
 import { FxDriver, type FxDriverEnv } from "@t3tools/provider-fx/server";
@@ -19,7 +19,6 @@ import { KiroDriver, type KiroDriverEnv } from "@t3tools/provider-kiro/server";
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
   | AntigravityDriverEnv
-  | ClaudeDriverEnv
   | CodexDriverEnv
   | CursorDriverEnv
   | FxDriverEnv
@@ -30,7 +29,6 @@ export type BuiltInDriversEnv =
 
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
-  ClaudeDriver,
   CursorDriver,
   FxDriver,
   OpenCodeDriver,
@@ -42,7 +40,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
 ];
 
 export type BuiltInUsageReadersEnv =
-  | ProviderUsageReaderEnv<typeof ClaudeDriver>
+  | ProviderUsageReaderEnv<typeof ClaudeUsageDriver>
   | ProviderUsageReaderEnv<typeof CodexDriver>
   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
@@ -54,7 +52,7 @@ export type BuiltInUsageReadersEnv =
 export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
 > = [
-  ClaudeDriver,
+  ClaudeUsageDriver,
   CodexDriver,
   PiDriver,
   OpenCodeDriver,

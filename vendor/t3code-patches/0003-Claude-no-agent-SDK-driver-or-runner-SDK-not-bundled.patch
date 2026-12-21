@@ -1,0 +1,3083 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 07:24:45 +0000
+Subject: [PATCH 03/10] Claude: no agent-SDK driver or runner, SDK not bundled,
+ no reads of Claude's login or credential files
+
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+index cef04c3..28c63b5 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
+@@ -1,8 +1,6 @@
+ // oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files and the fake Claude CLI uses Node streams
+-import * as NodeEvents from "node:events";
+ import * as NodeFS from "node:fs";
+ import * as NodePath from "node:path";
+-import * as NodeStream from "node:stream";
+ 
+ import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
+ import type {
+@@ -11,8 +9,6 @@ import type {
+   Query as ClaudeQuery,
+   SDKMessage,
+   SessionCronSummary,
+-  SpawnedProcess,
+-  SpawnOptions,
+ } from "@anthropic-ai/claude-agent-sdk";
+ import type {
+   TaskCreateInput,
+@@ -21,8 +17,6 @@ import type {
+   TaskUpdateInput,
+   TaskUpdateOutput,
+ } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
+-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+-import * as NodeServices from "@effect/platform-node/NodeServices";
+ import { assert, describe, it } from "@effect/vitest";
+ import {
+   ChatAttachmentId,
+@@ -49,7 +43,6 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+ import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+ import type * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+ import {
+@@ -69,7 +62,6 @@ import * as Effect from "effect/Effect";
+ import * as Exit from "effect/Exit";
+ import * as Fiber from "effect/Fiber";
+ import * as FileSystem from "effect/FileSystem";
+-import * as Layer from "effect/Layer";
+ import * as Path from "effect/Path";
+ import * as PubSub from "effect/PubSub";
+ import * as Queue from "effect/Queue";
+@@ -91,7 +83,6 @@ import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
+ import { HomeWidgetToolkit } from "../../mcp/toolkits/homeWidgets/tools.ts";
+ import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
+ import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
+-import * as PortScanner from "../../preview/PortScanner.ts";
+ import {
+   BUNDLED_CLAUDE_MODEL_CATALOG,
+   type ClaudeModelCatalog,
+@@ -1189,98 +1180,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
+       }).pipe(Effect.provide(layerAdapterTest)),
+   );
+ 
+-  it.effect("sends MCP servers over stdin and title via initialize, not argv or env", () =>
+-    Effect.gen(function* () {
+-      const spawns: Array<SpawnOptions> = [];
+-      const controlRequests: Array<object> = [];
+-      const spawn = (options: SpawnOptions): SpawnedProcess => {
+-        spawns.push(options);
+-        const stdin = new NodeStream.PassThrough();
+-        const stdout = new NodeStream.PassThrough();
+-        const child = Object.assign(new NodeEvents.EventEmitter(), {
+-          stdin,
+-          stdout,
+-          killed: false,
+-          exitCode: null as number | null,
+-          kill: () => {
+-            stdout.end();
+-            child.emit("exit", null, "SIGTERM");
+-            return true;
+-          },
+-        });
+-        let pending = "";
+-        stdin.on("data", (chunk: Buffer) => {
+-          pending += chunk.toString("utf8");
+-          for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
+-            const frame = JSON.parse(pending.slice(0, end));
+-            pending = pending.slice(end + 1);
+-            if (frame.type !== "control_request") continue;
+-            controlRequests.push(frame.request);
+-            const setServers = frame.request.subtype === "mcp_set_servers";
+-            stdout.write(
+-              `${JSON.stringify({
+-                type: "control_response",
+-                response: {
+-                  subtype: "success",
+-                  request_id: frame.request_id,
+-                  response: setServers ? { added: [], removed: [], errors: {} } : {},
+-                },
+-              })}\n`,
+-            );
+-          }
+-        });
+-        stdin.on("end", () => {
+-          stdout.end();
+-          child.emit("exit", 0, null);
+-        });
+-        return child;
+-      };
+-      const t3McpServer = {
+-        type: "http" as const,
+-        url: "http://127.0.0.1:43123/mcp",
+-        headers: { Authorization: "Bearer dummy-mcp-credential" },
+-      };
+-      const runner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner;
+-      const session = yield* runner.open({
+-        threadId: ThreadId.make("thread-claude-mcp-channel"),
+-        providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
+-        options: {
+-          ...ClaudeAdapter.makeClaudeQueryOptions({
+-            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+-            nativeThreadId: "native-thread-claude-mcp-channel",
+-            title: "Existing T3 title",
+-            resume: false,
+-            cwd: null,
+-            environment: { PATH: "/usr/bin" },
+-            mcpServers: { "t3-code": t3McpServer },
+-          }),
+-          pathToClaudeCodeExecutable: "/opt/claude/cli.js",
+-          spawnClaudeCodeProcess: spawn,
+-        },
+-      });
+-      yield* session.close;
+-      assert.deepInclude(controlRequests, {
+-        subtype: "mcp_set_servers",
+-        servers: { "t3-code": t3McpServer },
+-      });
+-      assert.deepInclude(
+-        controlRequests.find((r) => Reflect.get(r, "subtype") === "initialize"),
+-        { title: "Existing T3 title" },
+-      );
+-      const spawned = encodeJsonString(spawns);
+-      assert.notInclude(spawned, "--title");
+-      assert.notInclude(spawned, "--mcp-config");
+-      assert.notInclude(spawned, "dummy-mcp-credential");
+-    }).pipe(
+-      Effect.provide(ClaudeAdapter.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest))),
+-      Effect.provideService(
+-        ProviderEventLoggers.ProviderEventLoggers,
+-        ProviderEventLoggers.NoOpProviderEventLoggers,
+-      ),
+-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+-    ),
+-  );
+-
+   it.effect.each([
+     {
+       name: "resumes when prior provider turns exist",
+@@ -2869,107 +2768,6 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
+       }).pipe(Effect.provide(layerAdapterTest)),
+   );
+ 
+-  it.effect("forks a session from its original directory after the workspace root changes", () =>
+-    Effect.gen(function* () {
+-      const fileSystem = yield* FileSystem.FileSystem;
+-      const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-root-" });
+-      const sourceCursor = "aaaaaaaa-0000-4000-8000-000000000002";
+-      const projectDir = NodePath.join(configDir, "projects", "-old-workspace");
+-      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+-      const entry = (uuid: string, parentUuid: string | null, message: unknown) => ({
+-        type: parentUuid === null ? "user" : "assistant",
+-        uuid,
+-        parentUuid,
+-        sessionId: NATIVE_SESSION,
+-        cwd: "/old-workspace",
+-        isSidechain: false,
+-        timestamp: "2026-10-01T00:00:00.000Z",
+-        message,
+-      });
+-      yield* fileSystem.writeFileString(
+-        NodePath.join(projectDir, `${NATIVE_SESSION}.jsonl`),
+-        [
+-          entry("aaaaaaaa-0000-4000-8000-000000000001", null, { role: "user", content: "hello" }),
+-          entry(sourceCursor, "aaaaaaaa-0000-4000-8000-000000000001", {
+-            role: "assistant",
+-            content: [{ type: "text", text: "inherited answer" }],
+-          }),
+-        ]
+-          .map((entry) => encodeJsonString(entry))
+-          .join("\n"),
+-      );
+-      const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+-        Effect.provide(
+-          ClaudeAdapter.layerQueryRunner.pipe(
+-            Layer.provide(PortScanner.layerTest),
+-            Layer.provide(
+-              Layer.succeed(
+-                ProviderEventLoggers.ProviderEventLoggers,
+-                ProviderEventLoggers.NoOpProviderEventLoggers,
+-              ),
+-            ),
+-          ),
+-        ),
+-      );
+-      const h = yield* makeClaudeHarness({
+-        environment: { CLAUDE_CONFIG_DIR: configDir },
+-        query: { onForkSession: realRunner.forkSession },
+-      });
+-      const now = yield* DateTime.now;
+-      const providerTurnId = ProviderTurnId.make("provider-turn-claude-source");
+-      const targetThreadId = ThreadId.make("thread-claude-fork-target");
+-      const forked = yield* h.runtime.forkThread({
+-        sourceProviderThread: h.providerThread,
+-        sourceProviderTurns: [
+-          {
+-            id: providerTurnId,
+-            providerThreadId: h.providerThread.id,
+-            nodeId: NodeId.make("node-claude-source"),
+-            runAttemptId: RunAttemptId.make("run-attempt-claude-source"),
+-            nativeTurnRef: {
+-              driver: ClaudeAdapter.CLAUDE_PROVIDER,
+-              nativeId: sourceCursor,
+-              strength: "weak",
+-            },
+-            ordinal: 1,
+-            status: "completed",
+-            startedAt: now,
+-            completedAt: now,
+-          },
+-        ],
+-        providerTurnId,
+-        targetThreadId,
+-      });
+-
+-      assert.equal(h.claude.forkCalls()[0]?.sessionId, NATIVE_SESSION);
+-      assert.deepEqual(h.claude.forkCalls()[0]?.options, { upToMessageId: sourceCursor });
+-      const forkedSessionId = forked.nativeThreadRef?.nativeId;
+-      assert.isString(forkedSessionId);
+-      assert.notEqual(forkedSessionId, NATIVE_SESSION);
+-      assert.include(
+-        yield* fileSystem.readFileString(NodePath.join(projectDir, `${forkedSessionId}.jsonl`)),
+-        "inherited answer",
+-      );
+-      assert.equal(forked.forkedFrom?.providerThreadId, h.providerThread.id);
+-      assert.equal(forked.forkedFrom?.providerTurnId, providerTurnId);
+-
+-      yield* h.startTurn("Respond with fork ok", {
+-        providerThread: forked,
+-        appThread: {
+-          id: targetThreadId,
+-          lineage: {
+-            parentThreadId: h.threadId,
+-            relationshipToParent: "fork",
+-            rootThreadId: h.threadId,
+-          },
+-        },
+-      });
+-      assert.equal(h.claude.latestOptions()?.resume, forkedSessionId);
+-      assert.isUndefined(h.claude.latestOptions()?.sessionId);
+-      assert.equal(h.claude.latestOptions()?.cwd, NodePath.resolve("/workspace"));
+-    }).pipe(Effect.provide(layerAdapterTest)),
+-  );
+-
+   it("only accepts enqueues accounted for by the copy's own /compact or task notification", () => {
+     const notification =
+       "<task-notification>\n<task-id>bg</task-id>\n<status>stopped</status>\n</task-notification>";
+@@ -3166,661 +2964,6 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
+       ["u1", "x1", "x2", "rx", "rw", "a5"],
+     );
+   });
+-
+-  it.effect(
+-    "lets native compaction finish first, prepares an idle fork and preserves post-cut work and rollback",
+-    () =>
+-      Effect.gen(function* () {
+-        const fileSystem = yield* FileSystem.FileSystem;
+-        const configDir = yield* fileSystem.makeTempDirectoryScoped({
+-          prefix: "t3-claude-bg-cmp-",
+-        });
+-        const sourceSessionId = "22222222-2222-4222-8222-222222222222";
+-        const projectDir = NodePath.join(configDir, "projects", "-workspace");
+-        yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+-        const sourcePath = NodePath.join(projectDir, `${sourceSessionId}.jsonl`);
+-        const uuid = (index: number) =>
+-          `bbbbbbbb-0000-4000-8000-${String(index).padStart(12, "0")}`;
+-        const entry = (
+-          index: number,
+-          type: "user" | "assistant",
+-          content: unknown,
+-          stopReason?: string,
+-          toolUseResult?: object,
+-        ) =>
+-          encodeJsonString({
+-            type,
+-            toolUseResult,
+-            uuid: uuid(index),
+-            parentUuid: index === 1 ? null : uuid(index - 1),
+-            sessionId: sourceSessionId,
+-            cwd: "/workspace",
+-            isSidechain: false,
+-            timestamp: "2026-12-10T00:00:00.000Z",
+-            message:
+-              type === "user"
+-                ? { role: "user", content }
+-                : { role: "assistant", content, stop_reason: stopReason ?? null },
+-          });
+-        const toolUse = (id: string) => [{ type: "tool_use", id, name: "Bash", input: {} }];
+-        const toolResult = (id: string, text: string) => [
+-          { type: "tool_result", tool_use_id: id, content: text },
+-        ];
+-        const pdfBlock = {
+-          type: "document",
+-          source: {
+-            type: "base64",
+-            media_type: "application/pdf",
+-            data: MINIMAL_PDF.toString("base64"),
+-          },
+-        };
+-        const beforeCut = [
+-          entry(1, "user", [pdfBlock, { type: "text", text: "Run the steps" }]),
+-          entry(2, "assistant", toolUse("tool-1"), "tool_use"),
+-          entry(3, "user", toolResult("tool-1", "step one done"), undefined, {
+-            backgroundTaskId: "job-1",
+-            stdout: "step one done",
+-          }),
+-          entry(4, "assistant", toolUse("tool-2"), "tool_use"),
+-        ];
+-        const afterCut = [
+-          entry(5, "user", [...toolResult("tool-2", "TAIL-FACT"), pdfBlock]),
+-          entry(6, "assistant", [{ type: "text", text: "done" }], "end_turn"),
+-          encodeJsonString({
+-            type: "attachment",
+-            uuid: uuid(9),
+-            parentUuid: uuid(6),
+-            sessionId: sourceSessionId,
+-            attachment: { type: "queued_command", prompt: [pdfBlock] },
+-          }),
+-        ];
+-        yield* fileSystem.writeFileString(sourcePath, `${beforeCut[0]}\n`);
+-
+-        const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+-          Effect.provide(
+-            ClaudeAdapter.layerQueryRunner.pipe(
+-              Layer.provide(PortScanner.layerTest),
+-              Layer.provide(
+-                Layer.succeed(
+-                  ProviderEventLoggers.ProviderEventLoggers,
+-                  ProviderEventLoggers.NoOpProviderEventLoggers,
+-                ),
+-              ),
+-            ),
+-          ),
+-        );
+-        yield* fileSystem.writeFileString(
+-          NodePath.join(configDir, "settings.json"),
+-          '{"precomputeCompactionEnabled":false}',
+-        );
+-        const h = yield* makeClaudeHarness({
+-          environment: { CLAUDE_CONFIG_DIR: configDir },
+-          backgroundCompaction: true,
+-          settings: {
+-            ...DEFAULT_CLAUDE_SETTINGS,
+-            launchArgs: `--settings '{"precomputeCompactionEnabled":true}'`,
+-          },
+-          query: {
+-            sessionId: sourceSessionId,
+-            onForkSession: realRunner.forkSession,
+-            onOpen: (input, ctrl, processIndex) =>
+-              Effect.gen(function* () {
+-                const copyId = input.options.resume;
+-                if (copyId === undefined) return;
+-                const copyPath = NodePath.join(projectDir, `${copyId}.jsonl`);
+-                const copied = (yield* fileSystem.readFileString(copyPath)).trim().split("\n");
+-                const rows = copied.map((line) => JSON.parse(line));
+-                const head = rows.findLast((row) => row.forkedFrom)?.uuid;
+-                const result = rows.find((row) => row.forkedFrom?.messageUuid === uuid(3));
+-                assert.deepEqual(result.toolUseResult, { stdout: "step one done" });
+-                assert.deepEqual(result.message.content, toolResult("tool-1", "step one done"));
+-                yield* fileSystem.writeFileString(
+-                  copyPath,
+-                  `${[
+-                    {
+-                      type: "assistant",
+-                      uuid: uuid(99),
+-                      parentUuid: head,
+-                      sessionId: copyId,
+-                      message: {
+-                        model: "<synthetic>",
+-                        stop_reason: "stop_sequence",
+-                        content: [{ type: "text", text: "No response requested." }],
+-                      },
+-                    },
+-                    { type: "last-prompt", leafUuid: uuid(99), sessionId: copyId },
+-                    {
+-                      type: "system",
+-                      subtype: "compact_boundary",
+-                      uuid: uuid(100),
+-                      parentUuid: null,
+-                      logicalParentUuid: uuid(99),
+-                      compactMetadata: {
+-                        preservedMessages: { uuids: [JSON.parse(copied[0]!).uuid] },
+-                      },
+-                      sessionId: copyId,
+-                    },
+-                    {
+-                      type: "user",
+-                      uuid: uuid(101),
+-                      parentUuid: uuid(100),
+-                      isCompactSummary: true,
+-                      sessionId: copyId,
+-                      message: { role: "user", content: "Summary: step one done." },
+-                    },
+-                    { type: "last-prompt", leafUuid: uuid(101), sessionId: copyId },
+-                  ]
+-                    .map((entry) => encodeJsonString(entry))
+-                    .join("\n")}\n`,
+-                  { flag: "a" },
+-                );
+-                yield* ctrl.emitAll(
+-                  [
+-                    F.compactBoundary(
+-                      { trigger: "manual", pre_tokens: 50_000, post_tokens: 8_000 },
+-                      { uuid: uuid(100), sessionId: copyId },
+-                    ),
+-                    F.result({ uuid: uuid(102), sessionId: copyId, result: "" }),
+-                  ],
+-                  processIndex,
+-                );
+-                yield* ctrl.endProcess(processIndex);
+-              }).pipe(Effect.orDie),
+-            onClose: (_ctrl, processIndex) =>
+-              processIndex === 0
+-                ? fileSystem
+-                    .writeFileString(sourcePath, `${[...beforeCut, ...afterCut].join("\n")}\n`)
+-                    .pipe(Effect.orDie)
+-                : Effect.void,
+-          },
+-        });
+-        yield* h.startTurn("Run the steps");
+-
+-        const prepare = h.runtime.prepareCompaction!({
+-          providerThread: h.providerThread,
+-          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+-        });
+-        // A valid tool result is already available, but a native cut must not pay for a fork.
+-        yield* fileSystem.writeFileString(sourcePath, `${beforeCut.join("\n")}\n`);
+-        const native = yield* prepare.pipe(Effect.forkScoped({ startImmediately: true }));
+-        yield* h.claude.emitTo(
+-          0,
+-          F.compactBoundary(
+-            { trigger: "auto", pre_tokens: 170_000, post_tokens: 40_000 },
+-            { uuid: uuid(197), sessionId: sourceSessionId },
+-          ),
+-        );
+-        assert.isNull(yield* Fiber.join(native));
+-        yield* h.claude.emitTo(
+-          0,
+-          F.result({ uuid: uuid(198), sessionId: sourceSessionId, result: "continue" }),
+-        );
+-        yield* h.awaitTerminal(1);
+-        yield* fileSystem.writeFileString(sourcePath, `${beforeCut[0]}\n`);
+-        yield* h.startTurn("Continue the steps");
+-        const pending = yield* prepare.pipe(Effect.forkScoped({ startImmediately: true }));
+-        yield* h.claude.emitTo(
+-          0,
+-          F.result({ uuid: uuid(199), sessionId: sourceSessionId, result: "step one done" }),
+-        );
+-        yield* h.awaitTerminal(2);
+-        assert.isNull(yield* Fiber.join(pending));
+-        yield* fileSystem.writeFileString(sourcePath, `${beforeCut.join("\n")}\n`);
+-        const prepared = yield* prepare;
+-        assert.isNotNull(prepared);
+-        assert.equal(yield* fileSystem.readFileString(sourcePath), `${beforeCut.join("\n")}\n`);
+-        const applyInput = {
+-          providerThread: {
+-            ...h.providerThread,
+-            nativeMetadata: {
+-              claudeAttachmentBudget: { bytesUsed: 28 * 1024 * 1024, pagesUsed: 100 },
+-            },
+-          },
+-          prepared,
+-          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+-        };
+-        assert.equal(prepared.sourceNativeThreadId, sourceSessionId);
+-        assert.equal(prepared.cutPoint, uuid(3));
+-        assert.equal(prepared.afterTokenCount, 8_000);
+-        assert.equal(prepared.tokensAtCut, 50_000);
+-        assert.notEqual(prepared.nativeThreadId, sourceSessionId);
+-
+-        const [mainQuery, compactionQuery] = h.claude.openedInputs();
+-        assert.equal(compactionQuery?.options.resume, prepared.nativeThreadId);
+-        assert.equal(compactionQuery?.options.model, mainQuery?.options.model);
+-        assert.deepInclude(compactionQuery?.options.settings, {
+-          precomputeCompactionEnabled: false,
+-        });
+-        assert.isTrue(compactionQuery?.untracked);
+-        assert.isFunction(mainQuery?.options.onUserDialog);
+-        for (const key of [
+-          "sessionId",
+-          "resumeSessionAt",
+-          "canUseTool",
+-          "onUserDialog",
+-          "supportedDialogKinds",
+-          "onElicitation",
+-          "hooks",
+-        ]) {
+-          assert.notProperty(compactionQuery?.options ?? {}, key);
+-        }
+-        assert.equal(h.claude.offers()[2]?.message.content, "/compact");
+-        // Applying waits for the turn boundary.
+-        yield* h.startTurn("Finish the steps");
+-        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+-
+-        yield* fileSystem.writeFileString(
+-          sourcePath,
+-          `${[...beforeCut, ...afterCut].join("\n")}\n`,
+-        );
+-        yield* h.claude.emitTo(
+-          0,
+-          F.result({ uuid: uuid(200), sessionId: sourceSessionId, result: "done" }),
+-        );
+-        yield* h.awaitTerminal(3);
+-
+-        // Staleness guards: self-compacted, rewound, unowned sibling branch, externally continued fork.
+-        yield* fileSystem.writeFileString(
+-          sourcePath,
+-          `${[
+-            ...beforeCut,
+-            ...afterCut,
+-            encodeJsonString({
+-              type: "system",
+-              subtype: "compact_boundary",
+-              uuid: uuid(300),
+-              parentUuid: null,
+-              logicalParentUuid: uuid(6),
+-              sessionId: sourceSessionId,
+-            }),
+-          ].join("\n")}\n`,
+-        );
+-        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+-        yield* fileSystem.writeFileString(
+-          sourcePath,
+-          `${[...beforeCut.slice(0, 2), entry(7, "user", "Rewound").replace(`"parentUuid":"${uuid(6)}"`, `"parentUuid":"${uuid(2)}"`)].join("\n")}\n`,
+-        );
+-        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+-        yield* fileSystem.writeFileString(
+-          sourcePath,
+-          `${[
+-            ...beforeCut,
+-            encodeJsonString({
+-              ...JSON.parse(entry(7, "assistant", toolUse("tool-3"), "tool_use")),
+-              parentUuid: uuid(4),
+-            }),
+-            entry(8, "user", toolResult("tool-3", "SIBLING-FACT")),
+-            ...afterCut,
+-          ].join("\n")}\n`,
+-        );
+-        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+-
+-        const forkPath = NodePath.join(projectDir, `${prepared.nativeThreadId}.jsonl`);
+-        const originalFork = yield* fileSystem.readFileString(forkPath);
+-        // An interrupted /compact leaves the synthetic stop without a boundary.
+-        const rows = originalFork.trimEnd().split("\n");
+-        const boundary = rows.findIndex((line) => JSON.parse(line).subtype === "compact_boundary");
+-        const interrupted = rows.slice(0, boundary).join("\n");
+-        yield* fileSystem.writeFileString(forkPath, interrupted);
+-        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+-        yield* h.runtime.discardPreparedCompaction!(prepared);
+-        assert.isFalse(yield* fileSystem.exists(forkPath));
+-        // Another Claude client continued the fork. Neither apply nor cleanup may take it.
+-        const continuedFork = originalFork + entry(9, "user", "another session");
+-        yield* fileSystem.writeFileString(forkPath, continuedFork);
+-        assert.isNull(yield* h.runtime.applyPreparedCompaction!(applyInput));
+-        yield* h.runtime.discardPreparedCompaction!(prepared);
+-        assert.equal(yield* fileSystem.readFileString(forkPath), continuedFork);
+-        yield* fileSystem.writeFileString(forkPath, originalFork);
+-
+-        // Half-written last line at turn end: closing process 0 finishes writing afterCut.
+-        yield* fileSystem.writeFileString(
+-          sourcePath,
+-          `${[...beforeCut, afterCut[0]].join("\n")}\n${afterCut[1]!.slice(0, 40)}`,
+-        );
+-        const applied = yield* h.runtime.applyPreparedCompaction!(applyInput);
+-        assert.equal(applied?.nativeThreadRef?.nativeId, prepared.nativeThreadId);
+-        const retained = applied?.nativeMetadata?.claudeAttachmentBudget;
+-        assert.equal(retained?.pagesUsed, 3);
+-        assert.isAtLeast(retained!.bytesUsed, 3 * pdfBlock.source.data.length);
+-        assert.isBelow(retained!.bytesUsed, 1536);
+-
+-        const copyLines = (yield* fileSystem.readFileString(forkPath))
+-          .trim()
+-          .split("\n")
+-          .map((l) => JSON.parse(l));
+-        const tail = copyLines.slice(copyLines.findIndex((l) => l.uuid === uuid(101)) + 2);
+-        assert.deepEqual(
+-          tail.map((l) => l.forkedFrom?.messageUuid ?? l.type),
+-          [uuid(4), uuid(5), uuid(6), uuid(9), "last-prompt"],
+-        );
+-        assert.equal(tail[0].parentUuid, uuid(101));
+-        assert.equal(tail[4].leafUuid, tail[3].uuid);
+-        assert.include(encodeJsonString(tail[1].message), "TAIL-FACT");
+-
+-        const now = yield* DateTime.now;
+-        const target = {
+-          type: "provider_turn",
+-          checkpointId: CheckpointId.make("checkpoint-bg-compaction"),
+-          appRunOrdinal: 1,
+-          providerTurn: {
+-            id: ProviderTurnId.make("provider-turn-bg-compaction"),
+-            providerThreadId: h.providerThread.id,
+-            nodeId: NodeId.make("node-bg-compaction"),
+-            runAttemptId: RunAttemptId.make("attempt-claude-bg-compaction"),
+-            nativeTurnRef: {
+-              driver: ClaudeAdapter.CLAUDE_PROVIDER,
+-              nativeId: uuid(6),
+-              strength: "weak",
+-            },
+-            ordinal: 1,
+-            status: "completed",
+-            startedAt: now,
+-            completedAt: now,
+-          },
+-        } as const;
+-        const rolledBack = yield* h.runtime.rollbackThread({
+-          providerThread: applied!,
+-          target,
+-          providerThreadTurns: [],
+-        });
+-        assert.equal(rolledBack.providerThread.nativeConversationHeadRef?.nativeId, tail[2].uuid);
+-
+-        // Multi-hop rollback across 5 chained compaction copies.
+-        let newest = { sessionId: prepared.nativeThreadId, uuid: tail[2].uuid as string };
+-        for (let hop = 1; hop <= 5; hop++) {
+-          const nextCopy = {
+-            sessionId: `33333333-3333-4333-8333-${String(hop).padStart(12, "0")}`,
+-            uuid: `cccccccc-0000-4000-8000-${String(hop).padStart(12, "0")}`,
+-          };
+-          yield* fileSystem.writeFileString(
+-            NodePath.join(projectDir, `${nextCopy.sessionId}.jsonl`),
+-            `${encodeJsonString({
+-              type: "assistant",
+-              uuid: nextCopy.uuid,
+-              parentUuid: null,
+-              sessionId: nextCopy.sessionId,
+-              cwd: "/workspace",
+-              isSidechain: false,
+-              timestamp: "2026-12-10T00:00:00.000Z",
+-              message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+-              forkedFrom: { sessionId: newest.sessionId, messageUuid: newest.uuid },
+-            })}\n`,
+-          );
+-          newest = nextCopy;
+-        }
+-        const afterHops = yield* h.runtime.rollbackThread({
+-          providerThread: {
+-            ...applied!,
+-            nativeThreadRef: { ...applied!.nativeThreadRef!, nativeId: newest.sessionId },
+-          },
+-          target,
+-          providerThreadTurns: [],
+-        });
+-        assert.equal(afterHops.providerThread.nativeConversationHeadRef?.nativeId, newest.uuid);
+-      }).pipe(Effect.provide(layerAdapterTest)),
+-  );
+-
+-  it.effect("compacts a copy whose cut still records a background task", () =>
+-    Effect.gen(function* () {
+-      const fileSystem = yield* FileSystem.FileSystem;
+-      const configDir = yield* fileSystem.makeTempDirectoryScoped({
+-        prefix: "t3-claude-bg-cmp-task-",
+-      });
+-      const sourceSessionId = "33333333-3333-4333-8333-333333333333";
+-      const projectDir = NodePath.join(configDir, "projects", "-workspace");
+-      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+-      const sourcePath = NodePath.join(projectDir, `${sourceSessionId}.jsonl`);
+-      const uuid = (index: number) => `cccccccc-0000-4000-8000-${String(index).padStart(12, "0")}`;
+-      const entry = (index: number, type: "user" | "assistant", content: unknown) =>
+-        encodeJsonString({
+-          type,
+-          uuid: uuid(index),
+-          parentUuid: index === 1 ? null : uuid(index - 1),
+-          sessionId: sourceSessionId,
+-          cwd: "/workspace",
+-          isSidechain: false,
+-          timestamp: "2026-12-10T00:00:00.000Z",
+-          message:
+-            type === "user"
+-              ? { role: "user", content }
+-              : { role: "assistant", content, stop_reason: "tool_use" },
+-        });
+-      const transcript = [
+-        entry(1, "user", [{ type: "text", text: "Start the build in the background" }]),
+-        entry(2, "assistant", [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }]),
+-        encodeJsonString({
+-          ...JSON.parse(
+-            entry(3, "user", [
+-              { type: "tool_result", tool_use_id: "tool-1", content: "Running in background" },
+-            ]),
+-          ),
+-          toolUseResult: { backgroundTaskId: "bg-build" },
+-        }),
+-        entry(4, "assistant", [{ type: "tool_use", id: "tool-2", name: "Bash", input: {} }]),
+-      ];
+-      yield* fileSystem.writeFileString(sourcePath, `${transcript[0]}\n`);
+-
+-      const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+-        Effect.provide(
+-          ClaudeAdapter.layerQueryRunner.pipe(
+-            Layer.provide(PortScanner.layerTest),
+-            Layer.provide(
+-              Layer.succeed(
+-                ProviderEventLoggers.ProviderEventLoggers,
+-                ProviderEventLoggers.NoOpProviderEventLoggers,
+-              ),
+-            ),
+-          ),
+-        ),
+-      );
+-      const h = yield* makeClaudeHarness({
+-        environment: { CLAUDE_CONFIG_DIR: configDir },
+-        backgroundCompaction: true,
+-        settings: { ...DEFAULT_CLAUDE_SETTINGS, autoCompactWindow: "120000" },
+-        runtimePolicy: { cwd: configDir },
+-        query: {
+-          sessionId: sourceSessionId,
+-          onForkSession: realRunner.forkSession,
+-          onOpen: (input, ctrl, processIndex) =>
+-            Effect.gen(function* () {
+-              const copyId = input.options.resume;
+-              if (copyId === undefined) return;
+-              // Recorded from Claude Code 2.1.321: the copy first reports the inherited job,
+-              // settles that with its own result, and only then runs the queued /compact.
+-              yield* ctrl.emitAll(
+-                [
+-                  F.taskNotification({
+-                    taskId: "bg-build",
+-                    toolUseId: "tool-1",
+-                    status: "stopped",
+-                    sessionId: copyId,
+-                  }),
+-                  F.result({ uuid: uuid(100), sessionId: copyId, result: "" }),
+-                  F.compactBoundary(
+-                    { trigger: "manual", pre_tokens: 50_000, post_tokens: 8_000 },
+-                    { uuid: uuid(101), sessionId: copyId },
+-                  ),
+-                  F.result({ uuid: uuid(102), sessionId: copyId, result: "" }),
+-                ],
+-                processIndex,
+-              );
+-              yield* ctrl.endProcess(processIndex);
+-            }),
+-        },
+-      });
+-      yield* h.startTurn("Start the build in the background");
+-      yield* h.claude.emitTo(
+-        0,
+-        F.result({ uuid: uuid(99), sessionId: sourceSessionId, result: "started" }),
+-      );
+-      yield* h.awaitTerminal(1);
+-      yield* fileSystem.writeFileString(sourcePath, `${transcript.join("\n")}\n`);
+-
+-      const prepare = h.runtime.prepareCompaction!({
+-        providerThread: h.providerThread,
+-        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+-      });
+-      const projectSettings = NodePath.join(configDir, ".claude");
+-      yield* fileSystem.makeDirectory(projectSettings);
+-      const userSettings = NodePath.join(configDir, "settings.json");
+-      const settings = NodePath.join(projectSettings, "settings.json");
+-      const localSettings = NodePath.join(projectSettings, "settings.local.json");
+-      yield* fileSystem.writeFileString(userSettings, '{"precomputeCompactionEnabled":false}');
+-      assert.isNull(yield* prepare);
+-      yield* fileSystem.writeFileString(userSettings, '{"precomputeCompactionEnabled":true}');
+-      yield* fileSystem.writeFileString(settings, '{"precomputeCompactionEnabled":false}');
+-      assert.isNull(yield* prepare);
+-      yield* fileSystem.writeFileString(settings, '{"precomputeCompactionEnabled":true}');
+-      yield* fileSystem.writeFileString(localSettings, '{"precomputeCompactionEnabled":false}');
+-      assert.isNull(yield* prepare);
+-      assert.lengthOf(h.claude.openedInputs(), 1);
+-      yield* fileSystem.writeFileString(localSettings, "{}");
+-      const prepared = yield* prepare;
+-      assert.isNotNull(prepared);
+-      assert.equal(prepared.afterTokenCount, 8_000);
+-      assert.equal(prepared.tokensAtCut, 50_000);
+-    }).pipe(Effect.provide(layerAdapterTest)),
+-  );
+-
+-  it.effect("removes a failed copy that only answered an inherited task notification", () =>
+-    Effect.gen(function* () {
+-      const fileSystem = yield* FileSystem.FileSystem;
+-      const configDir = yield* fileSystem.makeTempDirectoryScoped({
+-        prefix: "t3-claude-bg-cmp-notified-",
+-      });
+-      const sourceSessionId = "44444444-4444-4444-8444-444444444444";
+-      const projectDir = NodePath.join(configDir, "projects", "-workspace");
+-      yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+-      const sourcePath = NodePath.join(projectDir, `${sourceSessionId}.jsonl`);
+-      const uuid = (index: number) => `dddddddd-0000-4000-8000-${String(index).padStart(12, "0")}`;
+-      const entry = (index: number, type: "user" | "assistant", content: unknown) =>
+-        encodeJsonString({
+-          type,
+-          uuid: uuid(index),
+-          parentUuid: index === 1 ? null : uuid(index - 1),
+-          sessionId: sourceSessionId,
+-          cwd: "/workspace",
+-          isSidechain: false,
+-          timestamp: "2026-12-10T00:00:00.000Z",
+-          message:
+-            type === "user"
+-              ? { role: "user", content }
+-              : { role: "assistant", content, stop_reason: "end_turn" },
+-        });
+-      const transcript = [
+-        entry(1, "user", [{ type: "text", text: "Summarize the repository" }]),
+-        entry(2, "assistant", [{ type: "text", text: "It is a small CLI." }]),
+-      ];
+-      yield* fileSystem.writeFileString(sourcePath, `${transcript[0]}\n`);
+-      const realRunner = yield* ClaudeAdapter.ClaudeAgentSdkQueryRunner.pipe(
+-        Effect.provide(
+-          ClaudeAdapter.layerQueryRunner.pipe(
+-            Layer.provide(PortScanner.layerTest),
+-            Layer.provide(
+-              Layer.succeed(
+-                ProviderEventLoggers.ProviderEventLoggers,
+-                ProviderEventLoggers.NoOpProviderEventLoggers,
+-              ),
+-            ),
+-          ),
+-        ),
+-      );
+-      let copyPath: string | undefined;
+-      const notification =
+-        "<task-notification>\n<task-id>bg-build</task-id>\n<status>stopped</status>\n" +
+-        "<summary>Background shell command didn't finish before the previous session ended</summary>\n" +
+-        "</task-notification>";
+-      const h = yield* makeClaudeHarness({
+-        environment: { CLAUDE_CONFIG_DIR: configDir },
+-        backgroundCompaction: true,
+-        settings: { ...DEFAULT_CLAUDE_SETTINGS, autoCompactWindow: "120000" },
+-        runtimePolicy: { cwd: configDir },
+-        query: {
+-          sessionId: sourceSessionId,
+-          onForkSession: realRunner.forkSession,
+-          onOpen: (input, ctrl, processIndex) =>
+-            Effect.gen(function* () {
+-              const copyId = input.options.resume;
+-              if (copyId === undefined) return;
+-              copyPath = NodePath.join(projectDir, `${copyId}.jsonl`);
+-              const copied = (yield* fileSystem.readFileString(copyPath)).trimEnd().split("\n");
+-              const head = JSON.parse(copied.findLast((line) => line.includes('"uuid"'))!).uuid;
+-              // Recorded from Claude Code 2.1.321: an inherited job's notification is queued and
+-              // written as a system-origin user entry before /compact, which then never compacts.
+-              const written = [
+-                {
+-                  type: "queue-operation",
+-                  operation: "enqueue",
+-                  sessionId: copyId,
+-                  content: notification,
+-                },
+-                { type: "queue-operation", operation: "dequeue", sessionId: copyId },
+-                {
+-                  type: "queue-operation",
+-                  operation: "enqueue",
+-                  sessionId: copyId,
+-                  content: "/compact",
+-                },
+-                {
+-                  type: "user",
+-                  uuid: uuid(50),
+-                  parentUuid: head,
+-                  isSidechain: false,
+-                  sessionId: copyId,
+-                  origin: { kind: "task-notification" },
+-                  promptSource: "system",
+-                  queueSkipAttachments: true,
+-                  queueTranscriptOnly: true,
+-                  message: { role: "user", content: notification },
+-                },
+-                { type: "queue-operation", operation: "dequeue", sessionId: copyId },
+-              ];
+-              yield* fileSystem.writeFileString(
+-                copyPath,
+-                `${[...copied, ...written.map((row) => encodeJsonString(row))].join("\n")}\n`,
+-              );
+-              yield* ctrl.emitAll(
+-                [
+-                  F.taskNotification({
+-                    taskId: "bg-build",
+-                    toolUseId: "tool-1",
+-                    status: "stopped",
+-                    sessionId: copyId,
+-                  }),
+-                  F.result({ uuid: uuid(100), sessionId: copyId, result: "" }),
+-                  F.result({ uuid: uuid(101), sessionId: copyId, result: "" }),
+-                ],
+-                processIndex,
+-              );
+-              yield* ctrl.endProcess(processIndex);
+-            }).pipe(Effect.orDie),
+-        },
+-      });
+-      yield* h.startTurn("Summarize the repository");
+-      yield* h.claude.emitTo(
+-        0,
+-        F.result({ uuid: uuid(99), sessionId: sourceSessionId, result: "done" }),
+-      );
+-      yield* h.awaitTerminal(1);
+-      yield* fileSystem.writeFileString(sourcePath, `${transcript.join("\n")}\n`);
+-
+-      const exit = yield* Effect.exit(
+-        Effect.scoped(
+-          h.runtime.prepareCompaction!({
+-            providerThread: h.providerThread,
+-            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+-          }),
+-        ),
+-      );
+-      assert.isTrue(Exit.isFailure(exit));
+-      assert.include(String(exit), "did not report the copy's size");
+-      assert.isDefined(copyPath);
+-      assert.isTrue(yield* fileSystem.exists(sourcePath));
+-      // The copy holds only inherited history and Claude's own notification; nothing else owns it.
+-      assert.isFalse(yield* fileSystem.exists(copyPath!));
+-    }).pipe(Effect.provide(layerAdapterTest)),
+-  );
+ });
+ 
+ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts
+index 7918c39..1a7a590 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts
+@@ -346,7 +346,9 @@ export const layerQueryRunner: Layer.Layer<
+     const cache = yield* Cache.makeWith(
+       (_key: "runner") =>
+         Effect.tryPromise({
+-          try: () => import("./ClaudeAdapter.ts"),
++          // Remy: the agent-SDK runner is not part of this build (JARA-360).
++          try: (): Promise<typeof import("./ClaudeAdapter.ts")> =>
++            Promise.reject(new Error("Claude sessions are not available in Remy's Code helper.")),
+           catch: (cause) => new ClaudeAgentSdkQueryRunnerError({ cause, method: "load" }),
+         }).pipe(
+           Effect.flatMap(({ makeClaudeQueryRunner }) =>
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts
+index 44b46d9..2ba88e1 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts
+@@ -28,7 +28,6 @@ import {
+   ClaudeAgentSdkQueryRunner,
+   type ClaudeAgentSdkBindings,
+   type ClaudeAgentSdkQueryOpenInput,
+-  layerQueryRunner,
+   makeClaudeDescendantPoll,
+   makeLayerQueryRunner,
+   selectMarkedMacOsDescendants,
+@@ -866,61 +865,4 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
+       assert.equal(yield* exitCode(NodePath.join(dir, "missing")), 125);
+     }),
+   );
+-
+-  it.effect("marks the CLI's jobs with its thread and counts it as an agent until it exits", () => {
+-    let runningAgents = 0;
+-    let releaseAgent!: () => void;
+-    const agentReleased = new Promise<void>((resolve) => (releaseAgent = resolve));
+-    const runner = layerQueryRunner.pipe(
+-      Layer.provide(
+-        Layer.effect(
+-          PortScanner.PortDiscovery,
+-          Effect.gen(function* () {
+-            const base = yield* PortScanner.PortDiscovery;
+-            return {
+-              ...base,
+-              trackAgent: () => {
+-                runningAgents += 1;
+-                return () => {
+-                  runningAgents -= 1;
+-                  releaseAgent();
+-                };
+-              },
+-            };
+-          }),
+-        ).pipe(Layer.provide(PortScanner.layerTest)),
+-      ),
+-      Layer.provide(
+-        Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+-      ),
+-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+-    );
+-    return Effect.gen(function* () {
+-      const cli = fakeClaudeCli(
+-        [
+-          'dir=$(dirname "$0")',
+-          `printf '%s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" > "$dir/thread"`,
+-          "cat > /dev/null",
+-        ].join("\n"),
+-      );
+-      const dir = NodePath.dirname(cli);
+-      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "thread")]);
+-      yield* Effect.addFinalizer(() =>
+-        Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+-      );
+-      const threadRead = new Promise<string>((resolve) => {
+-        let thread = "";
+-        NodeFS.createReadStream(NodePath.join(dir, "thread"), "utf8")
+-          .on("data", (chunk) => (thread += chunk))
+-          .once("end", () => resolve(thread));
+-      });
+-
+-      const session = yield* openFakeCli(cli);
+-      assert.equal(yield* Effect.promise(() => threadRead), "thread-fake-cli thread-fake-cli");
+-      assert.equal(runningAgents, 1);
+-      yield* session.close;
+-      yield* Effect.promise(() => agentReleased);
+-      assert.equal(runningAgents, 0);
+-    }).pipe(Effect.provide(runner));
+-  });
+ });
+diff --git a/apps/server/src/provider/Drivers/ClaudeDriver.ts b/apps/server/src/provider/Drivers/ClaudeDriver.ts
+deleted file mode 100644
+index fc3a377..0000000
+--- a/apps/server/src/provider/Drivers/ClaudeDriver.ts
++++ /dev/null
+@@ -1,583 +0,0 @@
+-import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+-import * as Cache from "effect/Cache";
+-import type * as Cause from "effect/Cause";
+-import * as DateTime from "effect/DateTime";
+-import * as Duration from "effect/Duration";
+-import * as SecureRandom from "effect/crypto/SecureRandom";
+-import * as Effect from "effect/Effect";
+-import * as Exit from "effect/Exit";
+-import * as FileSystem from "effect/FileSystem";
+-import * as Path from "effect/Path";
+-import * as Queue from "effect/Queue";
+-import * as Ref from "effect/Ref";
+-import * as Schema from "effect/Schema";
+-import * as Stream from "effect/Stream";
+-import { HttpClient } from "effect/http";
+-import { ChildProcessSpawner } from "effect/process";
+-import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
+-
+-import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
+-import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+-import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+-import * as ServerConfig from "../../config.ts";
+-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+-import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
+-import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+-import {
+-  ClaudeAgentSdkQueryRunnerError,
+-  ClaudeProviderCapabilities,
+-  type ClaudeAdapterDriverEnv,
+-} from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+-import { ProviderDriverError } from "../Errors.ts";
+-import { claudeUsageReader } from "./claudeUsage.ts";
+-import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
+-import * as ClaudeResetCredits from "../claudeResetCredits.ts";
+-import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
+-import {
+-  checkClaudeProviderStatus,
+-  makePendingClaudeProvider,
+-  probeClaudeCapabilities,
+-  probeClaudeWorkspaceSnapshot,
+-  type ClaudeCapabilitiesProbe,
+-} from "../ClaudeProvider.ts";
+-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+-import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+-import {
+-  resolveClaudeModelCatalog,
+-  scopeClaudeUpgradeMessageToChannel,
+-} from "../ClaudeModelCatalog.ts";
+-import {
+-  makeClaudeCodeModelRoutes,
+-  resolveClaudeModelSettingsKey,
+-} from "../ClaudeCodeModelRoutes.ts";
+-import {
+-  defaultProviderContinuationIdentity,
+-  type ProviderDriver,
+-  type ProviderInstance,
+-} from "@t3tools/provider-core/server/driver";
+-import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+-import { enrichProviderSnapshotWithVersionAdvisory } from "@t3tools/provider-core/server/maintenanceResolver";
+-import {
+-  haveProviderSnapshotSettingsChanged,
+-  makeProviderSnapshotSettingsSource,
+-  type ProviderSnapshotSettings,
+-} from "@t3tools/provider-core/server/snapshotSettings";
+-import {
+-  makeClaudeCapabilitiesCacheKey,
+-  makeClaudeContinuationGroupKey,
+-  makeClaudeEnvironment,
+-  mergeClaudeProcessEnvironment,
+-  resolveClaudeHomePath,
+-} from "./ClaudeHome.ts";
+-import { makeClaudeAuth } from "../ClaudeAuth.ts";
+-import * as HostProcess from "@t3tools/shared/HostProcess";
+-import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
+-const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
+-
+-const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
+-const CAPABILITIES_PROBE_TTL = Duration.minutes(5);
+-
+-const withoutUsage = (capabilities: ClaudeCapabilitiesProbe): ClaudeCapabilitiesProbe => {
+-  const result = { ...capabilities };
+-  delete result.usage;
+-  return result;
+-};
+-
+-export type ClaudeDriverEnv =
+-  | ClaudeAdapterDriverEnv
+-  | ProviderHost.ProviderHost
+-  | ChildProcessSpawner.ChildProcessSpawner
+-  | ResetCreditCoordinator.ResetCreditCoordinator
+-  | SecureRandom.SecureRandom
+-  | FileSystem.FileSystem
+-  | HttpClient.HttpClient
+-  | ProviderLatestVersions.ProviderLatestVersions
+-  | ModelCatalog.ModelCatalog
+-  | Path.Path
+-  | ProviderEventLoggers.ProviderEventLoggers
+-  | ServerConfig.ServerConfig;
+-
+-export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.Path> = {
+-  driverKind: DRIVER_KIND,
+-  metadata: {
+-    displayName: "Claude",
+-    supportsMultipleInstances: true,
+-  },
+-  configSchema: ClaudeSettings,
+-  defaultConfig: (): ClaudeSettings => decodeClaudeSettings({}),
+-  usage: claudeUsageReader,
+-  create: Effect.fn("ClaudeDriver.create")(function* ({
+-    instanceId,
+-    displayName,
+-    accentColor,
+-    environment,
+-    enabled,
+-    usageAccess = Effect.succeed(false),
+-    config,
+-  }) {
+-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+-    const fileSystem = yield* FileSystem.FileSystem;
+-    const path = yield* Path.Path;
+-    const host = yield* ProviderHost.ProviderHost;
+-    // The server cwd is $HOME in packaged desktop builds, and `claude`
+-    // wrappers that scope themselves to their cwd refuse to run there.
+-    const { stateDir } = yield* ServerConfig.ServerConfig;
+-    const httpClient = yield* HttpClient.HttpClient;
+-    const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+-    const resetCreditCoordinator = yield* ResetCreditCoordinator.ResetCreditCoordinator;
+-    const catalogService = yield* ModelCatalog.ModelCatalog;
+-    const modelCatalog = catalogService
+-      .current(DRIVER_KIND)
+-      .pipe(Effect.map(resolveClaudeModelCatalog));
+-    const processEnv = yield* mergeClaudeProcessEnvironment(
+-      { ...config, enabled },
+-      environment,
+-      process.env,
+-    );
+-    const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
+-      driverKind: DRIVER_KIND,
+-      instanceId,
+-    });
+-    const homeDirectory = yield* HostProcess.HomeDirectory;
+-    const effectiveConfig = {
+-      ...config,
+-      enabled,
+-      binaryPath: expandHomePath(config.binaryPath, homeDirectory),
+-    } satisfies ClaudeSettings;
+-    const resolveMaintenance = yield* makeClaudeMaintenanceResolution({
+-      binaryPath: effectiveConfig.binaryPath,
+-      env: processEnv,
+-      npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
+-    }).pipe(
+-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+-      Effect.provideService(FileSystem.FileSystem, fileSystem),
+-      Effect.provideService(Path.Path, path),
+-      Effect.provideService(HttpClient.HttpClient, httpClient),
+-    );
+-    const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig, processEnv);
+-    const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv);
+-    const accountConfigPath = yield* ClaudeResetCredits.claudeAccountConfigPath(
+-      effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
+-        ? configDir
+-        : undefined,
+-    );
+-    const stampInstanceIdentity = withInstanceIdentity({
+-      instanceId,
+-      driverKind: DRIVER_KIND,
+-      displayName,
+-      accentColor,
+-      continuationGroupKey,
+-    });
+-    // The vendor install script puts `claude` where the default binary path finds it.
+-    const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+-    const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
+-      ...stampInstanceIdentity(provider),
+-      setup: { canAuthenticate: true, canInstall },
+-    });
+-
+-    const scopedLimitNames = yield* makeClaudeScopedLimitNames;
+-    // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
+-    const customHome =
+-      effectiveConfig.homePath.trim().length > 0 ||
+-      processEnv.CLAUDE_CONFIG_DIR !== (yield* HostProcess.Environment).CLAUDE_CONFIG_DIR;
+-    // Only a successful probe records routes, so a failed one never sends turns back to slugs
+-    // the backend rejects.
+-    const modelRoutes = yield* makeClaudeCodeModelRoutes(
+-      (cwd) =>
+-        resolveClaudeModelSettingsKey(
+-          customHome ? ["project", "local"] : ["user", "project", "local"],
+-          cwd,
+-        ).pipe(
+-          Effect.provideService(FileSystem.FileSystem, fileSystem),
+-          Effect.provideService(Path.Path, path),
+-        ),
+-      stateDir,
+-    );
+-    // Retain reports until the registry subscribes; end its listener on teardown.
+-    const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
+-    yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+-    const orchestrationAdapter = yield* makeLazyProviderAdapter({
+-      instanceId,
+-      driver: DRIVER_KIND,
+-      hasNeedsOwnTurn: true,
+-      getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
+-      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+-      loadModule: () => import("../../orchestration-v2/Adapters/ClaudeAdapter.ts"),
+-      create: ({ createClaudeAdapter }) =>
+-        createClaudeAdapter(
+-          {
+-            instanceId,
+-            displayName,
+-            accentColor,
+-            environment,
+-            enabled,
+-            config,
+-          },
+-          {
+-            scopedLimitNames,
+-            onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+-            onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
+-            modelCatalog,
+-            routeModelCatalog: modelRoutes.route,
+-          },
+-        ),
+-    });
+-    const textGeneration = yield* makeClaudeTextGeneration(
+-      effectiveConfig,
+-      processEnv,
+-      modelCatalog,
+-      modelRoutes.route,
+-    );
+-
+-    // The organization ID comes from Claude's sign-in file, which T3 reads only with usage access.
+-    const readOrganizationId = usageAccess.pipe(
+-      Effect.flatMap((allowed) =>
+-        allowed ? ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath) : Effect.undefined,
+-      ),
+-    );
+-    // Per-instance capabilities cache: keyed on binary + resolved HOME so
+-    // account-specific probes never share auth metadata across instances.
+-    // A transient miss may reuse the last account once, but its usage windows keep their age.
+-    const lastGoodCapabilities = yield* Ref.make<ClaudeCapabilitiesProbe | undefined>(undefined);
+-    const capabilitiesProbeCache = yield* Cache.makeWith(
+-      () =>
+-        probeClaudeCapabilities(effectiveConfig, processEnv, stateDir).pipe(
+-          Effect.zipWith(readOrganizationId, (capabilities, workspaceId) => ({
+-            _tag: "fresh" as const,
+-            capabilities:
+-              workspaceId === undefined ? capabilities : { ...capabilities, workspaceId },
+-          })),
+-          Effect.tap(({ capabilities }) =>
+-            Ref.set(lastGoodCapabilities, capabilities).pipe(
+-              Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
+-            ),
+-          ),
+-          Effect.ensuring(modelRoutes.settle),
+-          Effect.catch((error) =>
+-            Ref.getAndSet(lastGoodCapabilities, undefined).pipe(
+-              Effect.flatMap((capabilities) =>
+-                capabilities === undefined
+-                  ? Effect.fail(error)
+-                  : readOrganizationId.pipe(
+-                      Effect.flatMap((workspaceId) =>
+-                        workspaceId === capabilities.workspaceId
+-                          ? Effect.succeed({
+-                              _tag: "fallback" as const,
+-                              capabilities: withoutUsage(capabilities),
+-                            })
+-                          : Effect.fail(error),
+-                      ),
+-                    ),
+-              ),
+-            ),
+-          ),
+-          Effect.provideService(FileSystem.FileSystem, fileSystem),
+-          Effect.provideService(Path.Path, path),
+-        ),
+-      {
+-        capacity: 1,
+-        timeToLive: (exit) =>
+-          // Only fresh usage earns the TTL; failures, fallbacks and usage-less probes retry.
+-          Exit.isSuccess(exit) &&
+-          exit.value._tag === "fresh" &&
+-          exit.value.capabilities.usage !== undefined
+-            ? CAPABILITIES_PROBE_TTL
+-            : Duration.zero,
+-      },
+-    );
+-    const capabilitiesCacheKey = yield* makeClaudeCapabilitiesCacheKey(
+-      effectiveConfig,
+-      stateDir,
+-      processEnv,
+-    );
+-    // A probe holds the organization ID only if access was allowed, so a changed answer probes again.
+-    const resolveCapabilities = usageAccess.pipe(
+-      Effect.flatMap((allowed) =>
+-        Cache.get(capabilitiesProbeCache, `${capabilitiesCacheKey}\0${allowed}`),
+-      ),
+-      Effect.map((result) => result.capabilities),
+-    );
+-
+-    const checkProvider = catalogService.refreshInBackground.pipe(
+-      Effect.andThen(
+-        modelCatalog.pipe(
+-          Effect.flatMap((catalog) =>
+-            checkClaudeProviderStatus(
+-              effectiveConfig,
+-              () => resolveCapabilities,
+-              processEnv,
+-              stateDir,
+-              catalog,
+-              scopedLimitNames,
+-              // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
+-              (version) =>
+-                usageAccess.pipe(
+-                  Effect.flatMap((allowed) =>
+-                    allowed
+-                      ? ClaudeResetCredits.readClaudeResetCredits(configDir, version)
+-                      : Effect.undefined,
+-                  ),
+-                  Effect.provideService(HttpClient.HttpClient, httpClient),
+-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+-                  Effect.provideService(Path.Path, path),
+-                ),
+-            ),
+-          ),
+-          Effect.tap((provider) =>
+-            provider.auth.status === "unauthenticated"
+-              ? Cache.invalidateAll(capabilitiesProbeCache)
+-              : Effect.void,
+-          ),
+-          Effect.map(stampIdentity),
+-        ),
+-      ),
+-      // Disabled, failed version checks and interruption never reach the probe.
+-      Effect.ensuring(modelRoutes.settle),
+-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+-      Effect.provideService(FileSystem.FileSystem, fileSystem),
+-      Effect.provideService(Path.Path, path),
+-    );
+-
+-    let readCurrentSnapshot: Effect.Effect<ServerProvider | undefined> = Effect.undefined;
+-    const checkUsageLimits = Effect.gen(function* () {
+-      if (!effectiveConfig.enabled) return undefined;
+-      const current = yield* readCurrentSnapshot;
+-      const version = current?.version ?? undefined;
+-      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+-      const probed = yield* probeClaudeCapabilities(
+-        effectiveConfig,
+-        processEnv,
+-        stateDir,
+-        "usageOnly",
+-      ).pipe(Effect.result);
+-      if (probed._tag === "Failure") {
+-        return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+-      }
+-      const capabilities = probed.success;
+-      const usesSavedOAuth =
+-        Boolean(capabilities.subscriptionType) &&
+-        !capabilities.apiKeySource &&
+-        !processEnv.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+-      const workspaceId = usesSavedOAuth ? yield* readOrganizationId : undefined;
+-      const auth =
+-        capabilities.email || workspaceId
+-          ? {
+-              ...(capabilities.email ? { email: capabilities.email } : {}),
+-              ...(workspaceId ? { workspaceId } : {}),
+-            }
+-          : undefined;
+-      const switchedAccount =
+-        (capabilities.email !== undefined &&
+-          current?.auth.email !== undefined &&
+-          capabilities.email.toLowerCase() !== current.auth.email.toLowerCase()) ||
+-        (workspaceId !== undefined &&
+-          current?.auth.workspaceId !== undefined &&
+-          workspaceId !== current.auth.workspaceId);
+-      if (switchedAccount) {
+-        yield* Ref.set(lastGoodCapabilities, undefined);
+-        yield* Cache.invalidateAll(capabilitiesProbeCache);
+-      }
+-      if (!capabilities.usage) {
+-        return {
+-          usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
+-          ...(auth ? { auth } : {}),
+-        };
+-      }
+-      const usageLimits = yield* recordClaudeUsageResponse(scopedLimitNames, {
+-        response: capabilities.usage,
+-        checkedAt: capabilities.usageCheckedAt ?? checkedAt,
+-      });
+-      // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
+-      const resetCredits =
+-        usesSavedOAuth && !usageLimits.unavailable && version && (yield* usageAccess)
+-          ? yield* ClaudeResetCredits.readClaudeResetCredits(configDir, version)
+-          : undefined;
+-      return {
+-        usageLimits: resetCredits ? { ...usageLimits, resetCredits } : usageLimits,
+-        ...(auth ? { auth } : {}),
+-      };
+-    }).pipe(
+-      Effect.provideService(HttpClient.HttpClient, httpClient),
+-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+-      Effect.provideService(FileSystem.FileSystem, fileSystem),
+-      Effect.provideService(Path.Path, path),
+-    );
+-
+-    const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
+-    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<ClaudeSettings>>({
+-      resolveMaintenance,
+-      getSettings: snapshotSettings.getSettings,
+-      streamSettings: snapshotSettings.streamSettings,
+-      haveSettingsChanged: haveProviderSnapshotSettingsChanged,
+-      initialSnapshot: (settings) =>
+-        modelCatalog.pipe(
+-          Effect.flatMap((catalog) => makePendingClaudeProvider(settings.provider, catalog)),
+-          Effect.map(stampIdentity),
+-        ),
+-      checkProvider,
+-      checkUsageLimits,
+-      invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
+-      awaitEnrichmentOnRefresh: true,
+-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
+-        resolveMaintenance().pipe(
+-          Effect.flatMap((maintenanceCapabilities) =>
+-            enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
+-              enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
+-            }),
+-          ),
+-          Effect.zipWith(modelCatalog, (enrichedSnapshot, catalog) =>
+-            scopeClaudeUpgradeMessageToChannel(catalog, enrichedSnapshot),
+-          ),
+-          Effect.provideService(HttpClient.HttpClient, httpClient),
+-          Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+-          Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
+-        ),
+-    }).pipe(
+-      Effect.mapError(
+-        (cause) =>
+-          new ProviderDriverError({
+-            driver: DRIVER_KIND,
+-            instanceId,
+-            detail: `Failed to build Claude snapshot: ${cause.message ?? String(cause)}`,
+-            cause,
+-          }),
+-      ),
+-    );
+-    readCurrentSnapshot = snapshot.getSnapshot;
+-
+-    const auth = yield* makeClaudeAuth({
+-      instanceId,
+-      credentialKey: continuationGroupKey,
+-      binaryPath: effectiveConfig.binaryPath,
+-      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+-      onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+-        Effect.andThen(snapshot.refresh),
+-        Effect.ignore,
+-      ),
+-    });
+-
+-    // Same rules as Codex: serialised on the config directory that holds the
+-    // login, one request id kept until Claude answers (a cooldown or rate
+-    // limit is an answer), then a re-probe.
+-    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = Effect.fn(
+-      "ClaudeDriver.consumeResetCredit",
+-    )(
+-      function* (creditId) {
+-        const current = yield* snapshot.getSnapshot;
+-        const credits = current.usageLimits?.resetCredits;
+-        const grantId =
+-          creditId === undefined
+-            ? credits?.nextCreditId
+-            : credits?.options?.some((option) => option.creditId === creditId)
+-              ? creditId
+-              : undefined;
+-        if (!grantId || !current.version) return "noCredit" as const;
+-        const version = current.version;
+-        return yield* resetCreditCoordinator.redeem(
+-          configDir,
+-          (requestId) =>
+-            ClaudeResetCredits.consumeClaudeResetCredit({
+-              configDir,
+-              accountConfigPath,
+-              version,
+-              grantId,
+-              requestId,
+-            }),
+-          ClaudeResetCredits.isSettledClaudeResetCreditFailure,
+-        );
+-      },
+-      Effect.provideService(HttpClient.HttpClient, httpClient),
+-      Effect.provideService(FileSystem.FileSystem, fileSystem),
+-      Effect.provideService(Path.Path, path),
+-      Effect.mapError(
+-        (cause) =>
+-          new ProviderDriverError({
+-            driver: DRIVER_KIND,
+-            instanceId,
+-            detail:
+-              cause._tag === "ClaudeResetCreditError"
+-                ? cause.message
+-                : "Claude could not redeem the reset.",
+-            cause,
+-          }),
+-      ),
+-      Effect.tap((outcome) =>
+-        ResetCreditCoordinator.refreshAfterRedemption({
+-          outcome,
+-          getSnapshot: snapshot.getSnapshot,
+-          refresh: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+-            Effect.andThen(snapshot.refresh),
+-          ),
+-        }).pipe(
+-          Effect.filterOrFail(
+-            (confirmed) => confirmed,
+-            () =>
+-              new ProviderDriverError({
+-                driver: DRIVER_KIND,
+-                instanceId,
+-                detail:
+-                  "The reset was applied, but Claude could not confirm the new limits. Refresh to check.",
+-              }),
+-          ),
+-        ),
+-      ),
+-    );
+-
+-    return {
+-      instanceId,
+-      driverKind: DRIVER_KIND,
+-      continuationIdentity: {
+-        ...fallbackContinuationIdentity,
+-        continuationKey: continuationGroupKey,
+-      },
+-      // macOS keys logins by the literal config directory, even across symlinks.
+-      ...((yield* HostProcess.Platform) === "darwin" && { usageLimitKey: configDir }),
+-      displayName,
+-      accentColor,
+-      enabled,
+-      snapshot,
+-      invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
+-      workspaceRescans: Stream.fromQueue(workspaceRescans),
+-      // Unreadable settings report no limit; the thread's own notice covers a refused mode.
+-      runtimeModeLimitsForCwd: (cwd: string) =>
+-        Effect.tryPromise({
+-          try: () => import("../../orchestration-v2/Adapters/ClaudeModeAvailability.ts"),
+-          catch: (cause) =>
+-            new ClaudeAgentSdkQueryRunnerError({ cause, method: "resolveSettings" }),
+-        }).pipe(
+-          Effect.flatMap(({ resolveClaudeModeAvailability }) =>
+-            resolveClaudeModeAvailability({
+-              settings: effectiveConfig,
+-              homePath: configDir,
+-              customHome,
+-              cwd,
+-              fileSystem,
+-              path,
+-            }),
+-          ),
+-          Effect.map((availability) =>
+-            availability.autoDisabledBy === undefined
+-              ? []
+-              : [{ mode: "auto" as const, reason: availability.autoDisabledBy }],
+-          ),
+-          Effect.orElseSucceed(() => []),
+-          Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
+-        ),
+-      snapshotForCwd: (cwd: string) =>
+-        snapshot.getSnapshot.pipe(
+-          Effect.flatMap((machineSnapshot) =>
+-            probeClaudeWorkspaceSnapshot(effectiveConfig, machineSnapshot, cwd, processEnv),
+-          ),
+-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+-          Effect.provideService(FileSystem.FileSystem, fileSystem),
+-          Effect.provideService(Path.Path, path),
+-        ),
+-      orchestrationAdapter,
+-      textGeneration,
+-      investigatesCheckout: true,
+-      consumeResetCredit,
+-      auth,
+-    } satisfies ProviderInstance;
+-  }),
+-};
+diff --git a/apps/server/src/provider/Drivers/ClaudeSkills.test.ts b/apps/server/src/provider/Drivers/ClaudeSkills.test.ts
+index 419bb27..56956de 100644
+--- a/apps/server/src/provider/Drivers/ClaudeSkills.test.ts
++++ b/apps/server/src/provider/Drivers/ClaudeSkills.test.ts
+@@ -28,64 +28,6 @@ const writeSkill = Effect.fn(function* (
+ });
+ 
+ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
+-  it.effect("discovers the signed-in account's synced org skills under anthropic-skills", () =>
+-    Effect.gen(function* () {
+-      const fs = yield* FileSystem.FileSystem;
+-      const path = yield* Path.Path;
+-      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+-      const configDir = path.join(tempDir, "claude-home");
+-      const org = "11111111-1111-4111-8111-111111111111";
+-      const account = "22222222-2222-4222-8222-222222222222";
+-      const synced = path.join(configDir, "skills", "synced");
+-      yield* writeSkill(
+-        path.join(synced, `${org}_${account}`),
+-        "pdf",
+-        "---\ndescription: PDFs.\n---\n",
+-      );
+-      yield* writeSkill(
+-        path.join(synced, `33333333-3333-4333-8333-333333333333_${account}`),
+-        "other-org",
+-        "# Other org",
+-      );
+-      yield* fs.writeFileString(
+-        path.join(configDir, ".claude.json"),
+-        JSON.stringify({
+-          oauthAccount: { organizationUuid: org.toUpperCase(), accountUuid: account },
+-        }),
+-      );
+-
+-      assert.deepEqual(yield* discoverClaudeSkills({ homePath: configDir }), []);
+-      yield* fs.writeFileString(path.join(synced, `.bucket-${org}_${account}`), "");
+-      yield* writeSkill(path.join(synced, `${org}_${account}`), "pdf.v2", "# Unsupported name");
+-      const skills = yield* discoverClaudeSkills({ homePath: configDir });
+-      assert.deepEqual(skills, [
+-        {
+-          name: "anthropic-skills:pdf",
+-          path: path.join(synced, `${org}_${account}`, "pdf", "SKILL.md"),
+-          enabled: true,
+-          scope: "user",
+-          description: "PDFs.",
+-        },
+-      ]);
+-      yield* fs.writeFileString(
+-        path.join(configDir, "settings.json"),
+-        '{"syncClaudeAiSkills":false}',
+-      );
+-      assert.deepEqual(yield* discoverClaudeSkills({ homePath: configDir }), []);
+-      yield* fs.writeFileString(path.join(configDir, "settings.json"), "{}");
+-      const tokenAccount = "55555555-5555-4555-8555-555555555555";
+-      yield* writeSkill(path.join(synced, `${org}_${tokenAccount}`), "token-skill", "# Token");
+-      yield* fs.writeFileString(path.join(synced, `.bucket-${org}_${tokenAccount}`), "");
+-      assert.deepEqual(
+-        (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {
+-          CLAUDE_CODE_OAUTH_TOKEN: "token",
+-          CLAUDE_CODE_ACCOUNT_UUID: tokenAccount,
+-        })).map((skill) => skill.name),
+-        ["anthropic-skills:token-skill"],
+-      );
+-    }),
+-  );
+-
+   it.effect("discovers enabled plugin skills with manifest names and ignores skill overrides", () =>
+     Effect.gen(function* () {
+       const fs = yield* FileSystem.FileSystem;
+@@ -317,116 +259,6 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
+     }),
+   );
+ 
+-  it.effect("discovers skills from the current account's claude.ai synced plugins", () =>
+-    Effect.gen(function* () {
+-      const fs = yield* FileSystem.FileSystem;
+-      const path = yield* Path.Path;
+-      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+-      const synced = path.join(configDir, "plugins", "synced");
+-      const organization = "11111111-2222-4333-8444-555555555555";
+-      const writeBucket = Effect.fn(function* (account: string, skillSuffix = "") {
+-        const bucket = path.join(synced, `${organization}_${account}`);
+-        const plugins = [
+-          {
+-            pluginId: "plugin_01pstack",
+-            name: "pstack",
+-            directory: "pstack",
+-            skill: "poteto-mode",
+-          },
+-          {
+-            pluginId: "plugin_01design",
+-            name: "0f6a7c9e-1111-4222-8333-444444444444",
+-            generation: 2,
+-            directory: "0f6a7c9e-1111-4222-8333-444444444444~g2",
+-            prefix: "design",
+-            skill: "design-critique",
+-          },
+-        ];
+-        for (const plugin of plugins) {
+-          const pluginDir = path.join(bucket, plugin.directory);
+-          yield* writeSkill(path.join(pluginDir, "skills"), plugin.skill + skillSuffix, "# Synced");
+-          yield* fs.makeDirectory(path.join(pluginDir, ".claude-plugin"));
+-          yield* fs.writeFileString(
+-            path.join(pluginDir, ".claude-plugin", "plugin.json"),
+-            JSON.stringify({ name: plugin.prefix ?? plugin.name }),
+-          );
+-        }
+-        yield* fs.writeFileString(
+-          path.join(bucket, "manifest.json"),
+-          JSON.stringify({
+-            lastUpdated: 1761990000000,
+-            plugins: plugins.map(({ pluginId, name, generation }) => ({
+-              pluginId,
+-              name,
+-              ...(generation ? { generation } : {}),
+-            })),
+-          }),
+-        );
+-        yield* fs.writeFileString(path.join(synced, `.bucket-${organization}_${account}`), "");
+-        return bucket;
+-      });
+-      const bucket = yield* writeBucket("66666666-7777-4888-9999-aaaaaaaaaaaa");
+-      yield* writeBucket("77777777-8888-4999-aaaa-bbbbbbbbbbbb", "-other-account");
+-      yield* fs.writeFileString(
+-        path.join(configDir, ".claude.json"),
+-        JSON.stringify({
+-          oauthAccount: {
+-            organizationUuid: organization,
+-            accountUuid: "66666666-7777-4888-9999-aaaaaaaaaaaa",
+-          },
+-        }),
+-      );
+-
+-      assert.deepEqual(
+-        (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {})).map((skill) => [
+-          skill.name,
+-          skill.path,
+-        ]),
+-        [
+-          [
+-            "design:design-critique",
+-            path.join(
+-              bucket,
+-              "0f6a7c9e-1111-4222-8333-444444444444~g2",
+-              "skills",
+-              "design-critique",
+-              "SKILL.md",
+-            ),
+-          ],
+-          ["pstack:poteto-mode", path.join(bucket, "pstack", "skills", "poteto-mode", "SKILL.md")],
+-        ],
+-      );
+-      assert.deepEqual(
+-        (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {
+-          CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(configDir, "relocated-cache"),
+-        })).map((skill) => skill.name),
+-        ["design:design-critique", "pstack:poteto-mode"],
+-      );
+-      assert.deepEqual(
+-        (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {
+-          CLAUDE_CODE_OAUTH_TOKEN: "token",
+-          CLAUDE_CODE_ACCOUNT_UUID: "77777777-8888-4999-aaaa-bbbbbbbbbbbb",
+-        })).map((skill) => skill.name),
+-        ["design:design-critique-other-account", "pstack:poteto-mode-other-account"],
+-      );
+-      yield* fs.writeFileString(
+-        path.join(configDir, "settings.json"),
+-        '{"enabledPlugins":{"pstack@synced":false}}',
+-      );
+-      assert.deepEqual(
+-        (yield* discoverClaudeSkills({ homePath: configDir }, undefined, {})).map(
+-          (skill) => skill.name,
+-        ),
+-        ["design:design-critique"],
+-      );
+-      yield* fs.writeFileString(
+-        path.join(configDir, "settings.json"),
+-        '{"syncClaudeAiPlugins":false}',
+-      );
+-      assert.deepEqual(yield* discoverClaudeSkills({ homePath: configDir }, undefined, {}), []);
+-    }),
+-  );
+-
+   it.effect("discovers inline plugins from --plugin-dir launch args", () =>
+     Effect.gen(function* () {
+       const fs = yield* FileSystem.FileSystem;
+diff --git a/apps/server/src/provider/Drivers/ClaudeSkills.ts b/apps/server/src/provider/Drivers/ClaudeSkills.ts
+index 2c59137..ffbc784 100644
+--- a/apps/server/src/provider/Drivers/ClaudeSkills.ts
++++ b/apps/server/src/provider/Drivers/ClaudeSkills.ts
+@@ -12,7 +12,6 @@ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+ 
+ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+ 
+-import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
+ import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
+ import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
+ 
+@@ -474,35 +473,22 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
+   return roots;
+ });
+ 
+-/** The `<org>_<account>` folder Claude syncs the signed-in account's claude.ai plugins into. */
++/**
++ * The `<org>_<account>` folder Claude syncs the signed-in account's claude.ai plugins into. Remy
++ * never reads Claude's login files, so the account comes only from the environment.
++ */
+ const resolveSyncedPluginBucket = Effect.fn("resolveSyncedPluginBucket")(function* (
+-  config: Pick<ClaudeSettings, "homePath">,
+-  configDirPath: string,
++  _config: Pick<ClaudeSettings, "homePath">,
++  _configDirPath: string,
+   environment: NodeJS.ProcessEnv,
+ ) {
+-  const accountConfigPath = yield* claudeAccountConfigPath(
+-    config.homePath.trim() || environment.CLAUDE_CONFIG_DIR?.trim() ? configDirPath : undefined,
+-  );
+-  const account = yield* readClaudeOauthAccount(accountConfigPath);
+-  const organizationId = environment.CLAUDE_CODE_ORGANIZATION_UUID ?? account?.organizationUuid;
+-  // A stored claude.ai login names its own account; an injected token uses the env account.
++  const organizationId = environment.CLAUDE_CODE_ORGANIZATION_UUID;
+   const environmentAccountId = environment.CLAUDE_CODE_ACCOUNT_UUID;
+   const accountId =
+-    account !== undefined && !environment.CLAUDE_CODE_OAUTH_TOKEN
+-      ? typeof account.accountUuid === "string"
+-        ? account.accountUuid
+-        : undefined
+-      : environmentAccountId && ACCOUNT_UUID_PATTERN.test(environmentAccountId)
+-        ? environmentAccountId
+-        : "unbound";
+-  if (
+-    !organizationId ||
+-    !accountId ||
+-    !ACCOUNT_UUID_PATTERN.test(organizationId) ||
+-    (accountId !== "unbound" && !ACCOUNT_UUID_PATTERN.test(accountId))
+-  ) {
+-    return undefined;
+-  }
++    environmentAccountId && ACCOUNT_UUID_PATTERN.test(environmentAccountId)
++      ? environmentAccountId
++      : "unbound";
++  if (!organizationId || !ACCOUNT_UUID_PATTERN.test(organizationId)) return undefined;
+   return `${organizationId.toLowerCase()}_${accountId.toLowerCase()}`;
+ });
+ 
+diff --git a/apps/server/src/provider/Drivers/ClaudeUsageDriver.ts b/apps/server/src/provider/Drivers/ClaudeUsageDriver.ts
+new file mode 100644
+index 0000000..5d7629e
+--- /dev/null
++++ b/apps/server/src/provider/Drivers/ClaudeUsageDriver.ts
+@@ -0,0 +1,35 @@
++import { ClaudeSettings, ProviderDriverKind } from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++import type * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++
++import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
++import { ProviderDriverError } from "../Errors.ts";
++import { claudeUsageReader } from "./claudeUsage.ts";
++
++const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
++
++const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
++
++/**
++ * Remy runs no Claude driver. This keeps only the transcript usage reader, so usage totals still
++ * count Claude Code's local transcripts; creating an instance always fails.
++ */
++export const ClaudeUsageDriver: ProviderDriver<ClaudeSettings, never, Path.Path> = {
++  driverKind: DRIVER_KIND,
++  metadata: {
++    displayName: "Claude",
++    supportsMultipleInstances: true,
++  },
++  configSchema: ClaudeSettings,
++  defaultConfig: (): ClaudeSettings => decodeClaudeSettings({}),
++  usage: claudeUsageReader,
++  create: ({ instanceId }) =>
++    Effect.fail(
++      new ProviderDriverError({
++        driver: DRIVER_KIND,
++        instanceId,
++        detail: "Claude is not available in Remy's Code helper.",
++      }),
++    ),
++};
+diff --git a/apps/server/src/provider/ProviderInstanceRegistry.test.ts b/apps/server/src/provider/ProviderInstanceRegistry.test.ts
+index b4ab183..84b5999 100644
+--- a/apps/server/src/provider/ProviderInstanceRegistry.test.ts
++++ b/apps/server/src/provider/ProviderInstanceRegistry.test.ts
+@@ -7,10 +7,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
+ import {
+   EnvironmentId,
+-  type ClaudeSettings,
+   type CodexSettings,
+   ProviderDriverKind,
+-  type ProviderInstanceConfig,
+   type ProviderInstanceConfigMap,
+   type ResolvedProviderInstanceEnvironment,
+   ProviderInstanceId,
+@@ -31,16 +29,13 @@ import * as Scope from "effect/Scope";
+ import * as Fiber from "effect/Fiber";
+ import * as FileSystem from "effect/FileSystem";
+ import * as Layer from "effect/Layer";
+-import * as Path from "effect/Path";
+ import * as PubSub from "effect/PubSub";
+ import * as Schema from "effect/Schema";
+-import * as TestClock from "effect/testing/TestClock";
+ import { HttpClient, HttpClientResponse } from "effect/http";
+ 
+ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+ import * as ServerConfig from "../config.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+-import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
+ import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
+ import * as ModelManifest from "./ModelManifest.ts";
+ import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
+@@ -62,9 +57,6 @@ const layerTestHttpClient = Layer.succeed(
+   ),
+ );
+ 
+-// The mock CLIs from makeTildeProviderFixtures are scripts Windows cannot execute.
+-const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+-
+ const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
+ 
+ const layerBackgroundPolicyAlwaysRun = Layer.succeed(
+@@ -107,70 +99,6 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
+   ...overrides,
+ });
+ 
+-const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings => ({
+-  enabled: false,
+-  binaryPath: "claude",
+-  homePath: "",
+-  customModels: [],
+-  launchArgs: "",
+-  autoCompactWindow: "",
+-  idleCompaction: "default",
+-  ...overrides,
+-});
+-
+-const makeTildeProviderFixtures = Effect.fn(
+-  "ProviderInstanceRegistry.test.makeTildeProviderFixtures",
+-)(function* () {
+-  const fileSystem = yield* FileSystem.FileSystem;
+-  const path = yield* Path.Path;
+-  const homePath = yield* HostProcess.HomeDirectory;
+-  const fixtureDir = yield* fileSystem.makeTempDirectoryScoped({
+-    directory: homePath,
+-    prefix: ".t3-provider-path-test-",
+-  });
+-  yield* fileSystem.writeFileString(
+-    path.join(fixtureDir, "package.json"),
+-    JSON.stringify({ type: "commonjs" }),
+-  );
+-  const codexPath = path.join(fixtureDir, "codex");
+-  const claudePath = path.join(fixtureDir, "claude.mjs");
+-  const claudeHomePath = path.join(fixtureDir, "claude-home");
+-  const codexScriptPath = path.join(fixtureDir, "codex-script.json");
+-  const codexFixtureDir = path.join(import.meta.dirname, "testFixtures");
+-
+-  yield* fileSystem.copyFile(path.join(codexFixtureDir, "codexCollabMockPeer.sh"), codexPath);
+-  yield* fileSystem.copyFile(
+-    path.join(codexFixtureDir, "codexCollabMockPeer.mjs"),
+-    path.join(fixtureDir, "codexCollabMockPeer.mjs"),
+-  );
+-  yield* fileSystem.copyFile(
+-    path.join(codexFixtureDir, "codexMultiAgentWire.json"),
+-    path.join(fixtureDir, "codexMultiAgentWire.json"),
+-  );
+-  yield* fileSystem.writeFileString(
+-    codexScriptPath,
+-    JSON.stringify({ rootThreadId: "probe-thread", notifications: [] }),
+-  );
+-  yield* fileSystem.chmod(codexPath, 0o755);
+-
+-  yield* fileSystem.copyFile(
+-    yield* path.fromFileUrl(
+-      new URL("./testing/ProviderInstanceRegistryLive.fixture.mjs", import.meta.url),
+-    ),
+-    claudePath,
+-  );
+-  yield* fileSystem.chmod(claudePath, 0o755);
+-  yield* fileSystem.makeDirectory(claudeHomePath);
+-
+-  const asTildePath = (filePath: string) => `~/${path.relative(homePath, filePath)}`;
+-  return {
+-    codexBinaryPath: asTildePath(codexPath),
+-    claudeBinaryPath: asTildePath(claudePath),
+-    claudeHomePath,
+-    codexScriptPath,
+-  };
+-});
+-
+ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
+   const layerBaseInfra = Layer.mergeAll(
+     NodeServices.layer,
+@@ -486,434 +414,6 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
+     }).pipe(Effect.provide(layerTest)),
+   );
+ 
+-  it.live("runs Codex and Claude readiness probes from configured tilde paths", () =>
+-    Effect.gen(function* () {
+-      if (yield* HostProcess.isWindows) return;
+-
+-      const fixtures = yield* makeTildeProviderFixtures();
+-
+-      const codexId = ProviderInstanceId.make("codex_tilde");
+-      const claudeId = ProviderInstanceId.make("claude_tilde");
+-      const configMap: ProviderInstanceConfigMap = {
+-        [codexId]: {
+-          driver: ProviderDriverKind.make("codex"),
+-          enabled: true,
+-          environment: [
+-            {
+-              name: "T3_CODEX_COLLAB_SCRIPT",
+-              value: fixtures.codexScriptPath,
+-              sensitive: false,
+-            },
+-          ],
+-          config: makeCodexConfig({ enabled: true, binaryPath: fixtures.codexBinaryPath }),
+-        },
+-        [claudeId]: {
+-          driver: ProviderDriverKind.make("claudeAgent"),
+-          enabled: true,
+-          config: makeClaudeConfig({
+-            enabled: true,
+-            binaryPath: fixtures.claudeBinaryPath,
+-            homePath: fixtures.claudeHomePath,
+-          }),
+-        },
+-      };
+-
+-      const { registry } = yield* makeProviderInstanceRegistry<CodexDriverEnv | ClaudeDriverEnv>({
+-        drivers: [CodexDriver, ClaudeDriver],
+-        configMap,
+-      });
+-      const codex = yield* registry.getInstance(codexId);
+-      const claude = yield* registry.getInstance(claudeId);
+-      expect(codex).toBeDefined();
+-      expect(claude).toBeDefined();
+-
+-      const [codexSnapshot, claudeSnapshot] = yield* Effect.all(
+-        [codex!.snapshot.refresh, claude!.snapshot.refresh],
+-        { concurrency: "unbounded" },
+-      );
+-      expect(codexSnapshot).toMatchObject({ status: "ready", installed: true, version: "0.0.0" });
+-      expect(claudeSnapshot).toMatchObject({
+-        status: "ready",
+-        installed: true,
+-        version: "2.1.219",
+-      });
+-    }).pipe(Effect.provide(layerTest)),
+-  );
+-
+-  it.live("keeps usage and uncapped efforts when the CLI rejects get_settings", () =>
+-    Effect.gen(function* () {
+-      if (yield* HostProcess.isWindows) return;
+-
+-      const fixtures = yield* makeTildeProviderFixtures();
+-      const claudeId = ProviderInstanceId.make("claude_settings_unsupported");
+-      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+-        drivers: [ClaudeDriver],
+-        configMap: {
+-          [claudeId]: {
+-            driver: ProviderDriverKind.make("claudeAgent"),
+-            enabled: true,
+-            environment: [{ name: "T3_CLAUDE_SETTINGS_UNSUPPORTED", value: "1", sensitive: false }],
+-            config: makeClaudeConfig({
+-              enabled: true,
+-              binaryPath: fixtures.claudeBinaryPath,
+-              homePath: fixtures.claudeHomePath,
+-            }),
+-          },
+-        },
+-      });
+-      const claude = yield* registry.getInstance(claudeId);
+-
+-      const snapshot = yield* claude!.snapshot.refresh;
+-      const effortLabels = snapshot.models.flatMap((model) =>
+-        (model.capabilities?.optionDescriptors ?? []).flatMap((descriptor) =>
+-          descriptor.id === "effort" && descriptor.type === "select"
+-            ? descriptor.options.map((option) => option.label)
+-            : [],
+-        ),
+-      );
+-      expect(effortLabels).toContain("Max");
+-      expect(effortLabels.some((label) => label.includes("capped"))).toBe(false);
+-      expect(snapshot.auth).toMatchObject({ status: "authenticated", email: "test@example.com" });
+-      expect(snapshot.usageLimits?.windows[0]?.usedPercent).toBe(100);
+-    }).pipe(Effect.provide(layerTest)),
+-  );
+-
+-  it.effect("scopes Claude's one-probe fallback to the logged-in organization", () =>
+-    Effect.gen(function* () {
+-      if (yield* HostProcess.isWindows) return;
+-
+-      const fixtures = yield* makeTildeProviderFixtures();
+-      const fs = yield* FileSystem.FileSystem;
+-      const path = yield* Path.Path;
+-      const accountConfigPath = path.join(fixtures.claudeHomePath, ".claude.json");
+-      const probeStatePath = path.join(fixtures.claudeHomePath, "probe-state.json");
+-      const probeLogPath = path.join(fixtures.claudeHomePath, "probes.log");
+-      const fakeClaudePath = path.join(fixtures.claudeHomePath, "claude-probe-recovery.mjs");
+-      yield* fs.writeFileString(
+-        accountConfigPath,
+-        JSON.stringify({ oauthAccount: { organizationUuid: "org-a" } }),
+-      );
+-      yield* fs.writeFileString(
+-        fakeClaudePath,
+-        [
+-          "#!/usr/bin/env node",
+-          'import * as fs from "node:fs";',
+-          'import * as readline from "node:readline";',
+-          'if (process.argv.includes("--version")) { process.stdout.write("claude 2.1.219\\n"); process.exit(0); }',
+-          `const statePath = ${JSON.stringify(probeStatePath)};`,
+-          `const logPath = ${JSON.stringify(probeLogPath)};`,
+-          "const lines = readline.createInterface({ input: process.stdin });",
+-          'lines.on("line", (line) => {',
+-          "  const message = JSON.parse(line);",
+-          '  if (message.type !== "control_request") return;',
+-          "  const subtype = message.request?.subtype;",
+-          '  if (subtype === "initialize") {',
+-          '    fs.appendFileSync(logPath, "probe\\n");',
+-          '    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));',
+-          "    if (state.fail) {",
+-          '      process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "initialization failed" } }) + "\\n");',
+-          "      return;",
+-          "    }",
+-          '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [{ name: state.command, description: "", argumentHint: "" }], agents: [], models: [], output_style: "default", available_output_styles: ["default"], account: { email: state.email, subscriptionType: "pro", tokenSource: "oauth" } } } }) + "\\n");',
+-          "    return;",
+-          "  }",
+-          '  if (subtype === "get_usage") {',
+-          '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { session: {}, subscription_type: "pro", rate_limits_available: true, rate_limits: { five_hour: { utilization: 12, resets_at: "2026-07-18T14:39:00Z" } } } } }) + "\\n");',
+-          "    return;",
+-          "  }",
+-          '  if (subtype === "get_settings") {',
+-          '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { effective: {}, sources: [] } } }) + "\\n");',
+-          "    return;",
+-          "  }",
+-          "});",
+-          "const keepAlive = setInterval(() => {}, 1_000);",
+-          'lines.on("close", () => { clearInterval(keepAlive); process.exit(0); });',
+-        ].join("\n"),
+-      );
+-      yield* fs.chmod(fakeClaudePath, 0o755);
+-      const setProbeState = (state: {
+-        readonly fail: boolean;
+-        readonly command: string;
+-        readonly email: string;
+-      }) => fs.writeFileString(probeStatePath, JSON.stringify(state));
+-      const readProbeCount = fs.readFileString(probeLogPath).pipe(
+-        Effect.map((content) => content.trim().split("\n").filter(Boolean).length),
+-        Effect.orElseSucceed(() => 0),
+-      );
+-      yield* setProbeState({
+-        fail: false,
+-        command: "last-good",
+-        email: "account-a@example.com",
+-      });
+-      const claudeId = ProviderInstanceId.make("claude_probe_recovery");
+-
+-      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+-        drivers: [ClaudeDriver],
+-        configMap: {
+-          [claudeId]: {
+-            driver: ProviderDriverKind.make("claudeAgent"),
+-            enabled: true,
+-            usageAccess: "allowed",
+-            config: makeClaudeConfig({
+-              enabled: true,
+-              binaryPath: fakeClaudePath,
+-              homePath: fixtures.claudeHomePath,
+-            }),
+-          },
+-        },
+-      });
+-      const claude = yield* registry.getInstance(claudeId);
+-      expect(claude).toBeDefined();
+-
+-      const first = yield* claude!.snapshot.refresh;
+-      expect(first).toMatchObject({
+-        status: "ready",
+-        auth: { status: "authenticated", email: "account-a@example.com", workspaceId: "org-a" },
+-        slashCommands: expect.arrayContaining([expect.objectContaining({ name: "last-good" })]),
+-      });
+-      expect(first.usageLimits?.unavailable).toBeUndefined();
+-      expect(yield* readProbeCount).toBe(1);
+-
+-      yield* TestClock.adjust("1 second");
+-      yield* fs.writeFileString(
+-        accountConfigPath,
+-        JSON.stringify({ oauthAccount: { organizationUuid: "org-b" } }),
+-      );
+-      yield* claude!.invalidateCaches ?? Effect.void;
+-      yield* setProbeState({
+-        fail: true,
+-        command: "recovered",
+-        email: "account-b@example.com",
+-      });
+-      const accountChangedFailure = yield* claude!.snapshot.refresh;
+-
+-      expect(accountChangedFailure).toMatchObject({
+-        status: "warning",
+-        auth: { status: "unknown" },
+-        message: "Claude Agent CLI failed while checking account status.",
+-      });
+-      expect(accountChangedFailure.checkedAt).not.toBe(first.checkedAt);
+-      expect(accountChangedFailure.usageLimits).toBeUndefined();
+-      expect(accountChangedFailure.slashCommands).not.toEqual(
+-        expect.arrayContaining([expect.objectContaining({ name: "last-good" })]),
+-      );
+-      const failedProbeCount = yield* readProbeCount;
+-      expect(failedProbeCount).toBeGreaterThan(1);
+-
+-      yield* setProbeState({
+-        fail: false,
+-        command: "recovered",
+-        email: "account-b@example.com",
+-      });
+-      const recovered = yield* claude!.snapshot.refresh;
+-      expect(recovered).toMatchObject({
+-        status: "ready",
+-        auth: { status: "authenticated", email: "account-b@example.com", workspaceId: "org-b" },
+-        slashCommands: expect.arrayContaining([expect.objectContaining({ name: "recovered" })]),
+-      });
+-      expect(recovered.usageLimits?.unavailable).toBeUndefined();
+-      const recoveredProbeCount = yield* readProbeCount;
+-      expect(recoveredProbeCount).toBeGreaterThan(failedProbeCount);
+-
+-      yield* TestClock.adjust("1 second");
+-      yield* claude!.invalidateCaches ?? Effect.void;
+-      yield* setProbeState({
+-        fail: true,
+-        command: "recovered",
+-        email: "account-b@example.com",
+-      });
+-      const sameAccountFailure = yield* claude!.snapshot.refresh;
+-      expect(sameAccountFailure).toMatchObject({
+-        status: "ready",
+-        auth: { status: "authenticated", email: "account-b@example.com", workspaceId: "org-b" },
+-        slashCommands: expect.arrayContaining([expect.objectContaining({ name: "recovered" })]),
+-      });
+-      expect(sameAccountFailure.usageLimits?.checkedAt).toBe(recovered.usageLimits?.checkedAt);
+-      expect(sameAccountFailure.usageLimits?.windows).toEqual(recovered.usageLimits?.windows);
+-      const sameAccountFailureProbeCount = yield* readProbeCount;
+-      expect(sameAccountFailureProbeCount).toBeGreaterThan(recoveredProbeCount);
+-
+-      const repeatedFailure = yield* claude!.snapshot.refresh;
+-      expect(repeatedFailure).toMatchObject({
+-        status: "warning",
+-        auth: { status: "unknown" },
+-        message: "Claude Agent CLI failed while checking account status.",
+-      });
+-      expect(repeatedFailure.slashCommands).not.toEqual(
+-        expect.arrayContaining([expect.objectContaining({ name: "recovered" })]),
+-      );
+-      expect(yield* readProbeCount).toBeGreaterThan(sameAccountFailureProbeCount);
+-    }).pipe(Effect.provide(layerTest)),
+-  );
+-
+-  const makeClaudeResetRegistry = (usageAccess: "allowed" | undefined) =>
+-    Effect.gen(function* () {
+-      const fs = yield* FileSystem.FileSystem;
+-      const path = yield* Path.Path;
+-      const fixtures = yield* makeTildeProviderFixtures();
+-      const marker = path.join(fixtures.claudeHomePath, "redeemed");
+-      let usageReads = 0;
+-      yield* fs.writeFileString(
+-        path.join(fixtures.claudeHomePath, ".credentials.json"),
+-        '{"claudeAiOauth":{"accessToken":"fake-token"}}',
+-      );
+-      yield* fs.writeFileString(
+-        path.join(fixtures.claudeHomePath, ".claude.json"),
+-        '{"oauthAccount":{"organizationUuid":"fake-org"}}',
+-      );
+-      const client = HttpClient.make((request) =>
+-        Effect.gen(function* () {
+-          if (request.url.endsWith("/api/oauth/usage")) {
+-            usageReads += 1;
+-            return HttpClientResponse.fromWeb(
+-              request,
+-              Response.json({
+-                cedar_ember: {
+-                  eligible: true,
+-                  next_grant_id: "grant_a",
+-                  grants: [{ id: "grant_a", resets_left: 1, usable_now: true }],
+-                },
+-              }),
+-            );
+-          }
+-          if (request.url.endsWith("/reset_rate_limits")) {
+-            yield* fs.writeFileString(marker, "redeemed").pipe(Effect.orDie);
+-            return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
+-          }
+-          return HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }));
+-        }),
+-      );
+-      const instanceId = ProviderInstanceId.make("claude_reset");
+-      const entry: ProviderInstanceConfig = {
+-        driver: ProviderDriverKind.make("claudeAgent"),
+-        enabled: true,
+-        ...(usageAccess === undefined ? {} : { usageAccess }),
+-        environment: [{ name: "T3_CLAUDE_RESET_MARKER", value: marker, sensitive: false }],
+-        config: makeClaudeConfig({
+-          enabled: true,
+-          binaryPath: fixtures.claudeBinaryPath,
+-          homePath: fixtures.claudeHomePath,
+-        }),
+-      };
+-      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+-        drivers: [ClaudeDriver],
+-        configMap: { [instanceId]: entry },
+-      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+-      return { registry, mutator, instanceId, entry, usageReads: () => usageReads };
+-    });
+-
+-  it.live.skipIf(windowsHost)(
+-    "reads Claude's sign-in for its organization and reset credits only once usage access is allowed",
+-    () =>
+-      Effect.gen(function* () {
+-        const { registry, mutator, instanceId, entry, usageReads } =
+-          yield* makeClaudeResetRegistry(undefined);
+-        const instance = yield* registry.getInstance(instanceId);
+-        const before = yield* instance!.snapshot.refresh;
+-        expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
+-        expect(before.usageLimits?.resetCredits).toBeUndefined();
+-        expect(before.auth.workspaceId).toBeUndefined();
+-        expect(usageReads()).toBe(0);
+-
+-        // The limits-only refresh waits for usage access too.
+-        yield* instance!.snapshot.refreshUsage!();
+-        const limitsOnly = yield* instance!.snapshot.getSnapshot;
+-        expect(limitsOnly.usageLimits?.resetCredits).toBeUndefined();
+-        expect(limitsOnly.auth.workspaceId).toBeUndefined();
+-        expect(usageReads()).toBe(0);
+-
+-        yield* mutator.reconcile({ [instanceId]: { ...entry, usageAccess: "allowed" } });
+-        // Granting access keeps the running instance, so its sessions survive.
+-        expect(yield* registry.getInstance(instanceId)).toBe(instance);
+-        const after = yield* instance!.snapshot.refresh;
+-        expect(after.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
+-        expect(after.auth.workspaceId).toBe("fake-org");
+-      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+-  );
+-
+-  it.live.skipIf(windowsHost)("refreshes Claude usage after redeeming a reset", () =>
+-    Effect.gen(function* () {
+-      const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed");
+-      const instance = yield* registry.getInstance(instanceId);
+-      expect(instance).toBeDefined();
+-      const before = yield* instance!.snapshot.refresh;
+-      expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
+-      expect(before.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
+-      const outcome = yield* instance!.consumeResetCredit!(undefined).pipe(Effect.result);
+-      const after = yield* instance!.snapshot.getSnapshot;
+-      expect(outcome).toMatchObject({ _tag: "Success", success: "reset" });
+-      expect(after.usageLimits?.windows[0]?.usedPercent).toBe(0);
+-    }).pipe(
+-      // macOS logins live in the Keychain, where resets are never read.
+-      Effect.provideService(HostProcess.Platform, "linux"),
+-      Effect.provide(layerTest),
+-    ),
+-  );
+-
+-  const makeClaudeCacheFixture = Effect.fnUntraced(function* (
+-    state: "signed-out" | "usage-failed",
+-  ) {
+-    const fs = yield* FileSystem.FileSystem;
+-    const path = yield* Path.Path;
+-    const fixtures = yield* makeTildeProviderFixtures();
+-    const recovered = path.join(fixtures.claudeHomePath, "recovered");
+-    const instanceId = ProviderInstanceId.make("claude_cache");
+-    const { registry } = yield* makeProviderInstanceRegistry({
+-      drivers: [ClaudeDriver],
+-      configMap: {
+-        [instanceId]: {
+-          driver: ProviderDriverKind.make("claudeAgent"),
+-          enabled: true,
+-          environment: [
+-            {
+-              name:
+-                state === "signed-out" ? "T3_CLAUDE_LOGIN_MARKER" : "T3_CLAUDE_USAGE_FAILS_UNTIL",
+-              value: recovered,
+-              sensitive: false,
+-            },
+-          ],
+-          config: makeClaudeConfig({
+-            enabled: true,
+-            binaryPath: fixtures.claudeBinaryPath,
+-            homePath: fixtures.claudeHomePath,
+-          }),
+-        },
+-      },
+-    });
+-    const instance = yield* registry.getInstance(instanceId);
+-    expect(instance).toBeDefined();
+-    return {
+-      refresh: instance!.snapshot.refresh,
+-      recover: fs.writeFileString(recovered, ""),
+-    };
+-  });
+-
+-  for (const state of ["signed-out", "usage-failed"] as const) {
+-    it.effect.skipIf(windowsHost)(
+-      state === "signed-out"
+-        ? "shows Claude usage on the first refresh after signing back in"
+-        : "retries Claude usage on the first refresh after a failed usage read",
+-      () =>
+-        Effect.gen(function* () {
+-          const fixture = yield* makeClaudeCacheFixture(state);
+-          const before = yield* fixture.refresh;
+-          if (state === "signed-out") {
+-            expect(before.auth.status).toBe("unauthenticated");
+-            expect(before.usageLimits).toBeUndefined();
+-          } else {
+-            expect(before.auth.status).toBe("authenticated");
+-            expect(before.usageLimits?.unavailable?.reason).toBe("probeFailed");
+-          }
+-
+-          yield* fixture.recover;
+-          const after = yield* fixture.refresh;
+-          expect(after.auth.status).toBe("authenticated");
+-          expect(after.usageLimits?.unavailable).toBeUndefined();
+-          expect(after.usageLimits?.windows.map((window) => window.id)).toEqual(["five_hour"]);
+-        }).pipe(Effect.provide(layerTest)),
+-    );
+-  }
+-
+   it.effect(
+     "shadows instances whose driver is not registered in this build without failing boot",
+     () =>
+diff --git a/apps/server/src/provider/builtInDrivers.ts b/apps/server/src/provider/builtInDrivers.ts
+index 3d5f303..9e2821e 100644
+--- a/apps/server/src/provider/builtInDrivers.ts
++++ b/apps/server/src/provider/builtInDrivers.ts
+@@ -3,7 +3,7 @@ import {
+   type AcpRegistryDriverEnv,
+ } from "@t3tools/provider-acp-registry/server/driver";
+ import { AntigravityDriver, type AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
+-import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
++import { ClaudeUsageDriver } from "./Drivers/ClaudeUsageDriver.ts";
+ import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
+ import { CursorDriver, type CursorDriverEnv } from "@t3tools/provider-cursor/server";
+ import { FxDriver, type FxDriverEnv } from "@t3tools/provider-fx/server";
+@@ -19,7 +19,6 @@ import { KiroDriver, type KiroDriverEnv } from "@t3tools/provider-kiro/server";
+ export type BuiltInDriversEnv =
+   | AcpRegistryDriverEnv
+   | AntigravityDriverEnv
+-  | ClaudeDriverEnv
+   | CodexDriverEnv
+   | CursorDriverEnv
+   | FxDriverEnv
+@@ -30,7 +29,6 @@ export type BuiltInDriversEnv =
+ 
+ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
+   CodexDriver,
+-  ClaudeDriver,
+   CursorDriver,
+   FxDriver,
+   OpenCodeDriver,
+@@ -42,7 +40,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
+ ];
+ 
+ export type BuiltInUsageReadersEnv =
+-  | ProviderUsageReaderEnv<typeof ClaudeDriver>
++  | ProviderUsageReaderEnv<typeof ClaudeUsageDriver>
+   | ProviderUsageReaderEnv<typeof CodexDriver>
+   | ProviderUsageReaderEnv<typeof OpenCodeDriver>
+   | ProviderUsageReaderEnv<typeof AntigravityDriver>
+@@ -54,7 +52,7 @@ export type BuiltInUsageReadersEnv =
+ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
+ > = [
+-  ClaudeDriver,
++  ClaudeUsageDriver,
+   CodexDriver,
+   PiDriver,
+   OpenCodeDriver,
+diff --git a/apps/server/src/provider/claudeResetCredits.test.ts b/apps/server/src/provider/claudeResetCredits.test.ts
+deleted file mode 100644
+index 5eb939d..0000000
+--- a/apps/server/src/provider/claudeResetCredits.test.ts
++++ /dev/null
+@@ -1,178 +0,0 @@
+-import * as NodeServices from "@effect/platform-node/NodeServices";
+-import { it as effectIt } from "@effect/vitest";
+-import * as HostProcess from "@t3tools/shared/HostProcess";
+-import * as Effect from "effect/Effect";
+-import * as FileSystem from "effect/FileSystem";
+-import * as Path from "effect/Path";
+-import * as Schema from "effect/Schema";
+-import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
+-import { describe, expect, it } from "vite-plus/test";
+-
+-import * as ClaudeResetCredits from "./claudeResetCredits.ts";
+-
+-const NOW = Date.parse("2026-09-22T12:00:00.000Z");
+-const grant = (overrides: Record<string, unknown>) => ({
+-  id: "grant_a",
+-  resets_left: 1,
+-  usable_now: true,
+-  ...overrides,
+-});
+-
+-const writeLogin = Effect.gen(function* () {
+-  const fs = yield* FileSystem.FileSystem;
+-  const path = yield* Path.Path;
+-  const directory = yield* fs.makeTempDirectoryScoped();
+-  yield* fs.writeFileString(
+-    path.join(directory, ".credentials.json"),
+-    '{"claudeAiOauth":{"accessToken":"oauth-token"}}',
+-  );
+-  const accountConfigPath = path.join(directory, ".claude.json");
+-  yield* fs.writeFileString(accountConfigPath, '{"oauthAccount":{"organizationUuid":"org-1"}}');
+-  return { configDir: directory, accountConfigPath };
+-});
+-
+-const respond = (status: number, body: unknown) =>
+-  HttpClient.make((request) =>
+-    Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { status }))),
+-  );
+-
+-describe("claudeResetCreditsToContract", () => {
+-  it("offers each kind of reset by its own grant", () => {
+-    const credits = ClaudeResetCredits.claudeResetCreditsToContract(
+-      {
+-        eligible: true,
+-        next_grant_id: "weekly_a",
+-        grants: [
+-          grant({ id: "weekly_a", clears: ["seven_day"], ends_at: "2026-12-10T22:00:00Z" }),
+-          grant({
+-            id: "fable_a",
+-            clears: ["seven_day_overage_included"],
+-            gives_back_weekly: true,
+-            ends_at: "2027-03-09T07:59:00Z",
+-          }),
+-          grant({ id: "fable_b", gives_back_weekly: true, type: "weekly" }),
+-          grant({ id: "session_a", type: "session" }),
+-          grant({ id: "spent", clears: ["seven_day"], resets_left: 0 }),
+-        ],
+-      },
+-      NOW,
+-    );
+-    expect(
+-      credits?.options?.map(({ creditId, label, availableCount }) => [
+-        creditId,
+-        label,
+-        availableCount,
+-      ]),
+-    ).toEqual([
+-      ["session_a", "5-hour reset", 1],
+-      ["weekly_a", "Weekly reset", 1],
+-      ["fable_a", "Fable reset", 2],
+-    ]);
+-    expect(credits).toMatchObject({ availableCount: 4, nextCreditId: "weekly_a" });
+-  });
+-});
+-
+-effectIt.layer(NodeServices.layer)("readClaudeResetCredits", (it) => {
+-  it.effect("reads the grants with the CLI's request", () =>
+-    Effect.gen(function* () {
+-      const { configDir } = yield* writeLogin;
+-      const client = HttpClient.make((request) => {
+-        expect(request.method).toBe("GET");
+-        expect(request.url).toBe("https://api.anthropic.com/api/oauth/usage");
+-        expect(UrlParams.toString(request.urlParams)).toBe("cedar_ember=1&skip_spend=1");
+-        expect(request.headers.authorization).toBe("Bearer oauth-token");
+-        expect(request.headers["anthropic-beta"]).toBe("oauth-2025-04-20");
+-        expect(request.headers["user-agent"]).toBe("claude-cli/2.1.0 (external, cli)");
+-        return Effect.succeed(
+-          HttpClientResponse.fromWeb(
+-            request,
+-            Response.json({
+-              cedar_ember: { eligible: true, next_grant_id: "grant_a", grants: [grant({})] },
+-            }),
+-          ),
+-        );
+-      });
+-      const credits = yield* ClaudeResetCredits.readClaudeResetCredits(configDir, "2.1.0").pipe(
+-        Effect.provideService(HostProcess.Platform, "linux"),
+-        Effect.provideService(HttpClient.HttpClient, client),
+-      );
+-      expect(credits).toMatchObject({ availableCount: 1, nextCreditId: "grant_a" });
+-    }),
+-  );
+-});
+-
+-const ClaimBody = Schema.fromJsonString(
+-  Schema.Struct({ program: Schema.String, grant_id: Schema.String, request_id: Schema.String }),
+-);
+-const decodeClaimBody = Schema.decodeEffect(ClaimBody);
+-
+-const consume = (client: HttpClient.HttpClient, ids = { grantId: "grant_a", requestId: "r-1" }) =>
+-  Effect.gen(function* () {
+-    const login = yield* writeLogin;
+-    return yield* ClaudeResetCredits.consumeClaudeResetCredit({
+-      ...login,
+-      version: "2.1.0",
+-      ...ids,
+-    }).pipe(
+-      Effect.provideService(HostProcess.Platform, "linux"),
+-      Effect.provideService(HttpClient.HttpClient, client),
+-      Effect.result,
+-    );
+-  });
+-
+-effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
+-  it.effect("claims the grant for the organization", () =>
+-    Effect.gen(function* () {
+-      const client = HttpClient.make((request) =>
+-        Effect.gen(function* () {
+-          expect(request.method).toBe("POST");
+-          expect(request.url).toBe(
+-            "https://api.anthropic.com/api/organizations/org-1/reset_rate_limits",
+-          );
+-          expect(request.headers.authorization).toBe("Bearer oauth-token");
+-          const body =
+-            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+-          expect(yield* decodeClaimBody(body)).toEqual({
+-            program: "cedar_ember",
+-            grant_id: "grant_a",
+-            request_id: "r-1",
+-          });
+-          return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
+-        }).pipe(Effect.orDie),
+-      );
+-      expect(yield* consume(client)).toMatchObject({ _tag: "Success", success: "reset" });
+-    }),
+-  );
+-
+-  it.effect("maps each answer to an outcome or a failure", () =>
+-    Effect.gen(function* () {
+-      for (const [result, outcome] of [
+-        ["not_limited", "nothingToReset"],
+-        ["already_used", "alreadyRedeemed"],
+-        ["ineligible", "noCredit"],
+-      ] as const) {
+-        expect(yield* consume(respond(200, { result }))).toMatchObject({ success: outcome });
+-      }
+-      for (const client of [
+-        respond(200, { result: "cooldown" }),
+-        respond(429, {}),
+-        respond(401, {}),
+-      ]) {
+-        const result = yield* consume(client);
+-        expect(result).toMatchObject({ _tag: "Failure" });
+-        if (result._tag === "Failure") {
+-          expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(result.failure)).toBe(true);
+-        }
+-      }
+-      for (const client of [respond(500, {}), respond(200, { result: "unavailable" })]) {
+-        const unanswered = yield* consume(client);
+-        expect(unanswered).toMatchObject({ _tag: "Failure" });
+-        if (unanswered._tag === "Failure") {
+-          expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(unanswered.failure)).toBe(
+-            false,
+-          );
+-        }
+-      }
+-    }),
+-  );
+-});
+diff --git a/apps/server/src/provider/claudeResetCredits.ts b/apps/server/src/provider/claudeResetCredits.ts
+deleted file mode 100644
+index d200080..0000000
+--- a/apps/server/src/provider/claudeResetCredits.ts
++++ /dev/null
+@@ -1,320 +0,0 @@
+-import type {
+-  ProviderConsumeResetCreditOutcome,
+-  ServerProviderResetCreditOption,
+-  ServerProviderResetCredits,
+-} from "@t3tools/contracts";
+-import * as HostProcess from "@t3tools/shared/HostProcess";
+-import * as DateTime from "effect/DateTime";
+-import * as Effect from "effect/Effect";
+-import * as FileSystem from "effect/FileSystem";
+-import * as Option from "effect/Option";
+-import * as Path from "effect/Path";
+-import * as Schema from "effect/Schema";
+-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+-
+-const API_BASE = "https://api.anthropic.com";
+-const PROGRAM = "cedar_ember";
+-const GRANT_ID = /^[a-z0-9_-]{1,40}$/;
+-const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+-const COMPLETE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+-
+-const Credentials = Schema.Struct({
+-  claudeAiOauth: Schema.optional(Schema.Struct({ accessToken: Schema.optional(Schema.String) })),
+-});
+-const Config = Schema.Struct({
+-  oauthAccount: Schema.optional(
+-    Schema.Struct({
+-      organizationUuid: Schema.optional(Schema.String),
+-      accountUuid: Schema.optional(Schema.Unknown),
+-    }),
+-  ),
+-});
+-const Grant = Schema.Struct({
+-  id: Schema.String.check(Schema.isPattern(GRANT_ID)),
+-  resets_left: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+-  ends_at: Schema.optional(Schema.NullOr(Schema.String)),
+-  paused: Schema.optional(Schema.Boolean),
+-  usable_now: Schema.optional(Schema.Boolean),
+-  clears: Schema.optional(Schema.Array(Schema.Unknown)),
+-  type: Schema.optional(Schema.Unknown),
+-  gives_back_weekly: Schema.optional(Schema.Boolean),
+-});
+-const decodeGrant = Schema.decodeUnknownOption(Grant);
+-const CedarEmber = Schema.Struct({
+-  eligible: Schema.Boolean,
+-  grants: Schema.optional(Schema.Array(Schema.Unknown)),
+-  next_grant_id: Schema.optional(Schema.NullOr(Schema.String)),
+-});
+-const UsageResponse = Schema.Struct({
+-  cedar_ember: Schema.optional(Schema.NullOr(Schema.Unknown)),
+-});
+-const decodeCedarEmber = Schema.decodeUnknownOption(CedarEmber);
+-const ClaimResponse = Schema.Struct({
+-  result: Schema.Literals([
+-    "reset",
+-    "already_used",
+-    "not_limited",
+-    "cooldown",
+-    "ineligible",
+-    "unavailable",
+-  ]),
+-});
+-
+-const RESET_CREDIT_FAILURES = {
+-  malformedCredit: "Claude returned a malformed reset credit.",
+-  loginUnreadable: "Claude could not read its login.",
+-  accountUnreadable: "Claude could not read its account.",
+-  signedOut: "Sign in to Claude again to redeem resets.",
+-  rateLimited: "Claude is rate limiting resets. Try again soon.",
+-  coolingDown: "Claude resets are cooling down. Try again later.",
+-  unconfirmed:
+-    "Claude could not confirm the reset. If you are still limited in a moment, try again.",
+-  requestFailed: "Claude could not redeem the reset.",
+-} as const;
+-
+-class ClaudeResetCreditError extends Schema.TaggedError<ClaudeResetCreditError>()(
+-  "ClaudeResetCreditError",
+-  {
+-    reason: Schema.Literals(
+-      Object.keys(RESET_CREDIT_FAILURES) as Array<keyof typeof RESET_CREDIT_FAILURES>,
+-    ),
+-    cause: Schema.optional(Schema.Defect()),
+-  },
+-) {
+-  override get message(): string {
+-    return RESET_CREDIT_FAILURES[this.reason];
+-  }
+-}
+-
+-const isClaudeResetCreditError = Schema.is(ClaudeResetCreditError);
+-
+-/** Retry unanswered or unconfirmed claims with the same request ID. */
+-export const isSettledClaudeResetCreditFailure = (error: unknown) =>
+-  isClaudeResetCreditError(error) &&
+-  error.reason !== "requestFailed" &&
+-  error.reason !== "unconfirmed";
+-
+-const isFutureTimestamp = (value: string, nowMs: number) => {
+-  if (!COMPLETE_TIMESTAMP.test(value)) return false;
+-  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+-  return (
+-    Date.parse(value) > nowMs && Date.UTC(year!, month! - 1, day!) <= Date.UTC(year!, month!, 0)
+-  );
+-};
+-
+-// Claude Code's own grouping: a grant that gives back weekly usage is a Fable reset, else its
+-// declared type, else what it clears.
+-const RESET_KINDS = {
+-  session: { label: "5-hour reset", description: "Refills your 5-hour limit." },
+-  weekly: { label: "Weekly reset", description: "Refills your weekly limit." },
+-  fable: {
+-    label: "Fable reset",
+-    description:
+-      "Refills your Fable allowance and gives back what Fable used on your weekly limit. It doesn't reset your whole week.",
+-  },
+-  full: { label: "Full reset", description: "Refills your 5-hour and weekly limits." },
+-} as const;
+-type ResetKind = keyof typeof RESET_KINDS;
+-
+-const grantKind = (grant: typeof Grant.Type): ResetKind => {
+-  if (grant.gives_back_weekly) return "fable";
+-  if (grant.type === "session" || grant.type === "weekly" || grant.type === "full") {
+-    return grant.type;
+-  }
+-  const clears = grant.clears ?? [];
+-  const session = clears.includes("five_hour");
+-  const other = clears.some((limit) => limit !== "five_hour");
+-  return session && !other ? "session" : other && !session ? "weekly" : "full";
+-};
+-
+-export function claudeResetCreditsToContract(
+-  block: unknown,
+-  nowMs: number,
+-): ServerProviderResetCredits | undefined {
+-  const parsed = decodeCedarEmber(block);
+-  if (Option.isNone(parsed) || !parsed.value.eligible) return undefined;
+-  const live = (parsed.value.grants ?? [])
+-    .flatMap((raw) => Option.toArray(decodeGrant(raw)))
+-    .filter(
+-      (grant) =>
+-        !grant.paused &&
+-        grant.usable_now &&
+-        (grant.ends_at == null || isFutureTimestamp(grant.ends_at, nowMs)),
+-    );
+-  const next = live.find((grant) => grant.id === parsed.value.next_grant_id);
+-  const expiresAt = (grant: typeof Grant.Type | undefined) => {
+-    const at = grant?.ends_at ? DateTime.make(grant.ends_at) : Option.none();
+-    return Option.isSome(at) ? DateTime.formatIso(at.value) : undefined;
+-  };
+-  const byKind = new Map<ResetKind, Array<typeof Grant.Type>>();
+-  for (const grant of live) {
+-    if (grant.resets_left === 0) continue;
+-    const kind = grantKind(grant);
+-    byKind.set(kind, [...(byKind.get(kind) ?? []), grant]);
+-  }
+-  const options = (Object.keys(RESET_KINDS) as Array<ResetKind>).flatMap(
+-    (kind): Array<ServerProviderResetCreditOption> => {
+-      const grants = byKind.get(kind);
+-      const target = grants?.[0];
+-      if (!grants || !target) return [];
+-      const optionExpiresAt = expiresAt(target);
+-      return [
+-        {
+-          creditId: target.id,
+-          ...RESET_KINDS[kind],
+-          availableCount: grants.reduce((sum, grant) => sum + grant.resets_left, 0),
+-          ...(optionExpiresAt ? { expiresAt: optionExpiresAt } : {}),
+-        },
+-      ];
+-    },
+-  );
+-  const nextExpiresAt = expiresAt(next);
+-  return {
+-    availableCount: next ? live.reduce((sum, grant) => sum + grant.resets_left, 0) : 0,
+-    ...(nextExpiresAt ? { nextExpiresAt } : {}),
+-    ...(next ? { nextCreditId: next.id } : {}),
+-    ...(next ? { options } : {}),
+-  };
+-}
+-
+-const readJson = Effect.fn("claudeResetCredits.readJson")(function* <S extends Schema.Top>(
+-  schema: S,
+-  file: string,
+-) {
+-  const fs = yield* FileSystem.FileSystem;
+-  return yield* fs.readFileString(file).pipe(
+-    Effect.catchTags({
+-      PlatformError: (error) =>
+-        error.reason._tag === "NotFound" ? Effect.succeed("{}") : Effect.fail(error),
+-    }),
+-    Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(schema))),
+-  );
+-});
+-
+-const readAccessToken = Effect.fn("claudeResetCredits.readAccessToken")(function* (
+-  configDir: string,
+-) {
+-  if ((yield* HostProcess.Platform) === "darwin") return undefined;
+-  const path = yield* Path.Path;
+-  const credentials = yield* readJson(Credentials, path.join(configDir, ".credentials.json"));
+-  return credentials.claudeAiOauth?.accessToken?.trim() || undefined;
+-});
+-
+-const withClaudeHeaders = (token: string, version: string) =>
+-  HttpClientRequest.setHeaders({
+-    authorization: `Bearer ${token}`,
+-    "anthropic-beta": "oauth-2025-04-20",
+-    "user-agent": `claude-cli/${version} (external, cli)`,
+-  });
+-
+-export const readClaudeResetCredits = Effect.fn("readClaudeResetCredits")(
+-  function* (configDir: string, version: string) {
+-    const token = yield* readAccessToken(configDir);
+-    if (!token) return undefined;
+-    const client = yield* HttpClient.HttpClient;
+-    const response = yield* client.execute(
+-      HttpClientRequest.get(`${API_BASE}/api/oauth/usage`, {
+-        urlParams: { cedar_ember: "1", skip_spend: "1" },
+-      }).pipe(withClaudeHeaders(token, version)),
+-    );
+-    const body = yield* HttpClientResponse.schemaBodyJson(UsageResponse)(
+-      yield* HttpClientResponse.filterStatusOk(response),
+-    );
+-    return claudeResetCreditsToContract(
+-      body.cedar_ember,
+-      DateTime.toEpochMillis(yield* DateTime.now),
+-    );
+-  },
+-  Effect.timeout("10 seconds"),
+-  Effect.orElseSucceed(() => undefined),
+-);
+-
+-export const readClaudeOauthAccount = (accountConfigPath: string) =>
+-  readJson(Config, accountConfigPath).pipe(
+-    Effect.map((config) => config.oauthAccount),
+-    Effect.orElseSucceed(() => undefined),
+-  );
+-
+-export const readClaudeOrganizationId = (accountConfigPath: string) =>
+-  readClaudeOauthAccount(accountConfigPath).pipe(
+-    Effect.map((account) => account?.organizationUuid?.trim() || undefined),
+-  );
+-
+-export const claudeAccountConfigPath = Effect.fn("claudeAccountConfigPath")(function* (
+-  configDir: string | undefined,
+-) {
+-  const path = yield* Path.Path;
+-  return configDir
+-    ? path.join(configDir, ".claude.json")
+-    : path.join(yield* HostProcess.HomeDirectory, ".claude.json");
+-});
+-
+-const CLAIM_OUTCOMES = {
+-  reset: "reset",
+-  not_limited: "nothingToReset",
+-  already_used: "alreadyRedeemed",
+-  ineligible: "noCredit",
+-} as const satisfies Record<string, ProviderConsumeResetCreditOutcome>;
+-
+-/** requestId is the claim's idempotency key. */
+-export const consumeClaudeResetCredit = Effect.fn("consumeClaudeResetCredit")(function* (input: {
+-  readonly configDir: string;
+-  readonly accountConfigPath: string;
+-  readonly version: string;
+-  readonly grantId: string;
+-  readonly requestId: string;
+-}) {
+-  if (!GRANT_ID.test(input.grantId) || !REQUEST_ID.test(input.requestId)) {
+-    return yield* new ClaudeResetCreditError({ reason: "malformedCredit" });
+-  }
+-  const token = yield* readAccessToken(input.configDir).pipe(
+-    Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "loginUnreadable", cause })),
+-  );
+-  const config = yield* readJson(Config, input.accountConfigPath).pipe(
+-    Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "accountUnreadable", cause })),
+-  );
+-  const organization = config.oauthAccount?.organizationUuid?.trim();
+-  if (!token || !organization) {
+-    return yield* new ClaudeResetCreditError({ reason: "signedOut" });
+-  }
+-  const client = yield* HttpClient.HttpClient;
+-  const response = yield* client
+-    .execute(
+-      HttpClientRequest.post(
+-        new URL(
+-          `/api/organizations/${encodeURIComponent(organization)}/reset_rate_limits`,
+-          API_BASE,
+-        ),
+-      ).pipe(
+-        withClaudeHeaders(token, input.version),
+-        HttpClientRequest.bodyJsonUnsafe({
+-          program: PROGRAM,
+-          grant_id: input.grantId,
+-          request_id: input.requestId,
+-        }),
+-      ),
+-    )
+-    .pipe(
+-      Effect.timeout("25 seconds"),
+-      Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "requestFailed", cause })),
+-    );
+-  if (response.status === 429) {
+-    return yield* new ClaudeResetCreditError({ reason: "rateLimited" });
+-  }
+-  if (response.status === 401 || response.status === 403) {
+-    return yield* new ClaudeResetCreditError({ reason: "signedOut" });
+-  }
+-  const body = yield* HttpClientResponse.filterStatusOk(response).pipe(
+-    Effect.flatMap(HttpClientResponse.schemaBodyJson(ClaimResponse)),
+-    Effect.timeout("25 seconds"),
+-    Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "requestFailed", cause })),
+-  );
+-  if (body.result === "cooldown") {
+-    return yield* new ClaudeResetCreditError({ reason: "coolingDown" });
+-  }
+-  // Unknown outcomes retain the request ID so retries address the same claim.
+-  if (body.result === "unavailable") {
+-    return yield* new ClaudeResetCreditError({ reason: "unconfirmed" });
+-  }
+-  return CLAIM_OUTCOMES[body.result];
+-});
+diff --git a/apps/server/src/remy/agentSdkUnavailable.ts b/apps/server/src/remy/agentSdkUnavailable.ts
+new file mode 100644
+index 0000000..e82870f
+--- /dev/null
++++ b/apps/server/src/remy/agentSdkUnavailable.ts
+@@ -0,0 +1,47 @@
++// Remy's helper does not ship Anthropic's agent SDK: Claude runs only as the person's own,
++// unmodified CLI with its own login (JARA-360). The build aliases the SDK to this module so any
++// Claude code path left in the tree fails closed instead of starting a subscription session.
++const unavailable = (): never => {
++  throw new Error("Claude sessions are not available in Remy's Code helper.");
++};
++
++class Unavailable {
++  constructor() {
++    unavailable();
++  }
++}
++
++export const AbortError = Unavailable;
++export const DirectConnectError = Unavailable;
++export const DirectConnectTransport = Unavailable;
++export const FileIndex = Unavailable;
++export const InMemorySessionStore = Unavailable;
++export const CommandMatcher = Unavailable;
++export const BUILTIN_TOOL_NAMES: ReadonlyArray<string> = [];
++export const EXIT_REASONS: ReadonlyArray<string> = [];
++export const HOOK_EVENTS: ReadonlyArray<string> = [];
++export const LEGACY_TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {};
++export const ORG_POLICY_LIMIT_PREFIXES: ReadonlyArray<string> = [];
++export const USAGE_LIMIT_ERROR_PREFIXES: ReadonlyArray<string> = [];
++export const USAGE_TRANSITION_PREFIXES: ReadonlyArray<string> = [];
++export const USAGE_WARNING_PREFIXES: ReadonlyArray<string> = [];
++export const SYSTEM_PROMPT_DYNAMIC_BOUNDARY = "";
++export const createSdkMcpServer = unavailable;
++export const deleteSession = unavailable;
++export const filterEscalatingDefaultMode = unavailable;
++export const foldSessionSummary = unavailable;
++export const forkSession = unavailable;
++export const getSessionInfo = unavailable;
++export const getSessionMessages = unavailable;
++export const getSubagentMessages = unavailable;
++export const importSessionToStore = unavailable;
++export const listSessions = unavailable;
++export const listSubagents = unavailable;
++export const parseDirectConnectUrl = unavailable;
++export const prewarm = unavailable;
++export const query = unavailable;
++export const renameSession = unavailable;
++export const resolveSettings = unavailable;
++export const startup = unavailable;
++export const tagSession = unavailable;
++export const tool = unavailable;
+diff --git a/apps/server/vite.config.ts b/apps/server/vite.config.ts
+index 27abc52..8055b5b 100644
+--- a/apps/server/vite.config.ts
++++ b/apps/server/vite.config.ts
+@@ -96,7 +96,8 @@ export default mergeConfig(
+           load(id) {
+             if (NodePath.resolve(id) !== serverManifestPath) return;
+             return {
+-              code: JSON.stringify({ ...packageJson, version: buildVersion }),
++              // Remy: embed only what the server reads, not the dependency list.
++              code: JSON.stringify({ name: packageJson.name, version: buildVersion }),
+               moduleType: "json",
+             };
+           },
+@@ -137,7 +138,14 @@ export default mergeConfig(
+           }
+         : {}),
+       // jsonc-parser's UMD main requires its own files at runtime, which the bundle cannot follow.
+-      alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
++      alias: {
++        "jsonc-parser": "jsonc-parser/lib/esm/main.js",
++        // Remy: Anthropic's agent SDK is not shipped; see src/remy/agentSdkUnavailable.ts.
++        "@anthropic-ai/claude-agent-sdk": NodePath.join(
++          import.meta.dirname,
++          "src/remy/agentSdkUnavailable.ts",
++        ),
++      },
+       deps: {
+         // alwaysBundle=false has no opinion; neverBundle must retain transitive native acceleration.
+         alwaysBundle: shouldBundleCliDependency,

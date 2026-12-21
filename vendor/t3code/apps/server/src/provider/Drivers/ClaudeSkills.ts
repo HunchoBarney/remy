@@ -12,7 +12,6 @@ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
-import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
 import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
 
@@ -474,35 +473,22 @@ const pluginSkillRoots = Effect.fn("pluginSkillRoots")(function* (
   return roots;
 });
 
-/** The `<org>_<account>` folder Claude syncs the signed-in account's claude.ai plugins into. */
+/**
+ * The `<org>_<account>` folder Claude syncs the signed-in account's claude.ai plugins into. Remy
+ * never reads Claude's login files, so the account comes only from the environment.
+ */
 const resolveSyncedPluginBucket = Effect.fn("resolveSyncedPluginBucket")(function* (
-  config: Pick<ClaudeSettings, "homePath">,
-  configDirPath: string,
+  _config: Pick<ClaudeSettings, "homePath">,
+  _configDirPath: string,
   environment: NodeJS.ProcessEnv,
 ) {
-  const accountConfigPath = yield* claudeAccountConfigPath(
-    config.homePath.trim() || environment.CLAUDE_CONFIG_DIR?.trim() ? configDirPath : undefined,
-  );
-  const account = yield* readClaudeOauthAccount(accountConfigPath);
-  const organizationId = environment.CLAUDE_CODE_ORGANIZATION_UUID ?? account?.organizationUuid;
-  // A stored claude.ai login names its own account; an injected token uses the env account.
+  const organizationId = environment.CLAUDE_CODE_ORGANIZATION_UUID;
   const environmentAccountId = environment.CLAUDE_CODE_ACCOUNT_UUID;
   const accountId =
-    account !== undefined && !environment.CLAUDE_CODE_OAUTH_TOKEN
-      ? typeof account.accountUuid === "string"
-        ? account.accountUuid
-        : undefined
-      : environmentAccountId && ACCOUNT_UUID_PATTERN.test(environmentAccountId)
-        ? environmentAccountId
-        : "unbound";
-  if (
-    !organizationId ||
-    !accountId ||
-    !ACCOUNT_UUID_PATTERN.test(organizationId) ||
-    (accountId !== "unbound" && !ACCOUNT_UUID_PATTERN.test(accountId))
-  ) {
-    return undefined;
-  }
+    environmentAccountId && ACCOUNT_UUID_PATTERN.test(environmentAccountId)
+      ? environmentAccountId
+      : "unbound";
+  if (!organizationId || !ACCOUNT_UUID_PATTERN.test(organizationId)) return undefined;
   return `${organizationId.toLowerCase()}_${accountId.toLowerCase()}`;
 });
 
