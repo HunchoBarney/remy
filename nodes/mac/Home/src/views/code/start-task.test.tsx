@@ -45,6 +45,21 @@ it("starts a second task in the same project while the first is still starting, 
   expect(v.field("Task").value).toBe("Third")
 })
 
+it("stays with the project he moved to while a task was starting in another", async () => {
+  mount({ folders: [store, notes] })
+  const slow = held()
+  v.on("send", async () => { await slow.promise; v.push({ threads: [{ ...task, id: "new" }] }) })
+  await v.type("Task", "Fix it")
+  await v.click("Start")
+  await v.click("Project: Store")
+  await act(async () => { [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent?.includes("Notes"))!.click() })
+  expect(v.find("Project: Notes")).toBeDefined()
+  expect(v.text()).toContain("Starting…")
+  await act(async () => { slow.resolve(); await new Promise(done => setTimeout(done, 20)) })
+  expect(v.text()).not.toContain("Starting…")
+  expect(started).not.toHaveBeenCalled()
+})
+
 it("starts once for a double press and gives the words back when it fails", async () => {
   mount()
   v.on("send", () => { throw new Error("No reply. Refresh to check the result.") })

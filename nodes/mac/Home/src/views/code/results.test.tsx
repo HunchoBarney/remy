@@ -226,6 +226,21 @@ it("offers to set up tests when there is no command", async () => {
   expect(v.field("Test").value).toBe("npm test")
 })
 
+it("runs tests once a command is saved, whatever the last run found", async () => {
+  mount("Tests", { tests: { runId: "r", state: "noCommand" } }, { folders: [{ ...store, setup: { test: "npm test" } }] })
+  expect(v.find("Set up tests")).toBeUndefined()
+  expect(v.text()).toContain("Not tested yet")
+  await v.click("Test everything")
+  expect(v.asked()).toEqual([{ type: "test", threadId: "cart", scope: "all" }])
+})
+
+it("opens another pull request after one is closed", async () => {
+  mount("PullRequest", { changes: pushed, comments: [], pullRequest: pr({ state: "closed" }) })
+  expect(v.text()).toContain("Closed · into main")
+  await v.click("Open pull request")
+  expect(v.asked()).toMatchObject([{ type: "openPullRequest", threadId: "cart", title: task.title }])
+})
+
 it("keeps work that isn't merged, says what would be lost, and discards only on a second yes", async () => {
   mount("TaskMenu", { changes: committed })
   v.on("removeWorkspace", ({ discard }) => v.change(discard ? { workspaceMissing: true, kept: undefined } : { kept: { reason: "unmerged", detail: "1 commit isn’t anywhere else." } }))

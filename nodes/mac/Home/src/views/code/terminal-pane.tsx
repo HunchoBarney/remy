@@ -46,6 +46,9 @@ function Screen({ client, threadId, terminalId, opened }: {
         return !event.metaKey
       })
 
+      // Another shell may still be opening: this one waits its turn, so each finds its own.
+      await actionsFor(client).settled(key)
+      if (gone) return
       let id = start.current.terminalId
       const early: CodeTerminalEvent[] = []
       const show = ({ data, exitCode }: CodeTerminalEvent) => {

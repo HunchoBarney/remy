@@ -27,7 +27,7 @@ export function Tests({ client, threadId }: { client: CodeClient; threadId: stri
   if (!thread) return null
   const running = tests?.state === "running"
   const blocked = offline || isActive(thread) || thread.workspaceMissing || actions.pending(key)
-  const missing = tests?.state === "noCommand" || (!!folder?.setup && !folder.setup.test)
+  const missing = folder?.setup ? !folder.setup.test : tests?.state === "noCommand"
   const run = (scope: "affected" | "all") => void actions.run(key, { type: "test", threadId, scope })
   return (
     <div>
@@ -39,7 +39,7 @@ export function Tests({ client, threadId }: { client: CodeClient; threadId: stri
           </>}
       </div>
       {actions.error(key) && <p role="alert" className="mb-2 wrap-anywhere text-destructive">{actions.error(key)}</p>}
-      {tests ? <>
+      {tests && (missing || tests.state !== "noCommand") ? <>
         <p role="status" className={tests.state === "failed" ? "text-destructive" : undefined}>
           {running ? <TextShimmer as="span">{testWords.running}</TextShimmer> : testWords[tests.state]}
           {tests.ms != null && !running && <span className="text-muted-foreground"> · {took(tests.ms)}</span>}

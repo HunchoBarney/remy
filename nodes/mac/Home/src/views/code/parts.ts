@@ -38,6 +38,10 @@ class Actions extends Store {
     this.errors.set(to, message)
     this.changed()
   }
+  /** Waits until nothing is under way for `key`. */
+  settled = async (key: string) => {
+    while (this.running.has(key)) await new Promise<void>(done => { const stop = this.subscribe(() => { stop(); done() }) })
+  }
   dismiss = (key: string) => { if (this.errors.delete(key)) this.changed() }
   /** One action at a time per key; a second press while it is under way does nothing. */
   run = async (key: string, command: CodeCommand) => {

@@ -134,6 +134,28 @@ it("opens his shell, keeps typing in order, and reattaches with its history", as
   expect(v.asked()).toEqual([{ type: "terminalOpen", threadId: "cart", cols: 80, rows: 24, terminalId: "s2" }])
 })
 
+it("opens a second shell pressed for while the first is still opening", async () => {
+  v = mountCode(client => <TaskTerminal client={client} threadId="cart" />)
+  const slow = held()
+  let n = 0
+  v.on("terminalOpen", async () => {
+    const id = `s${++n}`
+    if (id === "s1") await slow.promise
+    v.change({ terminals: [...v.client.getSnapshot().threads[0].terminals ?? [], { id, running: true }] })
+  })
+  await settle()
+  await v.click("New shell")
+  await settle()
+  expect(v.asked()).toHaveLength(1)
+  expect(v.text()).not.toContain("lost its connection")
+  await act(async () => slow.resolve())
+  await settle()
+  expect(v.asked()).toHaveLength(2)
+  expect(v.button("Shell 2").getAttribute("aria-pressed")).toBe("true")
+  await output({ terminalId: "s2", data: "second % " })
+  expect(screens.at(-1)!.written).toEqual(["second % "])
+})
+
 it("says when a shell couldn't open", async () => {
   v = mountCode(client => <TaskTerminal client={client} threadId="cart" />)
   v.on("terminalOpen", () => { throw new Error("This task’s folder is gone.") })

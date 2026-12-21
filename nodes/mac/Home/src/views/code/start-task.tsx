@@ -227,8 +227,8 @@ export function StartTask({ client, folderId, pick, started }: {
   const [options, setOptions] = useState<{ folderId?: string; base: Base; uncommitted: boolean; mode?: Permission }>({ base: {}, uncommitted: false })
   const [setup, setSetup] = useState(false)
   const [sending, setSending] = useState(0)
-  const alive = useRef(true)
-  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const place = useRef<string>(undefined)
+  useLayoutEffect(() => { place.current = folderId; return () => { place.current = undefined } }, [folderId])
   if (options.folderId !== folderId) setOptions({ folderId, base: {}, uncommitted: false })
   const choose = useChooseFolder(client, pick)
   const picked = models && pickModel(models, defaultModel, folderId ? choices[folderId] : undefined)
@@ -254,15 +254,15 @@ export function StartTask({ client, folderId, pick, started }: {
       ...(base.name && { base: base.name }), ...(base.fromOrigin && { startFromOrigin: true }), ...(uncommitted && { includeUncommitted: true }),
       ...(picked && { model: picked.model.id }), ...(picked?.effort && { effort: picked.effort }),
     })
-    if (alive.current) setSending(n => n - 1)
+    setSending(n => n - 1)
     if (!done) {
       actions.move(key, "start")
       return drafts.restore("new", taken)
     }
     const fresh = client.getSnapshot().threads.filter(t => !before.has(t.id) && t.folderId === folder.id && !t.parentId)
     const mine = fresh.length === 1 ? fresh[0] : fresh.find(t => t.steps[0]?.text === taken)
-    // He may have moved on, or begun writing the next one.
-    if (alive.current && mine && !drafts.get("new")) started(mine.id)
+    // He may have moved on, picked another project, or begun writing the next one.
+    if (place.current === folder.id && mine && !drafts.get("new")) started(mine.id)
   }
   const error = actions.error("start") ?? actions.error("choose")
   return (

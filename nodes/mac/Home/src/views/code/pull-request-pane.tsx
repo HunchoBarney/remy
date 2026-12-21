@@ -171,6 +171,7 @@ function Contents({ client, threadId }: { client: CodeClient; threadId: string }
         {thread.fixing && isActive(thread) && <p role="status" className="text-small text-muted-foreground">Fixing: {thread.fixing.reason}</p>}
         <div className="my-3"><MergeButton client={client} threadId={threadId} /></div>
       </>}
+      {pr.state === "closed" && !!thread.changes?.ahead && <OpenForm client={client} thread={thread} />}
       <h4 className="mt-4 mb-1 font-medium">{checkWords[pr.checks.state]}</h4>
       <ul aria-label="Checks">
         {pr.checks.items.map(({ name, state, url }) => (
