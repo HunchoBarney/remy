@@ -56,8 +56,9 @@ export function HomeMail({ needs }: { needs: number }) {
     return n ? [`${n} ${name}`] : []
   })
   const unread = (mail ?? []).filter((row) => row.unread).length
-  const loading = connection !== "offline" && !mail?.length && (reading.some((app) => mailApps.has(app)) || !loaded.feed && !errors["load-feed"])
   const failed = errors["load-feed"] || partial.some((app) => mailApps.has(app)) || checks.some((c) => mailApps.has(c.slug) && c.status !== "ok")
+  const answered = checks.some((c) => mailApps.has(c.slug) && c.channel === "feed")
+  const loading = connection !== "offline" && !mail?.length && !errors["load-feed"] && (reading.some((app) => mailApps.has(app)) || !loaded.feed || mail !== null && !answered && !failed)
   if (!loading && (!mail || (mail.length ? !all.length : failed))) return null
   return (
     <Section title="Mail" action={unread > 0 && <span className="text-small text-muted-foreground tabular">{unread} unread</span>}>
