@@ -11,6 +11,7 @@ const FORBIDDEN = [
   { marker: "account/login/start", why: "Codex's own login (0002)" },
   { marker: ".credentials.json", why: "Claude's credential file (0003)" },
   { marker: "/reset_rate_limits", why: "Claude reset-credit redemption (0003)" },
+  { marker: "claude-agent-sdk", why: "Claude agent SDK (0003)" },
   { marker: "ingest.t3.codes", why: "T3 telemetry endpoint (0004)" },
   { marker: "phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m", why: "T3 telemetry project key (0004)" },
 ];
