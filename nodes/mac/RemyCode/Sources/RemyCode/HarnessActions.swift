@@ -533,9 +533,9 @@ extension HarnessSessions {
 
     /// Reads the latest of a conversation from the helper. What this Mac
     /// watched stream in stays as it is while its turn runs.
-    func read(_ id: String) async throws {
+    func read(_ id: String, quietly: Bool = false) async throws {
         guard let thread = lives[id]?.thread else { return }
-        let page = try await act { try await $0.read(thread: thread, before: nil, limit: 100) }
+        let page = try await look(quietly) { try await $0.read(thread: thread, before: nil, limit: 100) }
         guard let i = position(id) else { throw CodeError.stale }
         var steps = HarnessThread.steps(page.items)
         if snapshot.threads[i].status.active {
@@ -572,9 +572,17 @@ extension HarnessSessions {
 
     // MARK: changes and tests
 
-    private func loadChanges(_ id: String) async throws {
+    /// Looks something up for the person, or quietly to stay current: that
+    /// never starts a helper, or one that dies each time would be started forever.
+    private func look<T: Sendable>(_ quietly: Bool, _ body: @Sendable (CodeHelper) async throws -> T) async throws -> T {
+        guard quietly else { return try await act(body) }
+        guard let current, await current.isOpen else { throw CodeError.unavailable }
+        return try await body(current)
+    }
+
+    private func loadChanges(_ id: String, quietly: Bool = false) async throws {
         let thread = try helperId(id)
-        let changes = try await act { try await $0.changes(thread: thread) }
+        let changes = try await look(quietly) { try await $0.changes(thread: thread) }
         edit(id) {
             if $0.changes != changes { $0.diffs = nil }
             $0.changes = changes
@@ -583,7 +591,7 @@ extension HarnessSessions {
     }
 
     func refreshChanges(_ id: String) {
-        Task { try? await loadChanges(id) }
+        Task { try? await loadChanges(id, quietly: true) }
     }
 
     private func loadDiff(_ id: String, path: String?, offset: Int?) async throws {

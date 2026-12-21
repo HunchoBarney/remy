@@ -315,3 +315,77 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await sessions.snapshot.thread(task.id)?.busy == nil)
     #expect(await sessions.close())
 }
+
+// MARK: turns that overlap
+
+@Test func openingARunningTaskKeepsItsPastAndWhatIsStreaming() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "First")
+    trial.world.say(task.thread, "assistant", "First done")
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    trial.world.helper.exitIdle()
+    let again = try trial.sessions()
+    try await again.run(["type": "wake"])
+    try await again.run(["type": "open", "threadId": task.id])
+    let turn = await again.snapshot.thread(task.id)?.turnId
+    try await again.run(["type": "send", "folderId": folder, "threadId": task.id, "text": "Second"], turnId: turn)
+    try await again.until { $0.thread(task.id)?.status == .running }
+    trial.world.helper.event("turn.delta", ["turnId": trial.world.list[0]["turnId"]!, "text": "Second is going"])
+    try await again.until { $0.thread(task.id)?.steps.last?.text == "Second is going" }
+    try await again.run(["type": "open", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.steps.map(\.text) == ["First", "First done", "Second", "Second is going"])
+    #expect(await again.close())
+    #expect(await sessions.close())
+}
+
+@Test func aLateWordFromAnEndedTurnRevivesNothingAndANewTurnTakesOver() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    let helper = trial.world.helper
+    let first = try #require(trial.world.list[0]["turnId"] as? String)
+    helper.finish(task.thread)
+    helper.event("turn.thread", ["turnId": first, "threadId": task.thread])
+    helper.event("turn.delta", ["turnId": first, "text": "late"])
+    helper.event("changes.updated", ["threadId": task.thread, "files": 1, "additions": 1, "deletions": 0])
+    try await sessions.until { $0.thread(task.id)?.size != nil }
+    #expect(await sessions.snapshot.thread(task.id)?.status == .completed)
+    #expect(await sessions.snapshot.thread(task.id)?.steps.map(\.text) == ["Task"])
+    // The end of a turn went missing: the next one's work says it is over.
+    for turn in ["a", "b"] {
+        helper.event("turn.thread", ["turnId": turn, "threadId": task.thread])
+        helper.event("turn.step", ["turnId": turn, "text": "Work \(turn)"])
+    }
+    try await sessions.until { $0.thread(task.id)?.steps.last?.text == "Work b" }
+    helper.event("turn.finished", ["turnId": "b", "outcome": "completed"])
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    #expect(await sessions.close())
+}
+
+@Test func aHelperThatDiesEachTimeATaskResumesIsNotStartedForever() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let broken = Broken()
+    let sessions = try trial.sessions { helper in
+        guard broken.on else { return }
+        helper.on("thread.list") { [world = trial.world] helper, id, params in
+            for record in world.list { world.record(record["threadId"] as! String, ["status": "running"]) }
+            helper.answer(id, "thread.list", params)
+        }
+        helper.on("github.changed") { helper, _, _ in helper.crash() }
+    }
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    broken.on = true
+    trial.world.helper.crash()
+    try await sessions.until { $0.thread(task.id)?.status == .interrupted }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(trial.world.spawned.count == 4, "three tries after the first helper, then it waits for the person")
+    #expect(await sessions.close())
+}

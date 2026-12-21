@@ -301,7 +301,7 @@ public actor HarnessSessions: CodeServing {
             } else if wasActive, record.status == .stopped {
                 thread.finish(.crashed)
             }
-            if wasActive, thread.loaded { Task { try? await read(id) } }
+            if wasActive, thread.loaded { Task { try? await read(id, quietly: true) } }
         }
         lives[id] = live
         if let i = position(id) { snapshot.threads[i] = thread } else { snapshot.threads.append(thread) }
@@ -538,7 +538,7 @@ public actor HarnessSessions: CodeServing {
         if snapshot.threads[i].changes != nil { refreshChanges(id) }
         if lives[id]?.mixed == true {
             lives[id]?.mixed = false
-            Task { try? await read(id) }
+            Task { try? await read(id, quietly: true) }
         }
     }
 
