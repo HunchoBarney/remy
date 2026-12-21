@@ -1,7 +1,10 @@
 name: runner
 
+# Pull requests test on Linux and Windows only: GitHub has few Macs to give, and the first runner is a Windows PC. Main
+# runs the Mac too. If a change is about macOS itself, run this workflow by hand on its branch, which includes the Mac.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'runner/**'
       - '.github/workflows/runner.yml'
@@ -11,10 +14,12 @@ on:
     paths:
       - 'runner/**'
       - '.github/workflows/runner.yml'
+  workflow_dispatch:
 
 concurrency:
-  group: runner-${{ github.ref }}
-  cancel-in-progress: true
+  group: runner-${{ github.event.pull_request.number || github.ref }}
+  # As in code-server.yml: a newer push, or closing the pull request, stops the run before it. A run on main finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,11 +27,11 @@ permissions:
 jobs:
   test:
     name: runner (${{ matrix.os }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-26]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "windows-2025"]' || '["ubuntu-24.04", "windows-2025", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
