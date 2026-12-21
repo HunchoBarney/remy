@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { useCalendar } from "@/components/calendar-provider"
 import { InlineError } from "@/components/inline-error"
 import { clock } from "@/lib/clock"
-import { pickCalendar } from "@/lib/card-apply"
+import { cardRef, pickCalendar } from "@/lib/card-apply"
 import { todaySchedule } from "@/lib/calendar-adapt"
 import { getPeriodStart } from "@/lib/event-utils"
 import { parseQuickEvent } from "@/lib/quick-event"
@@ -68,7 +68,9 @@ function EventDraft({ close }: { close: () => void }) {
     if (!canSave || !current.ready || start <= clock() || client.state.writing["quick-event"] ||
         epoch !== client.state.settings?.epoch || !current.sources.some(c => c.writable && c.id === calendar.id)) return
     const event = { title: parsed.title, calendar: calendar.id, start, end }
-    const result = await client.write({ type: "calendar.create", event, dedupe: true, epoch }, "quick-event", "ok")
+    const key = calendar.source === "mac" || calendar.source === "remy" ? undefined
+      : `quick:${cardRef(calendar.id)}:${start}:${end}:${cardRef(parsed.title.toLowerCase())}`
+    const result = await client.write({ type: "calendar.create", event, dedupe: true, key, epoch }, "quick-event", "ok")
     if (epoch !== client.state.settings?.epoch) return
     client.refreshCalendar()
     if (!result) {
@@ -92,10 +94,11 @@ function EventDraft({ close }: { close: () => void }) {
       close()
       goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))
     }
+    const action = made.undo && activity ? { label: "Undo", onClick: undo } : undefined
     toast.success(`Added ${event.title}`, {
-      description: `${format(start, "EEE, MMM d · h:mm a")} · ${name}`,
+      description: `${format(start, "EEE, MMM d · h:mm a")} · ${name}${action ? "" : " · Undo unavailable"}`,
       duration: 10_000,
-      action: made.undo && activity ? { label: "Undo", onClick: undo } : undefined,
+      action,
     })
   }
   return (

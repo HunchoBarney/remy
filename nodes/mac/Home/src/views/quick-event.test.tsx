@@ -27,7 +27,7 @@ async function open(id = "mac:work") {
   const client = new RemyClient({ send: m => sent.push(m), subscribe: fn => { receive = fn; return () => {} } })
   client.start()
   receive({ type: "connection", state: "online" })
-  const source = { id, name: "Studio", source: id.startsWith("mac:") ? "mac" : "remy", writable: true, shown: true, color: "#507EEC" }
+  const source = { id, name: "Studio", source: id.split(":")[0], writable: true, shown: true, color: "#507EEC" }
   const read = sent.find(m => m.type === "calendar.get")!
   receive({ ...read, type: "calendar", events: [], calendars: [source] })
   const el = document.createElement("div")
@@ -112,4 +112,19 @@ it("disables confirmation when the calendar goes offline", async () => {
   expect(confirm.disabled).toBe(true)
   act(() => confirm.click())
   expect(creates()).toHaveLength(0)
+})
+
+it("reuses a scoped remote key after a lost reply and never offers an unsupported Undo", async () => {
+  const { enter, confirm, creates, reply, sent } = await open("googlecalendar:work")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  const source = { id: "googlecalendar:work", source: "googlecalendar", name: "Studio", shown: true, writable: true, color: "#507EEC" }
+  const read = sent.filter(m => m.type === "calendar.get" && m.check_today).at(-1)!
+  await reply({ ...read, type: "calendar", events: [], calendars: [source] } as Inbound)
+  act(() => confirm.click())
+  expect(creates()[0].key).toBeTruthy()
+  expect(creates()[1].key).toBe(creates()[0].key)
+  await reply({ type: "ok", id: creates()[1].id, made: { verified: true, undo: false, activity: "cloud" } })
+  expect(vi.mocked(toast.success).mock.calls[0][1]?.action).toBeUndefined()
 })
