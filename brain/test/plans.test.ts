@@ -227,6 +227,21 @@ test("calendar.get checks today's calendar list and events afresh only on explic
   });
 });
 
+test("concurrent today checks from the same start each read their own range", async () => {
+  const calendar = new Calendar(memorySql(), () => NOW);
+  const event = (id: string, at: number) => ({ id, summary: id, start: { dateTime: new Date(at).toISOString() }, end: { dateTime: new Date(at + HOUR).toISOString() } });
+  const events = [event("today", NOW + 2 * HOUR), event("later", NOW + 2 * DAY + 2 * HOUR)];
+  const run = async (tool: string, args: { timeMin: string; timeMax: string }) => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [CALENDARS.items[0]] };
+    return { items: events.filter((e) => Date.parse(e.start.dateTime) < Date.parse(args.timeMax) && Date.parse(e.end.dateTime) > Date.parse(args.timeMin)) };
+  };
+  const read = (days: number) => calendar.get(["googlecalendar"], run as never, NOW, NOW + days * DAY, PACIFIC, true, undefined, undefined, true);
+  const [day, three] = await Promise.all([read(1), read(3)]);
+  assert.deepEqual(day.events.map((e) => e.title), ["today"]);
+  assert.deepEqual(three.events.map((e) => e.title), ["today", "later"]);
+});
+
 test("checking today does not replace the browsed range used for calendar updates", async () => {
   const { sent, say } = home();
   const nextWeek = { from: NOW + 7 * DAY, to: NOW + 8 * DAY };

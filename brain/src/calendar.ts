@@ -482,7 +482,7 @@ export class Calendar {
       let incomplete = false;
       const rows = await read(() => { incomplete = true; });
       return { rows, incomplete, checked_at: this.now() };
-    }, checkToday ? 0 : FEED_CACHE_MS, onSaved, (cached) => retry && !Array.isArray(cached) && cached.incomplete === true);
+    }, checkToday ? 0 : FEED_CACHE_MS, onSaved, checkToday ? undefined : (cached) => retry && !Array.isArray(cached) && cached.incomplete === true);
     return Array.isArray(page) ? { rows: page } : page;
   }
 
