@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
-import { NextUp, useNextEvent } from "@/components/next-up"
+import { NextEvent, useNextEvent } from "@/components/next-up"
 import Counter from "@/vendor/react-bits/Counter"
 import { ConnectApps, NeedsYou } from "@/components/needs-you"
 import { WeatherChip } from "@/components/weather"
@@ -278,7 +278,7 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
       <aside className="day-column">
         <Fresh parts={["calendar"]}>
           <div className="day-next">
-            <NextUp next={next} />
+            <NextEvent next={next} />
             {minutes !== undefined && minutes > 15 && (
               <div className="day-gap">
                 <span>{reduce ? minutes : <Counter value={minutes} fontSize={13} fontWeight={550} tabular intro={false} duration={0.18} bounce={0} motionBlur={false} stagger={0} padding={0} gap={0} fade={0} />} min free</span>

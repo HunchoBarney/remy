@@ -78,7 +78,12 @@ export function withWhom(people: { name: string }[]) {
 }
 
 /** Home's next event: when to leave or join, who's in it, the last thread with them, and the one action it needs. */
-export function NextUp({ next }: { next: ReturnType<typeof useNextEvent> }) {
+export function NextUp() {
+  const next = useNextEvent()
+  return <NextEvent next={next} />
+}
+
+export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
   const client = useClient()
   const { features } = useRemyState()
   const { event: e, now, color } = next
