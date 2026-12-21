@@ -82,3 +82,4 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0014-Sign-in-URL-no-login_hint-or-id_token_hint-so-no-ide.patch`
 - `0015-Entry-the-shipped-helper-runs-the-adapter-by-default.patch`
 - `0016-Memory-the-helper-keeps-a-1-MiB-young-generation-ins.patch`
+- `0017-Codex-commands-the-agent-s-own-PATH-comes-from-REMY_.patch`

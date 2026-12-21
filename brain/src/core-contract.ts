@@ -12,7 +12,8 @@ export interface Project extends Row {
   name: string;
   /** What its issue keys start with, such as REMY in REMY-12. */
   prefix: string;
-  repos: { repo: string; default_branch?: string }[];
+  /** `setup` and `checks` are commands a runner runs in each new copy: `setup` before the work, `checks` to know that it is right. */
+  repos: { repo: string; default_branch?: string; setup?: string; checks?: { name: string; command: string }[] }[];
   /** Where it lives on each runner. `folder` is that runner's own id for the folder, never a path. */
   folders: { runner: string; folder: string; name: string; repo?: string }[];
   archived?: true;
@@ -119,6 +120,8 @@ export type Assignee = "me" | { agent: string };
 export type IssueLink =
   | { kind: "thread" | "run"; id: string }
   | ({ kind: "pull_request"; url: string; title?: string } & PullRequest)
+  /** An email conversation; `account` is its mailbox's connection key, as in `ConnectionGrant`. */
+  | { kind: "mail"; account: string; thread: string; title?: string }
   | { kind: "url"; url: string; title?: string };
 
 /** `head` is the commit `checks` are about, and the only one a yes to merge covers. */
@@ -297,6 +300,8 @@ export type RunnerFeature = "runner.v1";
 
 /** What the brain asks for. `command` names it once: a runner that already did it accepts it again and does nothing. */
 export type RunnerCommand = { command: string; run: string } & (
+  /** The thread was deleted. Remove its copy, unless something in it is only there. `run` was its last one on this runner. */
+  | { op: "close"; thread: string; workspace: Workspace }
   | {
       op: "start"; thread: string; title: string; text: string;
       agent: { id: string; name: string; instructions: string };
