@@ -116,7 +116,9 @@ export class MailOutbox {
     await Promise.all(this.rows().map(async (row) => {
       if (!row.mail || this.working.has(row.key)) return;
       if (row.state === "sending") return this.hands(row.key, () => this.settle(row.mail!, row.tried ?? row.at, NO_ANSWER, "unsure"));
-      if (row.state !== "held" || (row.due ?? 0) > now) return;
+      if (row.state !== "held") return;
+      // A timer can fire a millisecond early, and a restarted brain has none.
+      if ((row.due ?? 0) > now) return this.start(row.key, row.due!);
       if (now - (row.due ?? 0) > LATE_MS) return this.set(row.key, "failed", "It wasn't sent in time");
       return this.hands(row.key, () => this.send(row.mail!, row.tried));
     }));

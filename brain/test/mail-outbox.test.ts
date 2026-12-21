@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import type { MailCompose, MailOut, MailRequest } from "../src/mail-contract.ts";
 import { MailDesk } from "../src/mail-desk.ts";
-import { LATE_MS } from "../src/mail-outbox.ts";
+import { LATE_MS, MailOutbox } from "../src/mail-outbox.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -68,6 +68,19 @@ test("pressing Send twice, on two windows, or again after it went sends one mess
   await pause(20);
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
   assert.equal(composio.of("GMAIL_SEND_EMAIL")[0].args.body, "Noon?");
+});
+
+test("a timer that fires a moment before the message is due still sends it", async () => {
+  let clock = 1000;
+  let sent = 0;
+  const box = new MailOutbox(memorySql(), { deliver: async () => { sent++; return "t"; }, sent: async () => undefined, outcome: () => "refused", reason: () => "", changed: () => {}, wake: () => {} }, () => clock);
+  box.hold({ key: "k", account: work, to: ["priya@acme.example"], subject: "", text: "Noon?" }, 5);
+  clock = 1004;
+  await pause(30);
+  assert.equal(sent, 0);
+  clock = 1005;
+  await pause(30);
+  assert.equal(sent, 1);
 });
 
 test("Undo stops it for good, even when the Send frame arrives again; after it went, Undo says so", async () => {
