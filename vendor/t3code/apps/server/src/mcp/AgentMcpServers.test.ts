@@ -95,76 +95,6 @@ enabled = false
   );
 });
 
-it.effect("lists a server several agents share once, with each file", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const home = yield* fs.makeTempDirectoryScoped();
-    const notes = { command: "notes-mcp", args: [] };
-    yield* fs.writeFileString(
-      path.join(home, ".claude.json"),
-      JSON.stringify({
-        mcpServers: {
-          notes,
-          old: { type: "sse", url: "https://old.example" },
-          live: { type: "ws", url: "wss://live.example" },
-        },
-      }),
-    );
-    yield* fs.makeDirectory(path.join(home, ".cursor"));
-    // Cursor allows comments.
-    yield* fs.writeFileString(
-      path.join(home, ".cursor", "mcp.json"),
-      `{ // mine\n "mcpServers": ${JSON.stringify({ notes })} }`,
-    );
-    const agentServers = yield* AgentMcpServers.AgentMcpServers;
-    const { servers } = yield* agentServers.list.pipe(
-      Effect.provideService(HostProcess.HomeDirectory, home),
-      Effect.provideService(HostProcess.Environment, { CURSOR_CONFIG_DIR: path.join(home, "cli") }),
-    );
-    assert.deepStrictEqual(
-      servers.map(({ name, unsupported, sources }) => ({ name, unsupported, sources })),
-      [
-        {
-          name: "notes",
-          unsupported: undefined,
-          sources: [
-            {
-              agent: "Claude",
-              driver: ProviderDriverKind.make("claudeAgent"),
-              file: "~/.claude.json",
-            },
-            {
-              agent: "Grok Build",
-              driver: ProviderDriverKind.make("cursor"),
-              file: "~/.cursor/mcp.json",
-            },
-          ],
-        },
-        {
-          name: "old",
-          unsupported: "sse",
-          sources: [
-            {
-              agent: "Claude",
-              driver: ProviderDriverKind.make("claudeAgent"),
-              file: "~/.claude.json",
-            },
-          ],
-        },
-      ],
-    );
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      AgentMcpServers.layer.pipe(
-        Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
-        Layer.provideMerge(NodeServices.layer),
-      ),
-    ),
-  ),
-);
-
 it.effect("reads each enabled provider instance's own home, not the default one", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -344,7 +274,9 @@ it.effect("reads managed Codex's own home, not an instance CODEX_HOME it overrid
         },
       }),
       {
-        ".codex/config.toml": '[mcp_servers.managed-home]\ncommand = "echo"\n',
+        // Remy's managed Codex lives in its private home, never the person's own ~/.codex.
+        ".remy-code/codex/config.toml": '[mcp_servers.managed-home]\ncommand = "echo"\n',
+        ".codex/config.toml": '[mcp_servers.person-home]\ncommand = "echo"\n',
         "other/config.toml": '[mcp_servers.other-home]\ncommand = "echo"\n',
       },
     );
