@@ -43,7 +43,8 @@ enum ClaudeSpawn {
     /// Spawns the trampoline in a new session on a new terminal and waits for it to
     /// report `claude`. Checks macOS took the disclaim for `claude` and the terminal is
     /// the session's; refuses rather than start Claude under Remy's grants.
-    static func start(_ launch: ClaudeLaunch, trampoline: URL, size: winsize) throws -> Child {
+    static func start(_ launch: ClaudeLaunch, trampoline: URL, size: winsize,
+                      verify: (Child) -> Bool = { responsible(for: $0.claude) == $0.claude && tcgetpgrp($0.master) == $0.pid }) throws -> Child {
         var size = size
         var master: Int32 = -1
         var slave: Int32 = -1
@@ -91,7 +92,7 @@ enum ClaudeSpawn {
             throw TerminalRefusal.launch
         }
         let claude = reported(pipe[0])
-        guard let claude, claude > 0, responsible(for: claude) == claude, tcgetpgrp(master) == pid else {
+        guard let claude, claude > 0, verify(Child(pid: pid, claude: claude, master: master)) else {
             if let claude, claude > 0 { kill(claude, SIGKILL) }
             kill(-pid, SIGKILL)
             kill(pid, SIGKILL)
