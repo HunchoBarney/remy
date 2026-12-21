@@ -1,0 +1,627 @@
+import Foundation
+
+/// The page's commands. A command is stale only when the task or folder it
+/// names changed, never because another task moved on.
+extension HarnessSessions {
+    @discardableResult
+    public func perform(_ request: CodeRequest) async throws -> HarnessSnapshot {
+        guard !closed else { throw CodeError.unavailable }
+        if kept {
+            switch request.command {
+            case .refresh, .stop: break
+            default: throw CodeError.unavailable
+            }
+        }
+        do { try await run(request) } catch let error as HelperError { throw Self.plain(error) } catch is HelperFailure { throw CodeError.unavailable }
+        return snapshot
+    }
+
+    static func plain(_ error: HelperError) -> any Error {
+        if let detail = error.detail { return CodeRefusal(detail) }
+        return switch error.code {
+        case "stale": CodeError.stale
+        case "busy": CodeRefusal("This task is busy. Try again in a moment.")
+        case "authRequired": CodeRefusal(error.reason == "github" ? "Connect GitHub first." : "Sign in to ChatGPT again.")
+        case "limitReached": CodeRefusal("Usage limit reached.")
+        case "unsupported": CodeRefusal("This version of Code can’t do that.")
+        case "invalid": CodeError.invalid
+        default: CodeError.unavailable
+        }
+    }
+
+    private func run(_ request: CodeRequest) async throws {
+        switch request.command {
+        case .refresh: break
+        case .wake: await wake()
+        case .chooseFolder: try await chooseFolder()
+        case .mode(let id, let mode):
+            guard mode != .auto, let folder = store.folder(id), !folder.removed else { throw CodeError.unavailable }
+            try store.update(folder.id) { $0.mode = mode }
+            edit(folder: folder.id) { $0.mode = mode }
+            publish()
+        case .send(let folder, let id, let text, let context):
+            try await send(folder, id, text, context, request.options, turnId: request.turnId)
+        case .stop(let id): try await stop(id, turnId: request.turnId)
+        case .answer(let id, let approval, let allow): try await answer(id, turnId: request.turnId, approval: approval, allow: allow)
+        case .review(let id): try await review(id)
+        case .forget(let id): try await forget(id)
+        case .openTerminal: throw CodeError.unavailable
+        case .connect:
+            guard !authChanging else { throw CodeError.stale }
+            authChanging = true
+            defer { authChanging = false }
+            let page = try await act { try await $0.connect() }
+            guard !closed else { throw CodeError.stale }
+            await open(page)
+        case .disconnect:
+            guard !authChanging else { throw CodeError.stale }
+            guard !snapshot.threads.contains(where: \.status.active) else { throw CodeRefusal("Stop the running tasks first.") }
+            authChanging = true
+            defer { authChanging = false }
+            follow(try await act { try await $0.disconnect() })
+        case .harness(let command): try await run(command)
+        }
+    }
+
+    private func run(_ command: HarnessCommand) async throws {
+        switch command {
+        case .message(let id, let text, let steer): try await message(id, text, steer: steer)
+        case .unqueue(let id, let turn): try await unqueue(id, turn)
+        case .answerQuestion(let id, let approval, let answers): try await answer(id, approval: approval, answers: answers)
+        case .open(let id): try await openThread(id)
+        case .older(let id): try await older(id)
+        case .changes(let id): try await loadChanges(id)
+        case .diff(let id, let path, let offset): try await loadDiff(id, path: path, offset: offset)
+        case .test(let id, let all): try await test(id, all ? .all : .affected)
+        case .stopTest(let id):
+            guard let tests = try task(id).tests, tests.state == .running else { throw CodeError.stale }
+            guard try await act({ try await $0.stopChecks(run: tests.runId) }) else { throw CodeError.unconfirmed }
+        case .commit(let id, let message, let paths):
+            edit(id) { $0.kept = nil }
+            let done = try await acting(id, "commit") { sessions, thread in
+                try await sessions.once { try await $0.commit(thread: thread, message: message, paths: paths, commandId: $1) }
+            }
+            if !done.skippedHooks.isEmpty {
+                edit(id) { $0.append(.notice, "Committed. These Git hooks didn’t run: \(done.skippedHooks.joined(separator: ", ")).") }
+            }
+            try? await loadChanges(id)
+        case .push(let id):
+            _ = try await acting(id, "push") { sessions, thread in
+                try await sessions.withGitHub(id) { try await $0.push(thread: thread, commandId: $1) }
+            }
+            try? await loadChanges(id)
+        case .openPullRequest(let id, let title, let body, let draft):
+            let pull = try await acting(id, "openPullRequest") { sessions, thread in
+                try await sessions.withGitHub(id) { try await $0.openPullRequest(thread: thread, title: title, body: body, draft: draft, commandId: $1) }
+            }
+            edit(id) { $0.show(pull) }
+            publish()
+        case .pullRequest(let id):
+            let thread = try helperId(id)
+            let pull = try await withGitHub(id) { helper, _ in try await helper.pullRequest(thread: thread) }
+            edit(id) { $0.show(pull) }
+            publish()
+        case .comments(let id):
+            let thread = try helperId(id)
+            let comments = try await withGitHub(id) { helper, _ in try await helper.comments(thread: thread) }
+            edit(id) { $0.comments = Array(comments.prefix(500)) }
+            publish()
+        case .watch(let id, let autoFix):
+            let thread = try helperId(id)
+            let watching = try await withGitHub(id) { helper, _ in try await helper.watch(thread: thread, autoFix: autoFix) }
+            edit(id) { $0.watching = watching ? HarnessWatch(autoFix: autoFix) : nil }
+            publish()
+        case .merge(let id, let method, let head):
+            if let shown = try task(id).pullRequest, shown.headCommit != head { throw CodeError.stale }
+            let done = try await acting(id, "merge") { sessions, thread in
+                try await sessions.withGitHub(id) { try await $0.merge(thread: thread, method: method, expectedHead: head, commandId: $1) }
+            }
+            guard done.merged else { throw CodeError.unconfirmed }
+            let thread = try helperId(id)
+            if let pull = try? await act({ try await $0.pullRequest(thread: thread) }) { edit(id) { $0.show(pull) } }
+            publish()
+        case .removeWorkspace(let id, let discard):
+            edit(id) { $0.kept = nil }
+            let done = try await acting(id, "removeWorkspace") { sessions, thread in
+                try await sessions.act { try await $0.removeWorkspace(thread: thread, discard: discard) }
+            }
+            edit(id) {
+                $0.kept = done.removed ? nil : done.kept
+                if done.removed { $0.workspaceMissing = true }
+            }
+            publish()
+            if !done.removed, done.kept == nil { throw CodeError.unconfirmed }
+        case .restoreWorkspace(let id):
+            let place = try await acting(id, "restoreWorkspace") { sessions, thread in
+                try await sessions.act { try await $0.restoreWorkspace(thread: thread) }
+            }
+            edit(id) { ($0.path, $0.branch, $0.workspaceMissing) = (place.path, place.branch, nil) }
+            publish()
+        case .saveSetup(let id, let install, let test):
+            let (folder, project) = try await project(id)
+            let had = folder.setup
+            func text(_ new: String?, _ old: String?) -> String? { (new ?? old).flatMap { $0.isEmpty ? nil : $0 } }
+            let commands = (text(install, had?.install), text(test, had?.test))
+            let setup = try await act { try await $0.saveSetup(project: project, install: commands.0, test: commands.1) }
+            edit(folder: folder.id) { $0.setup = setup }
+            publish()
+        case .branches(let id, let query):
+            let (folder, project) = try await project(id)
+            let branches = try await act { try await $0.branches(project: project, query: query) }
+            edit(folder: folder.id) { $0.branches = branches }
+            publish()
+        case .removeFolder(let id):
+            guard let folder = store.folder(id), !folder.removed else { throw CodeError.stale }
+            guard !snapshot.threads.contains(where: { $0.folderId == folder.id && $0.status.active })
+            else { throw CodeRefusal("Stop this project’s tasks first.") }
+            try store.update(folder.id) { $0.removed = true }
+            snapshot.folders.removeAll { $0.id == folder.id }
+            snapshot.threads.removeAll { $0.folderId == folder.id }
+            publish()
+        case .openRepository(let id, let path):
+            guard let folder = snapshot.folders.first(where: { $0.id == id }), folder.problem?.repositories?.contains(path) == true
+            else { throw CodeError.stale }
+            try store.update(id) { $0.removed = true }
+            snapshot.folders.removeAll { $0.id == id }
+            try await add(path)
+        case .connectGitHub: try await connectGitHub()
+        case .terminalOpen(let id, let cols, let rows, let terminal):
+            let thread = try helperId(id)
+            if let terminal, try task(id).terminals?.contains(where: { $0.id == terminal }) != true { throw CodeError.stale }
+            let shell = try await act { try await $0.openTerminal(thread: thread, cols: cols, rows: rows, terminal: terminal) }
+            edit(id) {
+                let others = ($0.terminals ?? []).filter { $0.id != shell.terminalId }
+                $0.terminals = others + [HarnessTerminal(id: shell.terminalId, running: shell.running)]
+            }
+            publish()
+        case .terminalWrite(let terminal, let data):
+            try await live(terminal: terminal).writeTerminal(terminal, data)
+        case .terminalResize(let terminal, let cols, let rows):
+            try await live(terminal: terminal).resizeTerminal(terminal, cols: cols, rows: rows)
+        case .terminalClose(let terminal):
+            try await live(terminal: terminal).closeTerminal(terminal)
+            for i in snapshot.threads.indices where snapshot.threads[i].terminals?.contains(where: { $0.id == terminal }) == true {
+                snapshot.threads[i].terminals?.removeAll { $0.id == terminal }
+            }
+            publish()
+        }
+    }
+
+    // MARK: looking things up
+
+    private func task(_ id: String) throws -> HarnessThread {
+        guard let i = position(id) else { throw CodeError.stale }
+        guard snapshot.threads[i].readOnly != true else {
+            throw CodeRefusal("This task is from before Code worked in your project’s folder. You can read and compare it. Start a new task to continue.")
+        }
+        return snapshot.threads[i]
+    }
+
+    private func helperId(_ id: String) throws -> String {
+        _ = try task(id)
+        guard let thread = lives[id]?.thread else { throw CodeRefusal("This task is still starting.") }
+        return thread
+    }
+
+    /// What is typed goes only to a shell that is open now, never to a later one.
+    private func live(terminal: String) throws -> CodeHelper {
+        guard let current, snapshot.threads.contains(where: { $0.terminals?.contains { $0.id == terminal } == true }) else { throw CodeError.stale }
+        return current
+    }
+
+    private func project(_ id: String) async throws -> (HarnessFolder, String) {
+        _ = try await engine()
+        guard let saved = store.folder(id), !saved.removed, let folder = snapshot.folders.first(where: { $0.id == saved.id }) else { throw CodeError.stale }
+        guard let project = folder.project else { throw CodeRefusal(folder.problem?.detail ?? "Code couldn’t open this project. Try again.") }
+        return (folder, project.projectId)
+    }
+
+    /// One action at a time on a task; other tasks go on.
+    private func acting<T: Sendable>(_ id: String, _ label: String,
+                                     _ body: (HarnessSessions, String) async throws -> T) async throws -> T {
+        let thread = try helperId(id)
+        guard try task(id).busy == nil else { throw CodeRefusal("This task is still busy with the last step.") }
+        edit(id) { $0.busy = label }
+        publish()
+        defer {
+            edit(id) { $0.busy = nil }
+            publish()
+        }
+        return try await body(self, thread)
+    }
+
+    // MARK: the account
+
+    func follow(_ auth: HelperAuth) {
+        let account = auth.state == .connected ? auth.account : nil
+        guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
+        snapshot.codex = auth.engine
+        snapshot.codexAccount = account
+        publish()
+        if auth.state == .connected, snapshot.models?.isEmpty != false, let current {
+            Task {
+                guard let models = try? await current.models() else { return }
+                snapshot.models = models.models
+                snapshot.defaultModel = models.defaultModel
+                publish()
+            }
+        }
+    }
+
+    private func wake() async {
+        if snapshot.codex == .unavailable {
+            snapshot.codex = .starting
+            publish()
+        }
+        let already = current
+        var helper = try? await engine()
+        if let open = helper, open === already {
+            await openProjects(on: open)
+            // It may have been on its way out, idle.
+            if !(await open.isOpen) { helper = try? await engine() }
+            publish()
+        }
+        if snapshot.codex == .starting { follow(await helper?.auth ?? HelperAuth(state: .unavailable)) }
+    }
+
+    // MARK: folders
+
+    private func chooseFolder() async throws {
+        guard !picking else { throw CodeError.stale }
+        picking = true
+        defer { picking = false }
+        guard let url = await pick(), !closed else { throw CodeError.cancelled }
+        guard let path = try? CanonicalPath.resolve(url).path else { throw CodeError.folder }
+        try await add(path)
+    }
+
+    /// Adds a folder. One that can't be opened stays on the list and says why.
+    private func add(_ path: String) async throws {
+        let folder = try store.add(path)
+        let known = snapshot.folders.contains { $0.id == folder.id }
+        show(snapshot.folders.first { $0.id == folder.id } ?? Self.view(folder))
+        publish()
+        let already = current
+        let helper = try await engine()
+        // A helper that just started has opened it with the rest.
+        if helper === already { await openProject(folder.id, on: helper) }
+        if !known { await list(on: helper, fresh: false) }
+        publish()
+    }
+
+    // MARK: turns
+
+    private func send(_ folderId: String, _ id: String?, _ text: String, _ context: String?, _ options: SendOptions?, turnId: String?) async throws {
+        guard options?.mode != .auto, !authChanging else { throw CodeError.unavailable }
+        let prompt = text + (context.map { "\n\nSelected context:\n" + $0 } ?? "")
+        if let id {
+            let thread = try task(id)
+            guard thread.turnId == turnId ?? "" else { throw CodeError.stale }
+            if thread.status.active { return try await message(id, prompt, steer: false) }
+        }
+        _ = try await engine()
+        guard snapshot.codex == .ready || snapshot.codex == .limit else {
+            throw snapshot.codex == .signedOut ? CodeRefusal("Connect ChatGPT first.") : CodeError.unavailable
+        }
+        if let id {
+            let thread = try task(id)
+            var start = HarnessStart(prompt: prompt, mode: options?.mode ?? thread.mode ?? .ask, threadId: try helperId(id))
+            (start.model, start.effort) = (options?.model, options?.effort)
+            guard !thread.status.active else { throw CodeError.stale }
+            edit(id) {
+                $0.mode = start.mode
+                $0.model = start.model ?? $0.model
+                $0.effort = start.effort ?? $0.effort
+            }
+            return begin(id, text: text, context: context) { [start] in try await $0.begin(start, commandId: $1) }
+        }
+        let (folder, project) = try await project(folderId)
+        let mode = options?.mode ?? folder.mode
+        let title = String(text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first.map(String.init)?.prefix(80) ?? "Task")
+        let start = HarnessStart(prompt: prompt, mode: mode, projectId: project, title: title, base: options?.base,
+                                 startFromOrigin: options?.startFromOrigin, includeUncommitted: options?.includeUncommitted,
+                                 model: options?.model, effort: options?.effort)
+        let new = UUID().uuidString
+        var thread = HarnessThread(id: new, folderId: folder.id, title: title, status: .starting, createdAt: Self.now())
+        (thread.mode, thread.model, thread.effort, thread.base, thread.loaded) = (mode, options?.model, options?.effort, options?.base, true)
+        snapshot.threads.append(thread)
+        lives[new] = Live()
+        keep(new)
+        begin(new, text: text, context: context) { try await $0.begin(start, commandId: $1) }
+    }
+
+    /// Shows the turn at once and starts it, under an id the page can stop it by.
+    private func begin(_ id: String, text: String, context: String? = nil,
+                       _ call: @escaping @Sendable (CodeHelper, String) async throws -> CodeHelper.Started) {
+        edit(id) {
+            $0.turnId = UUID().uuidString
+            $0.status = .starting
+            $0.error = nil
+            $0.kept = nil
+            $0.setup = nil
+            $0.context = context
+            if $0.loaded { $0.append(.user, text) }
+        }
+        lives[id]?.begin = Task {
+            do {
+                let started = try await once(call)
+                if let thread = started.threadId { bind(id, to: thread) }
+                link(turn: started.turnId, to: id)
+            } catch {
+                // A turn may have begun and said so before its reply was lost.
+                if lives[id]?.turn == nil {
+                    settle(id, Self.outcome(error))
+                    let detail = (error as? HelperError)?.detail ?? (error as? CodeRefusal)?.message
+                        ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
+                    if let detail { edit(id) { if $0.status == .failed { $0.error = detail } } }
+                }
+            }
+            await settled(id)
+            publish()
+        }
+        publish()
+    }
+
+    private static func outcome(_ error: any Error) -> CodexOutcome {
+        switch (error as? HelperError)?.code {
+        case "authRequired": .authenticationRequired
+        case "limitReached": .limitReached
+        case "unsupported": .unsupported
+        default: .failed
+        }
+    }
+
+    private func message(_ id: String, _ text: String, steer: Bool) async throws {
+        _ = try task(id)
+        await lives[id]?.begin?.value
+        let thread = try helperId(id)
+        edit(id) { $0.kept = nil }
+        guard try task(id).status.active else {
+            return begin(id, text: text) { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
+        }
+        guard try task(id).status != .stopping else { throw CodeError.stale }
+        let message = Message(id: UUID().uuidString, text: text, steer: steer)
+        lives[id]?.messages.append(message)
+        showQueue(id)
+        publish()
+        func waiting() -> Int? { lives[id]?.messages.firstIndex { $0.id == message.id } }
+        do {
+            let reply = try await once { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
+            // Gone means its turn already began.
+            guard let i = waiting() else { return }
+            if reply.turnId == lives[id]?.turn {
+                lives[id]?.messages.remove(at: i)
+                edit(id) { if $0.loaded { $0.append(.user, text) } }
+            } else {
+                lives[id]?.messages[i].turn = reply.turnId
+                link(turn: reply.turnId, to: id)
+            }
+            showQueue(id)
+            publish()
+        } catch {
+            if let i = waiting() { lives[id]?.messages.remove(at: i) }
+            showQueue(id)
+            publish()
+            throw error
+        }
+    }
+
+    private func unqueue(_ id: String, _ turn: String) async throws {
+        _ = try task(id)
+        guard let message = lives[id]?.messages.first(where: { $0.id == turn }), let turn = message.turn else { throw CodeError.stale }
+        guard try await act({ try await $0.unqueue(turn: turn) }) else { throw CodeError.stale }
+        lives[id]?.messages.removeAll { $0.id == message.id }
+        showQueue(id)
+        publish()
+    }
+
+    /// Stops a task, what waits behind it and its children. Only what the
+    /// helper confirmed counts as stopped.
+    private func stop(_ id: String, turnId: String?) async throws {
+        let thread = try task(id)
+        guard thread.status.active, thread.turnId == turnId ?? "" else { throw CodeError.stale }
+        lives[id]?.requests = []
+        edit(id) { ($0.status, $0.approval, $0.questions, $0.context, $0.waitingFor, $0.error) = (.stopping, nil, nil, nil, nil, nil) }
+        publish()
+        await lives[id]?.begin?.value
+        func unconfirmed(_ id: String) { edit(id) { if $0.status.active { ($0.status, $0.error) = (.stopping, "Stop not confirmed.") } } }
+        guard position(id).map({ snapshot.threads[$0].status.active }) == true else { return }
+        defer { publish() }
+        guard let key = lives[id]?.thread, let reply = try? await act({ try await $0.stop(thread: key) }) else {
+            unconfirmed(id)
+            throw CodeError.unconfirmed
+        }
+        for other in snapshot.threads.map(\.id) where other == id || descends(other, from: id) {
+            guard position(other).map({ snapshot.threads[$0].status.active }) == true else { continue }
+            if reply.unconfirmed.contains(lives[other]?.thread ?? other) || (other == id && !reply.stopped) {
+                unconfirmed(other)
+            } else if other == id || reply.stopped {
+                settle(other, .stopped)
+            }
+        }
+        lives[id]?.messages = []
+        showQueue(id)
+        guard reply.stopped else { throw CodeError.unconfirmed }
+    }
+
+    private func descends(_ id: String, from parent: String) -> Bool {
+        var seen: Set<String> = []
+        var next = position(id).flatMap { snapshot.threads[$0].parentId }
+        while let up = next, seen.insert(up).inserted {
+            if up == parent { return true }
+            next = position(up).flatMap { snapshot.threads[$0].parentId }
+        }
+        return false
+    }
+
+    private func answer(_ id: String, turnId: String?, approval: String, allow: Bool) async throws {
+        let thread = try task(id)
+        guard thread.turnId == turnId ?? "", let live = lives[id], !live.answering, let turn = live.turn,
+              let request = live.requests.first, request.approval.id == approval, let shown = thread.approval else { throw CodeError.stale }
+        if allow, !request.approval.allowable { throw CodeError.invalid }
+        lives[id]?.answering = true
+        defer { lives[id]?.answering = false }
+        if allow, !(await confirm(shown.detail)) { throw CodeError.cancelled }
+        guard !closed, lives[id]?.turn == turn, lives[id]?.requests.first?.approval.id == approval, let current else { throw CodeError.stale }
+        let accepted = await current.answer(turn: turn, approval: approval, allow: allow)
+        resolved(approval, turn: turn, on: id)
+        guard accepted else { throw CodeError.unconfirmed }
+    }
+
+    private func answer(_ id: String, approval: String, answers: [String: [String]]) async throws {
+        _ = try task(id)
+        guard let live = lives[id], !live.answering, let turn = live.turn, let request = live.requests.first,
+              request.approval.id == approval, let current else { throw CodeError.stale }
+        guard !request.questions.isEmpty, answers.count == request.questions.count,
+              request.questions.allSatisfy({ $0.accepts(answers[$0.id] ?? []) }) else { throw CodeRefusal("Answer every question first.") }
+        lives[id]?.answering = true
+        defer { lives[id]?.answering = false }
+        let accepted = try await current.answer(turn: turn, approval: approval, answers: answers)
+        resolved(approval, turn: turn, on: id)
+        guard accepted else { throw CodeError.stale }
+    }
+
+    private func resolved(_ approval: String, turn: String, on id: String) {
+        guard lives[id]?.turn == turn, lives[id]?.requests.contains(where: { $0.approval.id == approval }) == true else { return }
+        resolve(approval, on: id)
+        publish()
+    }
+
+    private func forget(_ id: String) async throws {
+        guard !(try task(id).status.active) else { throw CodeError.stale }
+        let thread = try helperId(id)
+        guard try await act({ try await $0.forget(threadId: thread) }) else { throw CodeError.unavailable }
+        try store.forget(id)
+        snapshot.threads.removeAll { $0.id == id }
+        lives[id] = nil
+        byThread[thread] = nil
+        opened.removeAll { $0 == id }
+        publish()
+    }
+
+    // MARK: conversations
+
+    /// Keeps a conversation in memory, letting go of idle ones opened longest ago.
+    private func keep(_ id: String) {
+        opened.removeAll { $0 == id }
+        opened.append(id)
+        for old in opened.dropLast(Self.openLimit) {
+            guard let i = position(old), !snapshot.threads[i].status.active, snapshot.threads[i].busy == nil else { continue }
+            snapshot.threads[i].steps = []
+            snapshot.threads[i].loaded = false
+            snapshot.threads[i].more = false
+            (snapshot.threads[i].diffs, snapshot.threads[i].comments) = (nil, nil)
+            opened.removeAll { $0 == old }
+        }
+    }
+
+    private func openThread(_ id: String) async throws {
+        guard let i = position(id) else { throw CodeError.stale }
+        if snapshot.threads[i].readOnly == true {
+            guard !snapshot.threads[i].loaded, let thread = store.old.session(id)?.providerId else { return }
+            let page = try? await act { try await $0.read(thread: thread, before: nil, limit: 100) }
+            edit(id) {
+                if let page, !page.items.isEmpty { ($0.steps, $0.more) = (HarnessThread.steps(page.items), page.more) }
+                $0.loaded = true
+            }
+            return publish()
+        }
+        keep(id)
+        // Still starting: everything there is to read is on screen.
+        guard lives[id]?.thread != nil else { return }
+        try await read(id)
+    }
+
+    /// Reads the latest of a conversation from the helper. What this Mac
+    /// watched stream in stays as it is while its turn runs.
+    func read(_ id: String) async throws {
+        guard let thread = lives[id]?.thread else { return }
+        let page = try await act { try await $0.read(thread: thread, before: nil, limit: 100) }
+        guard let i = position(id) else { throw CodeError.stale }
+        var steps = HarnessThread.steps(page.items)
+        if snapshot.threads[i].status.active {
+            let live = Array(snapshot.threads[i].steps.drop { $0.id != nil })
+            if live.isEmpty {
+                lives[id]?.mixed = true
+            } else {
+                let turns = live.count { $0.kind == .user } + (live[0].kind == .user ? 0 : 1)
+                let users = steps.indices.filter { steps[$0].kind == .user }
+                if users.count >= turns, turns > 0 { steps.removeSubrange(users[users.count - turns]...) } else { steps = [] }
+                steps += live
+            }
+        }
+        snapshot.threads[i].steps = steps
+        snapshot.threads[i].more = page.more
+        snapshot.threads[i].room = max(400, steps.count + 200)
+        snapshot.threads[i].loaded = true
+        publish()
+    }
+
+    private func older(_ id: String) async throws {
+        guard let i = position(id) else { throw CodeError.stale }
+        let old = snapshot.threads[i].readOnly == true
+        if !old, snapshot.threads[i].steps.first?.id == nil { try await read(id) }
+        guard let first = position(id).flatMap({ snapshot.threads[$0].steps.first?.id }), snapshot.threads[i].more,
+              let thread = old ? store.old.session(id)?.providerId : lives[id]?.thread else { return }
+        let page = try await act { try await $0.read(thread: thread, before: first, limit: 100) }
+        guard let i = position(id), snapshot.threads[i].steps.first?.id == first else { throw CodeError.stale }
+        snapshot.threads[i].room += page.items.count
+        snapshot.threads[i].steps.insert(contentsOf: HarnessThread.steps(page.items), at: 0)
+        snapshot.threads[i].more = page.more
+        publish()
+    }
+
+    // MARK: changes and tests
+
+    private func loadChanges(_ id: String) async throws {
+        let thread = try helperId(id)
+        let changes = try await act { try await $0.changes(thread: thread) }
+        edit(id) {
+            if $0.changes != changes { $0.diffs = nil }
+            $0.changes = changes
+        }
+        publish()
+    }
+
+    func refreshChanges(_ id: String) {
+        Task { try? await loadChanges(id) }
+    }
+
+    private func loadDiff(_ id: String, path: String?, offset: Int?) async throws {
+        let thread = try helperId(id)
+        let part = try await act { try await $0.diff(thread: thread, path: path, offset: offset) }
+        edit(id) { $0.read(part, path: path ?? "", offset: offset) }
+        publish()
+    }
+
+    private func review(_ id: String) async throws {
+        guard let i = position(id) else { throw CodeError.stale }
+        guard snapshot.threads[i].readOnly == true else {
+            try await loadChanges(id)
+            return try await loadDiff(id, path: nil, offset: nil)
+        }
+        guard let session = store.old.session(id), !session.status.active,
+              session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.old.copies.standardizedFileURL.path
+        else { throw CodeError.folder }
+        guard let patch = try? await Task.detached(operation: { try session.workspace.patch() }).value else { throw CodeError.folder }
+        edit(id) { ($0.diff, $0.baseline) = (patch, String(session.workspace.baseline.prefix(8))) }
+        publish()
+    }
+
+    private func test(_ id: String, _ scope: HarnessScope) async throws {
+        let thread = try helperId(id)
+        guard try task(id).tests?.state != .running else { throw CodeRefusal("Tests are already running.") }
+        edit(id) { $0.tests = HarnessTests(runId: "") }
+        publish()
+        do {
+            let run = try await once { try await $0.runChecks(thread: thread, scope: scope, commandId: $1) }
+            edit(id) { $0.tests = HarnessTests(runId: run) }
+            link(run: run, to: id)
+            publish()
+        } catch {
+            edit(id) { $0.tests = nil }
+            publish()
+            throw error
+        }
+    }
+}
