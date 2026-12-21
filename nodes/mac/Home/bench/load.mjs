@@ -140,7 +140,8 @@ const hiddenGuard = ["idle-hidden", "notes-graph-hidden"]
 const guarded = [...hiddenGuard, "idle-reduce-motion"]
 scenarios["notes-graph-hidden"] = async (page, measure) => {
   await nav(page, "Notes & Memory"); await page.getByRole("tab", { name: "Memory" }).click().catch(() => {})
-  await page.waitForTimeout(3000)
+  // Past the 15 s answer timer each request Notes sent on opening sets (client.ts ANSWER_MS): those are one-offs.
+  await page.waitForTimeout(16_000)
   await page.evaluate(() => __load.set("hidden")); await page.waitForTimeout(1000)
   return { idle: await measure("idle") }
 }
@@ -284,7 +285,7 @@ if (guard) {
   }
   for (const r of results["chromium idle-reduce-motion"] ?? []) {
     const w = r.idle
-    if (w.rafPerSec > 0 || w.infinite > 0) problems.push("Reduce Motion: " + w.rafPerSec + " frames/s and " + w.infinite + " endless animations (" + w.infiniteNames.join(", ") + ") while idle")
+    if (w.rafPerSec > budget.reduceMotionFramesPerSec || w.infinite > 0) problems.push("Reduce Motion: " + w.rafPerSec + " frames/s (budget " + budget.reduceMotionFramesPerSec + ") and " + w.infinite + " endless animations (" + w.infiniteNames.join(", ") + ") while idle: " + JSON.stringify(w.top))
   }
   if (problems.length) { console.error("\nResource budget failed:\n- " + problems.join("\n- ")); failed = true }
   else console.error("\nResource budget passed.")

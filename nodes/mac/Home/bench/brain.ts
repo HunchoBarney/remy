@@ -16,6 +16,11 @@ declare global {
   }
 }
 
+type Load = { quietly<T>(fn: () => T): T; loudly<T>(fn: () => T): T }
+const load = (window as unknown as { __load?: Load }).__load
+const quietly = <T,>(fn: () => T) => (load ? load.quietly(fn) : fn())
+const loudly = <T,>(fn: () => T) => (load ? load.loudly(fn) : fn())
+
 const profile: Profile = (window as unknown as { __benchProfile: Profile }).__benchProfile
 const log: Log[] = []
 const brain = new MockBrain()
@@ -26,12 +31,12 @@ proto.emit = function (this: MockBrain, message: Inbound, delay?: number) {
   const id = "id" in message ? (message.id as string | undefined) : undefined
   const read = id ? asked.get(id) : undefined
   if (id) asked.delete(id)
-  emit.call(this, message, read ? profile.reads[read] ?? profile.mac : delay === undefined || delay < 300 ? profile.mac : delay)
+  quietly(() => emit.call(this, message, read ? profile.reads[read] ?? profile.mac : delay === undefined || delay < 300 ? profile.mac : delay))
 }
 
 const deliver = (message: Inbound) => {
   log.push({ t: performance.now(), dir: "in", type: message.type, id: "id" in message ? (message.id as string) : undefined })
-  window.remy?.receive(message)
+  loudly(() => window.remy?.receive(message))
 }
 brain.subscribe(deliver)
 
@@ -49,7 +54,7 @@ window.webkit = {
         log.push({ t: performance.now(), dir: "out", type: m.type, id: m.id })
         if (m.type === ("view.rendered" as string)) return
         if (m.id && m.type in profile.reads) asked.set(m.id, m.type)
-        void brain.send(m)
+        void quietly(() => brain.send(m))
       },
     },
   },

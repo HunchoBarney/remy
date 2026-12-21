@@ -3,13 +3,23 @@
 // "Hidden" is emulated: document.hidden, visibilityState and hasFocus() report a hidden, unfocused window, and
 // animation frames are held while hidden, as WebKit does for a minimized or occluded WKWebView. Timers keep firing.
 (() => {
-  const L = { hidden: false, focused: true, fired: { timeout: 0, interval: 0, raf: 0, idle: 0 }, by: {}, pendingRaf: 0, heldRaf: [] }
+  const L = { hidden: false, focused: true, fired: { timeout: 0, interval: 0, raf: 0, idle: 0 }, by: {} }
   window.__load = L
+  // The stand-in brain runs in this page too: bench/brain.ts does its work inside quietly() and hands messages to Home
+  // inside loudly(), so only Home's own timers count. A timer set quietly fires quietly, so the brain's chains stay out.
+  let quiet = 0
+  L.quietly = (fn) => { quiet++; try { return fn() } finally { quiet-- } }
+  L.loudly = (fn) => { const was = quiet; quiet = 0; try { return fn() } finally { quiet = was } }
   const key = (kind, fn) => kind + " " + String(typeof fn === "function" ? fn : "string").replace(/\s+/g, " ").slice(0, 90)
   const count = (kind, fn) => { L.fired[kind]++; const k = key(kind, fn); L.by[k] = (L.by[k] ?? 0) + 1 }
   const st = window.setTimeout, si = window.setInterval, raf = window.requestAnimationFrame, caf = window.cancelAnimationFrame
-  window.setTimeout = function (fn, ms, ...a) { return st.call(window, typeof fn === "function" ? function (...b) { count("timeout", fn); return fn.apply(this, b) } : fn, ms, ...a) }
-  window.setInterval = function (fn, ms, ...a) { return si.call(window, typeof fn === "function" ? function (...b) { count("interval", fn); return fn.apply(this, b) } : fn, ms, ...a) }
+  const wrap = (kind, fn) => {
+    if (typeof fn !== "function") return fn
+    if (quiet) return function (...b) { return L.quietly(() => fn.apply(this, b)) }
+    return function (...b) { count(kind, fn); return fn.apply(this, b) }
+  }
+  window.setTimeout = function (fn, ms, ...a) { return st.call(window, wrap("timeout", fn), ms, ...a) }
+  window.setInterval = function (fn, ms, ...a) { return si.call(window, wrap("interval", fn), ms, ...a) }
   const held = new Map()
   let seq = 0
   window.requestAnimationFrame = function (fn) {
