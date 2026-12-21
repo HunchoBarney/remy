@@ -72,6 +72,21 @@ function CodeField({ length, digits, onCode }: { length?: number; digits: boolea
 /** Finds a TV and pairs with it, moving on by itself at every step. No chrome of its own: the Labs card and onboarding both wrap it. */
 export function TVSetup({ onDone }: { onDone: () => void }) {
   const client = useClient()
+  const { settings, writing, errors } = useRemyState()
+  if (settings?.tv?.on === false) {
+    return (
+      <div className="space-y-3">
+        <p className="text-body" role="status">TV control is off on this Mac.</p>
+        <Button size="sm" className="rounded-full px-3" disabled={writing["tv-control"]} onClick={() => client.changeTv(true)}>Turn on TV control</Button>
+        <InlineError message={errors["tv-control"]} />
+      </div>
+    )
+  }
+  return <SearchTV onDone={onDone} />
+}
+
+function SearchTV({ onDone }: { onDone: () => void }) {
+  const client = useClient()
   const { tv, errors } = useRemyState()
   const reduce = Boolean(useReducedMotionConfig())
   const field = useId()

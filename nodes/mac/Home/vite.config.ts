@@ -7,5 +7,6 @@ export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
+  server: process.env.VITEST ? { fs: { allow: [__dirname, path.resolve(__dirname, "../release-notes")] } } : undefined,
   build: { target: "safari16", assetsInlineLimit: 0 },
 })

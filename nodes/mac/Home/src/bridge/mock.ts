@@ -547,6 +547,7 @@ export class MockBrain implements Bridge {
   }
 
   private devices: Device[] = homeDevices()
+  private failDeviceList = new URLSearchParams(globalThis.location?.search).get("devices") === "error"
   private states: Record<string, DeviceState> = homeStates()
   /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
   worstDevices() {
@@ -735,6 +736,10 @@ export class MockBrain implements Bridge {
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "devices.list":
+        if (this.failDeviceList) {
+          this.failDeviceList = false
+          return this.emit({ type: "error", id: message.id, error: "unavailable" }, 200)
+        }
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
       case "device.control": {

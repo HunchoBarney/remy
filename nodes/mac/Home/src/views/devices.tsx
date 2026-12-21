@@ -10,14 +10,14 @@ import { CuaCursor } from "@/components/cua-cursor"
 import { InlineError } from "@/components/inline-error"
 import { DeviceShape } from "@/components/device-shape"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
-import type { DeviceAction, DeviceLinkError, DeviceState, Run } from "@/bridge/types"
+import type { DeviceAction, DeviceLinkError, DeviceState, Run, TvSettings } from "@/bridge/types"
 import { acts, kindOf, useDevices, type DeviceKind, type Seen } from "@/lib/devices"
 import { morphId, openDetail } from "@/lib/detail"
 import { ago, clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { agentColors, useClient, useRemyState } from "@/state"
-import { Group, Row } from "@/views/settings"
+import { Confirm, Group, Row } from "@/views/settings"
 
 const tvSetup = { kind: "tv", id: "setup" } as const
 const swap = { initial: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, animate: { opacity: 1, scale: 1, filter: "blur(0px)" }, exit: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, transition: { duration: 0.16, ease: [0.23, 1, 0.32, 1] } } as const
@@ -202,6 +202,26 @@ function Remove({ s }: { s: Seen }) {
   )
 }
 
+function TvActions({ tv }: { tv: TvSettings }) {
+  const client = useClient()
+  const { writing, errors } = useRemyState()
+  const busy = writing["tv-control"]
+  return (
+    <>
+      {tv.tv && <p className="mt-1 text-small text-muted-foreground">{tv.on ? "Turning control off keeps this TV paired." : "This TV is still paired."}</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {tv.on && <Button data-morph={morphId(tvSetup)} disabled={busy} size="sm" variant={tv.tv ? "outline" : "default"} className="rounded-full px-3.5 active:scale-[0.97]" onClick={() => openDetail(tvSetup)}>{tv.tv ? "Change…" : "Set up…"}</Button>}
+        <Button key={String(tv.on)} disabled={busy} size="sm" variant={tv.on ? "ghost" : "default"} className="rounded-full px-3 active:scale-[0.97]" onClick={(event) => { if (event.detail < 2) client.changeTv(!tv.on) }}>
+          {tv.on ? "Turn off TV control" : "Turn on TV control"}
+        </Button>
+        {tv.tv && !busy && <Confirm key={tv.tv.host} label="Forget TV…" title={`Forget ${tv.tv.name}?`} text="This removes the saved pairing from this Mac. You’ll need to set up the TV again to control it." action="Forget TV" onConfirm={() => client.changeTv("forget")} />}
+      </div>
+      {busy && <p role="status" className="mt-2 text-small text-muted-foreground">Updating TV settings…</p>}
+      <InlineError message={errors["tv-control"]} onDismiss={() => client.clearError("tv-control")} />
+    </>
+  )
+}
+
 function Detail({ e }: { e: Entry }) {
   const { deviceStates, settings, errors } = useRemyState()
   const client = useClient()
@@ -215,8 +235,8 @@ function Detail({ e }: { e: Entry }) {
         <DeviceShape kind={e.kind} width={width} dim={e.dim || unset} className="max-w-full"><Screen e={e} state={state} big /></DeviceShape>
         <div className="w-full min-w-0 flex-1 pb-1">
           <h2 className="line-clamp-2 text-[22px] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words">{e.name}</h2>
-          <p className={cn("mt-1 line-clamp-2 text-[13.5px]", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
-          {tv && <Button data-morph={morphId(tvSetup)} size="sm" variant={unset ? "default" : "outline"} className="mt-3 rounded-full px-3.5 active:scale-[0.97]" onClick={() => openDetail(tvSetup)}>{unset ? "Set up…" : "Change…"}</Button>}
+          <p className={cn("mt-1 line-clamp-2 text-[13.5px]", e.stuck ? "text-coral" : "text-muted-foreground")}>{e.kind === "tv" && !e.dim && state?.playing ? (state.playing.paused ? "Paused" : "Playing") : e.status}</p>
+          {tv && <TvActions tv={tv} />}
         </div>
       </header>
       <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
@@ -242,7 +262,7 @@ function AddPanel({ onDone }: { onDone: () => void }) {
     <div className="pt-3">
       <h2 className="mb-5 text-[22px] font-semibold tracking-[-0.015em]">Add a device</h2>
       <Group title="Code">
-        <div className="flex items-start gap-4 px-3.5 py-3">
+        <div className="flex flex-col items-start gap-4 px-3.5 py-3 @[400px]/detail:flex-row">
           {deviceCode && "code" in deviceCode ? (
             <>
               <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
@@ -252,7 +272,7 @@ function AddPanel({ onDone }: { onDone: () => void }) {
                 <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
               </div>
             </>
-          ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors.devices ?? <Skeleton className="h-4 w-40" />}</div>}
+          ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground" role="status">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors["device-link"] ?? <Skeleton className="h-4 w-40" />}</div>}
           <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={onDone}>Done</Button>
         </div>
       </Group>
@@ -260,41 +280,46 @@ function AddPanel({ onDone }: { onDone: () => void }) {
   )
 }
 
-function tvEntry(tv: NonNullable<NonNullable<ReturnType<typeof useRemyState>["settings"]>["tv"]>, state: DeviceState | undefined, offline: boolean): Entry {
-  const status = offline ? "Can't check" : !tv.tv ? "Not set up" : state?.power === false ? "Off" : state?.playing ? (state.playing.paused ? "Paused · " : "") + state.playing.title : tv.on ? "On" : "Control off"
-  return { id: "tv", kind: "tv", name: tv.tv?.name ?? "TV", status, dim: offline || !tv.tv || state?.power === false, stuck: false, runs: [] }
+function tvEntry(tv: TvSettings, state: DeviceState | undefined, offline: boolean): Entry {
+  const status = !tv.on ? "TV control is off" : !tv.tv ? "Not set up" : offline ? "Can't check" : state?.power === false ? "Off" : state?.playing ? (state.playing.paused ? "Paused · " : "") + state.playing.title : "TV control is on"
+  return { id: "tv", kind: "tv", name: tv.tv?.name ?? "TV", status, dim: offline || !tv.on || !tv.tv || state?.power === false, stuck: false, runs: [] }
 }
 
 /** Devices: every device in the home on the left, with what it's doing; the chosen one on the right with its controls, its agents and what Remy did there. */
 export function DevicesView() {
   const seen = useDevices()
-  const { settings, deviceStates, features, connection } = useRemyState()
+  const client = useClient()
+  const { settings, deviceStates, features, connection, errors } = useRemyState()
   const [chosen, setChosen] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const offline = connection === "offline"
   const entries: Entry[] = [
     ...(seen ?? []).map((s) => ({ id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name, status: s.status, dim: !s.online, stuck: s.stuck, runs: s.runs, s })),
-    ...(seen && settings?.tv ? [tvEntry(settings.tv, deviceStates.tv, offline)] : []),
+    ...(settings?.tv ? [tvEntry(settings.tv, deviceStates.tv, offline)] : []),
   ]
   const current = entries.find((e) => e.id === chosen) ?? entries[0]
   const online = (seen ?? []).filter((s) => s.online).length
-  const canAdd = features.includes("devices.link") && !offline
+  const canAdd = features.includes("devices.link") && connection === "online"
+  const listError = errors["load-devices"]
+  useEffect(() => { if (!canAdd) setAdding(false) }, [canAdd])
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
-        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{!seen || offline ? "" : online + " of " + seen.length + " online"}</p>
+        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : online + " of " + seen.length + " online"}</p>
         <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-          {!seen ? [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />) : entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => { setAdding(false); setChosen(e.id) }} />)}
+          {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
+          {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
+          {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => { setAdding(false); setChosen(e.id) }} />)}
         </nav>
         {canAdd && (
-          <button onClick={() => setAdding(true)} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors duration-150 hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
+          <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors duration-150 hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
             <Plus className="size-4" /> Add a device
           </button>
         )}
       </aside>
       <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 @[760px]/view:px-8">
         <div className="mx-auto max-w-[620px]">
-          {!seen ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
+          {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
                 {adding ? <AddPanel onDone={() => setAdding(false)} /> : current && <Detail e={current} />}
