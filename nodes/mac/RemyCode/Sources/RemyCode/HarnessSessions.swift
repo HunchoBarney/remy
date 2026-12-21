@@ -177,10 +177,7 @@ public actor HarnessSessions: CodeServing {
         }
         if let auth = await helper.auth { follow(auth) }
         await openProjects(on: helper)
-        if let models = try? await helper.models() {
-            snapshot.models = models.models
-            snapshot.defaultModel = models.defaultModel
-        }
+        await loadModels(on: helper)
         await list(on: helper, fresh: true)
         publish()
         await followGitHub(on: helper)

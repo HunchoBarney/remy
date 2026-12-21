@@ -238,14 +238,15 @@ extension HarnessSessions {
         snapshot.codex = auth.engine
         snapshot.codexAccount = account
         publish()
-        if auth.state == .connected, snapshot.models?.isEmpty != false, let current {
-            Task {
-                guard let models = try? await current.models() else { return }
-                snapshot.models = models.models
-                snapshot.defaultModel = models.defaultModel
-                publish()
-            }
-        }
+        if auth.state == .connected, let current { Task { await loadModels(on: current) } }
+    }
+
+    /// ChatGPT's list can be late or fail; an empty one is asked for again.
+    func loadModels(on helper: CodeHelper) async {
+        guard snapshot.models?.isEmpty != false, let models = try? await helper.models() else { return }
+        snapshot.models = models.models
+        snapshot.defaultModel = models.defaultModel
+        publish()
     }
 
     private func wake() async {
@@ -257,6 +258,7 @@ extension HarnessSessions {
         var helper = try? await engine()
         if let open = helper, open === already {
             await openProjects(on: open)
+            await loadModels(on: open)
             // It may have been on its way out, idle.
             if !(await open.isOpen) { helper = try? await engine() }
             publish()

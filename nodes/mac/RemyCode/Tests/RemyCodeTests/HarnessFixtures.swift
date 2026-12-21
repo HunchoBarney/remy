@@ -313,8 +313,8 @@ extension HarnessSessions {
         try await perform(try request(command, revision: 0, turnId: turnId))
     }
 
-    func until(_ what: String = #function, line: Int = #line, _ check: @Sendable (HarnessSnapshot) -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(8)
+    func until(_ what: String = #function, line: Int = #line, seconds: Int = 8, _ check: @Sendable (HarnessSnapshot) -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             if check(snapshot) { return }
             try await Task.sleep(for: .milliseconds(5))
