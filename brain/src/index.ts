@@ -54,7 +54,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
-import { memoryTools } from "./tools/memory.ts";
+import { forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
@@ -3473,12 +3473,18 @@ export class Home extends DurableObject<Env> {
         };
         return [
           askHimTool(ask),
-          ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => !readOnly || name === "recall") : []),
+          ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
+          ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
           ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
         ];
       },
       act: async (job, action, signal) => {
+        if (action.tool === REMY_FORGET) {
+          if (!may(job.agent, "memory") || job.readOnly) return { ok: false, text: `${job.agent.name} can't change what Remy remembers any more.` };
+          const gone = await this.memoryFor((await this.coreSeat()).home).forget(action.arguments.ids as number[]);
+          return { ok: true, text: `Forgot ${gone.length}.` };
+        }
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();

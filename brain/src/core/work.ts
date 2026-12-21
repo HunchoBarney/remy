@@ -57,9 +57,9 @@ export class Work {
     if (!store.get("agent", REMY_AGENT)) {
       store.add("agent", { id: REMY_AGENT, kind: "remy", name: "Remy", avatar: 0, instructions: "", tools: "all", connections: "all" });
     }
-    if (!store.get("runner", BRAIN_RUNNER)) {
-      store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: BRAIN_PARALLEL, online: true });
-    }
+    const brain = store.get("runner", BRAIN_RUNNER);
+    if (!brain) store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: BRAIN_PARALLEL, online: true });
+    else if (brain.parallel !== BRAIN_PARALLEL) store.set("runner", brain, { parallel: BRAIN_PARALLEL });
   }
 
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {

@@ -205,6 +205,52 @@ test("no means no, and writing instead of answering drops the question", async (
   assert.equal(it.object("thread", thread).state, "done");
 });
 
+test("a yes the Brain was cut off in the middle of is never sent again, and the bot is told it may have gone through", async (t) => {
+  const it = lab(t, (ask) => /it may have gone through/.test(ask.all) ? say("Check your sent mail.") : ask.all.includes("He has been asked") ? say("Waiting.") : use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "a@b.c" } }));
+  it.onApp((_, signal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Send it" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.until(() => it.ran.length === 1);
+  it.restart();
+  await it.home.alarm();
+  await it.ended(thread);
+  assert.equal(it.ran.length, 1);
+  assert.deepEqual([it.object("thread", thread).state, it.said(thread).at(-1), it.list("request").length], ["done", "Check your sent mail.", 1]);
+  const steps = it.log(thread).filter((body) => body.type === "step" && body.title === request.title);
+  assert.deepEqual([steps[0].state, steps.at(-1).state, steps[0].step], ["started", "failed", steps.at(-1).step]);
+});
+
+test("a bot changes what it read in an earlier step, he sees every part of the change, and forgetting waits for his yes", async (t) => {
+  const it = lab(t, (ask) => {
+    const said = last(ask.input);
+    if (said.includes("Remember this")) return use("remember", { fact: "His dentist is Dr. Wu.", kind: "note" });
+    const saved = /Saved #(\d+)/.exec(said)?.[1];
+    if (saved) return use("forget", { ids: [Number(saved)] });
+    if (said.includes("Archive")) return use("apps", { action: "scan", tool: "GMAIL_FETCH_EMAILS", arguments: {}, id_field: "messageId" });
+    const scan = /pass scan (\d+)/.exec(said)?.[1];
+    if (scan) return use("apps", { action: "bulk", tool: "GMAIL_ADD_LABEL_TO_EMAIL", id_arg: "message_id", scan: Number(scan), noun: "emails", verb: "labelled", plan: "Label 3 emails?", arguments: { user_id: "me" },
+      groups: [{ label: "Bills", where: [{ path: "from", value: "bank" }], arguments: { add_label_ids: ["BILLS"] } }, { label: "Rest", where: [{ path: "from", op: "ne", value: "bank" }], arguments: { add_label_ids: ["LATER"] } }] });
+    return say("ok");
+  });
+  it.onApp((tool) => tool === "GMAIL_FETCH_EMAILS" ? Promise.resolve(Response.json({ result_type: "completed", data: { data: { messages: [{ messageId: "m1", from: "bank" }, { messageId: "m2", from: "ana" }, { messageId: "m3", from: "bo" }] }, successful: true } })) : undefined);
+  await it.open();
+  await it.change({ op: "thread.create", text: "Archive my mail" });
+  const [bulk] = await it.asked();
+  assert.deepEqual(bulk.details, [{ label: "What changes", value: "3 emails" }, { label: "Bills", value: '1 emails: gmail add label to email {"user_id":"me","add_label_ids":["BILLS"]}' },
+    { label: "Rest", value: '2 emails: gmail add label to email {"user_id":"me","add_label_ids":["LATER"]}' }]);
+  await it.change({ op: "request.answer", request: bulk.id, yes: true });
+  await it.until(() => it.ran.filter(({ tool }) => tool === "GMAIL_ADD_LABEL_TO_EMAIL").length === 3);
+  const thread = (await it.change({ op: "thread.create", text: "Remember this for a minute" })).made;
+  const [forget] = await it.asked();
+  assert.deepEqual([forget.title, forget.yes, forget.details], ["Forget this?", "Forget", [{ label: "Fact", value: "His dentist is Dr. Wu." }]]);
+  await it.change({ op: "request.answer", request: forget.id, yes: true });
+  await it.ended(thread);
+  assert.match(it.asks.at(-1)!.all, /it's done[\s\S]*Forgot 1/);
+});
+
 test("a question goes to Needs you and its answer comes back to the bot", async (t) => {
   const it = lab(t, (ask) => ask.all.includes("He answered") ? say("Booked for Tuesday.") : ask.all.includes("He has been asked") ? [] .concat(say("I need a day.") as never) : use("ask_him", { questions: [{ text: "Which day?", options: ["Monday", "Tuesday"] }] }));
   await it.open();
@@ -344,4 +390,32 @@ test("many runs go at once up to the Brain's limit, and one that waits for him g
   assert.equal(it.list("run", { state: ["queued"] })[0].reason, "Waiting for other work on Remy to finish.");
   for (let i = 0; i < 20; i++) { await it.until(() => waiting.length); waiting.shift()!(); }
   await it.until(() => it.list("run", { state: ["done"] }).length === 20);
+});
+
+test("when every place is taken by a run that then waits for him, the next in line starts", async (t) => {
+  let ready: () => void;
+  const all = new Promise<void>((resolve) => { ready = resolve; });
+  let waiting = 0;
+  const it = lab(t, async (ask) => {
+    if (ask.all.includes("last in line")) return say("Done.");
+    if (!ask.all.includes("He has been asked")) return use("ask_him", { questions: [{ text: "OK?" }] });
+    if (++waiting === 16) ready();
+    await all;
+    return say("Asked.");
+  });
+  await it.open();
+  for (let i = 0; i < 16; i++) await it.change({ op: "thread.create", text: `job ${i}` });
+  const thread = (await it.change({ op: "thread.create", text: "last in line" })).made;
+  await it.ended(thread);
+  assert.deepEqual(it.said(thread), ["Done."]);
+});
+
+test("a home that had the core before the Brain ran agents gets places for them", async (t) => {
+  const it = lab(t, () => say("Hi."));
+  await it.open();
+  it.core.change(({ store }: any) => store.set("runner", store.need("runner", "brain"), { parallel: 0 }));
+  it.restart();
+  await it.open();
+  await it.ended((await it.change({ op: "thread.create", text: "Hello" })).made);
+  assert.equal(it.object("runner", "brain").parallel, 16);
 });
