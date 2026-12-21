@@ -797,8 +797,8 @@ export class Feed {
       console.error(JSON.stringify({ event: "feed_promises_failed", app, ...feedFailure(error) }));
       return [] as Kept[];
     }) : Promise.resolve([] as Kept[]);
-    const reading = Promise.all([SOURCES[app].read(account?.run ?? run, now, cache, timeZone, deadline), promised]).then(([found, promises]) => {
-      if (!allowed()) return { items: [], incomplete: true as const };
+    const reading: Promise<AppRead> = Promise.all([SOURCES[app].read(account?.run ?? run, now, cache, timeZone, deadline), promised]).then(([found, promises]) => {
+      if (this.reading.get(key) !== reading || !allowed()) return { items: [], incomplete: true as const };
       const read = [...readItems(found).filter((item) => !(item.kind === "waiting" && promises.some((one) => one.ref?.message === item.ref?.message))),
         ...promises.filter((item) => item.app !== "gmail" || !gmailMachine(item.from))];
       const items = account ? read.map((item) => ({ ...item, id: prefix + item.id.slice(app.length + 1),
@@ -822,9 +822,9 @@ export class Feed {
     }).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
       const failed = timedRead({ items: [], incomplete: true, failed: true }, this.now());
-      if (!deadline?.aborted && allowed()) this.keepCache(app, key, failed.checked_at, failed);
+      if (this.reading.get(key) === reading && !deadline?.aborted && allowed()) this.keepCache(app, key, failed.checked_at, failed);
       return failed;
-    }).finally(() => this.reading.delete(key));
+    }).finally(() => { if (this.reading.get(key) === reading) this.reading.delete(key); });
     this.reading.set(key, reading);
     this.defer(reading);
     if (patient) return reading;
@@ -1023,6 +1023,7 @@ export class Feed {
   }
 
   invalidateGmail(key: string): void {
+    this.reading.delete(feedKey("gmail", key));
     try { this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ?", feedKey("gmail", key), `gmail:${key}:%`); }
     catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
   }
@@ -1042,6 +1043,10 @@ export class Feed {
 
   /** Forgets every cached read, for when an app is connected or disconnected. */
   invalidate(app?: string): void {
+    if (!app || app === "gmail") {
+      const prefix = feedKey("gmail") + ":";
+      for (const key of this.reading.keys()) if (key.startsWith(prefix)) this.reading.delete(key);
+    }
     if (app) {
       const key = feedKey(app);
       this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ? OR key LIKE ?", key, key + ":%", `${app}:%`);
