@@ -392,6 +392,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wireTalk()
         brain.onFeatures = { [weak self] types in
             guard let self else { return }
+            talk?.brainChanged()
             tvAllowed = types.contains("tv") || types.contains("devices.pair")
             onboarding.tvEnabled = tvAllowed || TVSettings(.standard).enabled
             onboarding.devicesEnabled = types.contains("devices.link")

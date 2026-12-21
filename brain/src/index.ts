@@ -3158,7 +3158,7 @@ export class Home extends DurableObject<Env> {
         break;
       }
       case "voice.turns": {
-        const lines = attached(ws).appVoice && !this.wiped && (await this.allow("window")) ? spokenLines(message.turns) : undefined;
+        const lines = attached(ws).appVoice && this.mayApprove(ws) && !this.wiped && (await this.allow("window")) ? spokenLines(message.turns) : undefined;
         if (lines) await this.keepSpoken(ws, lines);
         break;
       }
@@ -6397,8 +6397,9 @@ export class Home extends DurableObject<Env> {
     if (lines.some(({ text }) => passportNumberInput(text))) return;
     const turns = lines.map(({ who, text }) => this.transcript.add({ who, ...(who === "you" ? { via: "voice" as const } : {}), text }));
     for (const turn of turns) ws.send(JSON.stringify({ type: "turn", turn }));
-    await this.appendHistory(lines.map(({ who, text }) => who === "you" ? user(text) : assistant(text)));
-    if (!lines.some(({ text }) => passportInput(text)) && (await this.ctx.storage.get<boolean>("learning")) !== false) {
+    const passport = lines.some(({ text }) => passportInput(text));
+    if (!passport) await this.appendHistory(lines.map(({ who, text }) => who === "you" ? user(text) : assistant(text)));
+    if (!passport && (await this.ctx.storage.get<boolean>("learning")) !== false) {
       const { home, timeZone } = attached(ws);
       const exchange = this.memoryFor(home).learn(lines.map(({ who, text }) => `${who === "you" ? "user" : "assistant"}: ${text}`).join("\n"), timeZone ?? "America/Los_Angeles", []);
       if (exchange) this.transcript.learned(turns.map(({ id }) => id), exchange);
@@ -6653,7 +6654,7 @@ export class Home extends DurableObject<Env> {
     if (isReceiptRun(id) && confirmId && !resuming) return;
     if (!mailScope && !confirmId && typeof text === "string" && (attached(ws).kind ?? "mac") === "mac" && needsDeleteTarget(withoutDevice(text))) {
       if (ws.readyState >= WebSocket.CLOSING) return;
-      const prior = mine && this.pendingConfirm;
+      const prior = mine && !tapOnly && this.pendingConfirm;
       const current = prior && install && this.ctx.getWebSockets().filter((socket) =>
         socket.readyState === WebSocket.OPEN && attached(socket).node === install);
       if (prior && !prior.busy && current && current.length === 1 && current[0] === ws) {
@@ -7550,7 +7551,7 @@ export class Home extends DurableObject<Env> {
       const contested = this.waiting(ws);
       if (contested && tapOnly) ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
-      this.pendingContested = contested && !tapOnly;
+      this.pendingContested = contested;
       this.pending = turn.consent;
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;

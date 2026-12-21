@@ -10,7 +10,7 @@ protocol TalkEngine: AnyObject {
     var armed: Bool { get }
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)? { get set }
     var onState: ((RemyState) -> Void)? { get set }
-    var onHeard: ((LiveTranscriptDelta) -> Void)? { get set }
+    var onHeard: ((_ delta: LiveTranscriptDelta, _ taken: Bool) -> Void)? { get set }
     var onSpoke: ((LiveTranscriptDelta) -> Void)? { get set }
     var onDelegated: (() -> Void)? { get set }
     func arm(allowSpeechAuthorization: Bool) throws
@@ -109,6 +109,11 @@ final class AppVoice {
         ended()
     }
 
+    /// The brain said what it supports. One that no longer takes speech ends the talk.
+    func brainChanged() {
+        if !available { stop() }
+    }
+
     /// The brain's answer to a request. One he spoke is said out loud while he's still talking to Remy.
     func replied(_ id: String, text: String, state: String, quiet: Bool, brain timing: [BrainCallTiming]) {
         guard working.remove(id) != nil, let engine, engine.armed else { return }
@@ -124,8 +129,8 @@ final class AppVoice {
 
     private var refusal: String? {
         if let reason = blocked() { return reason }
-        guard brain.connected else { return "Remy isn't connected right now. Try again in a moment." }
-        return available ? nil : "Talking to Remy isn't available yet."
+        if brain.connected, !available { return "Talking to Remy isn't available yet." }
+        return brain.takesVoice ? nil : "Remy isn't connected right now. Try again in a moment."
     }
 
     private func wired() -> TalkEngine {
@@ -138,9 +143,9 @@ final class AppVoice {
             onRequested?(id, text)
             brain.request(id: id, text: text, speech: trust)
         }
-        engine.onHeard = { [weak self] delta in
+        engine.onHeard = { [weak self] delta, taken in
             guard let self else { return }
-            keep(exchange.heard(delta))
+            if !taken { keep(exchange.heard(delta)) }
             speaksUntil = .now
             show(Shown(phase: .listening, partial: exchange.partial))
             settle()
@@ -239,12 +244,16 @@ struct SpokenExchange {
     private var remy = ""
     private var reading = Reading.no
     private var spokeUntil = 0
+    private var heardUntil = 0
 
     var partial: String { remy.isEmpty ? Self.trimmed(you) : "" }
 
-    /// His words. Speaking after Live answered starts a new exchange, and the finished one comes back.
+    /// His words. Speaking after Live answered starts a new exchange, and the finished one comes back. Words Live left
+    /// unanswered through a pause weren't said to Remy, so they never join the next exchange.
     mutating func heard(_ delta: LiveTranscriptDelta) -> Said? {
+        defer { heardUntil = max(heardUntil, delta.endMs) }
         let done = remy.isEmpty ? nil : take()
+        if delta.startMs - heardUntil >= Addressed.pauseMs { you = "" }
         you += delta.text
         return done
     }

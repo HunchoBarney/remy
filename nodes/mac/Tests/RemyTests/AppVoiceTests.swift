@@ -11,7 +11,7 @@ final class AppVoiceTests: XCTestCase {
         var armed = false
         var onRequest: ((String, String, String, SpeechTrust) -> Void)?
         var onState: ((RemyState) -> Void)?
-        var onHeard: ((LiveTranscriptDelta) -> Void)?
+        var onHeard: ((LiveTranscriptDelta, Bool) -> Void)?
         var onSpoke: ((LiveTranscriptDelta) -> Void)?
         var onDelegated: (() -> Void)?
         var fails = false
@@ -49,6 +49,7 @@ final class AppVoiceTests: XCTestCase {
             talk.onShown = { sent.shown.append($0) }
             brain.frames = { sent.frames.append($0) }
             let talk = talk
+            brain.onFeatures = { _ in talk.brainChanged() }
             brain.onReply = { id, text, state, _, quiet, brain in talk.replied(id, text: text, state: state, quiet: quiet, brain: brain) }
         }
 
@@ -117,7 +118,7 @@ final class AppVoiceTests: XCTestCase {
         _ = await rig.talk.start()
         XCTAssertFalse(rig.engine.wakes)
         XCTAssertEqual(rig.talk.shown.phase, .listening)
-        rig.engine.onHeard?(delta("Email Sam", 0, 600))
+        rig.engine.onHeard?(delta("Email Sam", 0, 600), false)
         XCTAssertEqual(rig.talk.shown.partial, "Email Sam")
         rig.engine.onDelegated?()
         rig.engine.onRequest?("d1", "Email Sam", "someone else talking", clear)
@@ -131,7 +132,7 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertEqual(rig.engine.said, ["Send it to Sam? " + AppVoice.tapToApprove])
         rig.engine.onSpoke?(delta("Send it to Sam?", 1000, 1010))
         XCTAssertEqual(rig.talk.shown.phase, .speaking)
-        rig.engine.onHeard?(delta("Wait", 1200, 1300))
+        rig.engine.onHeard?(delta("Wait", 1200, 1300), false)
         XCTAssertEqual(rig.talk.shown.phase, .listening, "he can talk over Remy")
         XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "confirm.answer" })
     }
@@ -149,6 +150,37 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertTrue(rig.engine.said.isEmpty)
     }
 
+    func testABrainThatStopsTakingSpeechEndsTheTalkAndGetsNoSpeech() async throws {
+        let rig = Rig()
+        rig.connect(receipts: true)
+        _ = await rig.talk.start()
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
+        let request = try XCTUnwrap(rig.sent.frames.last?["id"] as? String)
+        rig.brain.disconnect(message: "gone", closeSocket: false, reconnecting: true)
+        XCTAssertTrue(rig.engine.armed, "a short drop doesn't end the talk")
+        rig.engine.onRequest?("d2", "And chairs", "", clear)
+        rig.sent.frames = []
+        rig.brain.handle(.object(["type": .string("ready")]))
+        rig.talk.stop()
+        let early = await rig.talk.start()
+        XCTAssertNotNil(early, "an earlier connection's answer opens nothing")
+        rig.connect(voice: false, receipts: true)
+        XCTAssertFalse(rig.engine.armed)
+        rig.brain.handle(.object(["type": .string("request.receipt"), "request": .string(request), "state": .string("unsent")]))
+        XCTAssertEqual(rig.sent.frames.compactMap { $0["type"] as? String }, ["request.status"])
+    }
+
+    func testLosingSpeechWhileTalkingClosesTheMicrophone() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.connect()
+        XCTAssertTrue(rig.engine.armed)
+        rig.connect(voice: false)
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.shown, .init())
+    }
+
     func testADroppedVoiceSaysSoAndCanStartAgain() async {
         let rig = Rig()
         rig.connect()
@@ -164,7 +196,7 @@ final class AppVoiceTests: XCTestCase {
         let rig = Rig()
         rig.connect()
         _ = await rig.talk.start()
-        rig.engine.onHeard?(delta("How are you?", 0, 500))
+        rig.engine.onHeard?(delta("How are you?", 0, 500), false)
         rig.engine.onSpoke?(delta(" Good, thanks.", 600, 610))
         for _ in 0..<100 where rig.talk.shown.phase != .listening { try await Task.sleep(for: .milliseconds(10)) }
         rig.talk.stop()
@@ -185,6 +217,44 @@ final class AppVoiceTests: XCTestCase {
         exchange.spoke(delta("Anything else?", 9000, 9500))
         XCTAssertEqual(exchange.end(), .init(you: "Mm-hm", remy: "Anything else?"))
         XCTAssertNil(exchange.end())
+    }
+
+    func testWordsNobodyAnsweredNeverJoinALaterExchange() {
+        var exchange = SpokenExchange()
+        XCTAssertNil(exchange.heard(delta("Tell him the code is", 0, 1000)))
+        XCTAssertNil(exchange.heard(delta(" on the fridge.", 1200, 2000)))
+        XCTAssertNil(exchange.heard(delta("How are you?", 6000, 6500)))
+        exchange.spoke(delta("Good, thanks.", 6700, 7400))
+        XCTAssertEqual(exchange.end(), .init(you: "How are you?", remy: "Good, thanks."))
+    }
+
+    func testWordsARequestTookStayOutOfTheExchange() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.engine.onHeard?(delta("Email Sam", 0, 600), false)
+        rig.engine.onDelegated?()
+        rig.engine.onHeard?(delta(" about lunch", 650, 900), true)
+        rig.engine.onSpoke?(delta("On it.", 1000, 1010))
+        rig.talk.stop()
+        XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
+    }
+
+    func testAClosedWindowsPressOpensNothing() async {
+        let home = HomeLink(brain: BrainLink())
+        var pressed: [Bool] = []
+        home.talk = (available: { true }, press: { on in
+            pressed.append(on)
+            return nil
+        })
+        home.window.onMessage?(["type": "voice.start", "id": "1"])
+        home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(pressed, [])
+        home.talk?.available = { false }
+        home.window.onMessage?(["type": "voice.stop", "id": "2"])
+        for _ in 0..<100 where pressed.isEmpty { await Task.yield() }
+        XCTAssertEqual(pressed, [false], "stopping always works")
     }
 
     func testTheWindowShowsAndPressesTheButtonOnlyWhereTheMacCanTalk() async {
@@ -229,5 +299,15 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertTrue(wake.contains("Hey Remy"))
         XCTAssertFalse(button.contains("Hey Remy"))
         XCTAssertFalse(AppVoice.instructions.contains("Hey Remy"))
+        guard case .error = Voice.stateAfterLiveClosed(.connectionLost, listening: true, working: true, wakes: false) else {
+            return XCTFail("a drop while Remy works is still said")
+        }
+    }
+
+    func testAQuietMicrophoneClosesEvenWhileRemyWorks() {
+        XCTAssertFalse(Voice.quietTooLong(19, waiting: false))
+        XCTAssertTrue(Voice.quietTooLong(21, waiting: false))
+        XCTAssertFalse(Voice.quietTooLong(59, waiting: true))
+        XCTAssertTrue(Voice.quietTooLong(61, waiting: true))
     }
 }
