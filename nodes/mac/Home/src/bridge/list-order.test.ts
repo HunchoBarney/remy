@@ -244,3 +244,16 @@ it("retires direct feed errors and muted senders with their Home, not current an
   expect(client.state.errors).toEqual({ "feed-old": "Check the invite", settings: "Still muted" })
   expect(client.state.mutes).toEqual(senders)
 })
+
+it("keeps Unmute pending for its feed or error after the mute list", () => {
+  const { client, receive } = open()
+  const unmute = () => {
+    const id = client.send({ type: "feed.unmute", app: "gmail", sender: "sender" }, "settings")
+    receive({ type: "feed.mutes", id, senders: [] })
+    return id
+  }
+  receive({ type: "feed", id: unmute(), items: [question] })
+  receive({ type: "error", id: unmute(), error: "Could not reload" })
+  expect.soft(client.state.feed).toEqual([question])
+  expect(client.state.errors).toEqual({ settings: "Could not reload" })
+})

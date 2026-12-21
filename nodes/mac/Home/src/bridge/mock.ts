@@ -989,7 +989,7 @@ export class MockBrain implements Bridge {
       case "feed.unmute":
         this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
         this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 120)
-        return this.emit({ type: "feed", items: this.feedItems() }, 160)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 160)
       case "tasks.get":
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 420)
       case "tasks.create": {

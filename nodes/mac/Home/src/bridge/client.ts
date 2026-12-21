@@ -1020,8 +1020,6 @@ export class RemyClient {
         })
       }
       case "feed.mutes":
-        this.pending.delete(message.id)
-        this.feedWrites.delete(message.id)
         return this.set({ mutes: list(message.senders, s.mutes) })
       case "calendar": {
         if (s.calendar && (message.from !== s.calendar.from || message.to !== s.calendar.to)) return
