@@ -125,7 +125,7 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
         </p>
         <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
         {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
-          item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
+          (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item)) && (

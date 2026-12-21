@@ -288,3 +288,45 @@ test("saving while he types keeps one draft, survives it being deleted elsewhere
   assert.equal((await save("late")).error, "It's already on its way");
   assert.equal(composio.of("GMAIL_CREATE_EMAIL_DRAFT").length, 2);
 });
+
+test("a file gets somewhere to go, and what's sent carries it", async () => {
+  const { composio, other, ask, send, rest } = setup();
+  const file = { type: "mail.upload", account: home, name: "../Deck final.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1000 };
+  const put = await ask(file);
+  assert.deepEqual([put.type, put.url, put.headers], ["mail.upload", "https://files.example.com/put", undefined]);
+  assert.match(put.key, /^requests\/gmail\/GMAIL_SEND_EMAIL\/\d+-\.\. Deck final\.pdf$/);
+  await send({ account: home, files: [{ key: put.key, name: "Deck final.pdf", mime: "application/pdf", size: 1000 }] });
+  assert.equal((await rest())[0].state, "sent");
+  assert.deepEqual(other.messages[0].files, [{ id: put.key, name: "Deck final.pdf", mime: "application/pdf" }]);
+  composio.storage = "azure_blob_storage";
+  assert.deepEqual((await ask(file)).headers, { "x-ms-blob-type": "BlockBlob" });
+  const before = composio.requests.length;
+  for (const wrong of [{ size: 21 * 1024 * 1024 }, { size: -1 }, { md5: "x" }, { mime: "pdf" }, { name: 4 }, { account: "nope" }]) assert.equal((await ask({ ...file, ...wrong })).type, "error");
+  assert.equal(composio.requests.length, before);
+  composio.refuseFiles = 503;
+  assert.equal((await ask(file)).error, "Gmail didn't answer");
+});
+
+test("a draft goes with the files it already has in Gmail and his latest words, and only once", async () => {
+  const { composio, mine, ask, send, rest } = setup();
+  const files = [{ id: "f", name: "lease.pdf", mime: "application/pdf" }];
+  const saved = (id: string) => mine.drafts.set(id, mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lease", labels: ["DRAFT"], text: "so far", files }).id);
+  saved("r-1");
+  await ask({ type: "mail.draft.save", compose: { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lease", text: "nearly", draft: "r-1" } });
+  await send({ subject: "Lease", text: "Signed", draft: "r-1", draft_files: true });
+  assert.equal((await rest())[0].state, "sent");
+  assert.deepEqual(mine.messages.map((one) => [one.labels, one.text, one.files]), [[["SENT"], "Signed", files]]);
+  assert.deepEqual([composio.of("GMAIL_SEND_EMAIL").length, composio.of("GMAIL_SEND_DRAFT").length, composio.of("GMAIL_DELETE_DRAFT").length], [0, 1, 0]);
+
+  saved("r-2");
+  composio.fault = (tool) => tool === "GMAIL_UPDATE_DRAFT" ? { status: 500 } : undefined;
+  await send({ key: "compose-2", text: "Changed", draft: "r-2", draft_files: true });
+  assert.deepEqual((await rest())[0].error, "Gmail couldn't save what you changed");
+  assert.equal((await rest())[0].state, "failed");
+  assert.equal(composio.of("GMAIL_SEND_DRAFT").length, 1);
+
+  composio.fault = (tool) => tool === "GMAIL_SEND_DRAFT" ? "lost" : undefined;
+  await send({ key: "compose-2", subject: "Lease", text: "Changed", draft: "r-2", draft_files: true });
+  assert.equal((await rest())[0].state, "sent");
+  for (const wrong of [{ draft: undefined }, { files: [{ key: "k", name: "a", mime: "a/b", size: 1 }] }, { forward: "a1" }]) assert.equal((await send({ key: "compose-3", draft: "r-2", draft_files: true, ...wrong })).type, "error");
+});
