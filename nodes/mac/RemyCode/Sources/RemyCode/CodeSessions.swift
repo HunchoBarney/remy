@@ -35,8 +35,6 @@ public actor CodeSessions {
     private let wake: @Sendable () async -> Void
     /// A sign-in or sign-out is with the helper: no turn starts and no other auth change begins meanwhile.
     private var authChanging = false
-    /// The sign-in page of the flow the helper started: a second Connect reopens it rather than starting another.
-    /// It lapses with the helper's 10 minute sign-in window, or when the sign-in state changes.
     /// Threads whose helper copy is being forgotten: no terminal opens on them meanwhile.
     private var forgetting: Set<String> = []
     /// Threads whose copy is being verified and presented in the terminal: not forgotten or resumed meanwhile.
