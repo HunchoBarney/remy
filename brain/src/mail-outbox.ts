@@ -73,6 +73,14 @@ export class MailOutbox {
     this.courier.wake(due);
   }
 
+  /** Sends one he already said yes to and waits for the outcome; undefined when its mailbox was removed meanwhile. The same key never sends twice. */
+  async sendNow(mail: MailCompose): Promise<MailOut | undefined> {
+    this.hold(mail, 0);
+    await this.run();
+    while (this.working.has(mail.key)) await new Promise((resolve) => setTimeout(resolve, 100));
+    return this.items().find((item) => item.key === mail.key);
+  }
+
   private start(key: string, due: number): void {
     clearTimeout(this.timers.get(key));
     this.timers.set(key, setTimeout(() => { this.timers.delete(key); this.run().catch((error) => console.error(JSON.stringify({ event: "mail_outbox_failed", error: error instanceof Error ? error.name : "error" }))); }, Math.max(0, due - this.now())));
