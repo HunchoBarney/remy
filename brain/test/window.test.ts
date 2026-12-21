@@ -5451,3 +5451,17 @@ function answerCalls(instance: { webSocketMessage: (ws: never, raw: string) => P
     if (frame.type === "call") queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true, text })));
   };
 }
+
+test("Forget says the long-term copy is still being removed only when Supermemory has one", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ id: "x", status: "queued", count: 0, errors: [] }));
+  for (const key of [undefined, "sm"]) {
+    const { instance, sent, say } = home(key ? { SUPERMEMORY_API_KEY: key } : {});
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    const facts = (instance as unknown as { facts: SqlMemory }).facts;
+    const fact = await facts.remember("Coffee", "preference");
+    await say({ type: "memory.forget", id: "one", ids: [`fact-${fact.id}`] });
+    await say({ type: "memory.forget", id: "all", ids: "all" });
+    const replies = ["one", "all"].map((id) => sent.find((reply) => reply.id === id))
+    assert.deepEqual(replies.map((reply) => [reply?.forgotten, reply?.pending]), key ? [[1, true], [0, true]] : [[1, undefined], [0, undefined]])
+  }
+});

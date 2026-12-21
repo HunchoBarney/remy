@@ -131,8 +131,9 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
     if (!doomed || client.state.homeGeneration !== homeGeneration || client.state.writing["memory-forget"]) return
     const result = await client.write({ type: "memory.forget", ids: doomed === "all" ? "all" : [doomed.id] }, "memory-forget", "memory")
     if (client.state.homeGeneration !== homeGeneration) return
-    if (doomed === "all" && result?.forgotten !== undefined) toast.success("Saved memory and chat history deleted")
-    else if (result?.forgotten) toast.success("Memory deleted")
+    const later = result?.pending ? " Removing from long-term memory…" : ""
+    if (doomed === "all" && result?.forgotten !== undefined) toast.success(`Saved memory and chat history deleted here.${later}`)
+    else if (result?.forgotten) toast.success(`Forgotten here.${later}`)
   }
 
   return (

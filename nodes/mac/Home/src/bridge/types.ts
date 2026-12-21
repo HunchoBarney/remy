@@ -129,7 +129,7 @@ export type BrainIn =
   | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
-  | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number; remembered?: string }
+  | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number; pending?: boolean; remembered?: string }
   | ({ type: "confirm" } & Confirm)
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)

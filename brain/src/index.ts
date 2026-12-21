@@ -3575,7 +3575,7 @@ export class Home extends DurableObject<Env> {
           this.deletions++;
           await this.ctx.storage.delete(["history", "historyAt"]);
           await this.forgetTurns(this.transcript.clear(), home, ws);
-          return send({ type: "memory", id: message.id, forgotten: gone.length, ...(await this.memoryNow(home)) });
+          return send({ type: "memory", id: message.id, forgotten: gone.length, ...(memory === this.facts ? {} : { pending: true }), ...(await this.memoryNow(home)) });
         }
         const ids = Array.isArray(message.ids) ? message.ids.map(String).slice(0, 500) : [];
         const about = typeof message.about === "string" ? message.about.trim() : "";
@@ -3597,7 +3597,7 @@ export class Home extends DurableObject<Env> {
           }
         }
         await this.forgetInChat(texts, home, ws);
-        return send({ type: "memory", id: message.id, forgotten: count, ...(await this.memoryNow(home)) });
+        return send({ type: "memory", id: message.id, forgotten: count, ...(count && memory !== this.facts ? { pending: true } : {}), ...(await this.memoryNow(home)) });
       }
       case "memory.learning":
         await this.ctx.storage.put("learning", message.on === true);
