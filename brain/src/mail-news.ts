@@ -1,0 +1,68 @@
+import { feedFailure } from "./feed.ts";
+import type { MailSource } from "./mail-source.ts";
+import type { Sql } from "./memory.ts";
+
+/** How often an open Home asks, less the time an answer takes. */
+const GAP_MS = 20_000;
+const NEWEST = 25;
+const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + ":newest:v1";
+
+const ids = (rows: unknown) => Array.isArray(rows) ? rows.flatMap((row) => [row?.messageId ?? row?.id].filter((id): id is string => typeof id === "string")) : undefined;
+
+async function gmail({ run }: MailSource): Promise<string[]> {
+  const data = await run("GMAIL_FETCH_EMAILS", { query: "{in:inbox in:sent} -in:chats", max_results: NEWEST, ids_only: true, include_payload: false, verbose: false }) as Record<string, unknown> | null;
+  const found = ids(data?.messages) ?? (data?.resultSizeEstimate === 0 ? [] : undefined);
+  if (!found) throw new Error("Gmail didn't return a list.");
+  return found;
+}
+
+async function outlook({ run }: MailSource): Promise<string[]> {
+  const folders = await Promise.all([["inbox", "receivedDateTime"], ["sentitems", "sentDateTime"]].map(async ([folder, field]) => {
+    const raw = await run("OUTLOOK_LIST_MESSAGES", { user_id: "me", folder, top: NEWEST, orderby: [field + " desc"], select: ["id"] }) as Record<string, any> | null;
+    const data = raw?.response_data ?? raw;
+    const found = ids(data?.value ?? data?.messages);
+    if (!found) throw new Error("Outlook didn't return a list.");
+    return found;
+  }));
+  return folders.flat();
+}
+
+/**
+ * Whether mail came in, was sent or left the inbox since the last look, from the newest ids alone: one small list a mailbox,
+ * so an open Home can ask every minute and read the mail itself only when something changed.
+ */
+export class MailNews {
+  private readonly looking = new Map<string, Promise<void>>();
+  private readonly looked = new Map<string, number>();
+
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {}
+
+  private saved(key: string): { at: number; ids: string } | undefined {
+    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
+    return row && { at: Number(row.at), ids: String(row.value) };
+  }
+
+  /** Looks at each mailbox not looked at just now, telling `moved` about the ones that changed; returns when any of them last did. */
+  async look(sources: readonly MailSource[], moved: (source: MailSource) => Promise<unknown>): Promise<number> {
+    const wanted = sources.filter((source) => source.allowed?.() !== false);
+    await Promise.all(wanted.map((source) => {
+      const key = cacheKey(source);
+      const running = this.looking.get(key);
+      if (running) return running;
+      if (this.now() - (this.looked.get(key) ?? -Infinity) < GAP_MS) return;
+      const looking = (source.app === "outlook" ? outlook : gmail)(source).then(async (found) => {
+        this.looked.set(key, this.now());
+        const newest = JSON.stringify(found);
+        const last = this.saved(key);
+        if (last?.ids === newest || source.allowed?.() === false) return;
+        await moved(source);
+        if (source.allowed?.() === false) return;
+        this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), newest);
+      }).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", app: source.app ?? "gmail", ...feedFailure(error) })))
+        .finally(() => { this.looking.delete(key); });
+      this.looking.set(key, looking);
+      return looking;
+    }));
+    return Math.max(0, ...wanted.map((source) => this.saved(cacheKey(source))?.at ?? 0));
+  }
+}

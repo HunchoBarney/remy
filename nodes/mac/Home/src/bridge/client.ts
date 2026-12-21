@@ -11,6 +11,8 @@ import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
 const FEED_DETAIL_PREFIX = "feed-detail-"
+const FEED_CHECK_PREFIX = "feed-check-"
+const MAIL_APPS = new Set(["gmail", "outlook"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -474,6 +476,13 @@ export class RemyClient {
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
     this.contacts.beginFeed()
     this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, mail: true, ...(retry ? { retry: true } : {}) }, "load-feed")
+  }
+
+  /** Asks whether any mail moved; the brain sends the feed again only if some did. */
+  checkMail() {
+    const { connection, paused, apps } = this.state
+    if (connection !== "online" || paused || !apps.some((app) => MAIL_APPS.has(app.slug) && app.status === "connected")) return
+    this.send({ type: "feed.get", id: FEED_CHECK_PREFIX + nextId(), check: true, contacts: true, mail: true })
   }
 
   refreshSuggestions() {
@@ -1903,6 +1912,7 @@ export class RemyClient {
           this.retireGmailUnlink(message.id)
           this.appRemovals.delete(message.id)
         }
+        if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return

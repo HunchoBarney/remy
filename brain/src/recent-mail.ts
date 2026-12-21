@@ -3,14 +3,14 @@ import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
-import type { MailKind } from "./mail-kind.ts";
+import { type MailKind, personLike } from "./mail-kind.ts";
 import { type Judged, settle } from "./mail-judge.ts";
 import { mailBody, type MailSource, ownMail } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
 import { type MailAct, triage, type Triage, type TriageMail } from "./triage.ts";
 
 /** One conversation in his inbox as Home lists it: every kind of mail, whether or not it needs him. */
-export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true }
+export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true; /** A person wrote it, so he can answer it whatever anyone judges. */ can_reply?: true }
 /** An email the rules couldn't settle, with the words the judge needs. */
 export interface OpenMail { id: string; mail: TriageMail }
 
@@ -56,10 +56,11 @@ function conversations(messages: Read[], now: number): NewRow[] {
   return [...threads.values()].filter(({ last }) => !last.sent && last.from).sort((a, b) => b.last.at - a.last.at).slice(0, ROWS).map(({ last, sentAt }) => {
     const answered = sentAt >= last.at;
     const written = known.has(last.from?.id ?? "");
-    const first = triage({ from: last.from!, subject: last.subject, text: last.text, labels: last.labels, headers: last.headers, known: written, at: last.at, answered });
+    const mail = { from: last.from!, subject: last.subject, text: last.text, labels: last.labels, headers: last.headers, known: written, at: last.at, answered };
+    const first = triage(mail);
     return { id: last.id, kind: "reply", from: last.from, title: line(last.subject, 200) ?? "(no subject)", snippet: gist(last.text) || undefined, at: last.at,
       ...(last.url ? { url: last.url } : {}), first, ...(first.sure ? {} : { text: mailBody(last.text).slice(0, 1200), ...(written ? { known: true as const } : {}), ...(last.labels ? { labels: last.labels } : {}) }),
-      ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
+      ...(personLike(mail) ? { can_reply: true as const } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
   });
 }
 
@@ -168,6 +169,13 @@ export class RecentMails {
     const row = this.saved(app + ":" + key + VERSION)?.value.rows.find((one) => one.id === id);
     const reply = row && settle(row.first, row.first.sure ? undefined : this.judged(id), row.at).reply;
     return !reply || reply === "maybe" ? null : reply === "yes";
+  }
+
+  /** Has the next read of a mailbox start over, once any read running now is done. */
+  async moved(source: MailSource): Promise<void> {
+    const key = cacheKey(source);
+    await this.reading.get(key);
+    this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FRESH_MS, key);
   }
 
   /** What it has now, waiting up to `wait` for a read, and the apps still being read or that couldn't be. */
