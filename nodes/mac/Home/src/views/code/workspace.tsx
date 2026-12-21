@@ -221,9 +221,11 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
             </div>
           )}
           <Transcript key={key} thread={thread} />
-          {state.offline && <div className="flex items-center gap-2" role="status">Offline
-            <Button variant="ghost" disabled={pending.includes("refresh")} onClick={refresh}><RefreshCw /> Refresh</Button>
-          </div>}
+          {state.offline && (state.revision < 0 && client.connected?.() === false
+            ? <p role="status">Code isn’t connected on this Mac.</p>
+            : <div className="flex items-center gap-2" role="status">Offline
+              <Button variant="ghost" disabled={pending.includes("refresh")} onClick={refresh}><RefreshCw /> Refresh</Button>
+            </div>)}
           {error && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{error}</p>}
           <div className="code-controls">
             {busy && !running && <p role="status" className="mb-1 text-small">{sending ? "Sending…" : "Another task is active in this folder"}</p>}

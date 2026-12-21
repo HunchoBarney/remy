@@ -40,6 +40,7 @@ export type CodeClient = {
   subscribe(listener: () => void): () => void
   send(command: CodeCommand): Promise<void>
   consumeOpen(): void
+  connected?(): boolean
 }
 
 type Request = { command: CodeCommand; revision: number; turnId?: string }
