@@ -5786,6 +5786,134 @@ for (const stopped of [false, true]) test(`an opted-in passport save ${stopped ?
   assert.equal(models(), 0);
 });
 
+test("KAR-556: app-only.v1 acknowledges the mode on this socket, not a capability string or the previous connection", async (t) => {
+  const { connect, drain } = fixture(t, false);
+  const app = await connect("mac", { kind: "mac", appOnly: true });
+  assert.ok(app.last("features")!.types.includes("app-only.v1"));
+  const ordinary = await connect("mac", { kind: "mac", capabilities: ["app-only.v1"] });
+  assert.equal(app.closeCode, 4000);
+  assert.ok(!ordinary.last("features")!.types.includes("app-only.v1"));
+  assert.ok(ordinary.last("features")!.types.includes("tv"));
+  const next = await connect("mac", { kind: "mac", appOnly: true });
+  assert.ok(next.last("features")!.types.includes("app-only.v1"));
+  await drain();
+});
+
+for (const appOnly of [true, false]) test(`KAR-556: Gmail offers and stale reminder taps respect the current socket (app-only: ${appOnly})`, async (t) => {
+  const { connect, frame, access, drain } = fixture(t, false);
+  const ws = await connect("mac", { kind: "mac", appOnly, capabilities: ["mail.actions.v1"] });
+  const now = Date.now(), due = new Date(now + 3 * 86_400_000).toISOString();
+  const bill = { id: "gmail:bill", thread: "bill", at: now, from: { name: "Fixture" }, subject: "Follow up", kind: "person", canReply: false,
+    text: `Invoice: payment due ${due.slice(0, 10)}.` };
+  const trip = { ...bill, id: "gmail:trip", subject: "Fixture itinerary", text: "Your flight" };
+  const [invoice] = access().mail.candidates([bill], now, {}, { timeZone: "UTC" });
+  t.mock.method(access().mail, "research", () => ({ checkInAt: due, facts: [] }));
+  const [flight] = await access().mail.check([trip], now, async () => [
+    { intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Flight." },
+  ]);
+  access().suggestions.found([invoice, flight], now, ["gmail"]);
+  t.mock.method(access(), "cloudReads", async () => ({ gmail: [] }));
+  t.mock.method(access().feed, "newMail", () => [bill, trip]);
+  const answer = t.mock.method(access(), "answer", async () => {});
+  await frame(ws, "suggestions.get", { id: "list" });
+  await drain();
+  const offered = (id: string) => ws.last("suggestions")!.suggestions.find((item: { id: string }) => item.id === id)
+    ?.mail_actions.map(({ kind }: { kind: string }) => kind);
+  assert.deepEqual(offered(invoice.suggestion.id), appOnly ? undefined : ["reminder"]);
+  assert.deepEqual(offered(flight.suggestion.id), appOnly ? ["calendar"] : ["calendar", "check_in_reminder"]);
+  for (const [id, mail_action] of [[invoice.suggestion.id, "reminder"], [flight.suggestion.id, "check_in_reminder"]]) {
+    await frame(ws, "suggestion.act", { id, suggestion: id, action: "accept", mail_action });
+    await drain();
+    if (appOnly) assert.equal(ws.last("error")?.id, id);
+  }
+  assert.equal(answer.mock.callCount(), appOnly ? 0 : 2);
+});
+
+async function calendarCard(t: TestContext, receipts: boolean) {
+  const f = fixture(t, receipts);
+  const mac = () => f.connect("mac", { kind: "mac", appOnly: true });
+  const ws = await mac();
+  const event = { title: "Lunch", calendar: "remy", start: Date.now() + 3600000, end: Date.now() + 7200000 };
+  const added = await f.access().calendar.create([], undefined, event, "UTC");
+  const id = f.access().undos.peek(added.id).arguments.id;
+  await f.frame(ws, "calendar.delete", { id: "delete", event: { ...event, id } });
+  await f.drain();
+  const card = ws.last("confirm")!;
+  assert.equal(card.kind, "delete");
+  assert.equal(card.run, undefined);
+  return { ...f, ws, mac, card, row: () => f.access().calendar.ownRow(id) };
+}
+
+for (const receipts of [true, false]) test(`KAR-556: only the current install's Stop-all retires its runless card across reconnect (receipts: ${receipts})`, async (t) => {
+  const { ws, mac, card, row, frame, connect, drain } = await calendarCard(t, receipts);
+  const before = row();
+  assert.ok(before);
+  await frame(await connect("other"), "stop");
+  await frame(ws, "stop", { run: "unrelated" });
+  const current = await mac();
+  assert.equal(current.last("confirm")?.id, card.id);
+  await frame(ws, "stop");
+  await frame(current, "stop");
+  assert.deepEqual(current.last("confirm.cleared"), { type: "confirm.cleared", id: card.id, outcome: "no" });
+  const next = await mac();
+  assert.equal(next.last("confirm"), undefined);
+  await frame(next, "confirm.answer", { id: card.id, source: "tap", yes: true });
+  await drain();
+  assert.equal(next.last("confirm.cleared")?.outcome, "expired");
+  assert.equal(row(), before);
+});
+
+test("KAR-556: a replaced socket can't consume the current install's runless card", async (t) => {
+  const { ws, mac, card, row, frame, drain } = await calendarCard(t, false);
+  const current = await mac();
+  assert.equal(current.last("confirm")?.id, card.id);
+  await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
+  await drain();
+  assert.ok(row());
+  await frame(current, "confirm.answer", { id: card.id, source: "tap", yes: true });
+  await drain();
+  assert.equal(row(), undefined);
+});
+
+test("KAR-556: Stop-all interrupts a runless tap waiting to dispatch", async (t) => {
+  const { ws, card, row, frame, drain, access } = await calendarCard(t, true);
+  const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  t.mock.method(access(), "apps", async () => { preparing.resolve(); await release.promise; });
+  await frame(ws, "confirm.answer", { id: card.id, source: "tap", yes: true });
+  await preparing.promise;
+  await frame(ws, "stop");
+  release.resolve();
+  await drain();
+  assert.ok(row());
+});
+
+for (const type of ["feed.act", "calendar.delete"]) test(`KAR-556: Stop-all prevents delayed ${type} from posting a runless card`, async (t) => {
+  const { connect, frame, drain, access } = fixture(t);
+  const ws = await connect("mac", { kind: "mac", appOnly: true });
+  const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const route = async () => { preparing.resolve(); await release.promise; return { google: { writable: true } }; };
+  const ask = { prompt: "Proceed?", app: "Google Calendar", action: { tool: type, arguments: {} }, receipt: {} };
+  if (type === "feed.act") {
+    t.mock.method(access().feed, "item", () => ({ id: "invite", app: "googlecalendar" }));
+    t.mock.method(access(), "apps", async () => undefined);
+    t.mock.method(access(), "inviteRoute", route);
+    t.mock.method(access().calendar, "rsvp", async () => ask);
+    t.mock.method(access(), "feedNow", async () => ({}));
+    await frame(ws, type, { id: "lookup", action: "rsvp", item: "invite" });
+  } else {
+    t.mock.method(access(), "cloudReads", route);
+    t.mock.method(access().calendar, "remove", () => ask);
+    t.mock.method(access(), "calendarNow", async () => ({}));
+    await frame(ws, type, { id: "lookup", event: { calendar: "googlecalendar:primary" } });
+  }
+  await preparing.promise;
+  await frame(ws, "stop");
+  release.resolve();
+  await drain();
+  assert.equal(ws.last("confirm"), undefined);
+  assert.equal(ws.last("error")?.id, "lookup");
+});
+
 test("KAR-556: app-only reconnect keeps typed receipts and Stop without re-enabling the replaced Mac's tools", async (t) => {
   const { connect, frame, drain, hooks, models } = fixture(t);
   const old = await connect("mac-1", { kind: "mac", tools: [{ name: "click", description: "Click", input_schema: {} }] });

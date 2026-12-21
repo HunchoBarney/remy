@@ -1206,7 +1206,7 @@ export class Home extends DurableObject<Env> {
   private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; lost: (error: string) => NodeResult; asking: (message: Asking) => void; remote?: true }>();
   private remoteHolds = new Map<string, RemoteHold>();
   private remoteWrites = new Map<CloudHold, AbortController>();
-  private readonly localWork = new Set<{ node: string; run: string }>();
+  private readonly localWork = new Set<{ node: string; run?: string }>();
   private readonly tappedSends = new Set<SendApproval>();
   private readonly remoteUsage = new RemoteUsage(this.ctx.storage.sql);
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
@@ -2517,7 +2517,8 @@ export class Home extends DurableObject<Env> {
       clarificationScope,
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
       confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
-      admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id) : undefined,
+      admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id)
+        : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node) : undefined,
     };
     if (message.type === "request" && !Object.hasOwn(message, "clarification")) {
       const negotiated = voiceConfirmations && message.via === "voice";
@@ -2646,7 +2647,7 @@ export class Home extends DurableObject<Env> {
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
         const appOnly = attached(ws).appOnly;
-        const controls = appOnly ? [] : gazeFeatures(owner, this.env.GAZE);
+        const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
@@ -2712,9 +2713,9 @@ export class Home extends DurableObject<Env> {
         }
         const current = node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws);
         if (current) {
-          const stops = (owner: string | undefined, run: string) => node === owner && (message.run === undefined || message.run === run);
+          const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
           for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
-          if (pending && !cloud && this.pendingRun && !isReceiptRun(this.pendingRun.id) && stops(this.pendingNode, this.pendingRun.id)) {
+          if (pending && this.pendingConfirm === pending && !cloud && (!this.pendingRun || !isReceiptRun(this.pendingRun.id)) && stops(this.pendingNode, this.pendingRun?.id)) {
             this.clearConfirm();
             ws.send(JSON.stringify({ type: "confirm.cleared", id: pending.id, outcome: "no" }));
           }
@@ -2973,7 +2974,7 @@ export class Home extends DurableObject<Env> {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
         }
-        const handled = this.window(ws, message, ingress.withdrawal).catch((error) => {
+        const handled = this.window(ws, message, ingress).catch((error) => {
           const status = (error as { status?: unknown } | null | undefined)?.status;
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
@@ -2981,7 +2982,8 @@ export class Home extends DurableObject<Env> {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: windowFailure(message.type, error) }));
         });
         if (ingress.withdrawal) return handled;
-        this.ctx.waitUntil(handled);
+        ingress.started = true;
+        this.ctx.waitUntil(ingress.admission ? handled.finally(ingress.admission.finish) : handled);
         break;
     }
   }
@@ -2993,7 +2995,8 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
-  private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>, withdrawal?: RequestContext["withdrawal"]): Promise<void> {
+  private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>,
+    { withdrawal, admission }: Pick<RequestContext, "withdrawal" | "admission"> = {}): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
@@ -3192,6 +3195,8 @@ export class Home extends DurableObject<Env> {
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
           const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
           const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
+          if (ws.readyState >= 2) return;
+          if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
@@ -3409,6 +3414,7 @@ export class Home extends DurableObject<Env> {
           return;
         }
         if (!receiptRun && !(await this.admitted(ws, true))) return;
+        if (ws.readyState >= 2) return;
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (!pending || pending.id !== message.id || this.pendingNode !== attached(ws).node || Date.now() - pending.at > CONFIRM_TTL_MS
@@ -3614,6 +3620,8 @@ export class Home extends DurableObject<Env> {
       case "calendar.delete": {
         const googleTarget = String(message.event?.calendar ?? "").startsWith("googlecalendar:");
         const google = googleTarget ? (await this.cloudReads(home)).google : undefined;
+        if (ws.readyState >= 2) return;
+        if (admission?.live() === false) throw new Refusal("Stopped before deleting the event.");
         if (googleTarget && !google?.writable) throw new Refusal("Refresh the calendar first.");
         const done = this.calendar.remove(message.event, timeZone, google);
         if ("prompt" in done) this.ask(ws, done);
@@ -3739,10 +3747,10 @@ export class Home extends DurableObject<Env> {
           if (message.action === "accept" && suggestion.mail_actions) {
             const { gmail, outlook = [] } = await this.cloudReads(home, false);
             const item = this.feed.newMail([...gmail, ...outlook]).find((one) => suggestion.id === `${MAIL_RULE.id}:${one.id}`);
-            const live = this.openSuggestions(ws).some((one) => one.id === suggestion.id);
-            const request = item && live ? mailActionRequest(item, message.mail_action, suggestion.mail_actions, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
+            const offered = this.openSuggestions(ws).find((one) => one.id === suggestion.id)?.mail_actions;
+            if (item && offered && typeof message.mail_action === "string" && this.mail.done(suggestion.id).has(message.mail_action)) throw new Refusal("That's already done.");
+            const request = item && offered ? mailActionRequest(item, message.mail_action, offered, this.mail.research(item.id, item.at)?.checkInAt) : undefined;
             if (!request) throw new Refusal("That email action is no longer available.");
-            if (this.mail.done(suggestion.id).has(request.scope.kind)) throw new Refusal("That's already done.");
             if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
             if (request.scope.kind === "travel_profile") {
               const already = this.passportAsked?.node === node && this.passportAsked && Date.now() - this.passportAsked.at < 10 * 60_000;
@@ -3965,6 +3973,7 @@ export class Home extends DurableObject<Env> {
 
   /** Every live suggestion, best first, leaving out any whose feed item he has already dealt with. */
   private openSuggestions(ws?: WebSocket) {
+    const appOnly = ws && attached(ws).appOnly;
     const suggestions = this.suggestions.open(Date.now(), (item) => this.feed.hidden(item),
       (suggestion) => this.visibleSuggestion(suggestion.rule.id, !ws || attached(ws).mailActions === true)
         && (suggestion.rule.id !== CALENDAR_CONNECT_RULE.id || !ws || this.connectScanCapable(attached(ws)))
@@ -3974,7 +3983,7 @@ export class Home extends DurableObject<Env> {
     return suggestions.filter(({ event }) => !event || !calendar.has(event)).flatMap((suggestion) => {
       if (!suggestion.mail_actions) return [suggestion];
       const done = this.mail.done(suggestion.id);
-      const mail_actions = suggestion.mail_actions.filter(({ kind }) => !done.has(kind));
+      const mail_actions = suggestion.mail_actions.filter(({ kind }) => !done.has(kind) && !(appOnly && (kind === "reminder" || kind === "check_in_reminder")));
       return mail_actions.length || !suggestion.mail_actions.length ? [{ ...suggestion, mail_actions }] : [];
     });
   }
@@ -4271,7 +4280,7 @@ export class Home extends DurableObject<Env> {
   }
 
   private trackLocal(node?: string, run?: string) {
-    if (!node || !run || isReceiptRun(run)) return;
+    if (!node || (run && isReceiptRun(run))) return;
     const work = { node, run };
     this.localWork.add(work);
     return { live: () => this.localWork.has(work), finish: () => this.localWork.delete(work) };
