@@ -5,7 +5,7 @@ import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
-export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
+export type MockMode = "live" | "empty" | "loading" | "offline" | "worst" | "lists"
 /** The connection scan the preview plays after Gmail connects. */
 export const scanScenes = [["running", "Looking, then finds 3"], ["found", "Found offers"], ["nothing", "Found nothing"], ["partial", "Partial, can retry"], ["failed", "Failed, can retry"]] as const
 
@@ -41,7 +41,7 @@ function stoppedAt(now: number) {
   return at.getTime() <= now ? at.getTime() : at.getTime() - 86_400_000
 }
 
-function seed(now: number) {
+function seed(now: number, mode: MockMode = "live") {
   const today = new Date(now)
   const at = (h: number, m: number, dayOffset = 0) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset, h, m).getTime()
 
@@ -176,7 +176,7 @@ function seed(now: number) {
     { id: "t10", list: "mac:groceries", title: "Coffee beans" },
     { id: "t12", list: "remy", title: "Pick a standing desk under $600" },
     { id: "t11", list: "remy", title: "Passport photos", due: at(11, 0, 4), notes: "You said “remind me to get passport photos on Saturday”." },
-    { id: "t12", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
+    { id: "t15", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
     { id: "t13", list: "linear:me", title: "REM-201 Fix wake word false positives", url: "https://linear.app", priority: "low" },
     { id: "t14", list: "mac:reminders", title: "Water the plants", due: at(9, 0), done: true },
   ]
@@ -422,6 +422,7 @@ function seed(now: number) {
   }
   for (const f of feed) if (ranks[f.id]) Object.assign(f, ranks[f.id])
   const drop = new Set(["s-leave", "s-join", "s-planning", "s-deck", "s-lease", "s-replies"])
+  if (mode === "lists") drop.delete("s-deck")
   const order = ["brief", "s-cleanup", "s-focus", "s-review", "s-standup", "s-passport", "s-jordan"]
   const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   suggestions.splice(0, suggestions.length, ...kept)
@@ -524,6 +525,8 @@ export class MockBrain implements Bridge {
   private paused = false
   private used = 0
   failWrites = false
+  private failTaskRead = false
+  private failMemorySearch = false
   private tvRun = 0
   private usage: PlanUsage | null = planUsage(45)
 
@@ -646,10 +649,17 @@ export class MockBrain implements Bridge {
     this.mode = mode
     this.mailScene = Boolean(mailScene)
     this.travelProfileAsked = false
-    this.data = seed(clock())
+    this.data = seed(clock(), mode)
+    this.failTaskRead = this.failMemorySearch = mode === "lists"
     if (import.meta.env.MODE === "day-strip") {
       dayScene(this.data, clock())
       this.drafted = new Set(this.data.feed.filter(item => item.draft).map(item => item.id))
+    }
+    if (mode === "lists") {
+      this.data.feed = this.data.feed.filter((f) => f.id !== "promise:sam-deck")
+      this.data.tasks = this.data.tasks.filter((t) => !t.done).map((t) => ({ ...t, due: undefined, due_all_day: undefined }))
+      this.data.facts.push({ id: "checkout-note", kind: "note", source: "saved", at: clock(), text: "Checkout retries: preserve the existing order ID." })
+      this.data.turns.push({ id: "checkout-turn", who: "you", conversation: "checkout", at: clock(), text: "Check the checkout retries before release." })
     }
     this.calendarDelete = undefined
     this.devices = homeDevices()
@@ -1020,6 +1030,10 @@ export class MockBrain implements Bridge {
         this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 120)
         return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 160)
       case "tasks.get":
+        if (this.failTaskRead) {
+          this.failTaskRead = false
+          return this.emit({ type: "error", id: message.id, error: "Couldn't load tasks." }, 420)
+        }
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 420)
       case "tasks.create": {
         if (message.dedupe) return this.cardTask(message.id, message.task)
@@ -1150,6 +1164,10 @@ export class MockBrain implements Bridge {
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Memory is unavailable while Remy is offline." }, 500)
         {
           const q = message.query?.trim().toLowerCase()
+          if (q && this.failMemorySearch) {
+            this.failMemorySearch = false
+            return this.emit({ type: "error", id: message.id, error: "Couldn't search memory." }, 180)
+          }
           return this.emit({ type: "memory", id: message.id, facts: q ? d.facts.filter((f) => f.text.toLowerCase().includes(q)) : d.facts, learning: this.learning }, q ? 180 : 420)
         }
       case "memory.update":

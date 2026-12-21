@@ -14,6 +14,7 @@ import { PressRow, RowActions } from "@/components/press-row"
 import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { homeCache } from "@/lib/home-cache"
+import { undatedCount } from "@/lib/todos"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { Fresh, StaleLine } from "@/components/stale"
@@ -46,7 +47,6 @@ const order = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date"]
 
 type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string }; unconfirmed?: { previousReceipt?: number; text: string } }
 const emptyDraft: TaskDraft = { text: "", listId: "" }
-const taskDrafts = homeCache((): { draft: TaskDraft } => ({ draft: emptyDraft }))
 
 function Row({ task, list }: { task: Task; list?: TaskList }) {
   const client = useClient()
@@ -89,20 +89,17 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   )
 }
 
-type TaskFilter = "today" | "upcoming" | "all"
-let nextFilter: TaskFilter | undefined
+type TaskFilter = "today" | "upcoming" | "undated" | "all"
+const taskDrafts = homeCache((): { draft: TaskDraft; nextFilter?: TaskFilter } => ({ draft: emptyDraft }))
 /** Opens Tasks on this filter the next time it mounts, as Home's "N more" does to show to-dos past today. */
-export const openTasksOn = (filter: TaskFilter) => { nextFilter = filter }
+export const openTasksOn = (client: ReturnType<typeof useClient>, filter: TaskFilter) => { taskDrafts(client).nextFilter = filter }
 
 export function Tasks() {
   const client = useClient()
-  const { tasks: data, errors, sent, stale, macFresh, homeGeneration } = useRemyState()
+  const { tasks: data, errors, sent, stale, macFresh, loaded, connection, homeGeneration } = useRemyState()
   const cache = taskDrafts(client)
-  const [filter, setFilter] = useState<TaskFilter>(() => {
-    const first = nextFilter ?? "today"
-    nextFilter = undefined
-    return first
-  })
+  const [filter, setFilter] = useState<TaskFilter>(cache.nextFilter ?? "today")
+  useEffect(() => { cache.nextFilter = undefined }, [cache])
   const [source, setSource] = useState("")
   const [{ text, listId, adding, unconfirmed }, setDraft] = useState(cache.draft)
   const updateDraft = useCallback((patch: Partial<TaskDraft>) => {
@@ -117,15 +114,19 @@ export function Tasks() {
   const target = writable.find((l) => l.id === listId) ?? writable.find((l) => l.default) ?? writable[0]
   const confirmed = stale.tasks === undefined || (macFresh.tasks && target?.source === "mac") ? target : undefined
   const parsed = useMemo(() => (text.trim() ? chrono.parse(text, new Date(now), { forwardDate: true })[0] : undefined), [text, now])
+  const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
   const sources = [...new Set(lists.map((l) => l.source))]
   const open = (data?.tasks ?? []).filter((t) => !source || byId.get(t.list)?.source === source)
+  const undated = undatedCount(open)
   const shown = open.filter((t) => {
     if (filter === "all") return true
+    if (filter === "undated") return t.due === undefined
     if (filter === "today") return t.due !== undefined && startOf(t.due) <= startOf(now)
     return t.due !== undefined && startOf(t.due) > startOf(now)
   }).sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || (a.due ?? Infinity) - (b.due ?? Infinity))
   const groups = order.map((g) => [g, shown.filter((t) => group(t, now) === g)] as const).filter(([, ts]) => ts.length)
   const addError = errors["tasks-add"]
+  const loadError = errors["load-tasks"] ?? (connection === "offline" ? "Offline" : undefined)
   const receipt = sent["tasks-add"]
   useEffect(() => {
     if (!adding) {
@@ -143,7 +144,6 @@ export function Tasks() {
   }, [adding, unconfirmed, addError, receipt, updateDraft, cache])
 
   const add = () => {
-    const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
     if (client.state.homeGeneration !== homeGeneration || cache.draft.adding || !title || !confirmed) return
     const due = parsed?.start.date().getTime()
     updateDraft({ adding: { previousReceipt: receipt, due, source: confirmed.source }, unconfirmed: undefined })
@@ -160,22 +160,25 @@ export function Tasks() {
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
             </select>
           )}
-          <Button key={confirmed?.id} type="submit" size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={Boolean(adding) || !text.trim() || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
+          <Button key={confirmed?.id} type="submit" size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={Boolean(adding) || !title || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
         </form>
         <AnimatePresence initial={false}>
           {parsed && (
             <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden pl-8 text-[11.5px] text-muted-foreground">
               <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue/10 px-2 py-0.5 text-blue"><CalendarDays className="size-3" />{parsed.start.date().toLocaleString("en-US", parsed.start.isCertain("hour") ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { weekday: "short", month: "short", day: "numeric" })}</span>
+              {!title && <span role="status" className="ml-2">Task title required</span>}
             </motion.p>
           )}
         </AnimatePresence>
       </div>
       <InlineError message={addError} onDismiss={() => client.clearError("tasks-add")} />
+      <InlineError message={loadError} onRetry={connection === "offline" ? undefined : () => { if (client.state.errors["load-tasks"]) client.refreshTasks() }} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={filter} onValueChange={(v) => v && setFilter(v as typeof filter)} aria-label="When">
           <ToggleGroupItem value="today" className="px-3 text-[12px]">Today</ToggleGroupItem>
           <ToggleGroupItem value="upcoming" className="px-3 text-[12px]">Upcoming</ToggleGroupItem>
+          <ToggleGroupItem value="undated" className="px-3 text-[12px]">No date {undated > 0 && <span className="tabular">{undated}</span>}</ToggleGroupItem>
           <ToggleGroupItem value="all" className="px-3 text-[12px]">All</ToggleGroupItem>
         </ToggleGroup>
         <ToggleGroup type="single" size="sm" variant="outline" spacing={4} value={source || "any"} onValueChange={(v) => setSource(!v || v === "any" ? "" : v)} aria-label="App" className="flex-wrap">
@@ -187,10 +190,10 @@ export function Tasks() {
       </div>
 
       <Fresh parts={["tasks"]}><div className="mt-4">
-        {!data ? (
+        {!groups.length && loadError ? null : !groups.length && !loaded.tasks ? (
           <div className="space-y-1.5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-11 rounded-lg" />)}</div>
         ) : groups.length === 0 ? (
-          <Empty>{filter === "today" ? "Nothing due today" : filter === "upcoming" ? "Nothing coming up" : "No tasks"}</Empty>
+          <Empty>{filter === "today" ? "Nothing due today" : filter === "upcoming" ? "Nothing coming up" : filter === "undated" ? "No undated tasks" : "No tasks"}</Empty>
         ) : (
           groups.map(([g, ts]) => (
             <section key={g} aria-label={g} className="mb-4">

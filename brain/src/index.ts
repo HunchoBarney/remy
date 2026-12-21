@@ -3169,7 +3169,10 @@ export class Home extends DurableObject<Env> {
         const apps = await this.apps(home);
         if (message.action === "done" || message.action === "snooze") {
           if (!item && String(message.item).startsWith("gmail:")) throw new Refusal("That item has gone; refresh the feed.");
-          this.feed.hide(String(message.item), message.action === "snooze" ? Number(message.until) || undefined : undefined);
+          if (message.action === "snooze" && (typeof message.until !== "number" || !Number.isSafeInteger(message.until) || message.until <= Date.now())) {
+            throw new Refusal("Choose a future time to snooze this item.");
+          }
+          this.feed.hide(String(message.item), message.action === "snooze" ? message.until : undefined);
           const done = item && item.kind !== "waiting" && item.kind !== "promised" && message.action === "done" && apps ? SOURCES[item.app]?.done : undefined;
           if (done && item && apps) {
             this.ctx.waitUntil(done((tool, args) => apps.execute(tool, args, undefined, item.gmailAccount), item)

@@ -4,6 +4,10 @@ import { clock, dayLabel } from "./format"
 /** How many dated to-dos Home's To do always shows. */
 export const TODO_ROWS = 3
 
+export function undatedCount(tasks: Task[]) {
+  return tasks.filter((t) => !t.done && t.due === undefined).length
+}
+
 /** A to-do's due date as To do shows it: "Overdue", "4:00 PM" or "Today", "Tomorrow", "Fri", or "Dec 19". */
 export function dueText(t: { due?: number; due_all_day?: boolean; done?: boolean }, now: number) {
   const due = t.due ?? now

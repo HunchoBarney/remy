@@ -20,7 +20,7 @@ import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf } from "@/lib/format"
-import { dueText, nextToDos } from "@/lib/todos"
+import { dueText, nextToDos, undatedCount } from "@/lib/todos"
 import { clock as currentTime } from "@/lib/clock"
 import { dayWindow, leaveFor } from "@/lib/day-strip"
 import { timelineEvents } from "@/lib/calendar-adapt"
@@ -58,7 +58,7 @@ function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: (
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
 function ToDo({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { tasks, connection, macFresh } = useRemyState()
+  const { tasks, connection, macFresh, errors } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const { rows, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
@@ -66,22 +66,30 @@ function ToDo({ go }: { go: (view: View) => void }) {
     if (!t.done) setChecked((c) => [...c, t.id])
     client.completeTask(t.id, !t.done)
   }
-  const more = <Button data-live size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { openTasksOn("all"); go("tasks") }}>All tasks <ArrowRight /></Button>
+  const undated = undatedCount(tasks?.tasks ?? [])
+  const more = (
+    <div data-live className="flex items-center text-muted-foreground">
+      {undated > 0 && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "undated"); go("tasks") }}>No date <span className="tabular">{undated}</span></Button>}
+      <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "all"); go("tasks") }}>{open > shown ? <><span className="tabular">{open - shown}</span> more</> : "All tasks"} <ArrowRight /></Button>
+    </div>
+  )
   const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
-  if (tasks ? !rows.length : connection === "offline") return null
-  if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (!tasks) return connection === "offline" || errors["load-tasks"] ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (!rows.length && !undated) return null
   return (
     <div className={wrap}>
       <Section title="To do" action={more}>
-        <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
-          <AnimatePresence initial={false}>
-            {rows.map((t) => (
-              <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && lists.get(t.list)?.source === "mac") || undefined}>
-                <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
-              </motion.li>
-            ))}
-          </AnimatePresence>
-        </ul>
+        {rows.length > 0 && (
+          <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
+            <AnimatePresence initial={false}>
+              {rows.map((t) => (
+                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && lists.get(t.list)?.source === "mac") || undefined}>
+                  <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
+                </motion.li>
+              ))}
+            </AnimatePresence>
+          </ul>
+        )}
       </Section>
     </div>
   )
