@@ -1,4 +1,4 @@
-import { US_ONLY } from "@/lib/phone"
+import { over, US_ONLY } from "@/lib/phone"
 import type { Inbound, Outbound, Phone, PhoneCall, PhoneCallDetail, PhoneChanges, PhoneRequest } from "./types"
 
 type PhoneOut = Extract<Outbound, { type: `phone.${string}` }>
@@ -228,9 +228,12 @@ export class PhoneLine {
       this.finish(ask)
       this.replace(message.phone)
     } else if (message.call) {
+      const { id: name } = message.call
+      const ended = over(message.call) && this.state.phone?.calls.some((call) => call.id === name && !over(call))
       this.finish(ask)
       this.merge(message.call)
-      if (ask?.type === "phone.call.get" && message.call.id === this.opened) {
+      if (ended) this.load() // the minutes used today come with the whole line, not with a call
+      else if (ask?.type === "phone.call.get" && message.call.id === this.opened) {
         const said = (message.call as PhoneCallDetail).transcript
         this.set({ detail: { ...message.call, transcript: Array.isArray(said) ? said : [] } })
       } else if (!id && message.call.id === this.opened) this.read(message.call.id)
