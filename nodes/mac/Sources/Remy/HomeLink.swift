@@ -491,7 +491,7 @@ final class HomeLink {
                     if brain.appOnly { return }
                     ok(id)
                     forgetHome()
-                    window.close()
+                    window.closeForSignOut()
                 case .ownerHome:
                     window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
                 case .failed:

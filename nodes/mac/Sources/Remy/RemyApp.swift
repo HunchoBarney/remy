@@ -828,6 +828,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        home.window.shouldTerminate(sender)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if appOnly { return }
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
