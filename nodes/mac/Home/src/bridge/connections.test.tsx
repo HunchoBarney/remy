@@ -345,6 +345,14 @@ describe("verified removal", () => {
     expect(client.state.calendarGrid?.calendars.map(c => c.id)).toEqual(["home-cal"])
   })
 
+  it("keeps a missed read visible in the Home stream when nothing else needs you", () => {
+    const { push, last, list } = harness(<NeedsYou stream />)
+    list([{ ...gmail, accounts: [personal] }])
+    push({ type: "feed", id: last("feed.get").id, items: [], checks: [{ slug: "gmail", key: personal.key, checked_at: Date.now(), status: "failed" }] })
+    expect(document.body.textContent).toContain("Couldn't check")
+    expect([...document.querySelectorAll("button")].some(b => b.textContent === "Retry")).toBe(true)
+  })
+
   it("drops an in-flight Remove from the previous Home when a new Home lists the same key", () => {
     const { client, push, list, last } = harness()
     list([both])
