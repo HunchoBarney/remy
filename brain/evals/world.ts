@@ -175,6 +175,7 @@ function gmailQuery(w: World, query: string, labelIds: string[] = []) {
   });
   const words: string[] = [];
   const age = (value: string) => { const m = /^(\d+)([dmy])$/.exec(value); return m ? Number(m[1]) * (m[2] === "d" ? DAY : m[2] === "m" ? 30 * DAY : 365 * DAY) : 0; };
+  const moment = (value: string) => /^\d{9,10}$/.test(value) ? Number(value) * 1000 : Date.parse(value.replace(/\//g, "-"));
   for (const raw of query.match(/(?:[^\s"]+:"[^"]*"|"[^"]*"|\S+)/g) ?? []) {
     const term = raw.replace(/"/g, "");
     const [op, ...rest] = term.split(":");
@@ -200,8 +201,8 @@ function gmailQuery(w: World, query: string, labelIds: string[] = []) {
       case "subject": pool = pool.filter((m) => m.subject.toLowerCase().includes(value)); break;
       case "newer_than": pool = pool.filter((m) => m.at >= w.now - age(value)); break;
       case "older_than": pool = pool.filter((m) => m.at < w.now - age(value)); break;
-      case "after": case "newer": { const t = Date.parse(value.replace(/\//g, "-")); if (t) pool = pool.filter((m) => m.at >= t); break; }
-      case "before": case "older": { const t = Date.parse(value.replace(/\//g, "-")); if (t) pool = pool.filter((m) => m.at < t); break; }
+      case "after": case "newer": { const t = moment(value); if (t) pool = pool.filter((m) => m.at >= t); break; }
+      case "before": case "older": { const t = moment(value); if (t) pool = pool.filter((m) => m.at < t); break; }
       default: break;
     }
   }

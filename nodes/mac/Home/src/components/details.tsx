@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { Suspense, useEffect, useRef, useState } from "react"
 import { addDays } from "date-fns"
 import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
@@ -27,7 +27,9 @@ import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
-import { TVSetup } from "./tv-setup"
+import { retryableLazy, ViewBoundary } from "./view-boundary"
+
+const TVSetup = retryableLazy(async () => ({ default: (await import("./tv-setup")).TVSetup }))
 
 export const suggestionKinds = {
   nudge: { label: "Heads up", dot: "bg-blue" },
@@ -528,7 +530,7 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
 function TvCard({ container, open }: CardProps) {
   return (
     <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
-      <TVSetup onDone={close} />
+      <ViewBoundary><Suspense><TVSetup onDone={close} /></Suspense></ViewBoundary>
     </DetailCard>
   )
 }
