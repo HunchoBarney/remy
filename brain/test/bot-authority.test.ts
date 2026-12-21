@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { memorySql } from "./sqlite.ts";
+import type { Bots } from "../src/bots.ts";
+
+registerHooks({
+  resolve: (specifier, context, next) => specifier === "cloudflare:workers"
+    ? { url: "data:text/javascript,export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env} } export class WorkerEntrypoint {}", shortCircuit: true }
+    : next(specifier, context),
+});
+const { Home } = await import("../src/index.ts");
+
+function fixture() {
+  const sent: unknown[] = [], work: Promise<unknown>[] = [];
+  const attachment = { home: "test", node: "mac", conn: "first", kind: "mac", keyed: true, bots: true, timeZone: "UTC" };
+  const ws = {
+    deserializeAttachment: () => attachment,
+    send: (message: string) => sent.push(JSON.parse(message)),
+    readyState: 1,
+  };
+  const sockets = [ws];
+  const spend = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  const dispatched = Promise.withResolvers<void>(), reply = Promise.withResolvers<Response>();
+  const charges: number[][] = [];
+  let calls = 0;
+  const home = new Home({
+    getWebSockets: () => sockets, storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, delete: async () => {} },
+    waitUntil: (p: Promise<unknown>) => work.push(p),
+  } as never, {
+    MODEL: "test", KEYS_TOKEN: "test-only", KEYS_URL: "https://keys.example.test",
+    DIRECTORY: { idFromName: String, get: () => ({
+      spendCheck: async () => { started.resolve(); await spend.promise; return { held: 5, heldAt: Date.now() }; },
+      spendCharge: async (_home: string, ...counts: number[]) => { charges.push(counts); },
+    }) },
+    KEYS: { fetch: async () => { calls++; dispatched.resolve(); return reply.promise; } },
+  } as never);
+  const internals = home as unknown as { bots: Bots; tier(): Promise<string>; dropped(ws: unknown): void };
+  const send = (message: object) => home.webSocketMessage(ws as never, JSON.stringify({ id: crypto.randomUUID(), ...message }));
+  const run = (bot = "writer") => send({ type: "bots.change", command: { op: "run", bot, version: 1 } });
+  const stop = () => send({ type: "stop" });
+  const finish = async () => {
+    spend.resolve();
+    reply.resolve(Response.json({ id: "r", object: "response", status: "completed",
+      output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Late answer", annotations: [] }] }],
+      usage: { input_tokens: 100, output_tokens: 100, total_tokens: 200 } }));
+    while (work.length) await work.shift();
+  };
+  return { ws, attachment, internals, sockets, run, stop, home, started, spend, dispatched, reply, charges, finish, calls: () => calls };
+}
+
+test("no request still waiting for admission survives Stop, socket replacement or close", async () => {
+  for (const mode of ["stop", "replacement", "close", "rekey"]) {
+    const f = fixture();
+    const admitted = Promise.withResolvers<string>(), waiting = Promise.withResolvers<void>();
+    f.internals.tier = () => { waiting.resolve(); return admitted.promise; };
+    await f.run();
+    await waiting.promise;
+    if (mode === "stop") await f.stop();
+    if (mode === "replacement") f.internals.dropped(f.ws);
+    if (mode === "close") f.ws.readyState = 2;
+    if (mode === "rekey") f.attachment.conn = "next";
+    admitted.resolve("standard");
+    await f.finish();
+    assert.equal(f.calls(), 0, mode);
+    assert.deepEqual(f.internals.bots.snapshot().history, []);
+  }
+});
+
+test("Stop during the budget check releases the hold without dispatch", async () => {
+  const f = fixture();
+  await f.run();
+  await f.started.promise;
+  await f.stop();
+  await f.finish();
+  assert.equal(f.calls(), 0);
+  assert.equal(f.charges.length, 1);
+  assert.deepEqual(f.charges[0].slice(0, 2), [0, 5]);
+});
+
+test("a dispatched request retains capacity through settlement but drops a stopped result", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run();
+  await f.dispatched.promise;
+  await f.stop();
+  const bots = f.internals.bots;
+  assert.equal(bots.slots.length, 1);
+  assert.equal(bots.snapshot().history[0].usage, "pending");
+  await f.finish();
+  assert.equal(bots.slots.length, 0);
+  assert.equal(f.calls(), 1);
+  assert.equal(f.charges.length, 1);
+  assert.equal(bots.snapshot().history[0].usage, "recorded");
+  assert.equal(bots.snapshot().history[0].state, "stopped");
+  assert.equal(bots.snapshot().history[0].result, undefined);
+});
+
+test("an unknown hosted result is not retried or settled as free", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run();
+  await f.dispatched.promise;
+  f.reply.reject(new Error("Connection lost"));
+  await f.finish();
+  assert.equal(f.calls(), 1);
+  assert.deepEqual(f.charges, []);
+  assert.equal(f.internals.bots.snapshot().history[0].usage, "unknown");
+});
+
+test("timed-out work releases capacity, then reconciles late usage without storing output or retrying", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  f.spend.resolve();
+  await f.run();
+  await f.dispatched.promise;
+  await f.stop();
+  t.mock.timers.tick(90_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const bots = f.internals.bots;
+  assert.equal(bots.slots.length, 0);
+  assert.equal(bots.snapshot().history[0].usage, "unknown");
+  await f.finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.calls(), 1);
+  assert.equal(f.charges.length, 1);
+  assert.equal(bots.snapshot().history[0].usage, "recorded");
+  assert.equal(bots.snapshot().history[0].result, undefined);
+});
+
+test("a departing socket cannot cancel its replacement's pending approval", async () => {
+  const f = fixture();
+  const old = { ...f.ws, deserializeAttachment: () => ({ ...f.attachment, conn: "old" }) };
+  await f.run("planner");
+  await f.finish();
+  f.internals.dropped(old);
+  assert.equal(f.internals.bots.snapshot().history[0].state, "waiting");
+  f.internals.dropped(f.ws);
+  assert.equal(f.internals.bots.snapshot().history[0].state, "stopped");
+});
+
+test("a disconnected device cannot commit a late result or keep an approval", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run("planner");
+  await f.run();
+  await f.dispatched.promise;
+  f.sockets.length = 0;
+  await f.home.installSignedOut("mac");
+  await f.finish();
+  assert.deepEqual(f.internals.bots.snapshot().history.map(r => [r.state, r.result]), [["stopped", undefined], ["stopped", undefined]]);
+});

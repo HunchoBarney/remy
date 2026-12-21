@@ -180,6 +180,7 @@ type ClarificationPrompt = ClarificationSelection & {
   scope: ClarificationScope; run: string; at: number; address: string; question: string; recipient?: RecipientQuestion;
 };
 type RequestContext = {
+  botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
   withdrawal?: {
@@ -1258,6 +1259,7 @@ export class Home extends DurableObject<Env> {
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly bots = new Bots(this.ctx.storage.sql);
+  private readonly botSessions = new WeakMap<WebSocket, object>();
   private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
@@ -1824,7 +1826,11 @@ export class Home extends DurableObject<Env> {
       },
       charge: (cents, hold, checkedAt, premium) => {
         const held = home === OWNER ? 0 : hold;
-        if (cents || held) this.ctx.waitUntil(directory.spendCharge(home, cents, held, checkedAt, premium));
+        if (cents || held) {
+          const charge = directory.spendCharge(home, cents, held, checkedAt, premium);
+          this.ctx.waitUntil(charge);
+          return charge;
+        }
       },
       ...(run ? { steps: (asked: number, light: boolean) => {
         run.progress.steps += asked;
@@ -2017,6 +2023,7 @@ export class Home extends DurableObject<Env> {
    * be revoked yet, which the alarm retries.
    */
   async signOut(): Promise<boolean> {
+    this.bots.stopNode();
     for (const ws of this.ctx.getWebSockets()) this.revokedScanSockets.add(ws);
     await this.invalidateGoogleScans();
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
@@ -2032,8 +2039,9 @@ export class Home extends DurableObject<Env> {
    * token, tools and last-seen entry go, as when another device removes it.
    */
   async installSignedOut(node: string): Promise<void> {
-    await this.ctx.storage.put(`retiredNode:${node}`, true);
+    this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
+    await this.ctx.storage.put(`retiredNode:${node}`, true);
     await this.invalidateGoogleScans(node);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -2051,7 +2059,7 @@ export class Home extends DurableObject<Env> {
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
-    if (node) this.bots.stopNode(node);
+    if (node) this.bots.stopNode(node, conn);
     this.revokedScanSockets.add(ws);
     if (node) await this.invalidateGoogleScans(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
@@ -2070,6 +2078,7 @@ export class Home extends DurableObject<Env> {
    * credentials comes after, so a slow TURN provider never holds the old socket open.
    */
   async reverify(node: string, retired = false): Promise<void> {
+    this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
     await this.invalidateGoogleScans(node);
@@ -2092,7 +2101,7 @@ export class Home extends DurableObject<Env> {
   async wipe(home: string): Promise<void> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
-    this.bots.stopNode();
+    this.bots.wipe();
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -2530,6 +2539,18 @@ export class Home extends DurableObject<Env> {
       admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id)
         : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node) : undefined,
     };
+    if (message.type === "bots.change" || message.type === "bots.get") {
+      const session = this.botSessions.get(ws) ?? {};
+      this.botSessions.set(ws, session);
+      const { home, install } = attached(ws);
+      ingress.botLive = () => {
+        const current = attached(ws);
+        return !!conn && !!node && !!home && current.conn === conn && current.node === node && current.home === home
+          && current.install === install && current.bots === true && this.mayApprove(ws)
+          && this.botSessions.get(ws) === session && !this.wiped && !(ws.readyState >= 2)
+          && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
+      };
+    }
     if (message.type === "request" && !Object.hasOwn(message, "clarification")) {
       const negotiated = voiceConfirmations && message.via === "voice";
       if (Object.hasOwn(message, "voice_confirmation")) {
@@ -2724,7 +2745,10 @@ export class Home extends DurableObject<Env> {
         }
         const current = node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws);
         if (current) {
-          if (message.run === undefined) this.bots.stopNode(node);
+          if (message.run === undefined) {
+            this.botSessions.delete(ws);
+            this.bots.stopNode(node, conn);
+          }
           const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
           for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
           if (pending && this.pendingConfirm === pending && !cloud && (!this.pendingRun || !isReceiptRun(this.pendingRun.id)) && stops(this.pendingNode, this.pendingRun?.id)) {
@@ -3010,7 +3034,7 @@ export class Home extends DurableObject<Env> {
 
   /** The Home window's requests: the chat transcript, connected apps, the feed, confirms, the Memory page, the calendar and tasks. */
   private async window(ws: WebSocket, message: Exclude<Inbound, ReceiptMessage | { type: "hello" | "request" | "result" | "stop" }>,
-    { withdrawal, admission }: Pick<RequestContext, "withdrawal" | "admission"> = {}): Promise<void> {
+    { withdrawal, admission, botLive }: Pick<RequestContext, "withdrawal" | "admission" | "botLive"> = {}): Promise<void> {
     const send = (reply: Record<string, unknown>) => ws.send(JSON.stringify(reply));
     const { home, install, node, timeZone = "America/Los_Angeles" } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
     const mailActions = attached(ws).mailActions === true;
@@ -3026,19 +3050,20 @@ export class Home extends DurableObject<Env> {
     switch (message.type) {
       case "bots.get":
       case "bots.change": {
-        if (!attached(ws).bots || !home || !node || this.wiped) throw new Refusal("Reconnect this Mac to use bots.");
+        if (!home || !node || !botLive?.()) throw new Refusal("Reconnect this Mac to use bots.");
         let waitingOn: Followup[] | undefined;
         if (message.type === "bots.change") {
-          const limit = runLimit(await this.tier(home), this.env.RUN_LIMITS);
           const op = (message.command as { op?: unknown } | null)?.op;
+          const limit = op === "stop" ? 0 : runLimit(await this.tier(home), this.env.RUN_LIMITS);
+          if (!botLive() || (op !== "stop" && !(await this.admitted(ws, true))) || !botLive()) throw new Refusal("Reconnect this Mac to use bots.");
           const sources: MailSource[] = [];
           if (this.bots.snapshot().tracking && (op === "resolve" || op === "track")) {
             const { gmail, outlook = [] } = await this.cloudReads(home, false);
             sources.push(...gmail, ...outlook);
           }
-          if ((op !== "stop" && !(await this.admitted(ws, true))) || this.wiped || !this.ctx.getWebSockets().includes(ws) || this.revokedScanSockets.has(ws)) throw new Refusal("Reconnect this Mac to use bots.");
+          if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
           this.bots.change(message.command, {
-            node, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
+            node, conn: attached(ws).conn, live: botLive, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
             resolve: (id) => {
               if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
@@ -3049,10 +3074,11 @@ export class Home extends DurableObject<Env> {
               if (!item || !this.followups.track(item, sources)) throw new Refusal("That email is no longer available.");
               waitingOn = this.followups.list(sources);
             },
-            answer: async (bot, request, signal) => {
-              const input = await botInput(bot, request, this.tasks, this.calendar, timeZone);
+            answer: async (bot, request, signal, usage) => {
+              const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted && botLive());
+              if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
               const budget = this.budget(home, { waited: () => false, progress: { handoff: true, steps: 0 } });
-              return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false }), this.env.MODEL, input, signal);
+              return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false, ...usage }), this.env.MODEL, input, signal);
             },
           });
         }
@@ -3948,6 +3974,7 @@ export class Home extends DurableObject<Env> {
         if (typeof message.device !== "string" || message.device === node) return send({ type: "error", id: message.id, error: message.device === node ? "this_device" : "invalid" });
         const removed = await this.directory().deviceRemove(home, message.device).catch(() => "unavailable" as const);
         if (removed !== "removed") return send({ type: "error", id: message.id, error: removed });
+        this.bots.stopNode(message.device);
         for (const other of this.ctx.getWebSockets()) {
           if (attached(other).node !== message.device) continue;
           this.revokedScanSockets.add(other);
@@ -5164,8 +5191,10 @@ export class Home extends DurableObject<Env> {
 
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
+    this.botSessions.delete(ws);
     this.clarifications.delete(ws);
     const { conn, registered, node, receiptGeneration } = attached(ws);
+    if (node && conn) this.bots.stopNode(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     if (conn && registered !== "ios") {

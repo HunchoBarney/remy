@@ -31,13 +31,15 @@ const commands = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("resolve"), thread: z.string().min(1).max(512) }),
 ]);
 
-interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string> }
+interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string>; waitingConnections: Record<string, string> }
 interface Context {
   node: string;
+  conn?: string;
+  live?: () => boolean;
   zone: string;
   taken: number[];
   limit: number;
-  answer: (bot: Bot, request: string, signal: AbortSignal) => Promise<string>;
+  answer: (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => Promise<string>;
   wait: (work: Promise<void>) => void;
   resolve: (thread: string) => void;
   track: (item: string) => void;
@@ -47,7 +49,8 @@ const changed = () => new Refusal("That bot changed. Refresh and check its setti
 
 export class Bots {
   private state: State;
-  private jobs = new Map<string, { abort: AbortController; slot: number; node: string }>();
+  private jobs = new Map<string, { abort: AbortController; slot: number; node: string; conn?: string }>();
+  private wiped = false;
 
   constructor(private sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS bot_work (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
@@ -57,16 +60,21 @@ export class Bots {
         { id: "planner", version: 1, paused: false, name: "Day planner", avatar: 1, instructions: "Plan my next 24 hours. Prioritize deadlines and flag conflicts.", trigger: "manual", tasks: "ask", calendar: "ask" },
         { id: "writer", version: 1, paused: false, name: "Brief writer", avatar: 2, instructions: "Turn the supplied notes into a short brief with decisions and next steps. Ask for the notes if missing.", trigger: "manual", tasks: "off", calendar: "off" },
       ],
-      history: [], revision: 0, visits: {}, waitingNodes: {}, tracking: false,
+      history: [], revision: 0, visits: {}, waitingNodes: {}, waitingConnections: {}, tracking: false,
     };
     this.state.waitingNodes ??= {};
-    if (this.state.history.some((r) => r.state === "running")) {
-      for (const r of this.state.history) if (r.state === "running") r.state = "stopped";
+    this.state.waitingConnections ??= {};
+    if (this.state.history.some((r) => r.state === "running" || r.usage === "pending")) {
+      for (const r of this.state.history) {
+        if (r.state === "running") r.state = "stopped";
+        if (r.usage === "pending") r.usage = "unknown";
+      }
       this.save();
     }
   }
 
   private save() {
+    if (this.wiped) return;
     this.state.revision++;
     this.sql.exec("INSERT OR REPLACE INTO bot_work (id,data) VALUES (1,?)", JSON.stringify(this.state));
   }
@@ -78,18 +86,24 @@ export class Bots {
 
   get slots() { return [...this.jobs.values()].map((j) => j.slot); }
 
-  stopNode(node?: string) {
+  wipe() {
+    this.wiped = true;
+    this.stopNode();
+  }
+
+  stopNode(node?: string, conn?: string) {
     for (const run of this.state.history) {
       if (!active(run)) continue;
       const owner = this.jobs.get(run.id)?.node ?? this.state.waitingNodes[run.id];
-      if (node === undefined || owner === node) this.stop(run);
+      const origin = this.jobs.get(run.id)?.conn ?? this.state.waitingConnections[run.id];
+      if ((node === undefined || owner === node) && (conn === undefined || origin === conn)) this.stop(run);
     }
   }
 
   private stop(run: BotRun) {
-    this.jobs.get(run.id)?.abort.abort();
-    this.jobs.delete(run.id);
+    if (run.usage !== "pending") this.jobs.get(run.id)?.abort.abort();
     delete this.state.waitingNodes[run.id];
+    delete this.state.waitingConnections[run.id];
     run.state = "stopped";
     this.save();
   }
@@ -104,7 +118,7 @@ export class Bots {
       if (!bot || v !== bot.version) throw changed();
       return bot;
     };
-    const busy = (bot: Bot) => history.find((r) => r.bot === bot.id && active(r));
+    const busy = (bot: Bot) => history.find((r) => r.bot === bot.id && (active(r) || this.jobs.has(r.id)));
     switch (cmd.op) {
       case "tracking":
         if (cmd.revision !== this.state.revision) throw changed();
@@ -141,6 +155,7 @@ export class Bots {
         const run = history.find((r) => r.id === cmd.run && active(r));
         if (!run) throw new Refusal("That run has ended.");
         if (cmd.op === "stop") return this.stop(run);
+        if (this.state.waitingNodes[run.id] !== ctx.node || this.state.waitingConnections[run.id] !== ctx.conn) throw changed();
         const bot = bots.find((b) => b.id === run.bot);
         if (!bot || bot.paused || run.state !== "waiting") throw changed();
         return this.start(bot, run, ctx);
@@ -171,11 +186,12 @@ export class Bots {
     history.unshift(run);
     if (history.length > 40) {
       let oldest = history.length - 1;
-      while (active(history[oldest])) oldest--;
+      while (active(history[oldest]) || this.jobs.has(history[oldest].id)) oldest--;
       history.splice(oldest, 1);
     }
     if (ask) {
       this.state.waitingNodes[run.id] = ctx.node;
+      if (ctx.conn) this.state.waitingConnections[run.id] = ctx.conn;
       return this.save();
     }
     this.start(bot, run, ctx);
@@ -186,34 +202,58 @@ export class Bots {
     if (slot === undefined) throw new Refusal("All agents are busy. Stop one to run this bot.");
     const abort = new AbortController();
     delete this.state.waitingNodes[run.id];
-    this.jobs.set(run.id, { slot, node: ctx.node, abort });
+    delete this.state.waitingConnections[run.id];
+    this.jobs.set(run.id, { slot, node: ctx.node, conn: ctx.conn, abort });
     run.state = "running";
     this.save();
     ctx.wait((async () => {
-      const timer = setTimeout(() => abort.abort(), 90_000);
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          abort.abort();
+          reject(new Error("Bot timed out"));
+        }, 90_000);
+      });
+      const live = () => !this.wiped && !abort.signal.aborted && run.state === "running" && ctx.live?.() !== false;
       try {
-        const result = await ctx.answer(bot, run.request, abort.signal);
-        abort.signal.throwIfAborted();
+        const reply = ctx.answer(bot, run.request, abort.signal, {
+          dispatch: () => {
+            if (!live() || run.usage) throw changed();
+            run.usage = "pending";
+            this.save();
+          },
+          settled: () => {
+            if (!run.usage || this.wiped || !this.state.history.includes(run)) return;
+            run.usage = "recorded";
+            if (!this.jobs.has(run.id)) this.save();
+          },
+        });
+        const result = await Promise.race([reply, timeout]);
+        if (!live()) return;
         if (!result.trim()) throw new Error("Empty answer");
         run.result = result.slice(0, 4000);
         run.state = "done";
       } catch {
-        if (this.jobs.has(run.id)) run.state = "failed";
+        if (live()) run.state = "failed";
       } finally {
-        clearTimeout(timer);
+        clearTimeout(timer!);
+        if (run.state === "running") run.state = "stopped";
+        if (run.usage === "pending") run.usage = "unknown";
         if (this.jobs.delete(run.id)) this.save();
       }
     })());
   }
 }
 
-export async function botInput(bot: Bot, request: string, tasks: Tasks, calendar: Calendar, zone: string, now = Date.now()) {
+export async function botInput(bot: Bot, request: string, tasks: Tasks, calendar: Calendar, zone: string, now = Date.now(), live = () => true) {
   const data: Record<string, unknown> = { now: new Date(now).toISOString(), timeZone: zone };
   if (bot.tasks !== "off") {
+    if (!live()) throw changed();
     const list = await tasks.get([], undefined, zone);
     data.openRemyTasks = list.tasks.filter((t) => !t.done).slice(0, 25).map(({ title, due }) => ({ title, due }));
   }
   if (bot.calendar !== "off") {
+    if (!live()) throw changed();
     const until = startOfDay(nextDay(localDay(now, zone), 2), zone);
     const list = await calendar.get([], undefined, now, until, zone);
     data.remyEvents = list.events.slice(0, 25).map(({ title, start, end }) => ({ title, start, end }));

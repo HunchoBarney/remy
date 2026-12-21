@@ -15,6 +15,7 @@ export interface BotRun {
   at: number;
   request: string;
   state: "running" | "waiting" | "done" | "failed" | "stopped";
+  usage?: "pending" | "recorded" | "unknown";
   result?: string;
 }
 export interface WaitingOn { id: string; title: string; detail: string; at: number; item?: string }
