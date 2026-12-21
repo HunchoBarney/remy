@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
@@ -10,6 +10,7 @@ import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
+import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/app-browser"
@@ -41,18 +42,18 @@ const later = {
   tasks: () => import("@/views/tasks").then((m) => ({ default: m.Tasks })),
   settings: () => import("@/views/settings").then((m) => ({ default: m.SettingsView })),
 }
-const CalendarView = lazy(later.calendar)
-const DevicesView = lazy(later.devices)
-const Tasks = lazy(later.tasks)
-const SettingsView = lazy(later.settings)
+const CalendarView = retryableLazy(later.calendar)
+const DevicesView = retryableLazy(later.devices)
+const Tasks = retryableLazy(later.tasks)
+const SettingsView = retryableLazy(later.settings)
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
 const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
 const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
 const contacts = Object.values(import.meta.glob<{ ContactsView: ComponentType }>("./views/contacts.tsx")).at(0)
-const Memory = lazy<ComponentType<{ openCode?: () => void; target?: { id: string } }>>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
-const Code = code && lazy(async () => ({ default: (await code()).CodeView }))
-const Bots = bots && lazy(async () => ({ default: (await bots()).BotsView }))
-const Contacts = contacts && lazy(async () => ({ default: (await contacts()).ContactsView }))
+const Memory = retryableLazy<{ openCode?: () => void; target?: { id: string } }>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
+const Code = code && retryableLazy(async () => ({ default: (await code()).CodeView }))
+const Bots = bots && retryableLazy(async () => ({ default: (await bots()).BotsView }))
+const Contacts = contacts && retryableLazy(async () => ({ default: (await contacts()).ContactsView }))
 const ChatView: ComponentType<{ openCode: () => void; target?: { id: string } }> = Chat
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
@@ -384,6 +385,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               key={view}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
+              <ViewBoundary>
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
@@ -396,6 +398,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
               {view === "activity" && <Activity />}
               {view === "settings" && <Suspense><SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} /></Suspense>}
+              </ViewBoundary>
             </div>
         </div>
       </main>
