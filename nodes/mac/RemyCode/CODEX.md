@@ -13,6 +13,7 @@
 ## Stop
 
 - `turn.stop` counts only when the helper answers `stopped:true`; a timeout or `false` is unconfirmed.
+- A Stop sent while `turn.start` awaits its reply waits for that reply, then sends `turn.stop` for the new turn. A start whose outcome is unknown (no reply within 60 s, a broken link, a malformed reply) ends the helper. The turn then ends `crashed` only once the group is confirmed gone, otherwise `stopUnconfirmed`, and its Stop confirms only that exit.
 - A close is confirmed only when every turn stopped **and** `shutdown` answered `stopped:true` **and** the helper's process is then seen to exit. Anything else leaves the sessions kept, answering refresh and Stop only, and the host offers Try Again.
 - If the link breaks, the helper's process group gets TERM then KILL. Open turns end `crashed` only once the group is confirmed gone, otherwise `stopUnconfirmed`.
 

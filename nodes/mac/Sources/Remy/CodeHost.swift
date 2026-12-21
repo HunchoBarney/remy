@@ -20,6 +20,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     /// Set once Code has stopped for quit, removal or sign-out, so nothing reconnects before it happens.
     private(set) var sealed = false
     private var closing: Task<Bool, Never>?
+    /// The Claude terminal didn't confirm its Stop: nothing attaches or reopens until a retry does.
+    private var terminalRunning = false
     private weak var sheet: NSWindow?
     /// Where each account's Code index and working copies live. Tests and the harness replace it.
     var directory: () throws -> URL = {
@@ -39,7 +41,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     /// Serves Code to the page for one account. Sessions kept after an unconfirmed
     /// Stop serve only their own account again, so two owners never share a copy.
     func attach(to page: WKWebView, account: UUID) throws {
-        guard self.page == nil, closing == nil, !sealed else { throw CodeError.unavailable }
+        guard self.page == nil, closing == nil, !sealed, !terminalRunning else { throw CodeError.unavailable }
         if sessions != nil {
             guard self.account == account else { throw CodeError.unavailable }
         } else {
@@ -219,7 +221,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             self.sessions = nil
             self.generation = nil
             self.kept = false
-            if self.page != nil, !self.sealed {
+            if self.page != nil, !self.sealed, !self.terminalRunning {
                 do {
                     try self.open(account)
                     self.attachment = UUID()
@@ -244,6 +246,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         closing = Task { [weak self, close, terminal] in
             let stopped = if let sessions { await close(sessions) } else { true }
             let ended = await terminal?.stop() ?? true
+            self?.terminalRunning = !ended
             if let self, let sessions, self.sessions === sessions {
                 if stopped {
                     self.sessions = nil

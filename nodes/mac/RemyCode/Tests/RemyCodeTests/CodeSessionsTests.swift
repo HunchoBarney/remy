@@ -304,6 +304,9 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
         try await reopened.perform(request(["type": "send", "threadId": task.id, "folderId": folder.id,
                                             "text": "Continue"], revision: 0))
     }
+    await #expect(throws: CodeError.unconfirmed) {
+        try await reopened.perform(request(["type": "openTerminal", "threadId": task.id], revision: 0))
+    }
     #expect(await next.starts.isEmpty)
     #expect(await reopened.close())
     #expect(await original.close())

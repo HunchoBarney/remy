@@ -199,9 +199,12 @@ public actor CodeSessions {
             guard let session = store.session(id), let project = store.project(session.folderId),
                   session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.copies.standardizedFileURL.path
             else { throw CodeError.folder }
+            if session.status.active { throw CodeError.unconfirmed }
             do { try await Task.detached { try session.workspace.verify(for: project.folder) }.value }
             catch { throw CodeError.folder }
-            guard !closed, !kept, turns[id] == nil, store.session(id)?.turnId == session.turnId else { throw CodeError.stale }
+            guard !closed, !kept, turns[id] == nil, let current = store.session(id), current.turnId == session.turnId
+            else { throw CodeError.stale }
+            if current.status.active { throw CodeError.unconfirmed }
             do { try await present(session.workspace.root) }
             catch let refusal as TerminalRefusal { throw refusal }
             catch { throw CodeError.unavailable }
