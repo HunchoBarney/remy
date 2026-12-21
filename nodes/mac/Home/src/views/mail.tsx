@@ -12,7 +12,9 @@ import { type MailHandOff, type MailRow, takeMailIntent, useMailIntent } from "@
 import { mailKey } from "@/lib/mail-rows"
 import { useClient, useRemyState } from "@/state"
 
-export { MailSide } from "@/components/mail/side"
+import { MailSide } from "@/components/mail/side"
+
+export { MailSide }
 export { useMailContext } from "@/lib/mail-context"
 
 const loadReader = () => import("@/components/mail/reader")
@@ -130,6 +132,16 @@ function Desk(handOff: MailHandOff) {
       {card.current && <Suspense><WriterCard /></Suspense>}
       {labelling && <LabelCard rows={labelling} onClose={() => setLabelling(undefined)} />}
       {keys && <KeysCard onClose={() => setKeys(false)} />}
+    </div>
+  )
+}
+
+/** Mail as one area of Home: its sidebar and the mail itself. With little room the sidebar keeps only its icons, so there's still a list beside what he's reading. */
+export function MailPage() {
+  return (
+    <div className="flex h-full min-h-0">
+      <div className="w-16 shrink-0 @min-[940px]/view:w-[232px]"><MailSide /></div>
+      <div className="min-w-0 flex-1"><MailView /></div>
     </div>
   )
 }
