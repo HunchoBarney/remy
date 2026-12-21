@@ -1,0 +1,178 @@
+import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useState, type ComponentType, type ReactNode } from "react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
+import { toast } from "sonner"
+import { OfflineNotice } from "@/components/connection-notice"
+import { DetailHost } from "@/components/details"
+import { HomeDither } from "@/components/home-dither"
+import { PlanEvents } from "@/components/plan-sheet"
+import { Button } from "@/components/ui/button"
+import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
+import { useMediaQuery } from "@/hooks/use-media-query"
+import { useDither } from "@/lib/dither"
+import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
+import type { View } from "@/shell"
+import { Inbox as TodayInbox } from "@/views/inbox"
+import { useRun, useStore, useWork } from "@/work/store"
+import { useAlerts } from "./alerts"
+import { agentOf } from "./bits"
+import { Bots, BotsSide } from "./bots"
+import { Bar } from "./bar"
+import { CodeOverview, Pulls } from "./code/overview"
+import { Issues } from "./code/issues"
+import { CodeSide, useProject } from "./code/side"
+import { Connections } from "./connections"
+import { Dock, onScreen } from "./dock"
+import { HomeArea, HomeSide, placeFor } from "./home"
+import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
+import { Palette, type Found } from "./palette"
+import { Rail } from "./rail"
+import { Route, useAreaPlace, usePlace, type Area } from "./route"
+import { ThreadView } from "./thread"
+import "./next.css"
+
+const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
+const ContactsView = retryableLazy<object>(() => import("@/views/contacts").then((m) => ({ default: m.ContactsView })))
+const NotesView = retryableLazy<{ openCode?: () => void }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
+const DevicesView = retryableLazy<object>(() => import("@/views/devices").then((m) => ({ default: m.DevicesView })))
+const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
+
+/** What the mail area brings: its sidebar, its view, what it has open, and its search. */
+export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean }>; useOpen: () => { id: string; label: string } | undefined; find: (query: string, go: () => void) => Found[]; useUnread: () => number }
+
+const SIDE = 236
+const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
+
+function CodeArea({ route, container }: { route: Route; container: HTMLElement | null }) {
+  const place = useAreaPlace(route, "code")
+  if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
+  if (place.page === "issues") return <Issues route={route} container={container} />
+  if (place.page === "pulls") return <Pulls route={route} />
+  return <CodeOverview route={route} />
+}
+
+/** The name of what is open, for the bar. Conversations carry their own title. */
+function Title({ route }: { route: Route }) {
+  const work = useWork()
+  const place = usePlace(route)
+  const project = useProject()
+  const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did" }[place.page ?? ""] ?? "" : place.area === "bots" ? (agentOf(work, place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
+  return <h1 className="truncate text-body font-semibold">{page}{place.area === "code" && page && project && <span className="font-normal text-muted-foreground"> · {project.name}</span>}</h1>
+}
+
+export function NextShell({ native, mail, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
+  const client = useClient()
+  const work = useWork()
+  const run = useRun()
+  const store = useStore()
+  const [route] = useState(() => given ?? new Route())
+  const place = usePlace(route)
+  const [root, setRoot] = useState<HTMLElement | null>(null)
+  const [palette, setPalette] = useState(false)
+  const [dock, setDock] = useState(false)
+  const [visited, setVisited] = useState<Area[]>([place.area])
+  if (!visited.includes(place.area)) setVisited([...visited, place.area])
+  const wide = sideChoice.use()
+  const narrow = useMediaQuery("(max-width: 940px)")
+  const [peek, setPeek] = useState(false)
+  const reduce = Boolean(useReducedMotionConfig())
+  const dither = useDither()
+  const openMail = mail?.useOpen()
+  const unread = mail?.useUnread() ?? 0
+  const about = onScreen(place, work, openMail)
+  useAlerts(route)
+
+  const sides: Partial<Record<Area, ReactNode>> = { home: <HomeSide route={route} />, code: <CodeSide route={route} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }
+  const hasSide = Boolean(sides[place.area])
+  const sideOpen = hasSide && (narrow ? peek : wide)
+  const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
+  useLayoutEffect(() => setPeek(false), [place])
+
+  const stop = useCallback(async () => {
+    const [cloud, answer] = await Promise.all([client.stopRun(), run({ type: "stop" })])
+    if (!answer) return
+    const left = answer.unconfirmed?.map((id) => store.read().threads.find((t) => t.id === id)?.title ?? "one task") ?? []
+    if (left.length || cloud === undefined) toast.error(left.length ? "Couldn’t confirm " + left.join(", ") + " stopped" : "Couldn’t confirm everything stopped")
+    else toast("Stopped everything")
+  }, [client, run, store])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey && !(e.ctrlKey && !native) || e.altKey || e.shiftKey || e.defaultPrevented || e.isComposing) return
+      const inDialog = Boolean((e.target as Element | null)?.closest?.("[role=dialog]:not([data-state=closed]),[role=alertdialog]:not([data-state=closed])"))
+      const { shown } = arrange(layoutChoice.read())
+      const n = Number(e.key)
+      const act = e.key === "k" ? () => setPalette((p) => !p) : inDialog ? undefined
+        : e.ctrlKey && e.metaKey && e.code === "KeyS" ? toggleSide
+        : e.key === "j" ? () => setDock((d) => !d)
+        : e.key === "." ? () => void stop()
+        : e.key === "n" ? () => route.go(route.read().area === "code" ? { area: "code" } : { area: "home", page: "new" })
+        : e.key === "," ? () => route.go({ area: "settings" })
+        : e.key === "[" ? () => route.step(-1) : e.key === "]" ? () => route.step(1)
+        : n >= 1 && shown[n - 1] ? () => route.enter(shown[n - 1].area) : undefined
+      if (!act) return
+      e.preventDefault()
+      act()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [native, route, stop, toggleSide])
+
+  useEffect(() => {
+    const onFocus = () => { client.checkConnections(); client.refreshFeed() }
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [client])
+
+  const view = (area: Area) => {
+    switch (area) {
+      case "home": return <HomeArea route={route} preview={dayPreview} container={root} />
+      case "code": return <CodeArea route={route} container={root} />
+      case "bots": return <Bots route={route} container={root} />
+      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} /> : <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go({ area: "home", page: "new" })} /></div>
+      case "calendar": return <CalendarView />
+      case "contacts": return <ContactsView />
+      case "notes": return <NotesView openCode={() => route.go({ area: "code" })} />
+      case "devices": return <DevicesView />
+      case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={(v) => route.go(placeFor(v))} /></div>
+    }
+  }
+  const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
+  return (
+    <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
+      {dither && <HomeDither palette={areaInfo(place.area).palette} />}
+      {!native && <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>{["#FF5F57", "#FEBC2E", "#28C840"].map((c) => <span key={c} className="size-3 rounded-full shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" style={{ background: c }} />)}</span>}
+      <header className="flex h-[52px] shrink-0 items-center gap-2 pr-3 pl-[84px]" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
+        <Button variant="ghost" size="icon-sm" aria-label={sideOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOpen} title="Sidebar (⌃⌘S)" disabled={!hasSide} onClick={toggleSide} className="text-muted-foreground"><PanelLeft /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
+        <motion.span initial={false} animate={{ width: sideOpen && !narrow ? Math.max(0, SIDE - 118) : 4 }} transition={spring} className="shrink-0" />
+        <div className="min-w-0 flex-1"><Title route={route} /></div>
+        <Bar route={route} search={() => setPalette(true)} stop={() => void stop()} dock={dock} setDock={setDock} />
+      </header>
+      <OfflineNotice />
+      <div className="flex min-h-0 flex-1">
+        <Rail route={route} unread={{ mail: unread, home: work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
+        {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
+        <motion.div initial={false} animate={{ width: sideOpen ? SIDE : 0, opacity: sideOpen ? 1 : 0 }} transition={spring} inert={!sideOpen} className={cn("shrink-0 overflow-hidden", narrow && "absolute top-[52px] bottom-0 left-[72px] z-20 rounded-r-xl bg-background shadow-xl")}>
+          <div className="h-full" style={{ width: SIDE }}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><div className="h-full">{sides[a]}</div></Activity>)}</div>
+        </motion.div>
+        <main className="relative min-w-0 flex-1">
+          {visited.map((a) => (
+            <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
+              <div className="@container/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
+                <ViewBoundary><Suspense>{view(a)}</Suspense></ViewBoundary>
+              </div>
+            </Activity>
+          ))}
+        </main>
+        {dock && <Dock route={route} about={about} close={() => setDock(false)} />}
+      </div>
+      <DetailHost container={root} go={(v) => route.go(placeFor(v))} />
+      <PlanEvents />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={() => void stop()} dock={() => setDock(true)} mail={mail && ((q) => mail.find(q, () => route.go({ area: "mail" })))} />
+    </div>
+  )
+}
+export { areas }
