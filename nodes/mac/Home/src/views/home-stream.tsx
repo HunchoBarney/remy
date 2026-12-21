@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react"
+import { lazy, Suspense, type ReactNode } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
@@ -77,14 +77,17 @@ function WaitingOn({ go }: { go: Navigate }) {
   )
 }
 
-export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number }) {
+/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, working }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; working?: ReactNode }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const { on: hasPhone } = usePhone()
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
-  const slot = (section: CodeSlot["section"]) => CodeHome ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
-  const ready = done.length || CodeHome ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
+  const own = working !== undefined
+  const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
+  const asks = decisions ?? slot("decisions")
+  const ready = done.length || (CodeHome && !own) ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
   return (
     <>
       <div className="day-decisions">
@@ -93,16 +96,17 @@ export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Naviga
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><Suspense><PhoneCards /></Suspense>{slot("decisions")}</> : slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><Suspense><PhoneCards /></Suspense>{asks}</> : asks} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
-        {(live.length > 0 || CodeHome || BotWork) && (
-          <Section title="Working on" className="day-optional" action={live.length > 1
+        {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
+          <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1
             ? <Button size="xs" variant="ghost" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>{CodeHome || BotWork ? "Stop Remy runs" : "Stop all"}</Button>
             : <Button size="xs" variant="ghost" onClick={() => go("activity")}>Activity <ChevronRight /></Button>}>
             <div className="day-slot">
               {errors["stop-all"] && <p role="alert" className="px-3 text-small text-destructive">{errors["stop-all"]}</p>}
               {slot("working")}
-              {BotWork && <Suspense><BotWork openBots={() => go("bots")} /></Suspense>}
+              {working}
+              {BotWork && !own && <Suspense><BotWork openBots={() => go("bots")} /></Suspense>}
               {live.map(run => <RunCard key={run.id} run={run} dense color={agentColors[(run.slot ?? runs.indexOf(run)) % agentColors.length]} />)}
             </div>
           </Section>
