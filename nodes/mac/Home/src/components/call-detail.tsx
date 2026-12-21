@@ -7,7 +7,7 @@ import { usePhone, useSecond } from "@/hooks/use-phone"
 import { clock } from "@/lib/clock"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { clock as timeOf, countdown, dayLabel } from "@/lib/format"
-import { callTitle, duration, outcomeText, over, talked } from "@/lib/phone"
+import { callTitle, duration, outcomeText, over, says, talked } from "@/lib/phone"
 import { Confirm } from "@/views/settings"
 import { DetailCard, Group } from "./detail-card"
 import { InlineError } from "./inline-error"
@@ -72,7 +72,7 @@ export function CallDetail({ id, container, open }: { id: string; container: HTM
       <CallParty call={call} />
       <p className="mt-3 text-lead text-pretty whitespace-pre-line wrap-anywhere tabular">{result || status}</p>
       {result && call.outcome && call.outcome !== "answered" && <p className="mt-0.5 text-small text-muted-foreground">{outcomeText(call)}</p>}
-      {call.purpose && <p className="mt-1 text-body whitespace-pre-line text-muted-foreground wrap-anywhere"><bdi>{call.purpose}</bdi></p>}
+      {call.purpose && <p className="mt-1 text-body whitespace-pre-line text-muted-foreground wrap-anywhere"><bdi>{says(call)}</bdi></p>}
       {over(call) ? <InlineError message={errors[`delete-${id}`]} onDismiss={() => line.clearError(`delete-${id}`)} /> : <CallActions call={call} now={now} />}
       <div className="mt-5 space-y-5">
         {call.follow_ups?.length ? <Group title="Follow-ups"><FollowUps call={call} /></Group> : null}

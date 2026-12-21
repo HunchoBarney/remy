@@ -60,3 +60,8 @@ it("keeps on Home what's under way first, then what waits and fresh results he h
   expect(shown.calls.map((c) => c.id)).toEqual(["live", "asking", "fresh", "his-follow-up"])
   expect(shown.requests.map((r) => r.id)).toEqual(["open"])
 })
+
+it("says on Home why a call he approved wasn't made, but not that he cancelled one", () => {
+  const calls = [call({ id: "his-own", state: "cancelled" }), call({ id: "too-late", state: "cancelled", summary: "It's outside 9 in the morning to 8 in the evening where that number is, so Remy didn't call." })]
+  expect(phoneNeeds(phone({ calls }), [], 2_000).calls.map((c) => c.id)).toEqual(["too-late"])
+})

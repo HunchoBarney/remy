@@ -9,7 +9,7 @@ import { usePhone, useSecond } from "@/hooks/use-phone"
 import { cardRef } from "@/lib/card-apply"
 import { morphId, openDetail } from "@/lib/detail"
 import { countdown } from "@/lib/format"
-import { duration, onLine, openCalls, outcomeText, over, phoneNeeds, showNumber, sourceSite, talked } from "@/lib/phone"
+import { duration, onLine, openCalls, outcomeText, over, phoneNeeds, says, showNumber, sourceSite, talked } from "@/lib/phone"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { toDoList } from "./add-todo"
@@ -203,13 +203,13 @@ export function CallCard({ call, now }: { call: PhoneCall; now: number }) {
         late={left !== undefined}
         end={left !== undefined && left > 0 ? `Calling in ${countdown(call.starts_at!, now)}` : call.state === "live" && call.answered_at ? countdown(now, call.answered_at) : over(call) && elapsed ? duration(elapsed) : undefined}
       >
-        <span className="font-medium text-foreground/90">{over(call) ? "Call finished" : call.state === "starting" && left !== undefined && left > 0 ? "Phone call" : call.state === "asking" ? "Needs your yes" : status}</span>{call.state === "asking" && " · Phone call"}
+        <span className="font-medium text-foreground/90">{call.state === "cancelled" ? "Call not made" : over(call) ? "Call finished" : call.state === "starting" && left !== undefined && left > 0 ? "Phone call" : call.state === "asking" ? "Needs your yes" : status}</span>{call.state === "asking" && " · Phone call"}
       </Eyebrow>
       <p className="mt-2 text-[14px] leading-[19px] font-semibold wrap-anywhere"><bdi>{who}</bdi></p>
       {!over(call) && <CallParty call={call} />}
       {over(call) ? (
         <p className="mt-0.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere">{call.outcome === "declined" ? outcomeText(call) : call.summary || outcomeText(call)}</p>
-      ) : call.purpose && <p className="mt-1.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere"><bdi>{call.purpose}</bdi></p>}
+      ) : call.purpose && <p className="mt-1.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere"><bdi>{says(call)}</bdi></p>}
       {over(call) && call.follow_ups?.length ? <div className="mt-1.5 border-t"><FollowUps call={call} /></div> : null}
       {over(call) ? (
         <div className="mt-2.5 flex flex-wrap gap-2">

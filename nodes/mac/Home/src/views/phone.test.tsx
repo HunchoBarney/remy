@@ -27,7 +27,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "Book a table for two", source_url: "https://www.example.com/contact", action: "shown-1", state: "asking", at: AT, ...extra })
+const call = (extra: Partial<PhoneCall> = {}): PhoneCall => ({ id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask if you have a table for two", source_url: "https://www.example.com/contact", action: "shown-1", state: "asking", at: AT, ...extra })
 const phone = (extra: Partial<Phone> = {}): Phone => ({ number: "+14155550100", owner_number: "+14155550134", owner_name: "Sam Rivera", callback_number: "+14155550134", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: [], requests: [], ...extra })
 
 function mount(node: ReactNode, start?: Phone, features = ["phone.v1"]) {
@@ -84,7 +84,7 @@ describe("Home's phone cards", () => {
 
   it("says who, the number, why and where the number is from, and calls once for a double press", async () => {
     const { text, click, get, of, reply } = mount(<PhoneCards />, phone({ calls: [call()] }))
-    for (const shown of ["Juniper Room", "(415) 555-0142", "Book a table for two", "from example.com"]) expect(text()).toContain(shown)
+    for (const shown of ["Juniper Room", "(415) 555-0142", "“I'm calling to ask if you have a table for two.”", "from example.com"]) expect(text()).toContain(shown)
     await act(async () => { const button = get("Call"); button.click(); button.click() })
     expect(of("phone.call.answer")).toEqual([expect.objectContaining({ call: "c1", yes: true, action: "shown-1" })])
     expect(get("Calling…").disabled).toBe(true)
@@ -234,7 +234,7 @@ describe("a call while he's elsewhere", () => {
     const { get, click, of } = mount(<><CallNotice /><Details /></>, phone({ calls: [asked] }))
     await click("Phone call: Jordan Lee. Needs your yes")
     const dialog = document.querySelector("[data-detail-card]")!
-    for (const shown of ["(415) 555-0142", "Book a table for two", "It's 9:40 pm there."]) expect(dialog.textContent).toContain(shown)
+    for (const shown of ["(415) 555-0142", "“I'm calling to ask if you have a table for two.”", "It's 9:40 pm there."]) expect(dialog.textContent).toContain(shown)
     expect(get("Call").disabled).toBe(true)
     await act(async () => dialog.querySelector<HTMLElement>('[role="checkbox"]')!.click())
     await click("Call")

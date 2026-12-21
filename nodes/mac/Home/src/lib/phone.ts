@@ -33,6 +33,9 @@ export function sourceSite(url?: string) {
   } catch { return undefined }
 }
 
+/** What Remy says it's calling about, once it has said who it is. */
+export const says = (call: PhoneCall) => call.purpose && `“I'm calling to ${call.purpose}.”`
+
 export const over = (call: PhoneCall) => call.state === "done" || call.state === "failed" || call.state === "cancelled"
 export const onLine = (call: PhoneCall) => call.state === "dialing" || call.state === "live"
 
@@ -74,10 +77,10 @@ const FRESH_MS = 24 * 3_600_000
 /** How many finished calls Home keeps up at once; the rest are in Settings. */
 const RESULTS = 2
 
-/** The calls and requests Home puts under Needs you: anything waiting or under way, then results he hasn't put away. A call with him shows its result only when it left follow-ups. */
+/** The calls and requests Home puts under Needs you: anything waiting or under way, then results he hasn't put away. A call with him shows its result only when it left follow-ups, and a cancelled one only when Remy says why. */
 export function phoneNeeds(phone: Phone | null, dismissed: readonly string[], now: number) {
   const calls = phone?.calls ?? []
-  const results = calls.filter((c) => (c.state === "done" || c.state === "failed") && (c.kind !== "you" ? c.direction === "out" : c.follow_ups?.length) && now - (c.ended_at ?? c.at) < FRESH_MS && !dismissed.includes(c.id))
+  const results = calls.filter((c) => (c.state === "cancelled" ? c.summary : over(c)) && (c.kind !== "you" ? c.direction === "out" : c.follow_ups?.length) && now - (c.ended_at ?? c.at) < FRESH_MS && !dismissed.includes(c.id))
   return {
     requests: (phone?.requests ?? []).filter((r) => r.expires_at > now),
     calls: [...openCalls(phone), ...results.slice(0, RESULTS)],

@@ -11,7 +11,7 @@ export const phoneScenes = [
 const MIN = 60_000
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
-const long = "Ask whether the quarterly planning dinner for twelve on Thursday can move from the main room to the private room upstairs, whether the vegetarian set menu is still available, and what the deposit would be if we confirm by Wednesday at noon."
+const long = "ask whether the quarterly planning dinner for twelve on Thursday can move from the main room to the private room upstairs, whether the vegetarian set menu is still available, and what the deposit would be if we confirm by Wednesday at noon."
 const script = `<img src=x onerror="alert(1)"> <b>bold</b> [link](https://example.com) https://example.com/pay`
 
 export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => boolean = () => false): Bridge {
@@ -27,7 +27,7 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
   }
   const said = new Map<string, PhoneLineTurn[]>()
   const business = (extra: Partial<PhoneCall>): PhoneCall => ({
-    id: `call-${++sequence}`, direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "Book a table for two, Friday at 7 pm. 7:30 is fine too.",
+    id: `call-${++sequence}`, direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask if you have a table for two on Friday at 7 PM",
     source_url: "https://www.example.com/juniper-room/contact", action: `shown-${sequence}`, state: "asking", at: clock(), ...extra,
   })
   const talk = (at: number): PhoneLineTurn[] => [
@@ -59,8 +59,8 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
   if (scene === "setup") Object.assign(phone, { owner_number: undefined, owner_name: undefined, callback_number: undefined, pin_set: false, call_me: false, calls_for_you: false, used_minutes: 0 })
   if (scene === "locked") phone.locked_until = clock() + 28 * MIN
   if (scene === "asking" || scene === "silent" || scene === "changed" || scene === "dropped") add(business({}))
-  if (scene === "warning") add(business({ who: "Harbor Pharmacy", purpose: "Ask if the refill is ready.", warning: "It's 9:40 pm there, outside the hours businesses usually take calls." }))
-  if (scene === "person") add(business({ kind: "contact", who: "Jordan Lee", number: "+14155550161", purpose: "Ask if lunch can move to 1:30.", source_url: undefined, consent: "needed" }))
+  if (scene === "warning") add(business({ who: "Harbor Pharmacy", purpose: "ask if the refill is ready", warning: "It's 9:40 pm there, outside the hours businesses usually take calls." }))
+  if (scene === "person") add(business({ kind: "contact", who: "Jordan Lee", number: "+14155550161", purpose: "ask if lunch can move to 1:30", source_url: undefined, consent: "needed" }))
   if (scene === "starting") add(business({ state: "starting", starts_at: clock() + 12_000 }))
   if (scene === "live") add(business({ state: "live", at: now - 50_000, answered_at: now - 44_000, questions: [question(75)] }))
   if (scene === "done") add(finished({}))
@@ -149,7 +149,7 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
         case "phone.call.answer": {
           if (!call || (call.state !== "asking" && call.state !== "starting")) return fail("gone")
           if (scene === "changed" && call.action !== "shown-moved") {
-            Object.assign(call, { action: "shown-moved", number: "+14155550199", purpose: "Book a table for two, Friday at 9 pm." })
+            Object.assign(call, { action: "shown-moved", number: "+14155550199", purpose: "ask if you have a table for two on Friday at 9 PM" })
             return fail("changed")
           }
           if (message.yes && call.consent === "needed" && !message.consent) return fail("need_consent")
