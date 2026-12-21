@@ -37,17 +37,24 @@ async function open(id = "mac:work") {
   await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><CalendarView /></TooltipProvider></RemyProvider>))
   const trigger = el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')
   expect(trigger).not.toBeNull()
-  await act(async () => trigger!.click())
-  const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
-  const enter = (text: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
-    input.dispatchEvent(new Event("input", { bubbles: true }))
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
-  })
-  const confirm = [...document.querySelectorAll("button")].find(b => b.textContent === "Add event")!
+  const draft = async () => {
+    await act(async () => trigger!.click())
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
+    const enter = (text: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    })
+    const confirm = [...document.querySelectorAll("button")].find(b => b.textContent === "Add event")!
+    return { enter, confirm }
+  }
   const creates = () => sent.filter(m => m.type === "calendar.create")
   const reply = (message: Inbound) => act(async () => receive(message))
-  return { enter, confirm, creates, reply, sent }
+  const refresh = () => {
+    const read = sent.filter(m => m.type === "calendar.get" && m.check_today).at(-1)!
+    return reply({ ...read, type: "calendar", events: [], calendars: [source] } as Inbound)
+  }
+  return { ...await draft(), draft, creates, reply, refresh, sent }
 }
 
 it("previews the title, local time and calendar without writing until Add event", async () => {
@@ -115,16 +122,50 @@ it("disables confirmation when the calendar goes offline", async () => {
 })
 
 it("reuses a scoped remote key after a lost reply and never offers an unsupported Undo", async () => {
-  const { enter, confirm, creates, reply, sent } = await open("googlecalendar:work")
+  const { enter, confirm, creates, reply, refresh } = await open("googlecalendar:work")
   enter("Guitar lesson Friday at 3")
   act(() => confirm.click())
   await act(async () => vi.advanceTimersByTimeAsync(15_000))
-  const source = { id: "googlecalendar:work", source: "googlecalendar", name: "Studio", shown: true, writable: true, color: "#507EEC" }
-  const read = sent.filter(m => m.type === "calendar.get" && m.check_today).at(-1)!
-  await reply({ ...read, type: "calendar", events: [], calendars: [source] } as Inbound)
+  await refresh()
   act(() => confirm.click())
   expect(creates()[0].key).toBeTruthy()
   expect(creates()[1].key).toBe(creates()[0].key)
   await reply({ type: "ok", id: creates()[1].id, made: { verified: true, undo: false, activity: "cloud" } })
   expect(vi.mocked(toast.success).mock.calls[0][1]?.action).toBeUndefined()
+})
+
+it.each(["googlecalendar:work", "outlook:work"])("does not replay a confirmed %s receipt when recreating a deleted event", async id => {
+  const { enter, confirm, creates, reply, refresh, draft } = await open(id)
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await reply({ type: "calendar", id: creates()[0].id, from: 0, to: 1, calendars: [], events: [], made: { verified: true, undo: false, activity: "first" } })
+  await refresh()
+  const next = await draft()
+  next.enter("Guitar lesson Friday at 3")
+  act(() => next.confirm.click())
+  expect(creates()[1].event).toEqual(creates()[0].event)
+  expect(creates()[1].key).toBeTruthy()
+  expect(creates()[1].key).not.toBe(creates()[0].key)
+})
+
+it("keeps the retry key after closing a pending draft, but not after changing accounts", async () => {
+  const { enter, confirm, creates, reply, refresh, draft } = await open("googlecalendar:work")
+  const text = "Guitar lesson Friday at 3"
+  enter(text)
+  act(() => confirm.click())
+  act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Close")!.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  await refresh()
+  const retry = await draft()
+  retry.enter(text)
+  act(() => retry.confirm.click())
+  expect(creates()[1].key).toBe(creates()[0].key)
+  await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
+  await reply({ type: "ok", id: creates()[1].id, made: { verified: false, undo: false, activity: "old" } })
+  act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click())
+  const next = await draft()
+  next.enter(text)
+  act(() => next.confirm.click())
+  expect(creates()[2].epoch).toBe("another")
+  expect(creates()[2].key).not.toBe(creates()[0].key)
 })
