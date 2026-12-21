@@ -298,6 +298,29 @@ test("a scheduled bot that asks first only waits for approval, and a paused one 
     [["Asks", "waiting"], ["Confirms", "waiting"]]);
 });
 
+test("a scheduled run left waiting for approval doesn't wake the alarm every minute, and stopping it brings back today's turn", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, alarms, calls } = scheduled();
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 } });
+  await alarm();
+  assert.equal((await send()).history[0].state, "waiting");
+  const armed = alarms.length;
+  t.mock.timers.setTime(at("2026-12-22T08:00:00"));
+  await alarm();
+  await alarm();
+  assert.equal(alarms.length, armed, "yesterday's waiting run arms no alarm, so nothing polls");
+  const waiting = (await send()).history[0];
+  assert.equal(waiting.state, "waiting");
+  t.mock.timers.setTime(at("2026-12-22T09:00:00"));
+  await send({ op: "stop", run: waiting.id });
+  assert.ok(alarms.at(-1)! <= at("2026-12-22T09:01:00"), "stopping it reschedules today's turn");
+  t.mock.timers.setTime(alarms.at(-1)!);
+  await alarm();
+  const { history } = await send();
+  assert.deepEqual(history.map((r: { state: string }) => r.state), ["waiting", "stopped"]);
+  assert.equal(calls.length, 0);
+});
+
 test("store: daily schedules follow the local zone, skip paused bots, and wait for a free slot", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T05:00:00") });
   const { ctx, store, change, work } = fixture();

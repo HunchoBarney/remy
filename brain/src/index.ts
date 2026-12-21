@@ -3404,7 +3404,7 @@ export class Home extends DurableObject<Env> {
               waitingOn = this.followups.list(sources);
             },
           });
-          if (op === "save" || op === "pause") await this.schedule();
+          if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
         const snapshot = this.bots.snapshot();
         return send({ type: "bots", id: message.id, ...snapshot, waitingOn: snapshot.tracking ? waitingOn : [] });

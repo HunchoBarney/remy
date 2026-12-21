@@ -104,12 +104,15 @@ export class Bots {
       && dueOn(bot, today, zone) <= now && !this.busy(bot));
   }
 
-  /** When the next daily bot comes due: today's time for one that hasn't started today (possibly already past), else tomorrow's. */
+  /**
+   * When the next daily bot comes due: today's time for one that hasn't started today (possibly already past), else tomorrow's.
+   * A bot whose run waits for approval has none until someone approves or stops it.
+   */
   nextDue(now: number, zone: string): number | undefined {
     const today = localDay(now, zone);
     let next: number | undefined;
     for (const bot of this.state.bots) {
-      if (bot.paused || bot.trigger !== "daily") continue;
+      if (bot.paused || bot.trigger !== "daily" || this.busy(bot)?.state === "waiting") continue;
       const at = this.state.visits[bot.id] === today ? dueOn(bot, nextDay(today), zone) : dueOn(bot, today, zone);
       if (next === undefined || at < next) next = at;
     }
