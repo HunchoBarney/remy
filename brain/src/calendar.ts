@@ -157,9 +157,23 @@ const OUTLOOK_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", or
 export const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
 export const text = (value: unknown, max = 500) => (typeof value === "string" ? value.trim().slice(0, max) : "") || undefined;
 
+/** Building a formatter costs far more than using one, and each turn reads the clock many times, so keep one per time zone. */
+const perZone = (build: (timeZone: string) => Intl.DateTimeFormat) => {
+  const kept = new Map<string, Intl.DateTimeFormat>();
+  return (timeZone: string) => {
+    const format = kept.get(timeZone) ?? build(timeZone);
+    kept.set(timeZone, format);
+    return format;
+  };
+};
+const dayFormat = perZone((timeZone) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }));
+const clockFormat = perZone((timeZone) => new Intl.DateTimeFormat("en-US", {
+  timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+}));
+
 /** The YYYY-MM-DD that `at` falls on in `timeZone`. */
 export function localDay(at: number, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+  return dayFormat(timeZone).format(at);
 }
 
 export const nextDay = (day: string, by = 1) => new Date(Date.parse(`${day}T00:00:00Z`) + by * DAY).toISOString().slice(0, 10);
@@ -170,9 +184,7 @@ export function startOfDay(day: string, timeZone: string): number {
 }
 
 const wallClock = (at: number, timeZone: string) => {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(at).map((part) => [part.type, part.value]));
+  const parts = Object.fromEntries(clockFormat(timeZone).formatToParts(at).map((part) => [part.type, part.value]));
   return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
 };
 
