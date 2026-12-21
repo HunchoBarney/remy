@@ -4,16 +4,17 @@ He calls Remy's own number and talks to the same Remy: his memory, conversation,
 
 ## Switching it on
 
-Only he can do steps 1 to 4. Prices are from Twilio's own pages, read on 21 December 2026.
+Only he can do steps 1 to 4, and 5 to 7 are for whoever deploys Remy. Prices are from Twilio's own pages, read on 21 December 2026.
 
 1. **Make a paid Twilio account** at console.twilio.com. A trial account blocks live audio. Upgrading asks for a card, a photo ID and a selfie. Twilio's terms limit its services to business or trade use, while its docs also offer an Individual profile, so ask Twilio support whether a personal assistant is fine before relying on it.
 2. **Add a small balance and leave auto-recharge off.** Twilio has no spending limit, so the balance is the hard stop. $20 is plenty to start.
 3. **Buy one US local number that takes voice calls**: $1.15 a month. Under Voice → Settings → Geo permissions, allow the United States only, with the high-risk groups off.
 4. **Copy the Account SID and Auth Token** from the console's front page.
-5. **Deploy jarvis-keys, then the Brain.** Each adds a storage migration that Cloudflare can't roll back past. To back out, switch the phone off or deploy forward.
-6. **Run `node scripts/phone-setup.mjs`** in `brain/` and paste the two values. It checks them, saves them in Cloudflare, points the number at Remy and says whether a call would work.
-7. **In Remy, open Settings → Phone.** Add his phone number and a PIN, then press **Call me now**.
-8. **For calls to businesses**, also add his name and a callback number there and turn on "Let Remy call businesses for me".
+5. **Run `node scripts/phone-setup.mjs`** in `brain/` and say yes. It adds the phone's storage to both `wrangler.toml` files. Until then neither Worker has any, so an ordinary deploy can still be rolled back.
+6. **Commit both files, then deploy jarvis-keys and then the Brain.** In the same commit, delete the two tests that say the phone's storage is left out (`brain/test/phone-setup.test.ts` and `jarvis-keys/test/phone.test.ts`). From here Cloudflare can't roll either Worker back to a version from before this. To back out, switch the phone off or deploy forward.
+7. **Run the script again** and paste the two values. It checks them, saves them in Cloudflare, points the number at Remy and says whether a call would work.
+8. **In Remy, open Settings → Phone.** Add his phone number and a PIN, then press **Call me now**.
+9. **For calls to businesses**, also add his name and a callback number there and turn on "Let Remy call businesses for me".
 
 `node scripts/phone-setup.mjs off` stops it at once and keeps every setting. `check` asks again whether a call would work.
 

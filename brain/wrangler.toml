@@ -35,11 +35,6 @@ class_name = "Home"
 name = "DIRECTORY"
 class_name = "Directory"
 
-# Remy's phone number (docs/phone.md). It does nothing until PHONE is "on" and the Twilio secrets are set.
-[[durable_objects.bindings]]
-name = "PHONE_LINE"
-class_name = "PhoneLine"
-
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Home"]
@@ -48,9 +43,7 @@ new_sqlite_classes = ["Home"]
 tag = "v2"
 new_sqlite_classes = ["Directory"]
 
-[[migrations]]
-tag = "v3"
-new_sqlite_classes = ["PhoneLine"]
+# Remy's phone has no storage here until scripts/phone-setup.mjs adds it (docs/phone.md): Cloudflare can't roll back past a migration.
 
 [[services]]
 binding = "KEYS"
@@ -99,4 +92,6 @@ BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
 # TWILIO_NUMBER and PHONE_SECRET as secrets. Don't add PHONE here: deploying a var deletes the secret of the same name.
 # The Mail view (src/mail-desk.ts): his Gmail inside Home. Unset is off, and Home shows nothing of it.
 # MAIL_VIEW = "on"
+# A small model reads the emails that rules can't settle, at most 200 a day per home (src/mail-judge.ts). Unset is off: rules only.
+# MAIL_JUDGE = "on"
 # Outlook mail is off. No broker is bound. See README.md ("Outlook mail grant") for the pre-provisioning requirements.

@@ -10,7 +10,7 @@ registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
-const { Home, PhoneLine } = await import("../src/index.ts");
+const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
 const { callTools } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
@@ -61,4 +61,21 @@ test("stopping the request while its call is being looked up means no call", asy
   look({ call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } });
   assert.equal(await said, "Stopped before calling.");
   assert.deepEqual([stopped, turn.actions], [["c1"], []]);
+});
+
+test("without the phone's storage the Brain works as before and says the phone isn't set up, even when it's switched on", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const directory = { fetch: async () => new Response("directory") };
+  const env = { ...ENV, DIRECTORY: { idFromName: (name: string) => name, get: () => directory } };
+  const ask = (path: string, method = "GET") => worker.fetch(new Request(`https://brain.test${path}`, { method }) as never, env as never, {} as never);
+  for (const path of ["voice", "check", "status"]) {
+    const reply = await ask(`/v1/phone/${path}`, "POST");
+    assert.deepEqual([reply.status, await reply.text()], [404, "Remy's phone isn't set up on this Brain.\n"]);
+  }
+  const home = { env, phoneLine: (Home.prototype as any).phoneLine, wiped: false };
+  assert.equal(home.phoneLine(), undefined, "no phone.v1 and no call tool");
+  const sent: { error?: string }[] = [];
+  const ws = { deserializeAttachment: () => ({ home: "owner" }), send: (message: string) => { sent.push(JSON.parse(message)); } };
+  await (Home.prototype as any).phoneMessage.call(home, ws, { type: "phone.get", id: "p" });
+  assert.equal(sent[0].error, "Remy's phone isn't set up.");
 });
