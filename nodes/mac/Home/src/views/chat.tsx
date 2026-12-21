@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
-import { Ellipsis, Keyboard, Mic } from "lucide-react"
+import { Fragment, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
+import { AnimatePresence, motion } from "motion/react"
+import { ArrowDown, Ellipsis, Keyboard, Mic } from "lucide-react"
 import { toast } from "sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
@@ -20,11 +20,12 @@ import { spring, useClient, useRemyState } from "@/state"
 export function Chat() {
   const client = useClient()
   const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
-  const reduce = useReducedMotionConfig()
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
-  const anchor = useRef<{ top: number; height: number } | null>(null)
-  const last = turns[turns.length - 1]?.id
+  const firstMessage = useRef<HTMLLIElement>(null)
+  const anchor = useRef<{ message: HTMLLIElement; top: number } | null>(null)
+  const [following, setFollowing] = useState(true)
+  const last = turns.at(-1)
   const [doomed, setDoomed] = useState<string | null>(null)
   const sections = new Set<string>()
   const remove = async () => {
@@ -33,29 +34,36 @@ export function Chat() {
     if (result?.turns.length) toast.success("Conversation deleted")
   }
 
+  const latest = () => {
+    const el = scroller.current
+    if (el) el.scrollTop = el.scrollHeight
+    setFollowing(true)
+  }
+
   useLayoutEffect(() => {
     const el = scroller.current
-    if (!el) return
-    if (anchor.current) {
-      el.scrollTop = el.scrollHeight - anchor.current.height + anchor.current.top
-      anchor.current = null
-    }
-  }, [turns.length])
+    if (!el || !anchor.current || loadingHistory) return
+    const { message, top } = anchor.current
+    if (el.contains(message)) el.scrollTop += message.offsetTop - top
+    anchor.current = null
+  }, [turns, loadingHistory])
 
-  useEffect(() => {
-    const el = scroller.current
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: loaded.history && !reduce ? "smooth" : "auto" })
-  }, [last, voice.state, loaded.history, reduce])
+  const followLatest = useEffectEvent(() => {
+    if (following && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
+  })
+  useLayoutEffect(() => { followLatest() }, [last])
 
   const earlier = () => {
-    const el = scroller.current
-    if (el) anchor.current = { top: el.scrollTop, height: el.scrollHeight }
+    const message = firstMessage.current
+    if (message) anchor.current = { message, top: message.offsetTop }
     client.loadEarlier()
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={({ currentTarget: el }) => {
+        setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
+      }}>
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
           {turns.length === 0 && connection === "offline" ? (
             <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
@@ -105,7 +113,7 @@ export function Chat() {
                           </DropdownMenu>}
                         </li>
                       )}
-                      <motion.li initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
+                      <motion.li ref={i === 0 ? firstMessage : undefined} initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
                         {turn.who === "you" ? (
                           <div className="flex flex-col items-end">
                             <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] text-pretty wrap-anywhere">{turn.text}</p>
@@ -154,8 +162,13 @@ export function Chat() {
           <InlineError message={errors["chat-delete"]} onDismiss={() => client.clearError("chat-delete")} />
         </div>
       </div>
+      {!following && (
+        <Button size="sm" variant="outline" className="mt-1 self-center rounded-full shadow-sm" onClick={latest}>
+          <ArrowDown /> Jump to latest
+        </Button>
+      )}
       <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-5">
-        <Composer autoFocus />
+        <Composer autoFocus onSend={latest} />
       </div>
       <AlertDialog open={doomed !== null} onOpenChange={(open) => !open && setDoomed(null)}>
         <AlertDialogContent size="sm">
