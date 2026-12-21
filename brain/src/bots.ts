@@ -31,7 +31,7 @@ const commands = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("resolve"), thread: z.string().min(1).max(512) }),
 ]);
 
-interface State extends BotSnapshot { visits: Record<string, string> }
+interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string> }
 interface Context {
   node: string;
   zone: string;
@@ -57,8 +57,9 @@ export class Bots {
         { id: "planner", version: 1, paused: false, name: "Day planner", avatar: 1, instructions: "Plan my next 24 hours. Prioritize deadlines and flag conflicts.", trigger: "manual", tasks: "ask", calendar: "ask" },
         { id: "writer", version: 1, paused: false, name: "Brief writer", avatar: 2, instructions: "Turn the supplied notes into a short brief with decisions and next steps. Ask for the notes if missing.", trigger: "manual", tasks: "off", calendar: "off" },
       ],
-      history: [], revision: 0, visits: {}, tracking: false,
+      history: [], revision: 0, visits: {}, waitingNodes: {}, tracking: false,
     };
+    this.state.waitingNodes ??= {};
     if (this.state.history.some((r) => r.state === "running")) {
       for (const r of this.state.history) if (r.state === "running") r.state = "stopped";
       this.save();
@@ -78,16 +79,17 @@ export class Bots {
   get slots() { return [...this.jobs.values()].map((j) => j.slot); }
 
   stopNode(node?: string) {
-    for (const [id, job] of this.jobs) {
-      if (node !== undefined && job.node !== node) continue;
-      const run = this.state.history.find((r) => r.id === id);
-      if (run) this.stop(run);
+    for (const run of this.state.history) {
+      if (!active(run)) continue;
+      const owner = this.jobs.get(run.id)?.node ?? this.state.waitingNodes[run.id];
+      if (node === undefined || owner === node) this.stop(run);
     }
   }
 
   private stop(run: BotRun) {
     this.jobs.get(run.id)?.abort.abort();
     this.jobs.delete(run.id);
+    delete this.state.waitingNodes[run.id];
     run.state = "stopped";
     this.save();
   }
@@ -172,7 +174,10 @@ export class Bots {
       while (active(history[oldest])) oldest--;
       history.splice(oldest, 1);
     }
-    if (ask) return this.save();
+    if (ask) {
+      this.state.waitingNodes[run.id] = ctx.node;
+      return this.save();
+    }
     this.start(bot, run, ctx);
   }
 
@@ -180,6 +185,7 @@ export class Bots {
     const slot = freeSlot([...ctx.taken, ...this.slots], ctx.limit);
     if (slot === undefined) throw new Refusal("All agents are busy. Stop one to run this bot.");
     const abort = new AbortController();
+    delete this.state.waitingNodes[run.id];
     this.jobs.set(run.id, { slot, node: ctx.node, abort });
     run.state = "running";
     this.save();

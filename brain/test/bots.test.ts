@@ -113,6 +113,20 @@ test("requiring approval for a run holds even a source-free scheduled job before
   assert.equal(store.snapshot().history[0].state, "waiting");
 });
 
+test("Stop everything and sign-out retire the node's pending approvals, including after restart", () => {
+  const { change, store, sql, ctx, work } = fixture();
+  change({ op: "run", bot: "planner", version: 1 });
+  const run = store.snapshot().history[0].id;
+  const restarted = new Bots(sql);
+  restarted.stopNode("other-mac");
+  assert.equal(restarted.snapshot().history[0].state, "waiting");
+  restarted.stopNode(ctx.node);
+  const restored = new Bots(sql);
+  assert.equal(restored.snapshot().history[0].state, "stopped");
+  assert.throws(() => restored.change({ op: "approve", run }, ctx));
+  assert.equal(work.length, 0);
+});
+
 test("stop, sign-out, pause, and worker recovery do not replay or accept late results", async () => {
   for (const mode of ["stop", "signOut", "pause", "restart"]) {
     const { ctx, sql, store, change, work } = fixture();
