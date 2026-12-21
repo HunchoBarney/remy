@@ -201,7 +201,7 @@ const RECEIPT_FRAMES = new Set<string>(["request.reserve", "request.status", "re
 
 type Inbound =
   | ReceiptMessage
-  | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; appOnly?: boolean; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "clarification.retire"; clarification: unknown }
   | { type: "request"; id: string; text: string; clarification?: unknown; voice_confirmation?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
@@ -289,7 +289,13 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+
+const APP_ONLY = {
+  appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
+  windowLayout: false, remyViews: false, typingVerify: false, clarificationReplies: false, voiceConfirmations: false,
+  localSpeech: false, itemSpeech: false, offerAlerts: false,
+} satisfies Partial<Attachment>;
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
@@ -2263,10 +2269,10 @@ export class Home extends DurableObject<Env> {
       const reached = alert ? alerted.filter((ws) => this.visibleSuggestion(suggestion.rule.id, attached(ws).mailActions === true)
         && (suggestion.rule.id !== CALENDAR_CONNECT_RULE.id || this.connectScanCapable(attached(ws)))) : [];
       if (!suggestion.mail_actions) console.log(JSON.stringify({ event: "suggested", rule: suggestion.rule.id, kind: suggestion.kind }));
-      const speak = alert !== undefined && (shown.length > 0 || reached.length > 0) && spoken.count < SPOKEN_ALERTS_PER_DAY;
+      const speak = alert !== undefined && (shown.some((ws) => !attached(ws).appOnly) || reached.length > 0) && spoken.count < SPOKEN_ALERTS_PER_DAY;
       if (speak) spoken.count++;
       if (alert) console.log(JSON.stringify({ event: "offer_alert", rule: suggestion.rule.id, alert, sockets: reached.length, speak }));
-      for (const ws of shown) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak ? { speak: true } : {}) }));
+      for (const ws of shown) ws.send(JSON.stringify({ type: "suggestion", suggestion, ...(speak && !attached(ws).appOnly ? { speak: true } : {}) }));
       for (const ws of reached) this.pushToSocket(ws, JSON.stringify({ type: "offer.alert", alert, suggestion, ...(speak ? { speak: true } : {}) }));
     }
     if (spoken.count !== (said?.day === today ? said.count : 0)) await this.ctx.storage.put("spokenAlerts", spoken);
@@ -2485,8 +2491,28 @@ export class Home extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     let message: Inbound;
     try { message = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); } catch { return; }
+    const connection = attached(ws);
+    if (message.type === "hello" && message.appOnly === true && !connection.appOnly) {
+      ws.serializeAttachment({ ...connection, ...APP_ONLY });
+      if (connection.conn) this.endDeviceControl(ws);
+    }
+    if (connection.appOnly) {
+      if (message.type === "request" && message.via !== "typed") {
+        ws.send(JSON.stringify({ type: "reply", id: message.id, state: "error", text: "Use typed Chat in app-only mode.", actions: [], ms: 0, history: false }));
+        return;
+      }
+      if (message.type === "confirm.answer" && message.source === "spoken") {
+        ws.send(JSON.stringify({ type: "error", id: message.id, error: "tap_required" }));
+        return;
+      }
+      if (message.type === "result" || message.type === "asking") return;
+      if (typeof message.type === "string" && message.type.startsWith("screen.")) {
+        ws.send(JSON.stringify({ type: "error", ...("id" in message ? { id: message.id } : {}), error: "screens_off" }));
+        return;
+      }
+    }
     const clarificationScope = message.type === "request" || message.type === "clarification.retire" ? this.clarificationScope(ws) : null;
-    const { conn, node, requestReceipts, voiceConfirmations } = attached(ws);
+    const { conn, node, requestReceipts, voiceConfirmations } = connection;
     const ingress: RequestContext = {
       clarificationScope,
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
@@ -2568,7 +2594,7 @@ export class Home extends DurableObject<Env> {
         const pair = this.localPair(ws);
         const receipts = this.env.REQUEST_RECEIPTS === "on" && before.keyed === true && Boolean(before.registeredKey)
           && before.receiptGeneration !== undefined && capabilities.includes(REQUEST_RECEIPTS_CAPABILITY);
-        await this.ctx.storage.put(toolsKey(before.node), message.tools ?? []);
+        await this.ctx.storage.put(toolsKey(before.node), attached(ws).appOnly ? [] : message.tools ?? []);
         ws.serializeAttachment({
           ...before,
           device: KIND[device.kind].prefix, kind: device.kind, registered: before.install && before.node ? device.kind : undefined, name: device.name, cancels: typeof message.device === "object" && message.device !== null,
@@ -2593,6 +2619,7 @@ export class Home extends DurableObject<Env> {
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
             ? { share: { send: (message.screens as { send?: unknown }).send === true, view: (message.screens as { view?: unknown }).view === true } } : {}),
+          ...(attached(ws).appOnly ? APP_ONLY : {}),
         } satisfies Attachment);
         if (before.node) {
           await this.joined(ws, before.node, device.name, device.kind);
@@ -2618,10 +2645,17 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "ready", reads_unsure: true }));
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...gazeFeatures(owner, this.env.GAZE), ...(tvAllowed(owner, this.env.TV) ? ["tv"] : []), ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        const appOnly = attached(ws).appOnly;
+        const controls = appOnly ? [] : gazeFeatures(owner, this.env.GAZE);
+        if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
+        if (attached(ws).appOnly && before.node) {
+          if (this.pendingNode === before.node && this.pendingAction?.tool === REMY_MAC) this.clearConfirm();
+          if (this.pendingRecipient?.node === before.node) this.pendingRecipient = undefined;
+        }
         const waiting = this.pendingConfirm;
         if (waiting?.sent && (!this.pendingRun || !isReceiptRun(this.pendingRun.id) || (this.receiptSocket(ws) && this.receiptOpen(this.pendingRun.id))) && (!waiting.cloud || waiting.cloud.requester === ws) && before.node && this.pendingNode === before.node && Date.now() - waiting.at <= CONFIRM_TTL_MS) ws.send(JSON.stringify(waiting.sent));
         if (place) this.ctx.waitUntil(this.forecast(ws, true));
@@ -2849,9 +2883,9 @@ export class Home extends DurableObject<Env> {
         }
         const answering = !this.pending || this.pendingNode !== attachment.node;
         const devicePlace = attachment.kind === "mac" && Object.hasOwn(message, "place") ? { place: message.place, timeZone: message.time_zone } : undefined;
-        const aside = typeof message.aside === "string" ? message.aside : "";
-        const apps = Array.isArray(message.apps) ? message.apps.filter((app): app is string => typeof app === "string") : [];
-        const desktopOpen = !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
+        const aside = !attachment.appOnly && typeof message.aside === "string" ? message.aside : "";
+        const apps = !attachment.appOnly && Array.isArray(message.apps) ? message.apps.filter((app): app is string => typeof app === "string") : [];
+        const desktopOpen = !attachment.appOnly && !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
         ingress.started = true;
@@ -4708,7 +4742,7 @@ export class Home extends DurableObject<Env> {
         };
         const still = ((await this.ctx.storage.get<Pairings>(SCREEN_PAIRS)) ?? {})[from.node]?.[viewerNode];
         if (still?.key !== viewerKey || still.at !== pairs[viewerNode].at) return refused("unpaired", `His ${KIND[ends.viewer].label} was unpaired from his ${KIND[ends.source].label}.`);
-        if (turn.abort.signal.aborted) return refused("cancelled", "He stopped the request.");
+        if (turn.abort.signal.aborted || attached(ws).appOnly || (sourceWs && attached(sourceWs).appOnly) || (viewerWs && attached(viewerWs).appOnly)) return refused("cancelled", "He stopped the request.");
         this.screenSessions.set(session.id, session);
         const cancel = () => { if (session.state !== "live") this.screenEnd(session, "cancelled"); };
         turn.abort.signal.addEventListener("abort", cancel, { once: true });
@@ -5037,10 +5071,21 @@ export class Home extends DurableObject<Env> {
     ws.close(code, reason);
   }
 
+  private endDeviceControl(ws: WebSocket): void {
+    const { conn, kind } = attached(ws);
+    for (const hold of this.remoteHolds.values()) if (hold.requester === ws || hold.target === ws) hold.finish("expired");
+    for (const [id, call] of this.calls) {
+      if (call.conn !== conn) continue;
+      this.calls.delete(id);
+      call.resolve(call.lost(`The ${KIND[kind ?? "mac"].label} disconnected.`));
+    }
+    for (const session of [...this.screenSessions.values()]) if (conn && (session.source.conn === conn || session.viewer.conn === conn)) this.screenEnd(session, "disconnected");
+  }
+
   /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     this.clarifications.delete(ws);
-    const { conn, kind, registered, node, receiptGeneration } = attached(ws);
+    const { conn, registered, node, receiptGeneration } = attached(ws);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     if (conn && registered !== "ios") {
@@ -5048,19 +5093,13 @@ export class Home extends DurableObject<Env> {
     }
     if (this.pendingConfirm?.cloud?.requester === ws) this.cancelCloudConfirm("expired");
     for (const [write, stop] of this.remoteWrites) if (write.requester === ws) stop.abort();
-    for (const hold of this.remoteHolds.values()) if (hold.requester === ws || hold.target === ws) hold.finish("expired");
-    for (const [id, call] of this.calls) {
-      if (call.conn !== conn) continue;
-      this.calls.delete(id);
-      call.resolve(call.lost(`The ${KIND[kind ?? "mac"].label} disconnected.`));
-    }
+    this.endDeviceControl(ws);
     for (const run of this.runs.values()) {
       if (registered === "ios" && node !== undefined && run.node === node) {
         clearTimeout(run.alone);
         run.alone = setTimeout(() => { if (!this.ctx.getWebSockets().some((other) => attached(other).node === run.node)) run.turn.abort.abort(); }, this.alone);
       } else if (run.from === conn) run.turn.abort.abort();
     }
-    for (const session of [...this.screenSessions.values()]) if (conn && (session.source.conn === conn || session.viewer.conn === conn)) this.screenEnd(session, "disconnected");
   }
 
   /**
@@ -5235,7 +5274,7 @@ export class Home extends DurableObject<Env> {
 
   private remoteLive(hold: RemoteHold): boolean {
     const target = attached(hold.target);
-    return remoteYesHome(this.env.REMOTE_YES_HOMES, hold.step.home) && this.remoteCurrent(hold, hold.requester)
+    return !target.appOnly && !attached(hold.requester).appOnly && remoteYesHome(this.env.REMOTE_YES_HOMES, hold.step.home) && this.remoteCurrent(hold, hold.requester)
       && target.home === hold.step.home && target.keyed === true
       && this.remoteHolds.get(hold.step.confirm) === hold && hold.step.expires > Date.now()
       && this.ctx.getWebSockets().includes(hold.target) && !(hold.target.readyState >= 2);
@@ -5273,6 +5312,7 @@ export class Home extends DurableObject<Env> {
       && source.keyed === true && attachment.keyed === true && (source.remote === true || source.remoteRequester === true)
       && attachment.remote === true && Boolean(source.node && attachment.node && source.home === attachment.home);
     const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
+      if (attached(ws).appOnly || (requester && attached(requester).appOnly)) return resolve({ ok: false, error: "Device control is unavailable in app-only mode." });
       if (tool === REMY_SHOW_VIEW) {
         const current = attached(ws);
         if (requester || current.kind !== "mac" || current.remyViews !== true) return resolve({ ok: false, error: REMY_VIEW_FALLBACK });
@@ -5542,7 +5582,8 @@ export class Home extends DurableObject<Env> {
       kind: attachment.kind ?? "mac",
       label,
       stuck: () => stuck,
-      tools: (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
+      appOnly: attachment.appOnly,
+      tools: attachment.appOnly ? [] : (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
       screen: attachment.screen ?? true,
       windowLayout: attachment.windowLayout === true,
       remyViews: attachment.remyViews === true,
@@ -6195,7 +6236,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
-    const messaging = messagingNote(text);
+    const messaging = link.appOnly ? "" : messagingNote(text);
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, editOf: carried?.editOf, ...(approvedCleanup ? { archive: true } : {}) };
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
     if (approvalFor) run.sendHints = [];
@@ -6238,7 +6279,7 @@ export class Home extends DurableObject<Env> {
     const mentioned = namedDevice(text, [me, ...elsewhere]);
     const mentionedKind = namedKind(text);
     const remoteCloud = attached(ws).kind !== "mac" || (mentioned ? mentioned !== me : mentionedKind !== undefined && mentionedKind !== me.kind);
-    const remyView = !confirmId && !replay && !approvedCleanup && !chosenRecipient && !mailScope && !passportPrivate
+    const remyView = !link.appOnly && !confirmId && !replay && !approvedCleanup && !chosenRecipient && !mailScope && !passportPrivate
       && task === undefined && fresh === undefined ? remyViewRequest(text) : undefined;
     const view = remyView && (!remoteCloud || remyView.explicitRemy) ? remyView.view : undefined;
     if (desktopOpen && !view && !remoteCloud && !picked && !replay && !approvedCleanup && !chosenRecipient && !turn.pending && !passportPrivate
@@ -6449,7 +6490,8 @@ export class Home extends DurableObject<Env> {
     try {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const notes = [
-        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "", apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : "", task ?? "",
+        facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "",
+        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");

@@ -77,6 +77,7 @@ export interface NodeLink {
   label?: string;
   prefix?: string;
   tools: NodeTool[];
+  appOnly?: boolean;
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
   windowLayout?: boolean;
@@ -296,6 +297,7 @@ export class Turn {
 
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
+    if (this.node.appOnly || node.appOnly) return { ok: false, error: "Device control is unavailable in app-only mode." };
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
@@ -852,7 +854,8 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       },
     }),
   ];
-  const mac = (turn.node.kind ?? "mac") === "mac";
+  const appOnly = turn.node.appOnly;
+  const mac = !appOnly && (turn.node.kind ?? "mac") === "mac";
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
@@ -866,26 +869,27 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     },
   });
   const usable = (node: NodeLink) => node.tools.filter((t) => t.name !== REMY_SHOW_VIEW && TOOL_NAME.test(t.name) && (node === turn.node || offered(node.kind ?? "mac", t))).slice(0, DEVICE_TOOLS);
-  const passthrough = mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
+  const passthrough = appOnly ? [] : mac ? turn.node.tools.filter((t) => CUA_TOOLS.has(t.name) && !(turn.screenless && !/Screen Recording/i.test(turn.screenFailed ?? ""))).map((t) => tool({
     name: t.name,
     description: t.description.slice(0, 1000),
     parameters: safeSchema(t.input_schema) as any,
     strict: false,
     execute: (args: any) => call(t.name, args ?? {}, t.name.replaceAll("_", " ")),
   })) : usable(turn.node).map((t) => deviceTool(turn.node, t, t.name));
-  const elsewhere = turn.others.flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
+  const elsewhere = appOnly ? [] : turn.others.filter((other) => !other.appOnly).flatMap((other) => usable(other).map((t) => deviceTool(other, t, `${other.prefix}__${t.name}`)));
 
-  const phone = turn.node.phone ? phoneTool(turn, report) : undefined;
-  const tv = turn.node.tv ? tvTool(turn, direct, report) : undefined;
+  const phone = !appOnly && turn.node.phone ? phoneTool(turn, report) : undefined;
+  const tv = !appOnly && turn.node.tv ? tvTool(turn, direct, report) : undefined;
+  const screens = !appOnly && turn.screens;
   const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
     ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
     ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
-    ...(apps ? [appsTool(apps, turn, direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
+    ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
     ...(cleanup ? [inboxTool(cleanup, turn)] : []),
-    ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(turn.screens ? [turn.screens] : []),
+    ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(screens ? [screens] : []),
   ];
   const tools = [...core, ...passthrough, ...elsewhere];
   const configured = Number(env.RESPONSES_MAX_TOOLS);
@@ -899,7 +903,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       ? t.name === "web_search" || t.name === "recall" : t.name === "run_steps");
     const priority = [
       ...fixed.filter((t) => t.name === "confirm_pending"),
-      ...elsewhere, ...(turn.screens ? [turn.screens] : []), ...(phone ? [phone] : []),
+      ...elsewhere, ...(screens ? [screens] : []), ...(phone ? [phone] : []),
       ...(tv && !unpairedTV ? [tv] : []),
       ...tools.filter((t) => t !== phone && t !== tv && !extra.includes(t)),
       ...extra, ...(unpairedTV ? [tv] : []),
@@ -920,6 +924,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     name: "Remy",
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
+      : appOnly ? [
+        "You are Remy in typed Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
+        "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
+        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "",
+      ].filter(Boolean).join("\n\n")
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {

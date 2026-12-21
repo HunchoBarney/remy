@@ -108,8 +108,8 @@ function fixture(t: TestContext, enabled = true, clarification = false) {
     while (work.length) await Promise.all(work.splice(0));
   };
   const access = () => home as any;
-  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false }: {
-    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean;
+  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false, appOnly }: {
+    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean; appOnly?: boolean;
   } = {}) => {
     const response = await home.fetch(new Request("https://home.test", { headers: {
       Upgrade: "websocket", "x-remy-billing": token, "x-remy-home": hooks.bound,
@@ -118,7 +118,7 @@ function fixture(t: TestContext, enabled = true, clarification = false) {
     assert.equal(response.status, 101);
     const socket = sockets.at(-1)!;
     const advertised = [...(offered ? [CAP] : []), ...capabilities];
-    await frame(socket, "hello", { device: { kind, name: kind }, tools, runs, ...(advertised.length ? { capabilities: advertised } : {}) });
+    await frame(socket, "hello", { device: { kind, name: kind }, tools, runs, appOnly, ...(advertised.length ? { capabilities: advertised } : {}) });
     return socket;
   };
   const restart = () => { home = new Home(ctx as never, env as never); };
@@ -5784,6 +5784,35 @@ for (const stopped of [false, true]) test(`an opted-in passport save ${stopped ?
   assert.equal(receipt(ws).outcome, stopped ? "stopped" : "done");
   assert.deepEqual(sql.exec("SELECT text FROM facts").toArray().map(({ text }) => text), stopped ? [] : ["Passport country for travel: CA"]);
   assert.equal(models(), 0);
+});
+
+test("KAR-556: app-only reconnect keeps typed receipts and Stop without re-enabling the replaced Mac's tools", async (t) => {
+  const { connect, frame, drain, hooks, models } = fixture(t);
+  const old = await connect("mac-1", { kind: "mac", tools: [{ name: "click", description: "Click", input_schema: {} }] });
+  const connectApp = () => connect("mac-1", { kind: "mac", appOnly: true, runs: true, tools: [], capabilities: [PIPELINE] });
+  const ws = await connectApp();
+  assert.equal(old.closeCode, 4000);
+  assert.ok(ws.last("features")!.types.includes(CAP));
+  const began = Promise.withResolvers<string[]>();
+  hooks.model = async (req) => {
+    const { tools } = await req.json() as { tools: { name: string }[] };
+    began.resolve(tools.map((tool) => tool.name));
+    return new Promise<Response>((_, reject) => req.signal.addEventListener("abort", () => reject(req.signal.reason)));
+  };
+  const id = crypto.randomUUID();
+  const request = { id, text: "Compare two cities", via: "typed", reserve: true };
+  await frame(ws, "request", request);
+  assert.equal(receipt(ws).state, "accepted");
+  const tools = await began.promise;
+  await frame(ws, "request.stop", { request: id });
+  await drain();
+  const next = await connectApp();
+  await frame(next, "request", request);
+  await drain();
+  assert.equal(receipt(next).outcome, "stopped");
+  assert.equal(models(), 1);
+  assert.ok(tools.includes("recall") && !tools.includes("click") && !tools.includes("open"));
+  assert.ok(!ws.last("call") && !next.last("call"));
 });
 
 test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {

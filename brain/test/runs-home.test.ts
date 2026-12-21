@@ -83,6 +83,174 @@ const toolCall = (n: number, name: string, args: Record<string, unknown>) => ({
 });
 const modelSays = (text: string) => ({ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] });
 
+const appHello = { type: "hello", device: "mac", appOnly: true, screen: false, tools: [], remote_requester: false, phone: false, tv: false, runs: true };
+const windowTool = { name: "get_window_state", description: "Look", input_schema: { type: "object" } };
+
+for (const [account, TV, appOnly, expected] of [
+  ["owner", undefined, true, ["devices.pair"]],
+  ["tester", "testers", true, ["devices.pair"]],
+  ["tester", undefined, true, []],
+  ["owner", undefined, false, ["tv"]],
+  ["tester", "testers", false, ["tv"]],
+  ["tester", undefined, false, []],
+] as const) {
+  test(`KAR-556: pairing vs TV control (${account}, TV=${TV}, appOnly=${appOnly})`, async () => {
+    const { home, ws, sent, done } = setup({ home: account }, { TV });
+    try {
+      await home.webSocketMessage(ws as never, JSON.stringify(appOnly ? appHello : { type: "hello", device: "mac", tools: [] }));
+      const features = sent.find((frame) => frame.type === "features").types;
+      assert.deepEqual(features.filter((name: string) => name === "tv" || name === "devices.pair"), expected);
+      assert.equal(ws.deserializeAttachment().tv, false);
+    } finally { await done(); }
+  });
+}
+
+test("KAR-556: typed Chat offers Worker tools only, even after hibernation and another socket writing the install's tools", async () => {
+  const prompts: any[] = [];
+  const fixture = scriptedMac((body) => {
+    prompts.push(body);
+    return modelSays("Here's the plan.");
+  });
+  try {
+    const { home, ws, sent, say, settle, stored } = fixture;
+    await home.webSocketMessage(ws as never, JSON.stringify(appHello));
+    fixture.restart();
+    stored.set("nodeTools:n1", [windowTool]);
+    await say("typed", "Help me make a plan", "typed", { apps: ["SecretApp"], aside: "OverheardWords" });
+    await settle(() => replies(sent).length > 0);
+    assert.equal(replies(sent)[0].text, "Here's the plan.");
+    assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
+      ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+    assert.doesNotMatch(JSON.stringify(prompts[0].input), /hands-free|SecretApp|OverheardWords|get_window_state/);
+    assert.ok(!sent.some((frame) => frame.type === "call"));
+  } finally { await fixture.done(); }
+});
+
+test("KAR-556: app-only wins over conflicting or repeated hellos, refuses voice and screens, and keeps Home silent", async () => {
+  const { home, ws, sent, stored, done } = scriptedMac(() => modelSays("Should not run."), { conn: "c1", keyed: true }, { SCREENS: "on" });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const legacy = { type: "hello", device: { kind: "mac", remote: true }, tools: [windowTool], phone: true, tv: true, remote_requester: true,
+    screens: { send: true, view: true }, capabilities: ["voice.confirmation.v1", "clarification-reply-v1", "remy.views.v1", "speech.local",
+      "speech.items.v1", "offers.alert", "window.layout.v1", "mail.actions.v1", "scan.progress"] };
+  try {
+    await frame({ ...legacy, appOnly: true });
+    await frame(legacy);
+    for (const { types } of sent.filter((message) => message.type === "features")) {
+      assert.ok(types.includes("feed.detail"));
+      assert.deepEqual(types.filter((name: string) => /eyes|tv|voice|clarification/.test(name)), []);
+    }
+    const state = ws.deserializeAttachment();
+    for (const key of ["remote", "remoteRequester", "screen", "phone", "tv", "remyViews", "localSpeech", "itemSpeech", "offerAlerts", "share", "windowLayout"]) {
+      assert.ok(!state[key], key);
+    }
+    assert.ok(state.mailActions && state.scanProgress);
+    assert.deepEqual(stored.get("nodeTools:n1"), []);
+    await frame({ type: "request", id: "voice", via: "voice", final: true, text: "Open Safari" });
+    await frame({ type: "screen.devices.get", id: "screens" });
+    assert.equal(sent.find((item) => item.id === "voice")?.state, "error");
+    assert.equal(sent.find((item) => item.id === "screens")?.type, "error");
+    const invite = { id: "invite", rule: { id: "calendar.rsvp" }, kind: "nudge" };
+    await (home as any).deliverFresh([invite], [], Date.now(), "UTC", [ws]);
+    assert.deepEqual(sent.at(-1), { type: "suggestion", suggestion: invite });
+    assert.ok(!stored.has("spokenAlerts"));
+  } finally { await done(); }
+});
+
+test("KAR-556: switching to app-only invalidates old device approvals and links before the next dispatch", async () => {
+  const { home, ws, sent, done } = scriptedMac(() => modelSays("No."), { conn: "c1" });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const link = await (home as any).link(ws, "old", Date.now());
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    if (call.type === "call" && call.tool === "open_app") queueMicrotask(() => void frame({ type: "result", id: call.id, ok: true }));
+  };
+  try {
+    assert.equal((await link.call("open_app", { name: "Notes" })).ok, true);
+    const pending = link.call("list_windows", {});
+    assert.equal(sent.at(-1).tool, "list_windows");
+    sent.length = 0;
+    Object.assign(home, { pendingNode: "n1", pending: "Open?", pendingAction: { tool: "REMY_MAC" },
+      pendingConfirm: { id: "old", at: Date.now(), sent: { type: "confirm", id: "old" } } });
+    const hello = frame(appHello);
+    const result = await link.call("open_app", { name: "Notes" });
+    await hello;
+    assert.equal(result.ok, false);
+    assert.equal((home as any).calls.size, 0);
+    assert.equal((await pending).ok, false);
+    await frame({ type: "confirm.answer", id: "old", source: "tap", yes: true });
+    assert.ok(!sent.some((item) => item.type === "call" || item.type === "confirm"));
+    assert.equal(sent.find((item) => item.id === "old")?.outcome, "expired");
+  } finally { link.close(); (home as any).dropped(ws); await done(); }
+});
+
+test("KAR-556: app-only retains Home reads and exact Worker approvals across reconnect, but not spoken answers", async () => {
+  const { home, ws, sent, settle, done } = scriptedMac(() => modelSays("No."));
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const writes: unknown[] = [];
+  const action = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "test@example.test" } };
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: action,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+      apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+        run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+    await frame(appHello);
+    assert.ok(sent.some((item) => item.type === "confirm" && item.id === "lunch"));
+    await frame({ type: "tasks.get", id: "read" });
+    await settle(() => sent.some((item) => item.id === "read"));
+    assert.equal(sent.find((item) => item.id === "read")?.type, "tasks");
+    const approve = { type: "confirm.answer", id: "lunch", yes: true, final: true };
+    await frame({ ...approve, source: "spoken" });
+    await settle();
+    assert.deepEqual(writes, []);
+    await frame({ ...approve, source: "tap" });
+    await settle(() => writes.length > 0);
+    assert.deepEqual(writes, [action]);
+    assert.ok(sent.some((item) => item.type === "confirm.cleared" && item.outcome === "yes"));
+    assert.ok(!sent.some((item) => item.type === "call"));
+  } finally { await done(); }
+});
+
+test("KAR-556: a legacy screenless Mac still gets its direct and accessibility tools", async () => {
+  const tools: string[] = [];
+  const { home, ws, say, settle, sent, done } = scriptedMac((body) => {
+    tools.push(...body.tools.map((tool: any) => tool.name ?? tool.type));
+    return modelSays("Hello.");
+  });
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", device: "mac", screen: false, tools: [windowTool] }));
+    await say("legacy", "Hello there", "voice", { final: true });
+    await settle(() => replies(sent).length > 0);
+    assert.ok(tools.includes("open") && tools.includes("get_window_state") && !tools.includes("computer"));
+    assert.ok(sent.find((item) => item.type === "features").types.includes("tv"));
+  } finally { await done(); }
+});
+
+test("KAR-556: connected apps remain available without the model's open-browser connect action", async () => {
+  const prompts: any[] = [];
+  const { home, ws, sent, say, settle, done } = scriptedMac((body, n) => {
+    prompts.push(body);
+    return n === 1 ? toolCall(n, "apps", { action: "connect", app: "Gmail" }) : modelSays("Use Settings.");
+  });
+  let connects = 0;
+  (home as any).apps = async () => ({
+    run: async () => ({ ok: false }),
+    connect: async () => { connects++; return { refused: "test" }; },
+  });
+  try {
+    await home.webSocketMessage(ws as never, JSON.stringify(appHello));
+    await say("connect", "Connect Gmail", "typed");
+    await settle(() => replies(sent).length > 0);
+    const apps = prompts[0].tools.find((tool: any) => tool.name === "apps");
+    assert.ok(apps.parameters.properties.action.enum.includes("find"));
+    assert.ok(!apps.parameters.properties.action.enum.includes("connect"));
+    assert.doesNotMatch(apps.description, /open .*sign-in/i);
+    assert.equal(connects, 0);
+    assert.ok(!sent.some((item) => item.type === "call"));
+  } finally { await done(); }
+});
+
 for (const route of ["stable", "changed", "repeat Details", "renamed", "stale read", "wrong window", "missing step", "busy", "refusal only", "uncoded", "partial", "lost reply"] as const) {
   test(`KAR-397: a Mac batch stopped before dispatch needs fresh targeted steps and final proof (${route})`, async () => {
     const scope = { pid: 7001, window_id: 71 };
