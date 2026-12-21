@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { env, fix, git, node, setUp, spec, test as suite } from "./harness.ts";
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** A process that starts a second one, both refusing to end when asked, and records their ids. */
+const stubborn = (file: string) => `${node} -e "process.on('SIGTERM',()=>{});if(process.argv[2]!=='x')require('child_process').spawn(process.execPath,['-e',process.execArgv.at(-1)??'',process.argv[1],'x'],{stdio:'ignore'});require('fs').appendFileSync(process.argv[1],process.pid+'\\n');setInterval(()=>{},1e3)" ${JSON.stringify(file)}`;
+
+test("a job is cloned, edited in its own worktree, checked, pushed and cleaned up", async (t) => {
+  const { root, remote, brain, start } = await setUp(t);
+  start();
+  const again = { name: "again", command: `${node} -e "setTimeout(()=>{},700)"` };
+  assert.deepEqual(await brain.command("run.start", spec("a", [{ text: "Fixing it" }, fix], { checks: [suite, again, { ...again, name: "third" }] })), { state: "running" });
+  assert.deepEqual(await brain.ended("a"), { state: "done", summary: "Did every step" });
+
+  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a + b;");
+  assert.equal(git(remote, "log", "-1", "--format=%an", "remy/a"), "Remy");
+  assert.equal(git(remote, "show", "main:sum.js"), "exports.sum = (a, b) => a - b;");
+  const events = brain.of("a");
+  assert.deepEqual(events.map((event) => event.seq), events.map((_, i) => i + 1));
+  const checks = events.filter((event) => event.kind === "check");
+  assert.equal(checks.length, 3);
+  const took = checks.map((check) => Number(check.data.ms));
+  assert.ok(checks.at(-1)!.at - checks[0]!.at < took.reduce((a, b) => a + b) - Math.max(...took), "checks ran at the same time");
+  assert.deepEqual({ ...events.find((event) => event.kind === "commit")!.data, commit: "" }, { branch: "remy/a", commit: "", files: 1, added: 1, removed: 1 });
+
+  assert.match((await brain.command("run.read", { runId: "a", what: "diff" })).text, /^-.*a - b.*\n\+.*a \+ b/m);
+  assert.match((await brain.command("run.read", { runId: "a", what: "log", name: "test" })).text, /pass 1/);
+  await assert.rejects(brain.command("run.read", { runId: "a", what: "log", name: "../run" }), { code: "invalid" });
+  assert.deepEqual(await brain.command("run.close", { runId: "a" }), { closed: true });
+  assert.deepEqual(readdirSync(join(root, "runner", "work", "trees")), []);
+  assert.deepEqual(readdirSync(join(root, "runner", "runs")), []);
+  await assert.rejects(brain.command("run.start", spec("a", [fix])), { code: "refused" });
+});
+
+test("a repeated command does its work once", async (t) => {
+  const { brain, start } = await setUp(t);
+  start();
+  const job = spec("a", [{ hear: "said.txt" }]);
+  await Promise.all([brain.command("run.start", job, "same"), brain.command("run.start", job, "other")]);
+  await assert.rejects(brain.command("run.start", { ...job, prompt: "[]" }), { code: "refused" });
+  await assert.rejects(brain.command("run.start", { ...job, runId: "b" }), { code: "refused" }, "two runs on one branch");
+  await brain.state("a", "running");
+  assert.deepEqual(await brain.command("run.say", { runId: "a", text: "hello" }, "say"), { accepted: true });
+  await brain.ended("a");
+  assert.deepEqual(await brain.command("run.say", { runId: "a", text: "hello" }, "say"), { accepted: true });
+  assert.deepEqual(await brain.command("run.say", { runId: "a", text: "hello" }, "say again"), { accepted: false });
+  assert.deepEqual(brain.states("a"), ["queued", "running", "done"]);
+});
+
+test("a run carries on through lost connections, and no event is lost or repeated", async (t) => {
+  const { brain, start } = await setUp(t);
+  start();
+  const lines = Array.from({ length: 40 }, (_, i) => [{ text: `line ${i}` }, { wait: 50 }]).flat();
+  await brain.command("run.start", spec("a", [...lines, fix]));
+  await brain.event("a", (event) => event.data.text === "line 3");
+  brain.cut();
+  await brain.event("a", (event) => event.data.text === "line 12");
+  await brain.down();
+  await sleep(2_500);
+  await brain.listen();
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.deepEqual(brain.of("a").filter((event) => event.kind === "text").map((event) => event.data.text), lines.flatMap((step) => ("text" in step ? [step.text] : [])));
+  assert.ok(brain.hellos.length >= 3);
+});
+
+test("a stop asked for while the runner is away is done when it returns", async (t) => {
+  const { root, brain, start } = await setUp(t);
+  const pids = join(root, "pids");
+  start();
+  await brain.command("run.start", spec("a", [{ sh: stubborn(pids) }]));
+  while (!existsSync(pids) || readFileSync(pids, "utf8").trim().split("\n").length < 2) await sleep(50);
+  await brain.down();
+  const stopping = brain.command("run.stop", { runId: "a" });
+  await sleep(300);
+  await brain.listen();
+  assert.deepEqual(await stopping, { stopped: true, unconfirmed: [] });
+  assert.deepEqual(readFileSync(pids, "utf8").trim().split("\n").map(Number).filter(alive), []);
+  assert.equal((await brain.ended("a")).state, "stopped");
+});
+
+test("stopping a run stops its children, waiting ones too", async (t) => {
+  const { brain, start } = await setUp(t);
+  start({ info: { id: "r1", kind: "computer", name: "Test", os: "", arch: "", cpus: 1, memoryMb: 1, slots: 2 } });
+  await brain.command("run.start", spec("parent", [{ wait: 60_000 }]));
+  await brain.command("run.start", spec("child", [{ wait: 60_000 }], { parentRunId: "parent" }));
+  await brain.command("run.start", spec("grandchild", [{ wait: 60_000 }], { parentRunId: "child" }));
+  await brain.state("child", "running");
+  assert.deepEqual(brain.states("grandchild"), ["queued"]);
+  assert.deepEqual(await brain.command("run.stop", { runId: "parent" }), { stopped: true, unconfirmed: [] });
+  for (const id of ["parent", "child", "grandchild"]) assert.equal((await brain.ended(id)).state, "stopped");
+  await assert.rejects(brain.command("run.start", spec("late", [fix], { parentRunId: "parent" })), { code: "refused" });
+});
+
+test("a read run can't start a run that writes, and leaves nothing behind itself", async (t) => {
+  const { remote, brain, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("reader", [fix, { hear: "x" }], { access: "read" }));
+  await assert.rejects(brain.command("run.start", spec("writer", [fix], { parentRunId: "reader" })), { code: "refused" });
+  await brain.command("run.say", { runId: "reader", text: "go on" });
+  assert.equal((await brain.ended("reader")).state, "done");
+  assert.equal(git(remote, "branch", "--list", "remy/*"), "");
+});
+
+test("a question waits for the person across a lost connection", async (t) => {
+  const { brain, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("a", [{ ask: "Use the network?" }, { ask: "And again?" }]));
+  const first = await brain.event("a", (event) => event.kind === "request");
+  await brain.state("a", "needs_you");
+  brain.cut();
+  const requestId = String(first.data.requestId);
+  assert.deepEqual(await brain.command("run.answer", { runId: "a", requestId, allow: true }), { accepted: true });
+  assert.deepEqual(await brain.command("run.answer", { runId: "a", requestId, allow: false }), { accepted: false });
+  const second = await brain.event("a", (event) => event.kind === "request" && event.data.requestId !== requestId);
+  await brain.command("run.answer", { runId: "a", requestId: String(second.data.requestId), allow: false });
+  await brain.ended("a");
+  assert.deepEqual(brain.of("a").filter((event) => event.kind === "text").map((event) => event.data.text), ["Allowed", "Refused"]);
+  assert.deepEqual(brain.states("a"), ["queued", "running", "needs_you", "running", "needs_you", "running", "done"]);
+});
+
+test("failures say what happened and keep the work", async (t) => {
+  const { remote, brain, start } = await setUp(t);
+  let path = remote;
+  const { pathToFileURL } = await import("node:url");
+  start({ remote: () => pathToFileURL(path).href });
+  await brain.command("run.start", spec("engine", [fix, { fail: "The model is unavailable." }]));
+  assert.deepEqual(await brain.ended("engine"), { state: "failed", reason: "The model is unavailable." });
+  await brain.command("run.start", spec("setup", [fix], { setup: "exit 3" }));
+  assert.deepEqual(await brain.ended("setup"), { state: "failed", reason: "Setup failed (exit 3)." });
+  await brain.command("run.start", spec("time", [{ wait: 60_000 }], { minutes: 0.01 }));
+  assert.deepEqual(await brain.ended("time"), { state: "failed", reason: "It reached its time limit." });
+  await brain.command("run.start", spec("nothing", [{ text: "Nothing to change" }]));
+  assert.equal((await brain.ended("nothing")).state, "done");
+
+  // Failing checks still push, so the work isn't only on this machine.
+  await brain.command("run.start", spec("checks", [{ write: "note.txt", text: "still broken" }], { checks: [suite] }));
+  assert.deepEqual(await brain.ended("checks"), { state: "failed", reason: "Failing: test." });
+  assert.equal(git(remote, "show", "remy/checks:note.txt"), "still broken");
+
+  await brain.command("run.start", spec("push", [fix, { hear: "go.txt" }]));
+  await brain.event("push", (event) => event.kind === "step");
+  path = `${remote}.gone`;
+  await brain.command("run.say", { runId: "push", text: "go" });
+  assert.match(String((await brain.ended("push")).reason), /committed on the runner, but it couldn't be pushed/);
+  assert.equal((await brain.command("run.close", { runId: "push" })).closed, false);
+  assert.equal((await brain.command("run.push", { runId: "push" }, "one")).pushed, false);
+  path = remote;
+  assert.deepEqual(await brain.command("run.push", { runId: "push" }, "two"), { pushed: true });
+  assert.equal(git(remote, "show", "remy/push:go.txt"), "go");
+  assert.equal((await brain.command("run.close", { runId: "push" })).closed, true);
+});
+
+test("a push never overwrites work someone else added to the branch", async (t) => {
+  const { root, remote, brain, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("a", [fix, { hear: "go.txt" }]));
+  await brain.event("a", (event) => event.kind === "step");
+  const other = join(root, "other");
+  git(root, "clone", "--quiet", remote, other);
+  git(other, "switch", "--quiet", "-c", "remy/a");
+  git(other, "-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "Theirs");
+  git(other, "push", "--quiet", "origin", "remy/a");
+  await brain.command("run.say", { runId: "a", text: "go" });
+  assert.equal((await brain.ended("a")).state, "failed");
+  assert.equal(git(remote, "log", "-1", "--format=%s", "remy/a"), "Theirs");
+  // A later run on that branch starts from what is there.
+  await brain.command("run.start", spec("b", [fix], { branch: "remy/a", repo: "Owner/App" })).catch(() => {});
+  assert.equal((await brain.ended("b")).state, "done");
+  assert.deepEqual(git(remote, "log", "-2", "--format=%s", "remy/a").split("\n"), ["Did every step", "Theirs"]);
+});
+
+test("many runs share one clone and wait their turn", async (t) => {
+  const { root, remote, brain, start } = await setUp(t);
+  start();
+  const ids = Array.from({ length: 12 }, (_, i) => `run-${i}`);
+  await Promise.all(ids.map((id) => brain.command("run.start", spec(id, [fix, { write: "who.txt", text: id }, { wait: 200 }]))));
+  await Promise.all(ids.map((id) => brain.ended(id)));
+  for (const id of ids) assert.equal(git(remote, "show", `remy/${id}:who.txt`), id);
+  assert.equal(readdirSync(join(root, "runner", "work", "repos")).length, 1);
+  let now = 0;
+  let most = 0;
+  for (const event of ids.flatMap((id) => brain.of(id)).filter((event) => event.kind === "state").sort((a, b) => a.at - b.at || (a.data.state === "running" ? 1 : -1))) {
+    now += event.data.state === "running" ? 1 : event.data.state === "queued" ? 0 : -1;
+    most = Math.max(most, now);
+  }
+  assert.ok(most <= 4, `${most} at once`);
+});
+
+test("a killed runner picks its runs up again, with their files and session", async (t) => {
+  const { root, remote, brain } = await setUp(t);
+  const options = { root: join(root, "runner"), url: brain.url, remote, env, slots: 1 };
+  const launch = () => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("scripted-runner.ts", import.meta.url)), JSON.stringify(options)], { stdio: ["ignore", "ignore", "inherit"] });
+    t.after(() => child.kill("SIGKILL"));
+    return child;
+  };
+  const first = launch();
+  const starting = brain.command("run.start", spec("a", [fix, { crash: "session.txt" }]));
+  await starting;
+  await brain.command("run.start", spec("b", [fix]));
+  await brain.event("a", (event) => event.data.text === "Saved a session");
+  first.kill("SIGKILL");
+  await once(first, "exit");
+  // The last line it was writing was cut short.
+  appendFileSync(join(root, "runner", "runs", "a", "events.jsonl"), '{"runId":"a","seq":');
+  launch();
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.equal((await brain.ended("b")).state, "done");
+  assert.equal(git(remote, "show", "remy/a:session.txt"), "session of a");
+  assert.equal(git(remote, "show", "remy/a:sum.js"), "exports.sum = (a, b) => a + b;");
+  assert.deepEqual(brain.states("a"), ["queued", "running", "queued", "running", "done"]);
+});
+
+test("a stop finds a process that left the run's group", { skip: process.platform !== "linux" && "only Linux can see it" }, async (t) => {
+  const { root, brain, start } = await setUp(t);
+  const file = join(root, "daemon");
+  start();
+  await brain.command("run.start", spec("a", [{ sh: `setsid sh -c 'echo $$ > "${file}"; exec sleep 600' & exec sleep 600` }]));
+  while (!existsSync(file) || !readFileSync(file, "utf8")) await sleep(50);
+  const pid = Number(readFileSync(file, "utf8"));
+  assert.ok(alive(pid));
+  assert.deepEqual(await brain.command("run.stop", { runId: "a" }), { stopped: true, unconfirmed: [] });
+  assert.ok(!alive(pid));
+});
+
+test("runs don't see the runner's own environment", async (t) => {
+  const { remote, brain, start } = await setUp(t);
+  process.env.RUNNER_ONLY = "secret";
+  t.after(() => delete process.env.RUNNER_ONLY);
+  start();
+  await brain.command("run.start", spec("a", [{ sh: `${node} -e "require('fs').writeFileSync('env.json',JSON.stringify(Object.keys(process.env)))"` }]));
+  await brain.ended("a");
+  const names: string[] = JSON.parse(git(remote, "show", "remy/a:env.json"));
+  assert.ok(!names.includes("RUNNER_ONLY"));
+  assert.ok(names.includes("REMY_RUN_ID"));
+});
+
+test("a bad job is refused by name", async (t) => {
+  const { brain, start } = await setUp(t);
+  start();
+  const good = spec("a", [fix]);
+  for (const [change, what] of [
+    [{ runId: "../a" }, "run id"], [{ repo: "owner/../app" }, "repo"], [{ repo: "-x/app" }, "repo"], [{ base: "--upload-pack=x" }, "base"],
+    [{ branch: "main" }, "branch"], [{ branch: "a..b" }, "branch"], [{ branch: "refs/heads/main" }, "branch"], [{ access: "all" }, "access"],
+    [{ checks: [{ name: "../../x", command: "true" }] }, "check name"], [{ minutes: 0 }, "minutes"],
+  ] as [object, string][]) {
+    await assert.rejects(brain.command("run.start", { ...good, ...change }), { code: "invalid", message: `Bad ${what}.` });
+  }
+  await assert.rejects(brain.command("run.start", { ...good, engine: "none" }), { code: "refused" });
+  await assert.rejects(brain.command("run.stop", { runId: "zz" }), { code: "unknown" });
+});
