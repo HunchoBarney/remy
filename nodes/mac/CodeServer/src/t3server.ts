@@ -33,6 +33,17 @@ const command = (serverEntry: string | undefined): { file: string; args: string[
   return { file: serverEntry, args: [] };
 };
 
+/**
+ * T3's environment: the adapter's without CODEX_HOME, since T3's agent-session scanner follows an
+ * inherited one; the managed home comes from REMY_CODEX_HOME or its default. The parent watch
+ * (REMY_EXIT_ON_STDIN_CLOSE) is set here for T3 only; the adapter itself never reads it.
+ */
+export const t3Environment = (parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...parent, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1", REMY_EXIT_ON_STDIN_CLOSE: "1" };
+  delete env.CODEX_HOME;
+  return env;
+};
+
 /** The T3 server child: loopback only, ephemeral port, one-time bootstrap token on fd 3. */
 export class T3Server {
   readonly exited: Promise<ExitInfo>;
@@ -81,7 +92,7 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: { ...process.env, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1", REMY_EXIT_ON_STDIN_CLOSE: "1" },
+        env: t3Environment(process.env),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );

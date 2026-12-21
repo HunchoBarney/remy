@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
+import { t3Environment } from "../src/t3server.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
   const splitter = new LineSplitter(64);
@@ -82,4 +83,15 @@ test("arguments: base dir and at least one allowed root are required", () => {
   assert.deepEqual(options.allowedRoots, ["/r1", "/r2"]);
   assert.equal(options.idleExitSeconds, 0);
   assert.equal(parseArgs(["--base-dir", "/b", "--allowed-root", "/r"]).idleExitSeconds, 120);
+});
+
+test("T3's environment drops an inherited CODEX_HOME and carries the parent watch only for T3", () => {
+  const parent = { PATH: "/usr/bin", HOME: "/home/x", CODEX_HOME: "/home/x/.codex", REMY_CODEX_HOME: "/home/x/managed" };
+  const env = t3Environment(parent);
+  assert.equal("CODEX_HOME" in env, false);
+  assert.equal(env.REMY_CODEX_HOME, "/home/x/managed");
+  assert.equal(env.REMY_EXIT_ON_STDIN_CLOSE, "1");
+  assert.equal(env.PATH, "/usr/bin");
+  assert.deepEqual(parent, { PATH: "/usr/bin", HOME: "/home/x", CODEX_HOME: "/home/x/.codex", REMY_CODEX_HOME: "/home/x/managed" });
+  assert.equal(t3Environment({ REMY_EXIT_ON_STDIN_CLOSE: "0" }).REMY_EXIT_ON_STDIN_CLOSE, "1");
 });

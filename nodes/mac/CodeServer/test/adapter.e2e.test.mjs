@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
@@ -328,7 +328,54 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
     assert.equal(turnStarts[0].frame.params.approvalPolicy, "untrusted");
     assert.deepEqual(turnStarts[0].frame.params.sandboxPolicy, { type: "readOnly" });
     assert.equal(turnStarts[1].frame.params.approvalPolicy, "untrusted");
-    assert.deepEqual(turnStarts[1].frame.params.sandboxPolicy, { type: "workspaceWrite", writableRoots: [], networkAccess: false });
+    assert.deepEqual(turnStarts[1].frame.params.sandboxPolicy, {
+      type: "workspaceWrite",
+      writableRoots: [],
+      networkAccess: false,
+      excludeSlashTmp: true,
+      excludeTmpdirEnvVar: true,
+    });
+    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
+    assert.deepEqual(await helper.exited, { code: 0, signal: null });
+  });
+});
+
+const environOf = (pid) =>
+  Object.fromEntries(
+    readFileSync(`/proc/${pid}/environ`, "utf8")
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]),
+  );
+
+describe("T3's environment", { timeout: 120_000 }, () => {
+  test("T3 never inherits CODEX_HOME, and only T3 gets the parent watch", { skip: process.platform !== "linux" && "reads /proc/<pid>/environ" }, async () => {
+    const run = scratch();
+    const inherited = join(run.root, "inherited-codex-home");
+    mkdirSync(inherited);
+    const helper = start(run, { env: { CODEX_HOME: inherited } });
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+    const adapterEnv = environOf(helper.pid);
+    assert.equal(adapterEnv.CODEX_HOME, inherited);
+    assert.equal("REMY_EXIT_ON_STDIN_CLOSE" in adapterEnv, false, "the adapter runs without the parent watch variable");
+    const t3 = descendants(helper.pid).filter((pid) => {
+      try {
+        return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("--bootstrap-fd");
+      } catch {
+        return false;
+      }
+    });
+    assert.equal(t3.length, 1);
+    const t3Env = environOf(t3[0]);
+    assert.equal("CODEX_HOME" in t3Env, false);
+    assert.equal(t3Env.REMY_EXIT_ON_STDIN_CLOSE, "1");
+    const codex = codexPids(run).filter(isAlive);
+    assert.ok(codex.length >= 1, "the turn's Codex is running");
+    for (const pid of codex) assert.notEqual(environOf(pid).CODEX_HOME, inherited);
+    await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: false });
+    await helper.event("turn.finished", (params) => params.turnId === turnId);
     assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
     assert.deepEqual(await helper.exited, { code: 0, signal: null });
   });
