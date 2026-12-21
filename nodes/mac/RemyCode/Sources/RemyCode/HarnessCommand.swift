@@ -36,7 +36,7 @@ public enum HarnessCommand: Decodable, Sendable {
     case watch(threadId: String, autoFix: Bool)
     case merge(threadId: String, method: String?, expectedHead: String)
     case removeWorkspace(threadId: String, discard: Bool), restoreWorkspace(threadId: String)
-    /// A command left out stays as it is; an empty one is cleared.
+    /// Both commands as the form shows them: one that is empty or left out is cleared.
     case saveSetup(folderId: String, install: String?, test: String?)
     case branches(folderId: String, query: String?)
     case removeFolder(folderId: String)
@@ -115,7 +115,9 @@ public enum HarnessCommand: Decodable, Sendable {
         case "removeWorkspace": self = .removeWorkspace(threadId: try thread(), discard: try flag(.discard) ?? false)
         case "restoreWorkspace": self = .restoreWorkspace(threadId: try thread())
         case "saveSetup":
-            func command(_ key: Fields) throws -> String? { fields.contains(key) ? try optional(key, 4096) ?? "" : nil }
+            func command(_ key: Fields) throws -> String? {
+                try optional(key, 4096).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            }
             self = .saveSetup(folderId: try folder(), install: try command(.install), test: try command(.test))
         case "branches": self = .branches(folderId: try folder(), query: try optional(.query, 256))
         case "removeFolder": self = .removeFolder(folderId: try folder())

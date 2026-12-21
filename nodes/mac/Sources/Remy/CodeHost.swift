@@ -247,6 +247,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         served()
         let kept = kept
         let whole = if case .refresh = request.command { true } else { false }
+        // The page takes nothing from a wake's answer, so what it says still has to reach it as an update.
+        let read = if case .wake = request.command { false } else { true }
         Task { [weak self] in
             var rejection: String?
             let state: any CodePayload
@@ -265,7 +267,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             let latest = if state is HarnessSnapshot, let sent = self.sent, sent.revision > state.revision { sent } else { state }
             guard Self.trusted(page.url), var (payload, _) = try? Self.payload(latest, since: whole ? nil : self.sent)
             else { return replyHandler(nil, "Closed") }
-            self.sent = latest
+            if read { self.sent = latest }
             payload["rejection"] = rejection
             replyHandler(payload, nil)
             if kept, case .stop = request.command, rejection == nil { recover(sessions) }

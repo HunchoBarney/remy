@@ -139,10 +139,7 @@ extension HarnessSessions {
             publish()
         case .saveSetup(let id, let install, let test):
             let (folder, project) = try await project(id)
-            let had = folder.setup
-            func text(_ new: String?, _ old: String?) -> String? { (new ?? old).flatMap { $0.isEmpty ? nil : $0 } }
-            let commands = (text(install, had?.install), text(test, had?.test))
-            let setup = try await act { try await $0.saveSetup(project: project, install: commands.0, test: commands.1) }
+            let setup = try await act { try await $0.saveSetup(project: project, install: install, test: test) }
             edit(folder: folder.id) { $0.setup = setup }
             publish()
         case .branches(let id, let query):

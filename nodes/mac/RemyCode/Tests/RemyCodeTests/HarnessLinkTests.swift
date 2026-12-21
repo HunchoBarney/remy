@@ -113,12 +113,12 @@ private func busyPage(_ tasks: Int, steps: Int) -> HarnessSnapshot {
     ] {
         #expect(throws: (any Error).self) { _ = try request(command, revision: 1) }
     }
-    guard case .harness(.saveSetup(_, let install, let test)) = try request(["type": "saveSetup", "folderId": "f", "test": NSNull()], revision: 1).command
+    guard case .harness(.saveSetup(_, let install, let test)) = try request(["type": "saveSetup", "folderId": "f", "install": " ", "test": "make"], revision: 1).command
     else {
         Issue.record("not decoded")
         return
     }
-    #expect(install == nil && test == "", "left out keeps it, null clears it")
+    #expect(install == nil && test == "make")
 }
 
 @Test func malformedRepliesFailThatRequestAndMalformedNewsIsDropped() async throws {
