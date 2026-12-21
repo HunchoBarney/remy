@@ -16,6 +16,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     var exitsAfterShutdown = true
     var terminates = true
     var startError: String?
+    /// turn.start goes unanswered until `answerStart()`.
+    var holdStart = false
+    private var heldStart: Int?
     var signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
     private var exitedFlag = false
     private(set) var terminations = 0
@@ -37,9 +40,8 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
         case "turn.start":
             if let startError { return error(id, startError) }
-            let turn = lock.withLock { turns += 1; return "turn-\(turns)" }
-            event("turn.thread", ["turnId": turn, "threadId": params["threadId"] as? String ?? "t3-thread-\(turn)"])
-            reply(id, ["turnId": turn])
+            if holdStart { return lock.withLock { heldStart = id } }
+            begin(id, params)
         case "turn.answer": reply(id, ["accepted": true])
         case "turn.stop":
             if stopConfirms { event("turn.finished", ["turnId": params["turnId"]!, "outcome": "stopped"]) }
@@ -54,6 +56,17 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             if shutdownConfirms, exitsAfterShutdown { lock.withLock { exitedFlag = true } }
         default: error(id, "unsupported")
         }
+    }
+
+    func answerStart() {
+        guard let id = lock.withLock({ heldStart }) else { return }
+        begin(id, [:])
+    }
+
+    private func begin(_ id: Int, _ params: [String: Any]) {
+        let turn = lock.withLock { turns += 1; return "turn-\(turns)" }
+        event("turn.thread", ["turnId": turn, "threadId": params["threadId"] as? String ?? "t3-thread-\(turn)"])
+        reply(id, ["turnId": turn])
     }
 
     func reply(_ id: Int, _ result: [String: Any]) { emit(["id": id, "result": result]) }
@@ -253,6 +266,55 @@ private func perform(_ sessions: CodeSessions, _ command: [String: Any], turnId:
         for await event in events { seen.append(event) }
         #expect(seen == [.thread("t3-thread-turn-1"), .finished(gone ? .crashed : .stopUnconfirmed)])
         #expect(await helper.shutdown() == gone)
+    }
+}
+
+private func pending(_ fake: FakeHelper) async throws {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("turn.start").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(!fake.calls("turn.start").isEmpty)
+}
+
+@Test func aStopSentWhileTheStartIsPendingStopsTheTurnOnceItHasAnId() async throws {
+    let fake = FakeHelper()
+    fake.holdStart = true
+    let helper = CodeHelper(channel: fake)
+    _ = try await helper.start()
+    let runner = helper.runner()
+    let started = Task { await runner.start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task")) }
+    try await pending(fake)
+    let stopping = Task { await runner.stop() }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(fake.calls("turn.stop").isEmpty)
+    fake.answerStart()
+    #expect(await stopping.value)
+    #expect(fake.calls("turn.stop").map { $0["turnId"] as? String } == ["turn-1"])
+    var seen: [CodexEvent] = []
+    for await event in await started.value { seen.append(event) }
+    #expect(seen == [.thread("t3-thread-turn-1"), .finished(.stopped)])
+    #expect(await helper.shutdown())
+}
+
+@Test(arguments: [true, false]) func aStartWithAnUnknownOutcomeEndsTheHelperAndStaysUnconfirmedUntilItIsGone(gone: Bool) async throws {
+    for hangUp in [false, true] {
+        let fake = FakeHelper()
+        fake.holdStart = true
+        fake.terminates = gone
+        let helper = CodeHelper(channel: fake, callLimit: hangUp ? .seconds(60) : .milliseconds(100))
+        _ = try await helper.start()
+        let runner = helper.runner()
+        let started = Task { await runner.start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task")) }
+        try await pending(fake)
+        let stopping = Task { await runner.stop() }
+        if hangUp { fake.hangUp() }
+        var seen: [CodexEvent] = []
+        for await event in await started.value { seen.append(event) }
+        #expect(seen == [.finished(gone ? .crashed : .stopUnconfirmed)])
+        #expect(await stopping.value == gone, "Stop is confirmed only by the helper's exit")
+        #expect(fake.terminations >= 1)
+        #expect(fake.calls("turn.stop").isEmpty)
+        fake.answerStart()
+        await #expect(throws: HelperError(code: "unavailable")) { try await helper.forget(threadId: "t") }
     }
 }
 
