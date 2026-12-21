@@ -254,6 +254,39 @@ test("the Mac may start child runs under its own work only, never deeper or wide
   assert.equal(it.core.work.activeRuns().length, 0);
 });
 
+test("what he starts on the Mac with no connection is in Remy when it's back, and work queued there waits behind it", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "Remy", folders: [{ runner: MAC, folder: "f1", name: "remy" }] } }).made!;
+  it.drop();
+  const ids = () => ({ run: `run_${crypto.randomUUID()}`, thread: `thr_${crypto.randomUUID()}` });
+  const mine = ids();
+  it.mac.begin(mine.run, mine.thread, { by: "me", text: "Fix the header", folder: "f1", access: "write", model: "gpt-6.2", effort: "high" });
+  it.mac.report(mine.run, { type: "message", text: "Also the footer", from: "me" }, { type: "workspace", id: "w9" });
+  it.connect();
+  it.run();
+  const thread = it.object("thread", mine.thread);
+  assert.deepEqual([thread.project, thread.runner, thread.model, thread.workspace?.id, it.object("run", mine.run).access], [project, MAC, "gpt-6.2", "w9", "write"]);
+  assert.deepEqual(it.log(mine.thread).flatMap((body) => body.type === "message" ? [`${body.from}: ${body.text}`] : []), ["me: Fix the header", "me: Also the footer"]);
+  assert.equal(it.mac.runs.get(mine.run)!.active, true, "it was never told to stop");
+  it.mac.report(mine.run, { type: "state", state: "done" });
+  it.run();
+  it.drop();
+  it.change({ op: "thread.send", thread: mine.thread, text: "From the phone" });
+  const next = ids().run;
+  it.mac.begin(next, mine.thread, { by: "me", text: "From the Mac" });
+  it.connect();
+  it.run();
+  assert.deepEqual(it.core.work.activeRuns(mine.thread).filter((run) => run.sent).map((run) => run.id), [next]);
+  it.mac.report(next, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "From the phone");
+  const elsewhere = it.change({ op: "thread.create", title: "Not on this Mac" }).made!;
+  const stray = ids().run;
+  it.mac.begin(stray, elsewhere, { by: "me", text: "Mine" });
+  it.run();
+  assert.equal(it.core.store.get("run", stray), undefined);
+});
+
 test("another device can't report on a run that isn't its own, and a damaged report doesn't block the ones behind it", () => {
   const it = online();
   const { run } = start(it);

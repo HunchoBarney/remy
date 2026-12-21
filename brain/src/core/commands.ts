@@ -59,7 +59,7 @@ const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
 const command = z.union([
   z.discriminatedUnion("op", [
     z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
-      base: line(200).optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
+      base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
     z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
     z.strictObject({ op: z.literal("thread.delete"), thread: id }),
     z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),

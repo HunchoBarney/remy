@@ -16,7 +16,7 @@ const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
   z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional() }),
-  z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000) }),
+  z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
   z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
   z.object({
     type: z.literal("request"), key, kind: z.enum(["approval", "question"]), title: line, expires_at: count.optional(),
@@ -41,11 +41,13 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
-    runs: z.array(z.object({ run: name, active: z.boolean() })).max(1000),
+    runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
   z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional() }),
   z.object({
     type: z.literal("runner.begin"), run: z.string().regex(/^run_[0-9a-f-]{36}$/), thread: z.string().regex(/^thr_[0-9a-f-]{36}$/), parent: name.optional(), title: line, reason: line.optional(),
+    by: z.enum(["me", "agent"]).optional(), text: z.string().min(1).max(64_000).optional(), folder: line.optional(), access: z.enum(["read", "write"]).optional(),
+    model: name.optional(), effort: z.enum(["low", "medium", "high"]).optional(),
   }),
   z.object({ type: z.literal("runner.report"), run: name, seq: z.number().int().positive(), reports: z.array(z.unknown()).min(1).max(MAX_REPORTS) }),
   z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional() }),
@@ -74,6 +76,8 @@ interface Hub {
 export class Runners {
   /** The last command sent to each device on its present connection. */
   private readonly sent = new Map<string, number>();
+  /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
+  private readonly began = new Map<string, Map<string, string>>();
   private readonly fetches = new Map<string, { runner: string; done(part: { text?: string; next?: number; error?: string }): void }>();
 
   constructor(private readonly hub: Hub) {}
@@ -112,7 +116,8 @@ export class Runners {
 
   private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, runs }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
-    const held = new Map(runs.map(({ run, active }) => [run, active]));
+    const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
+    this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
       const about = { kind, name, engines, parallel, folders, online: true, seen_at: store.now };
       const known = store.get("runner", runner);
@@ -142,6 +147,7 @@ export class Runners {
   gone(runner: string): void {
     const { store } = this.hub;
     this.sent.delete(runner);
+    this.began.delete(runner);
     for (const fetch of this.fetches.values()) if (fetch.runner === runner) fetch.done({ error: "That device went offline." });
     const known = store.get("runner", runner);
     if (!known?.online) return;
@@ -168,8 +174,11 @@ export class Runners {
     });
   }
 
-  private begin(runner: string, { run: id, thread, parent, title, reason }: Extract<Sent, { type: "runner.begin" }>): void {
+  private begin(runner: string, message: Extract<Sent, { type: "runner.begin" }>): void {
+    const { run: id, thread, parent, title, reason, text } = message;
+    const his = message.by === "me" && !parent;
     const { store, devices } = this.hub;
+    this.began.get(runner)?.delete(id);
     const known = store.get("run", id);
     if (known?.runner === runner) return void devices.send(runner, { type: "runner.ack", run: id, seq: store.reported(id) });
     try {
@@ -178,6 +187,18 @@ export class Runners {
         const refuse = () => { throw new CoreError("refused", "That work may not start."); };
         if (known || (above && (above.runner !== runner || !isActive(above) || above.stopping || above.depth + 1 > MAX_DEPTH))) refuse();
         const place = store.get("thread", thread);
+        if (his) {
+          if (place && ![place.runner, place.workspace?.runner].includes(runner)) refuse();
+          const { model, effort, access } = message;
+          if (place?.archived) store.set("thread", place, { archived: undefined });
+          else if (!place) {
+            const project = store.all("project").find(({ folders }) => folders.some((folder) => folder.runner === runner && folder.folder === message.folder));
+            work.createThread({ id: thread, title, project: project?.id, runner, model, effort, read_only: access === "read" || undefined });
+          }
+          if (text) work.say(thread, text, "me");
+          work.startRun(thread, { title, text, runner, begun: id, access });
+          return;
+        }
         if (!place) {
           if (!above) refuse();
           const from = store.need("thread", above!.thread);
@@ -235,7 +256,7 @@ export class Runners {
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
         if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason });
         return;
-      case "message": return work.say(run.thread, report.text, "agent", run);
+      case "message": return work.say(run.thread, report.text, report.from ?? "agent", run);
       case "step": {
         const { type, key, ...step } = report;
         return void store.append(run.thread, { type, step: key, ...step }, run.id);
@@ -282,6 +303,10 @@ export class Runners {
       for (const run of active) if (run.sent) {
         busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
         threads.add(run.thread);
+      }
+      for (const [runner, began] of this.began) {
+        busy.set(runner, (busy.get(runner) ?? 0) + began.size);
+        for (const thread of began.values()) threads.add(thread);
       }
       const plans = queued.map((run) => {
         const runner = store.get("runner", run.runner!);

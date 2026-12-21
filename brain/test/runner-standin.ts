@@ -1,7 +1,7 @@
 import type { RunnerCommand, RunnerOutbound, RunnerReport } from "../src/core-contract.ts";
 
 type Start = Extract<RunnerCommand, { op: "start" }>;
-interface Held { active: boolean; next: number; unacked: { seq: number; report: RunnerReport }[] }
+interface Held { active: boolean; begun?: { thread: string }; next: number; unacked: { seq: number; report: RunnerReport }[] }
 
 /**
  * A device at the far end of the runner protocol, keeping what a real one must keep on disk: the commands it accepted,
@@ -23,7 +23,7 @@ export class RunnerStandIn {
 
   hello() {
     this.link?.({ type: "runner.hello", name: this.name, engines: ["codex"], parallel: this.parallel, folders: [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }],
-      runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active }]) => ({ run, active })) });
+      runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) });
   }
 
   hear(message: RunnerOutbound) {
@@ -31,10 +31,15 @@ export class RunnerStandIn {
       case "runner.ready": {
         for (const [run, seq] of Object.entries(message.acked)) this.acked(run, seq);
         message.commands.forEach((command) => this.take(command));
+        this.runs.forEach(({ begun }) => begun && this.link?.(begun));
         return this.runs.forEach((held, run) => this.push(run, held));
       }
       case "runner.command": return this.take(message.command);
-      case "runner.ack": return this.acked(message.run, message.seq);
+      case "runner.ack": {
+        const held = this.runs.get(message.run);
+        if (held) held.begun = undefined;
+        return this.acked(message.run, message.seq);
+      }
       case "runner.ask": return this.hello();
     }
   }
@@ -74,7 +79,8 @@ export class RunnerStandIn {
   }
 
   begin(run: string, thread: string, extra: object = {}) {
-    if (!this.runs.has(run)) this.runs.set(run, { active: true, next: 1, unacked: [] });
-    this.link?.({ type: "runner.begin", run, thread, title: "Started here", ...extra });
+    const begun = { type: "runner.begin", run, thread, title: "Started here", ...extra };
+    if (!this.runs.has(run)) this.runs.set(run, { active: true, begun, next: 1, unacked: [] });
+    this.link?.(begun);
   }
 }

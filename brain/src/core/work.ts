@@ -37,7 +37,9 @@ const listed = <T extends object>(set: Partial<T>, ...keys: (keyof T)[]) => {
 /** `text`: what it is asked to do. */
 export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string;
   /** The run its runner already began by itself. */
-  begun?: string }
+  begun?: string;
+  /** What he chose on the device where he started it. */
+  access?: Run["access"] }
 
 type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
@@ -64,7 +66,7 @@ export class Work {
     return object;
   }
 
-  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "runner" | "base" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
+  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
     store.need("agent", draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
@@ -73,7 +75,7 @@ export class Work {
     const thread = store.add("thread", {
       id: draft.id ?? id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
       project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, runner: draft.runner,
-      base: draft.base, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
+      base: draft.base, include_uncommitted: draft.include_uncommitted, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
     return thread;
@@ -109,7 +111,7 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = store.need("agent", agent ?? thread.agent);
@@ -118,7 +120,7 @@ export class Work {
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const run = begun ?? id("run");
-    const may = thread.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write";
+    const may = access ?? (thread.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
     const started = store.add("run", {
       id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, access: may, sent: begun ? true : undefined,
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
@@ -140,7 +142,7 @@ export class Work {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
       project: project && { id: project.id, name: project.name, repos: project.repos }, folder: project?.folders.find((folder) => folder.runner === run.runner)?.folder,
-      workspace: thread.workspace?.runner === run.runner ? thread.workspace : undefined, base: thread.base, issue: run.issue, parent: run.parent,
+      ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, parent: run.parent,
     });
   }
 

@@ -56,6 +56,8 @@ export interface Thread extends Row {
   runner?: string;
   /** The branch a new workspace starts from; without it, the project's default. */
   base?: string;
+  /** A new workspace also gets his uncommitted changes. */
+  include_uncommitted?: true;
   /** Its runs may only read. */
   read_only?: true;
   /** What he chose for this thread over its agent's own. */
@@ -230,7 +232,7 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
@@ -298,6 +300,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** The thread's own copy to go on in, from an earlier run; otherwise a new one, from `base`. */
       workspace?: Workspace;
       base?: string;
+      /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
+      include_uncommitted?: true;
       issue?: string; parent?: string;
     }
   | { op: "message"; text: string }
@@ -310,7 +314,8 @@ export type RunnerCommand = { command: string; run: string } & (
 /** What happened in a run. `key` is the runner's own name for a request, a result or a step, up to 36 characters. */
 export type RunnerReport =
   | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string }
-  | { type: "message"; text: string }
+  /** With `from`, what he typed on the device itself to a run that is going. */
+  | { type: "message"; text: string; from?: "me" }
   | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
   | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; questions?: Question[]; expires_at?: number }
   /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
@@ -321,16 +326,18 @@ export type RunnerReport =
 
 /** Runner → brain. */
 export type RunnerInbound =
-  /** On every connection, and again whenever its folders or engines change. `runs`: each run it still has reports for or is working on. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; runs: { run: string; active: boolean }[] }
+  /** On every connection, and again whenever its folders or engines change. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; waiting?: string; error?: string }
   /**
-   * A run the runner began by itself: a child agent (`parent`), or a fix for a failing check. It names the run
-   * (`run_` and a UUID) and, for a child with its own conversation, a new thread (`thr_` and a UUID). Answered with
-   * `runner.ack` at 0, or a `stop` command when it may not run. Sending it again changes nothing.
+   * A run that began there: a child agent (`parent`), a fix for a failing check, or one he started on the device
+   * (`by: "me"`, with his `text`), perhaps with no connection. It names the run (`run_` and a UUID) and, for a new
+   * conversation, the thread (`thr_` and a UUID). Answered with `runner.ack` at 0, or a `stop` command when it may
+   * not run. Sending it again changes nothing.
    */
-  | { type: "runner.begin"; run: string; thread: string; parent?: string; title: string; reason?: string }
+  | { type: "runner.begin"; run: string; thread: string; parent?: string; title: string; reason?: string;
+      by?: "me" | "agent"; text?: string; folder?: string; access?: "read" | "write"; model?: string; effort?: Effort }
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
   | { type: "runner.live"; run: string; step?: string; text?: string }
