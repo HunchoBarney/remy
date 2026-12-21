@@ -50,7 +50,7 @@ private struct Fixture {
     }
 
     func make(_ runner: FixtureRunner, owner: UUID? = nil, confirmed: Bool = true) throws -> CodeSessions {
-        try CodeSessions(directory: directory, account: owner ?? account, codex: .ready, editingEnabled: true,
+        try CodeSessions(directory: directory, account: owner ?? account, codex: .ready, editingEnabled: true, openInClaude: true,
                          pick: { project }, confirm: { _ in confirmed }, makeRunner: { runner })
     }
 }
@@ -451,6 +451,27 @@ private actor Presented {
     func add(_ copy: URL) { copies.append(copy) }
 }
 
+@Test func claudeTerminalStaysClosedUnlessOpenInClaudeIsOn() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let presented = Presented()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    present: { await presented.add($0) })
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Task"], revision: picked.revision))
+    let id = try #require(try await waitFor(.running, in: sessions).threads.first?.id)
+    await runner.emit(.finished(.completed))
+    _ = try await waitFor(.completed, in: sessions)
+    await #expect(throws: CodeError.unavailable) {
+        try await sessions.perform(request(["type": "openTerminal", "threadId": id], revision: await sessions.snapshot.revision))
+    }
+    #expect(await presented.copies.isEmpty)
+    #expect(await sessions.close())
+}
+
 @Test func claudeTerminalOpensOnlyAnIdleVerifiedCopy() async throws {
     let trial = try Fixture()
     defer { try? FileManager.default.removeItem(at: trial.directory) }
@@ -458,7 +479,7 @@ private actor Presented {
     let presented = Presented()
     let refuse = Presented()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
-                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    openInClaude: true, pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
                                     present: { copy in
         if await !refuse.copies.isEmpty { throw TerminalRefusal("Stop Claude Code first.") }
         await presented.add(copy)
@@ -508,7 +529,7 @@ private actor TerminalNow {
     let runner = FixtureRunner()
     let now = TerminalNow()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
-                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    openInClaude: true, pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
                                     present: { copy in await now.set(.ready, copy) },
                                     terminal: { (await now.state, await now.workspace) })
     let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))

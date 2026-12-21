@@ -27,6 +27,8 @@ public actor CodeSessions {
     private let compare: @Sendable (Workspace) async throws -> String
     private let present: Present
     private let terminal: Terminal?
+    /// Open in Claude is offered: off until signed native attribution evidence lands (JARA-368).
+    private let openInClaude: Bool
     private let forgetThread: @Sendable (String) async throws -> Bool
     private let finish: @Sendable () async -> Bool
     private let signIn: @Sendable () async throws -> URL
@@ -50,12 +52,12 @@ public actor CodeSessions {
 
     public init(
         directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
-        editingEnabled: Bool = false, pick: @escaping PickFolder,
+        editingEnabled: Bool = false, openInClaude: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
         present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil
     ) throws {
         try self.init(directory: directory, account: account, codex: codex, claude: claude,
-                      editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: makeRunner,
+                      editingEnabled: editingEnabled, openInClaude: openInClaude, pick: pick, confirm: confirm, makeRunner: makeRunner,
                       createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal)
     }
 
@@ -64,12 +66,12 @@ public actor CodeSessions {
     /// is confirmed only once the helper confirms its own shutdown.
     public init(
         directory: URL, account: UUID, helper: CodeHelper, hello: HelperHello, claude: EngineState = .unavailable,
-        editingEnabled: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
+        editingEnabled: Bool = false, openInClaude: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
         present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil,
         open: @escaping @Sendable (URL) async -> Void = { _ in }
     ) throws {
         try self.init(directory: directory, account: account, codex: hello.auth.engine, claude: claude,
-                      editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: { helper.runner() },
+                      editingEnabled: editingEnabled, openInClaude: openInClaude, pick: pick, confirm: confirm, makeRunner: { helper.runner() },
                       createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal,
                       forgetThread: { try await helper.forget(threadId: $0) }, finish: { await helper.shutdown() },
                       signIn: { try await helper.connect() }, signOut: { try await helper.disconnect() }, open: open,
@@ -82,12 +84,12 @@ public actor CodeSessions {
     /// starting while a wake starts one.
     public init(
         directory: URL, account: UUID, link: HelperLink, claude: EngineState = .unavailable,
-        editingEnabled: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
+        editingEnabled: Bool = false, openInClaude: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
         present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil,
         open: @escaping @Sendable (URL) async -> Void = { _ in }
     ) throws {
         try self.init(directory: directory, account: account, codex: .unavailable, claude: claude,
-                      editingEnabled: editingEnabled, pick: pick, confirm: confirm,
+                      editingEnabled: editingEnabled, openInClaude: openInClaude, pick: pick, confirm: confirm,
                       makeRunner: { HelperTurn { try await link.helper() } },
                       createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal,
                       forgetThread: { try await link.helper().forget(threadId: $0) }, finish: { await link.shutdown() },
@@ -105,7 +107,7 @@ public actor CodeSessions {
 
     init(
         directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
-        editingEnabled: Bool = false, pick: @escaping PickFolder,
+        editingEnabled: Bool = false, openInClaude: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
         createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace,
         compare: @escaping @Sendable (Workspace) async throws -> String = { try $0.patch() },
@@ -125,6 +127,7 @@ public actor CodeSessions {
         self.compare = compare
         self.present = present
         self.terminal = terminal
+        self.openInClaude = openInClaude
         self.forgetThread = forgetThread
         self.finish = finish
         self.signIn = signIn
@@ -250,6 +253,7 @@ public actor CodeSessions {
             snapshot.threads[i].diff = patch
             snapshot.threads[i].baseline = String(session.workspace.baseline.prefix(8))
         case .openTerminal(let id):
+            guard openInClaude else { throw CodeError.unavailable }
             guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), !opening.contains(id), let i = position(id),
                   !snapshot.threads[i].status.active
             else { throw CodeError.stale }
