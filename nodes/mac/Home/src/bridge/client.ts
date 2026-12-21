@@ -182,6 +182,7 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private retiredConfirms = new Set<string>()
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -338,7 +339,9 @@ export class RemyClient {
     this.requested.clear()
     this.cancelReads("load-memory", "memory-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
     for (const [id, target] of this.pending) {
-      if (id.startsWith("home-") || this.feedWrites.has(id) || target.startsWith(FEED_DETAIL_PREFIX) || target.startsWith("confirm-")) {
+      const confirmation = target === `confirm-${id}`
+      if (confirmation) this.retiredConfirms.add(id)
+      if (id.startsWith("home-") || this.feedWrites.has(id) || target.startsWith(FEED_DETAIL_PREFIX) || confirmation) {
         this.pending.delete(id)
         this.release(target)
       }
@@ -853,6 +856,13 @@ export class RemyClient {
       this.pending.delete(message.id)
     }
     const id = "id" in message ? message.id : undefined
+    if (id && this.retiredConfirms.has(id)) {
+      if (message.type === "confirm") this.retiredConfirms.delete(id)
+      else if (message.type === "error" || message.type === "confirm.cleared") {
+        this.retiredConfirms.delete(id)
+        return
+      }
+    }
     const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-/)?.[1]
     if (generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined

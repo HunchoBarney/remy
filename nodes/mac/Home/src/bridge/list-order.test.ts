@@ -354,3 +354,19 @@ it("drops a prior Home’s composer and confirmation without replaying its searc
   expect(client.state.catchups).toEqual({})
   expect(client.state.composerDraft).toBe("New prompt")
 })
+
+it("never routes an old confirmation error to Chat after reset", () => {
+  const { client, receive } = open()
+  const decline = (id: string) => {
+    receive({ type: "confirm", id, kind: "send", prompt: "Send?", expires_at: Date.now() + 60_000 })
+    client.answerConfirm(id, false)
+  }
+  decline("abc")
+  receive({ type: "snapshot.clear" })
+  receive({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
+  receive({ type: "error", id: "abc", error: "confirmation_changed" })
+  expect(client.state.errors).toEqual({})
+  decline("current")
+  receive({ type: "error", id: "current", error: "Check again" })
+  expect(client.state.errors).toEqual({ "confirm-current": "Check again" })
+})
