@@ -1,0 +1,1108 @@
+import { toast } from "sonner"
+import { MAIL_CAPABILITY, SEND_HOLD_MS } from "@/lib/mail"
+import type { MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailView } from "@/lib/mail"
+import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
+import { mailMatcher } from "@/lib/mail-search"
+import type { RemyState } from "./client"
+import type { Inbound } from "./types"
+
+type Answer<T extends MailAnswer["type"]> = Extract<MailAnswer, { type: T }>
+type Ask = MailRequest extends infer R ? (R extends { id: string } ? Omit<R, "id"> : never) : never
+type Place = { account: string; id: string }
+
+/** offline and timeout: nobody answered. answer: Gmail or Remy said no. gone: he signed out or removed the mailbox, so nothing shows. */
+export class MailError extends Error {
+  constructor(message: string, readonly kind: "offline" | "timeout" | "answer" | "gone") { super(message) }
+}
+
+/** What one part of Remy's sorting shows of the list it's over. */
+export type Sorted = "reply" | "matters" | "people" | "plans" | "bills" | "updates" | "promotions"
+
+export interface MailList {
+  view: MailView
+  account?: string
+  sorted?: Sorted
+  rows: MailRow[]
+  /** Nothing has arrived yet. */
+  loading: boolean
+  /** Mailboxes still being read while the others show. */
+  waiting: string[]
+  errors: { account: string; error: string }[]
+  /** The whole list couldn't be asked for. */
+  error?: string
+  more: boolean
+  loadingMore: boolean
+}
+
+export interface OpenThread { thread?: MailThread; loading: boolean; error?: string }
+
+export interface Composer {
+  key: string
+  kind: "reply" | "all" | "forward" | "new"
+  account: string
+  to: string[]
+  cc: string[]
+  bcc: string[]
+  subject: string
+  text: string
+  thread?: string
+  forward?: string
+  draft?: string
+  /** What he had written before Remy's words took its place. */
+  before?: string
+  saved?: "saving" | "saved" | "failed"
+  /** Shown as the centred card rather than under a conversation. */
+  card?: boolean
+}
+
+export interface MailState {
+  on: boolean
+  online: boolean
+  accounts: MailAccount[] | null
+  accountsError?: string
+  /** The mailbox he picked; none means all of them. */
+  mailbox?: string
+  list: MailList
+  search: string
+  open?: Place
+  cursor?: string
+  selected: ReadonlySet<string>
+  outbox: MailOut[]
+  composers: Record<string, Composer>
+  revision: number
+}
+
+interface Box { rows: MailRow[]; next?: string; oldest: number; error?: string }
+interface Cached { view: MailView; account?: string; boxes: Map<string, Box>; asked: number; loading?: { id: string; accounts?: string[]; seen: Set<string> }; more?: { id: string; accounts: string[]; seen: Set<string> }; error?: string }
+interface Op { rows: Map<string, MailRow>; changes: MailChange[]; done: Promise<unknown> }
+interface Pending { account?: string; read: boolean; take(message: MailAnswer): boolean; done(): void; fail(error: MailError): void; timer: ReturnType<typeof setTimeout> }
+interface Step { rows: MailRow[]; changes: MailChange[] }
+
+const INBOX: MailView = { label: "INBOX" }
+const LISTS = 12
+const THREADS = 60
+const SECOND = 1_000
+const WAIT: Record<MailRequest["type"], number> = {
+  "mail.accounts": 30 * SECOND, "mail.list": 30 * SECOND, "mail.thread": 30 * SECOND, "mail.body": 30 * SECOND, "mail.file": 60 * SECOND,
+  "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND,
+  "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
+}
+const READS = new Set<MailRequest["type"]>(["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox"])
+
+const listKey = (view: MailView, account?: string) => JSON.stringify([view.label ?? "", view.query ?? "", account ?? ""])
+const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], errors: [], more: false, loadingMore: false }
+const initial: MailState = { on: false, online: false, accounts: null, list: none, search: "", selected: new Set(), outbox: [], composers: {}, revision: 0 }
+
+const kinds: Record<Sorted, (row: MailRow) => boolean> = {
+  reply: (row) => row.sort?.reply === "yes",
+  matters: (row) => row.sort?.matters === true,
+  people: (row) => row.sort?.kind === "person",
+  plans: (row) => ["travel", "event", "appointment", "invite"].includes(row.sort?.kind ?? ""),
+  bills: (row) => ["bill", "renewal"].includes(row.sort?.kind ?? ""),
+  updates: (row) => ["delivery", "account", "notification"].includes(row.sort?.kind ?? ""),
+  promotions: (row) => ["promotion", "newsletter", "outreach"].includes(row.sort?.kind ?? ""),
+}
+
+const said = (change: MailChange, name?: string) => typeof change === "object" ? (change.on ? "Labelled " : "Removed ") + (name ?? "label")
+  : ({ archive: "Archived", inbox: "Moved to Inbox", trash: "Moved to Trash", untrash: "Moved to Inbox", spam: "Marked as spam", not_spam: "Moved to Inbox", read: "Marked read", unread: "Marked unread", star: "Starred", unstar: "Star removed" })[change]
+const doing = (change: MailChange) => typeof change === "object" ? "change the label"
+  : ({ archive: "archive", inbox: "move to Inbox", trash: "move to Trash", untrash: "take it out of Trash", spam: "mark as spam", not_spam: "take it out of Spam", read: "mark read", unread: "mark unread", star: "star", unstar: "remove the star" })[change]
+const quietly = new Set<MailChange>(["read", "unread", "star", "unstar"])
+
+/**
+ * All of Mail while Home is open, in memory only: nothing here is written to the saved Home or to storage, and it all goes
+ * when he signs out. A change shows at once as an overlay on what Gmail last said, so a refused one simply comes off.
+ */
+export class MailDesk {
+  private state = initial
+  private listeners = new Set<() => void>()
+  private session = crypto.getRandomValues(new Uint32Array(2)).join("-")
+  private seq = 0
+  private pending = new Map<string, Pending>()
+  private lists = new Map<string, Cached>()
+  private current = listKey(INBOX)
+  private known = new Map<string, MailRow>()
+  private ops: Op[] = []
+  /** Changes Gmail has made, with when, for answers that were already on their way and still show the mail as it was. */
+  private settled: { seq: number; keys: Set<string>; changes: MailChange[] }[] = []
+  private shifts: { seq: number; at: [string, string, number][]; op: Op }[] = []
+  private history: { text: string; steps: Step[] }[] = []
+  private threads = new Map<string, OpenThread & { asked?: Promise<MailThread | undefined> }>()
+  private files = new Map<string, Promise<Answer<"mail.file">>>()
+  private connected: Set<string> | null = null
+  private retired = new Map<string, { left: boolean }>()
+  private accountsAsked = 0
+  private started = false
+  private held = false
+  private heard = false
+  private sends = new Set<string>()
+  private local = new Map<string, MailOut>()
+  private saves = new Map<string, { next?: MailCompose; running: Promise<string | undefined> }>()
+  /** Where he had scrolled each list to, by its key. */
+  readonly scroll = new Map<string, number>()
+  /** Senders whose pictures he asked for, until Home closes. */
+  readonly pictures = new Set<string>()
+  private send: (message: MailRequest) => void
+
+  constructor(send: (message: MailRequest) => void) {
+    this.send = send
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  snapshot = () => this.state
+
+  private set(change: Partial<MailState>) {
+    this.state = { ...this.state, ...change, revision: this.state.revision + 1 }
+    this.listeners.forEach((listener) => listener())
+  }
+
+  /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings">) {
+    if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
+    const on = !this.held && home.features.includes(MAIL_CAPABILITY)
+    const online = home.connection === "online"
+    if (home.loaded.apps) this.follow(home.apps)
+    if (online !== this.state.online || on !== this.state.on) {
+      const dropped = this.state.online && !online
+      this.set({ on, online })
+      if (dropped) this.fail((entry) => entry.read, new MailError("Offline", "offline"))
+      if (on && online) this.begin()
+    }
+  }
+
+  private follow(apps: RemyState["apps"]) {
+    const accounts = apps.find((app) => app.slug === "gmail")?.accounts
+    const linked = apps.some((app) => app.slug === "gmail")
+    const next = accounts ? new Set(accounts.filter((account) => !account.removal).map((account) => account.key)) : linked ? null : new Set<string>()
+    for (const [key, entry] of this.retired) {
+      if (!next?.has(key)) entry.left = true
+      else if (entry.left) this.retired.delete(key)
+    }
+    const before = this.connected
+    this.connected = next
+    if (!next) return
+    const seen = new Set([...(this.state.accounts ?? []).map((account) => account.key), ...(before ?? []), ...[...this.known.values()].map((row) => row.account)])
+    for (const key of seen) if (!next.has(key)) this.retire(key)
+    if (this.state.accounts && [...next].some((key) => !before?.has(key) && !this.state.accounts!.some((account) => account.key === key))) this.reload()
+  }
+
+  private allows(account: string) {
+    return !this.retired.has(account) && (!this.connected || this.connected.has(account))
+  }
+
+  /** A removal the brain pushed: the mailbox it names goes, or, when Home can't tell which it was, all mail until Gmail is asked again. */
+  removed(slug: string, key?: string) {
+    if (slug !== "gmail") return
+    if (key) return this.retire(key)
+    const { on, online } = this.state
+    this.wipe()
+    this.set({ on, online })
+    if (on && online) this.begin()
+  }
+
+  private retire(key: string) {
+    if (!this.retired.has(key)) this.retired.set(key, { left: !this.connected?.has(key) })
+    this.fail((entry) => entry.account === key, new MailError("Mailbox removed", "gone"))
+    const mine = (id: string) => id.startsWith(key + ":")
+    for (const map of [this.known, this.threads, this.files]) for (const id of map.keys()) if (mine(id)) map.delete(id)
+    for (const [id, list] of this.lists) {
+      if (list.account === key) this.lists.delete(id)
+      list.boxes.delete(key)
+      for (const asked of [list.loading, list.more]) if (asked) asked.accounts = asked.accounts?.filter((account) => account !== key)
+    }
+    for (const op of this.ops) for (const id of op.rows.keys()) if (mine(id)) op.rows.delete(id)
+    this.shifts = this.shifts.map((shift) => ({ ...shift, at: shift.at.filter(([account]) => account !== key) }))
+    this.history = this.history.map((entry) => ({ ...entry, steps: entry.steps.map((step) => ({ ...step, rows: step.rows.filter((row) => row.account !== key) })) }))
+      .filter((entry) => entry.steps.some((step) => step.rows.length))
+    for (const [id, out] of this.local) if (out.account === key) this.local.delete(id)
+    const s = this.state
+    const rest = s.accounts?.filter((account) => account.key !== key) ?? null
+    const composers = Object.fromEntries(Object.entries(s.composers).flatMap(([id, composer]) => {
+      if (composer.account !== key) return [[id, composer]]
+      const other = composer.kind === "new" ? rest?.[0] : undefined
+      return other ? [[id, { ...composer, account: other.key, draft: undefined }]] : []
+    }))
+    if (this.lists.get(this.current) === undefined) {
+      const { view, sorted } = s.list
+      this.current = listKey(view.label?.startsWith("Label_") ? INBOX : view)
+      this.state = { ...s, list: { ...s.list, view: view.label?.startsWith("Label_") ? INBOX : view, account: undefined, sorted } }
+      if (!this.lists.has(this.current) && this.state.on && this.state.online && rest?.length) this.ensure(this.state.list.view)
+    }
+    this.show({
+      accounts: rest, composers, outbox: s.outbox.filter((out) => out.account !== key),
+      ...(s.mailbox === key && { mailbox: undefined }),
+      ...(s.open?.account === key && { open: undefined }),
+      ...(s.cursor && mine(s.cursor) && { cursor: undefined }),
+      selected: new Set([...s.selected].filter((id) => !mine(id))),
+    })
+  }
+
+  private wipe() {
+    const gone = new MailError("Signed out", "gone")
+    this.fail(() => true, gone)
+    this.session = crypto.getRandomValues(new Uint32Array(2)).join("-")
+    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.scroll, this.retired]) map.clear()
+    this.ops = []
+    this.settled = []
+    this.shifts = []
+    this.history = []
+    this.sends.clear()
+    this.pictures.clear()
+    this.current = listKey(INBOX)
+    this.started = this.heard = false
+    this.accountsAsked = 0
+    this.untoast()
+    this.state = { ...initial, revision: this.state.revision }
+  }
+
+  /** Signed out or another home: everything goes, and answers still on their way are ignored. */
+  clear() {
+    this.held = true
+    this.connected = null
+    this.wipe()
+    this.set({})
+  }
+
+  private begin() {
+    if (this.started) {
+      for (const out of this.local.values()) if (out.state === "sending") void this.settleSend(out.key)
+      void this.loadOutbox()
+      if (!this.state.accounts) void this.accounts().catch(() => {})
+      this.refresh()
+      return
+    }
+    this.started = true
+    const session = this.session
+    const warm = () => {
+      if (session !== this.session || !this.state.on) return
+      void this.accounts().catch(() => {})
+      void this.loadOutbox()
+      this.ensure(INBOX)
+      this.show()
+    }
+    if (globalThis.requestIdleCallback) globalThis.requestIdleCallback(warm, { timeout: 2_000 })
+    else setTimeout(warm, 400)
+  }
+
+  private ask<T extends MailAnswer["type"]>(message: Ask, type: T, each?: (answer: Answer<T>) => boolean): Promise<Answer<T>> {
+    const account = "account" in message ? message.account : "compose" in message ? message.compose.account : undefined
+    if (!this.state.on) return Promise.reject(new MailError("Mail isn't available", "gone"))
+    if (account && !this.allows(account)) return Promise.reject(new MailError("Mailbox removed", "gone"))
+    if (!this.state.online) return Promise.reject(new MailError("Offline", "offline"))
+    const id = `mail-${this.session}-${++this.seq}`
+    return new Promise((resolve, reject) => {
+      const end = () => {
+        clearTimeout(entry.timer)
+        this.pending.delete(id)
+      }
+      const entry: Pending = {
+        account, read: READS.has(message.type),
+        timer: setTimeout(() => entry.fail(new MailError("Gmail didn't answer", "timeout")), WAIT[message.type]),
+        take: (answer) => {
+          if (answer.type !== type) return false
+          if (each && !each(answer as Answer<T>)) return true
+          end()
+          resolve(answer as Answer<T>)
+          return true
+        },
+        done: () => { end(); resolve({ type } as Answer<T>) },
+        fail: (error) => { end(); reject(error) },
+      }
+      this.pending.set(id, entry)
+      this.send({ ...message, id } as MailRequest)
+    })
+  }
+
+  private fail(which: (entry: Pending) => boolean, error: MailError) {
+    for (const entry of [...this.pending.values()]) if (which(entry)) entry.fail(error)
+  }
+
+  /** Takes every mail answer, and the errors to Mail's own requests, so a late one never reaches the rest of Home. */
+  receive(message: Inbound): boolean {
+    if (message.type === "error" || message.type === "ok") {
+      if (!message.id?.startsWith("mail-")) return false
+      const entry = this.pending.get(message.id)
+      if (message.type === "error") entry?.fail(new MailError(message.error || "That didn't work", "answer"))
+      else entry?.done()
+      return true
+    }
+    if (!message.type.startsWith("mail.")) return false
+    const answer = message as MailAnswer
+    if (answer.type === "mail.outbox" && !answer.id) {
+      if (this.heard) this.takeOutbox(answer.items)
+      return true
+    }
+    if (answer.id) this.pending.get(answer.id)?.take(answer)
+    return true
+  }
+
+  accounts(fresh = false): Promise<MailAccount[]> {
+    if (this.state.accounts && !fresh) return Promise.resolve(this.state.accounts)
+    const at = ++this.seq
+    this.accountsAsked = Date.now()
+    return this.ask({ type: "mail.accounts" }, "mail.accounts").then(({ accounts }) => {
+      const allowed = accounts.filter((account) => this.allows(account.key))
+      this.shifts = this.shifts.filter((shift) => shift.seq > at)
+      this.set({ accounts: allowed, accountsError: undefined })
+      return allowed
+    }, (error: MailError) => {
+      if (error.kind !== "gone" && !this.state.accounts) this.set({ accountsError: error.message })
+      throw error
+    })
+  }
+
+  private reload() {
+    void this.accounts(true).catch(() => {})
+    for (const [key, list] of this.lists) if (!list.account) key === this.current ? this.refresh() : this.lists.delete(key)
+  }
+
+  /** How many unread conversations a label shows, counting what he has just read or moved. */
+  unread(label: string, account?: string) {
+    let count = 0
+    for (const box of this.state.accounts ?? []) {
+      if (account && box.key !== account) continue
+      count += box.labels.find((entry) => entry.id === label)?.unread ?? 0
+      for (const shift of this.shifts) for (const [key, id, by] of shift.at) if (key === box.key && id === label) count += by
+    }
+    return Math.max(0, count)
+  }
+
+  address(account: string) {
+    return this.state.accounts?.find((box) => box.key === account)?.address
+  }
+
+  labelName(account: string, id: string) {
+    return this.state.accounts?.find((box) => box.key === account)?.labels.find((label) => label.id === id)?.name
+  }
+
+  // Lists
+
+  private ensure(view: MailView, account?: string) {
+    const key = listKey(view, account)
+    const cached = this.lists.get(key)
+    if (cached) {
+      this.lists.delete(key)
+      this.lists.set(key, cached)
+      if (!cached.loading && Date.now() - cached.asked > 15_000) this.read(key, cached)
+      return cached
+    }
+    const list: Cached = { view, account, boxes: new Map(), asked: 0 }
+    this.lists.set(key, list)
+    for (const old of this.lists.keys()) {
+      if (this.lists.size <= LISTS) break
+      if (old !== this.current && old !== key && old !== listKey(INBOX)) this.lists.delete(old)
+    }
+    this.read(key, list)
+    return list
+  }
+
+  /** Puts a list on screen: at once when it's been read before, and then again from Gmail. */
+  open(view: MailView, account?: string, sorted?: Sorted) {
+    const key = listKey(view, account)
+    const same = key === this.current && sorted === this.state.list.sorted
+    clearTimeout(this.searching)
+    if (!view.query) this.before = undefined
+    this.current = key
+    this.state = { ...this.state, list: { ...none, view, account, sorted } }
+    if (this.state.on && this.state.online) this.ensure(view, account)
+    this.show(same ? {} : { selected: new Set(), search: view.query ?? "", cursor: undefined, open: undefined })
+  }
+
+  /** All mailboxes, or one: the folder he's in stays, a label of one mailbox doesn't. */
+  pick(mailbox?: string) {
+    const { view, sorted } = this.state.list
+    this.set({ mailbox })
+    this.open(view.label?.startsWith("Label_") ? INBOX : view, mailbox, sorted)
+  }
+
+  get listId() { return this.current + (this.state.list.sorted ?? "") }
+
+  private expected(account?: string) {
+    return account ? [account] : [...(this.connected ?? this.state.accounts?.map((box) => box.key) ?? [])]
+  }
+
+  private read(key: string, list: Cached, only?: string[]) {
+    const at = ++this.seq
+    const asked = { id: String(at), accounts: only ?? (list.account ? [list.account] : undefined), seen: new Set<string>() }
+    list.loading = asked
+    list.asked = Date.now()
+    list.error = undefined
+    const mine = () => this.lists.get(key) === list && list.loading === asked
+    this.ask({ type: "mail.list", ...(asked.accounts && { accounts: asked.accounts }), view: list.view }, "mail.page", ({ page, left }) => {
+      if (page && mine() && this.allows(page.account)) {
+        asked.seen.add(page.account)
+        const old = list.boxes.get(page.account)
+        if (page.error) list.boxes.set(page.account, { rows: old?.rows ?? [], next: old?.next, oldest: old?.oldest ?? Infinity, error: page.error })
+        else list.boxes.set(page.account, this.head(old, this.catchUp(page.rows, at, list.view), page.next))
+        this.show()
+      }
+      return left <= 0
+    }).then(() => {
+      if (!mine()) return
+      list.loading = undefined
+      this.show()
+    }, (error: MailError) => {
+      if (!mine()) return
+      list.loading = undefined
+      if (error.kind === "gone") return
+      const missed = (asked.accounts ?? this.expected()).filter((account) => !asked.seen.has(account))
+      if (!list.boxes.size) list.error = error.message
+      else for (const account of missed) {
+        const old = list.boxes.get(account)
+        list.boxes.set(account, { rows: old?.rows ?? [], next: old?.next, oldest: old?.oldest ?? Infinity, error: error.message })
+      }
+      this.show()
+    })
+    this.show()
+  }
+
+  /** Page one again: what it covers is replaced, what's older stays, unless so much arrived that the two no longer meet. */
+  private head(old: Box | undefined, rows: MailRow[], next?: string): Box {
+    const oldest = rows.reduce((least, row) => Math.min(least, row.at), Infinity)
+    const fresh = this.joined(rows)
+    if (!old?.rows.length || !next || !rows.some((row) => old.rows.some((was) => was.id === row.id))) return { rows: fresh, next, oldest }
+    const before = new Map(old.rows.map((row) => [row.id, row]))
+    const here = new Set(fresh.map((row) => row.id))
+    return {
+      rows: [...fresh.map((row) => before.has(row.id) ? joinRows(row, before.get(row.id)!, false) : row), ...old.rows.filter((row) => !here.has(row.id) && row.at < oldest)],
+      next: old.oldest < oldest || !old.next ? old.next : next, oldest: Math.min(old.oldest, oldest),
+    }
+  }
+
+  private joined(rows: MailRow[]) {
+    const byId = new Map<string, MailRow>()
+    for (const row of rows) byId.set(row.id, byId.has(row.id) ? joinRows(byId.get(row.id)!, row, true) : row)
+    return [...byId.values()]
+  }
+
+  private catchUp(rows: MailRow[], asked: number, view: MailView) {
+    return rows.filter((row) => this.allows(row.account)).flatMap((row) => {
+      for (const entry of this.settled) for (const change of entry.seq > asked && entry.keys.has(mailKey(row)) ? entry.changes : []) {
+        if (leaves(view, change)) return []
+        row = changeRow(row, change)
+      }
+      return [row]
+    })
+  }
+
+  /** Reads page one of what's on screen again, and the mailboxes' counts when they're old. */
+  refresh() {
+    const list = this.lists.get(this.current)
+    if (!this.state.on || !this.state.online) return
+    if (!list) this.ensure(this.state.list.view, this.state.list.account)
+    else if (!list.loading) this.read(this.current, list)
+    if (Date.now() - this.accountsAsked > 45_000) void this.accounts(true).catch(() => {})
+  }
+
+  retry(account?: string) {
+    const list = this.lists.get(this.current)
+    if (this.state.accountsError) void this.accounts(true).catch(() => {})
+    if (!list) return this.refresh()
+    if (list.loading) return
+    this.read(this.current, list, account ? [account] : undefined)
+  }
+
+  /** The next page, from the mailboxes the merged list can't go further without. */
+  more() {
+    const key = this.current
+    const list = this.lists.get(key)
+    if (!list || list.more || !this.state.online) return
+    const cut = this.cut(list)
+    const boxes = [...list.boxes].filter(([, box]) => box.next && (box.error || box.rows.filter((row) => row.at < cut).length < 10))
+    if (!boxes.length) return
+    const at = ++this.seq
+    const asked = { id: String(at), accounts: boxes.map(([account]) => account), seen: new Set<string>() }
+    const cursors = Object.fromEntries(boxes.map(([account, box]) => [account, box.next!]))
+    list.more = asked
+    const mine = () => this.lists.get(key) === list && list.more === asked
+    this.ask({ type: "mail.list", accounts: asked.accounts, view: list.view, cursors }, "mail.page", ({ page, left }) => {
+      const box = page && list.boxes.get(page.account)
+      if (page && box && mine() && this.allows(page.account) && box.next === cursors[page.account]) {
+        asked.seen.add(page.account)
+        if (page.error) list.boxes.set(page.account, { ...box, error: page.error })
+        else {
+          const rows = this.catchUp(page.rows, at, list.view)
+          list.boxes.set(page.account, {
+            rows: this.joined([...box.rows, ...rows]), next: page.next,
+            oldest: rows.reduce((least, row) => Math.min(least, row.at), box.oldest),
+          })
+        }
+        this.show()
+      }
+      return left <= 0
+    }).then(() => {
+      if (!mine()) return
+      list.more = undefined
+      this.show()
+    }, (error: MailError) => {
+      if (!mine()) return
+      list.more = undefined
+      if (error.kind === "gone") return
+      for (const account of asked.accounts) {
+        const box = list.boxes.get(account)
+        if (box && !asked.seen.has(account)) list.boxes.set(account, { ...box, error: error.message })
+      }
+      this.show()
+    })
+    this.show()
+  }
+
+  /** The time below which a mailbox that has more to send could still have newer mail than what the others already show. */
+  private cut(list: Cached) {
+    let cut = -Infinity
+    for (const box of list.boxes.values()) if (box.next && !box.error) cut = Math.max(cut, box.oldest)
+    return cut
+  }
+
+  /** What Home already has that matches a search, so results show before Gmail answers. */
+  private here({ view, account }: Pick<Cached, "view" | "account">) {
+    const match = view.query && !view.label ? mailMatcher(view.query, Date.now()) : null
+    if (!match) return []
+    return [...this.known.values()].filter((row) => (!account || row.account === account) && !inLabel(row, "TRASH") && !inLabel(row, "SPAM") && match(row))
+  }
+
+  private rowsOf(list: Cached, sorted?: Sorted) {
+    const cut = this.cut(list)
+    const rows = new Map<string, MailRow>()
+    for (const box of list.boxes.values()) for (const row of box.rows) {
+      if (row.at >= cut) rows.set(mailKey(row), row)
+      this.known.set(mailKey(row), row)
+    }
+    for (const row of this.here(list)) if (row.at >= cut && !rows.has(mailKey(row))) rows.set(mailKey(row), row)
+    for (const op of this.ops) for (const [key, before] of op.rows) for (const change of op.changes) {
+      const row = rows.get(key)
+      if (row) leaves(list.view, change) ? rows.delete(key) : rows.set(key, changeRow(row, change))
+      else if (enters(list.view, change, before) && (!list.account || list.account === before.account) && before.at >= cut) rows.set(key, this.project(this.known.get(key) ?? before))
+    }
+    const all = [...rows.values()]
+    return (sorted ? all.filter(kinds[sorted]) : all).sort(newestFirst)
+  }
+
+  private project(row: MailRow) {
+    const key = mailKey(row)
+    return this.ops.reduce((now, op) => op.rows.has(key) ? op.changes.reduce(changeRow, now) : now, row)
+  }
+
+  /** A conversation as it now stands, his unconfirmed changes included. */
+  row(key: string) {
+    const row = this.known.get(key)
+    return row && this.project(row)
+  }
+
+  /** Every conversation Home has read, for finding people and for search. */
+  all() { return [...this.known.values()] }
+
+  /** How much of the list on screen each part of Remy's sorting holds. */
+  sorting() {
+    const list = this.lists.get(listKey(INBOX, this.state.mailbox))
+    const rows = list ? this.rowsOf(list) : []
+    return (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: rows.filter(kinds[id]).length })).filter((entry) => entry.count)
+  }
+
+  private show(change: Partial<MailState> = {}) {
+    const list = this.lists.get(this.current)
+    const { view, account, sorted } = this.state.list
+    const boxes = list ? [...list.boxes] : []
+    const next: MailList = list ? {
+      view, account, sorted, rows: this.rowsOf(list, sorted),
+      loading: !boxes.length && list.loading !== undefined,
+      waiting: list.loading && boxes.length ? (list.loading.accounts ?? this.expected()).filter((key) => !list.boxes.has(key)) : [],
+      errors: boxes.flatMap(([key, box]) => box.error ? [{ account: key, error: box.error }] : []),
+      error: list.error,
+      more: boxes.some(([, box]) => box.next !== undefined),
+      loadingMore: list.more !== undefined,
+    } : {
+      ...none, view, account, sorted, rows: this.here({ view, account }).map((row) => this.project(row)).sort(newestFirst),
+      loading: this.state.on && this.state.online, error: this.state.online ? undefined : "Offline",
+    }
+    this.set({ ...change, list: next })
+  }
+
+  // Search
+
+  private searching?: ReturnType<typeof setTimeout>
+  private before?: { view: MailView; account?: string; sorted?: Sorted }
+
+  /** Shows what's already here that matches as he types, then asks Gmail once he pauses, or at once when he presses Return. */
+  search(query: string, now = false) {
+    clearTimeout(this.searching)
+    const { view, account, sorted } = this.state.list
+    const text = query.trim()
+    if (!text) {
+      const back = this.before
+      this.before = undefined
+      if (back) this.open(back.view, back.account, back.sorted)
+      return this.set({ search: "" })
+    }
+    if (!view.query) this.before = { view, account, sorted }
+    const from = this.before?.view.label
+    const next: MailView = { query: text, ...((from === "TRASH" || from === "SPAM") && { label: from }) }
+    const scope = this.state.mailbox
+    const key = listKey(next, scope)
+    this.current = key
+    this.state = { ...this.state, list: { ...none, view: next, account: scope }, search: query, selected: new Set(), ...(view.query !== text && { cursor: undefined, open: undefined }) }
+    const run = () => {
+      if (this.current !== key) return
+      this.lists.delete(key)
+      this.ensure(next, scope)
+    }
+    if (now) return run()
+    this.show()
+    if (!this.lists.has(key)) this.searching = setTimeout(run, 350)
+  }
+
+  /** Mail for another page, such as a contact's, without touching the list on screen. Its errors name mailboxes that couldn't be read. */
+  async find(query: string, limit = 20): Promise<{ rows: MailRow[]; errors: string[] }> {
+    const rows: MailRow[] = []
+    const errors: string[] = []
+    let cursors: Record<string, string> | undefined
+    for (let page = 0; page < 3; page++) {
+      const at = ++this.seq
+      const next: Record<string, string> = {}
+      try {
+        await this.ask({ type: "mail.list", view: { query }, ...(cursors && { accounts: Object.keys(cursors), cursors }) }, "mail.page", ({ page: part, left }) => {
+          if (part && this.allows(part.account)) {
+            rows.push(...this.catchUp(part.rows, at, { query }))
+            if (part.next) next[part.account] = part.next
+            if (part.error) errors.push([(this.state.accounts?.length ?? 0) > 1 && this.address(part.account), part.error].filter(Boolean).join(": "))
+          }
+          return left <= 0
+        })
+      } catch (error) {
+        if ((error as MailError).kind !== "gone") errors.push((error as MailError).message)
+        break
+      }
+      if (this.merge(rows).length >= limit || !Object.keys(next).length) break
+      cursors = next
+    }
+    const found = this.merge(rows).filter((row) => this.allows(row.account)).map((row) => {
+      if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
+      return this.project(row)
+    })
+    return { rows: found.slice(0, limit), errors: [...new Set(errors)] }
+  }
+
+  private merge(rows: MailRow[]) {
+    const byKey = new Map<string, MailRow>()
+    for (const row of rows) byKey.set(mailKey(row), byKey.has(mailKey(row)) ? joinRows(byKey.get(mailKey(row))!, row, true) : row)
+    return [...byKey.values()].sort(newestFirst)
+  }
+
+  // Conversations
+
+  threadOf(place?: Place): OpenThread {
+    return (place && this.threads.get(mailKey(place))) ?? { loading: false }
+  }
+
+  /** Reads a conversation, or answers from memory while it still has every message the list knows of. */
+  thread(account: string, id: string, fresh = false): Promise<MailThread | undefined> {
+    const key = mailKey({ account, id })
+    const held = this.threads.get(key)
+    if (held?.asked) return held.asked
+    const row = this.known.get(key)
+    if (held?.thread && !fresh && (row?.messages ?? []).every((message) => held.thread!.messages.some((have) => have.id === message))) {
+      this.threads.delete(key)
+      this.threads.set(key, held)
+      return Promise.resolve(held.thread)
+    }
+    const at = ++this.seq
+    const session = this.session
+    const put = (next: OpenThread) => {
+      if (session !== this.session || !this.allows(account)) return
+      this.threads.delete(key)
+      this.threads.set(key, next)
+      for (const old of this.threads.keys()) {
+        if (this.threads.size <= THREADS) break
+        if (!this.state.open || old !== mailKey(this.state.open)) this.threads.delete(old)
+      }
+      this.set({})
+    }
+    const asked = this.ask({ type: "mail.thread", account, thread: id }, "mail.thread").then(({ thread }) => {
+      for (const entry of this.settled) if (entry.seq > at && entry.keys.has(key)) thread = entry.changes.reduce(changeThread, thread)
+      const bodies = new Map(held?.thread?.messages.map((message) => [message.id, message]))
+      thread = { ...thread, messages: thread.messages.map((message) => message.more && bodies.get(message.id) && !bodies.get(message.id)!.more ? bodies.get(message.id)! : message) }
+      if (session === this.session && this.allows(account) && !this.known.has(key)) this.known.set(key, rowOf(thread))
+      put({ thread, loading: false })
+      return thread
+    }, (error: MailError) => {
+      if (error.kind !== "gone") put({ thread: held?.thread, loading: false, error: error.message })
+      else if (this.threads.get(key)?.asked === asked) this.threads.delete(key)
+      return undefined
+    })
+    this.threads.set(key, { thread: held?.thread, loading: true, asked })
+    if (this.state.open && mailKey(this.state.open) === key) this.set({})
+    return asked
+  }
+
+  /** Reads ahead, at most two at a time, so the next conversation he opens is already here. */
+  prefetch(row?: Place) {
+    if (!row || !this.state.online || this.threads.get(mailKey(row))) return
+    if ([...this.threads.values()].filter((entry) => entry.asked).length < 2) void this.thread(row.account, row.id)
+  }
+
+  async body(account: string, message: string): Promise<MailMessage> {
+    const { message: whole } = await this.ask({ type: "mail.body", account, message }, "mail.body")
+    for (const [key, held] of this.threads) {
+      if (!held.thread || held.thread.account !== account || !held.thread.messages.some((entry) => entry.id === message)) continue
+      this.threads.set(key, { ...held, thread: { ...held.thread, messages: held.thread.messages.map((entry) => entry.id === message ? { ...whole, labels: entry.labels } : entry) } })
+      this.set({})
+    }
+    return whole
+  }
+
+  /** A file's link, or with `inline` a small picture's bytes, kept so reading a message again doesn't fetch it again. */
+  file(account: string, message: string, file: MailFile, inline?: true) {
+    const ask = () => this.ask({ type: "mail.file", account, message, file, ...(inline && { inline }) }, "mail.file")
+    if (!inline) return ask()
+    const key = `${account}:${message}:${file.id}`
+    const held = this.files.get(key)
+    if (held) return held
+    const asked = ask()
+    this.files.set(key, asked)
+    asked.catch(() => this.files.delete(key))
+    if (this.files.size > 80) this.files.delete(this.files.keys().next().value!)
+    return asked
+  }
+
+  help(account: string, thread: string, kind: MailHelp["kind"], note?: string): Promise<MailHelp> {
+    return this.ask({ type: "mail.help", account, thread, kind, ...(note && { note }) }, "mail.help").then((answer) => {
+      if (answer.kind !== kind) throw new MailError("Remy couldn't do that", "answer")
+      return answer
+    })
+  }
+
+  // Where he is
+
+  /** Opens a conversation, from a list or from anywhere that knows its mailbox and id. */
+  go(place?: Place) {
+    this.set({ open: place && { account: place.account, id: place.id }, ...(place && { cursor: mailKey(place) }) })
+    if (place) void this.thread(place.account, place.id)
+  }
+
+  point(cursor?: string) { this.set({ cursor }) }
+
+  select(keys: Iterable<string>) { this.set({ selected: new Set(keys) }) }
+
+  /** The conversation `by` places from the one he's on, stopping at the ends. */
+  step(by: number): MailRow | undefined {
+    const { rows } = this.state.list
+    const at = rows.findIndex((row) => mailKey(row) === this.state.cursor)
+    if (at < 0) return rows[0]
+    return rows[Math.min(rows.length - 1, Math.max(0, at + by))]
+  }
+
+  // Changes
+
+  /**
+   * Changes conversations at once on screen, then in Gmail. What Gmail refuses comes back with a short message. Several
+   * changes together, such as a label and an archive, are one step for him and one for undo.
+   */
+  async change(rows: MailRow[], change: MailChange | MailChange[], { undo = true, text }: { undo?: boolean; text?: string } = {}): Promise<{ done: string[]; failed: string[] }> {
+    const changes = Array.isArray(change) ? change : [change]
+    const now = rows.map((row) => this.row(mailKey(row)) ?? row).filter((row) => changes.some((one) => matters(row, one)))
+    if (!now.length) return { done: [], failed: [] }
+    for (const row of now) if (!this.known.has(mailKey(row))) this.known.set(mailKey(row), row)
+    const label = typeof changes[0] === "object" ? this.labelName(now[0].account, changes[0].label) : undefined
+    const words = text ?? said(changes[0], label)
+    const entry = { text: words, steps: this.undoing(now, changes) }
+    if (undo) {
+      this.history = [...this.history.slice(-19), entry]
+      if (!quietly.has(changes[0])) {
+        this.toasted = true
+        toast(now.length > 1 ? `${now.length} · ${words}` : words, { id: "mail-undo", duration: 6_000, action: { label: "Undo", onClick: () => { this.undoEntry(entry) } } })
+      }
+    }
+    const after = this.follower(now, changes)
+    const accounts = [...new Set(now.map((row) => row.account))]
+    const results = Promise.all(accounts.map((account) => this.apply(account, now.filter((row) => row.account === account), changes)))
+    this.show(after)
+    const failures = (await results).flat()
+    const failed = failures.map((failure) => failure.key)
+    if (failed.length) {
+      for (const step of entry.steps) step.rows = step.rows.filter((row) => !failed.includes(mailKey(row)))
+      this.history = this.history.filter((one) => one.steps.some((step) => step.rows.length))
+      const { error } = failures[0]
+      if (error.kind !== "gone") toast.error(`Couldn’t ${doing(changes[0])}${failed.length > 1 ? ` ${failed.length}` : ""}`, { id: "mail-undo", description: error.message })
+    }
+    return { done: now.map(mailKey).filter((key) => !failed.includes(key)), failed }
+  }
+
+  private undoing(rows: MailRow[], changes: MailChange[]): Step[] {
+    const groups = new Map<string, Step>()
+    for (const row of rows) {
+      let now = row
+      const back: MailChange[] = []
+      for (const change of changes) {
+        if (matters(now, change)) back.unshift(...inverse(now, change))
+        now = changeRow(now, change)
+      }
+      const key = JSON.stringify(back)
+      const step = groups.get(key) ?? { rows: [], changes: back }
+      step.rows.push(row)
+      groups.set(key, step)
+    }
+    return [...groups.values()]
+  }
+
+  /** Where he lands when the conversation he's on leaves the list: the next one down, or the one above at the end. */
+  private follower(rows: MailRow[], changes: MailChange[]): Partial<MailState> {
+    const { list, open, cursor, selected } = this.state
+    if (!changes.some((change) => leaves(list.view, change))) return {}
+    const going = new Set(rows.map(mailKey))
+    const at = list.rows.findIndex((row) => mailKey(row) === (open ? mailKey(open) : cursor))
+    const next = at < 0 || !going.has(mailKey(list.rows[at])) ? undefined
+      : list.rows.slice(at + 1).find((row) => !going.has(mailKey(row))) ?? list.rows.slice(0, at).filter((row) => !going.has(mailKey(row))).at(-1)
+    const moved = open && going.has(mailKey(open))
+    if (moved && next) void this.thread(next.account, next.id)
+    return {
+      selected: new Set([...selected].filter((key) => !going.has(key))),
+      ...(moved && { open: next && { account: next.account, id: next.id } }),
+      ...(cursor && going.has(cursor) && { cursor: next && mailKey(next) }),
+    }
+  }
+
+  private async apply(account: string, group: MailRow[], changes: MailChange[]): Promise<{ key: string; error: MailError }[]> {
+    const keys = new Set(group.map(mailKey))
+    const earlier = this.ops.filter((op) => [...op.rows.keys()].some((key) => keys.has(key))).map((op) => op.done)
+    let finish = () => {}
+    const op: Op = { rows: new Map(group.map((row) => [mailKey(row), row])), changes, done: new Promise<void>((resolve) => { finish = resolve }) }
+    const shift = { seq: Infinity, op, at: this.counts(group, changes) }
+    this.ops.push(op)
+    this.shifts.push(shift)
+    const session = this.session
+    const failures: { key: string; error: MailError }[] = []
+    const refuse = (ids: string[], error: MailError, made: number) => {
+      const lost = ids.map((id) => account + ":" + id)
+      failures.push(...lost.map((key) => ({ key, error })))
+      if (made) this.settle(lost, changes.slice(0, made))
+      const back = new Set(lost)
+      shift.at = this.counts(group.filter((row) => !failures.some((failure) => failure.key === mailKey(row))), changes)
+      for (const key of back) op.rows.delete(key)
+    }
+    await Promise.all(earlier)
+    let threads = group.map((row) => row.id)
+    let unsure = false
+    for (const [i, change] of changes.entries()) {
+      if (!threads.length || session !== this.session) break
+      try {
+        const answer = await this.ask({ type: "mail.change", account, threads, change }, "mail.changed")
+        const lost = new Map(answer.failed.map((failure) => [failure.thread, failure.error]))
+        for (const [id, error] of lost) if (threads.includes(id)) refuse([id], new MailError(error, "answer"), i)
+        threads = threads.filter((id) => !lost.has(id))
+      } catch (error) {
+        unsure = (error as MailError).kind === "timeout"
+        refuse(threads, error as MailError, i)
+        threads = []
+      }
+    }
+    if (session === this.session) {
+      this.settle(threads.map((id) => account + ":" + id), changes)
+      this.ops = this.ops.filter((one) => one !== op)
+      shift.seq = ++this.seq
+      this.show()
+      if (unsure) this.refresh()
+    }
+    finish()
+    return failures
+  }
+
+  private counts(rows: MailRow[], changes: MailChange[]): [string, string, number][] {
+    return rows.flatMap((row) => {
+      const after = changes.reduce(changeRow, row)
+      const labels = new Set([...row.labels, ...after.labels].filter((label) => label !== "UNREAD"))
+      return [...labels].flatMap((label): [string, string, number][] => {
+        const by = Number(after.unread && after.labels.includes(label)) - Number(row.unread && row.labels.includes(label))
+        return by ? [[row.account, label, by]] : []
+      })
+    })
+  }
+
+  /** Gmail made these changes: they become what every list and conversation here says. */
+  private settle(keys: string[], changes: MailChange[]) {
+    if (!keys.length) return
+    const set = new Set(keys)
+    this.settled = [...this.settled.slice(-60), { seq: ++this.seq, keys: set, changes }]
+    for (const list of this.lists.values()) {
+      const cut = this.cut(list)
+      for (const change of changes) for (const [account, box] of list.boxes) {
+        const here = new Set(box.rows.map(mailKey))
+        const rows = box.rows.flatMap((row) => !set.has(mailKey(row)) ? [row] : leaves(list.view, change) ? [] : [changeRow(row, change)])
+        for (const key of keys) {
+          const row = this.known.get(key)
+          if (row?.account === account && !here.has(key) && row.at >= cut && enters(list.view, change, row)) rows.push(changeRow(row, change))
+        }
+        list.boxes.set(account, { ...box, rows })
+      }
+    }
+    for (const key of keys) {
+      const row = this.known.get(key)
+      if (row) this.known.set(key, changes.reduce(changeRow, row))
+      const held = this.threads.get(key)
+      if (held?.thread) this.threads.set(key, { ...held, thread: changes.reduce(changeThread, held.thread) })
+    }
+  }
+
+  /** Takes back his last change. Answers with what came back, so the view can go to it. */
+  undo() {
+    const entry = this.history.at(-1)
+    return entry ? this.undoEntry(entry) : undefined
+  }
+
+  private toasted = false
+
+  private untoast() {
+    if (this.toasted) toast.dismiss("mail-undo")
+    this.toasted = false
+  }
+
+  private undoEntry(entry: { text: string; steps: Step[] }) {
+    if (!this.history.includes(entry)) return
+    this.history = this.history.filter((one) => one !== entry)
+    this.untoast()
+    const rows = entry.steps.flatMap((step) => step.rows)
+    for (const step of entry.steps) void this.change(step.rows, step.changes, { undo: false, text: "Undo" })
+    return rows
+  }
+
+  // Sending
+
+  private takeOutbox(items: MailOut[]) {
+    const mine = items.filter((item) => this.allows(item.account))
+    for (const item of mine) {
+      this.local.delete(item.key)
+      const was = this.state.outbox.find((out) => out.key === item.key)
+      if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
+    }
+    this.set({ outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
+  }
+
+  private hold(out: MailOut) {
+    this.local.set(out.key, out)
+    this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== out.key)] })
+  }
+
+  async loadOutbox() {
+    try {
+      const { items } = await this.ask({ type: "mail.outbox" }, "mail.outbox")
+      this.heard = true
+      this.takeOutbox(items)
+      return true
+    } catch { return false }
+  }
+
+  /**
+   * Hands a message over once, however often it's pressed, and never again on its own. If nobody says it arrived, the
+   * brain's own list decides: there, it's going; not there, it never left.
+   */
+  async sendMail(compose: MailCompose, hold = SEND_HOLD_MS) {
+    if (this.sends.has(compose.key)) return
+    this.sends.add(compose.key)
+    const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at: Date.now(), due: Date.now() + hold, compose }
+    this.hold(out)
+    const saving = this.saves.get(compose.key)
+    if (saving) {
+      saving.next = undefined
+      void saving.running.then((draft) => { if (draft && draft !== compose.draft && !this.unsent.has(compose.key)) void this.discardDraft(compose.account, draft) })
+    }
+    const session = this.session
+    try {
+      const { items } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
+      this.heard = true
+      this.takeOutbox(items)
+    } catch (error) {
+      if (session !== this.session || (error as MailError).kind === "gone") return
+      if ((error as MailError).kind === "answer") return this.hold({ ...out, state: "failed", due: undefined, error: (error as MailError).message })
+      if (!this.state.online && (error as MailError).kind === "offline") return this.hold({ ...out, state: "failed", due: undefined, error: "Offline" })
+      this.hold({ ...out, state: "sending", due: undefined })
+      await this.settleSend(compose.key)
+    }
+  }
+
+  private async settleSend(key: string) {
+    const out = this.local.get(key)
+    if (!out || !await this.loadOutbox() || !this.local.has(key)) return
+    this.hold({ ...out, state: "failed", due: undefined, error: "It wasn't sent" })
+  }
+
+  private unsent = new Set<string>()
+
+  /** Takes back a message still being held. Answers with his words, or nothing when it had already gone. */
+  async unsend(key: string): Promise<MailCompose | undefined> {
+    const out = this.state.outbox.find((one) => one.key === key)
+    if (!out) return
+    const compose = out.compose
+    this.unsent.add(key)
+    try {
+      const { items = [] } = await this.ask({ type: "mail.unsend", key }, "mail.outbox")
+      this.local.delete(key)
+      this.takeOutbox(items)
+      if (items.some((item) => item.key === key && item.state !== "failed")) throw new MailError("Already sent", "answer")
+      return compose
+    } catch (error) {
+      this.unsent.delete(key)
+      const { kind, message } = error as MailError
+      if (kind !== "gone") toast.error(message === "Already sent" ? message : "Couldn’t take it back", { description: message === "Already sent" ? undefined : message })
+      void this.loadOutbox()
+    }
+  }
+
+  /** Takes a message that failed, or that he has dealt with, off the list. */
+  clearOut(key: string) {
+    this.local.delete(key)
+    this.set({ outbox: this.state.outbox.filter((out) => out.key !== key) })
+    void this.ask({ type: "mail.outbox.clear", key }, "mail.outbox").then(({ items }) => { if (items) this.takeOutbox(items) }, () => {})
+  }
+
+  // Drafts
+
+  composer(key: string, change: Partial<Composer> | Composer | null) {
+    const { [key]: was, ...rest } = this.state.composers
+    if (!change) return this.set({ composers: rest })
+    if (!was && !("kind" in change)) return
+    this.set({ composers: { ...this.state.composers, [key]: { ...was, ...change } as Composer } })
+  }
+
+  /** Saves a draft to Gmail. One save at a time for each message, and only the latest words wait their turn. */
+  saveDraft(compose: MailCompose): Promise<string | undefined> {
+    const held = this.saves.get(compose.key)
+    if (held) {
+      held.next = compose
+      return held.running
+    }
+    const entry: { next?: MailCompose; running: Promise<string | undefined> } = { running: Promise.resolve(undefined) }
+    const run = async () => {
+      let draft = compose.draft
+      let next: MailCompose | undefined = compose
+      while (next && !this.sends.has(compose.key)) {
+        entry.next = undefined
+        try {
+          const answer: Answer<"mail.draft"> = await this.ask({ type: "mail.draft.save", compose: { ...next, ...(draft && { draft }) } }, "mail.draft")
+          draft = answer.draft || draft
+          this.composer(compose.key, { draft, saved: "saved" })
+        } catch (error) {
+          this.saves.delete(compose.key)
+          this.composer(compose.key, { saved: "failed" })
+          throw error
+        }
+        next = entry.next
+      }
+      this.saves.delete(compose.key)
+      return draft
+    }
+    this.composer(compose.key, { saved: "saving" })
+    this.saves.set(compose.key, entry)
+    entry.running = run().catch(() => undefined)
+    return entry.running
+  }
+
+  async discardDraft(account: string, draft: string) {
+    try {
+      await this.ask({ type: "mail.draft.discard", account, draft }, "mail.draft")
+      return true
+    } catch { return false }
+  }
+}

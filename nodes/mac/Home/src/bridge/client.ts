@@ -3,6 +3,7 @@ import { clock } from "@/lib/clock"
 import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { MailDesk } from "./mail"
 import { toast } from "sonner"
 import type { SourceCheck } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -216,6 +217,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
+  readonly mail = new MailDesk((message) => this.bridge.send(message))
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -389,6 +391,7 @@ export class RemyClient {
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear()
+    this.mail.clear()
     this.mailboxes.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
@@ -814,6 +817,7 @@ export class RemyClient {
     this.cancelSignIns()
     clearTimeout(this.connectTimer)
     this.contacts.clear()
+    this.mail.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -825,6 +829,7 @@ export class RemyClient {
 
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
+    if (patch.connection || patch.features || patch.apps || patch.settings) this.mail.sync(this.state)
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
       this.saveTimer = undefined
@@ -1360,6 +1365,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if (this.mail.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     const filtered = withoutRemoved(message, this.removed, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
@@ -1408,7 +1414,11 @@ export class RemyClient {
       this.forgetSaved()
     }
     if (message.type === "apps" && !listed(message)) {
-      if (message.removed) this.retireMail(this.state.apps, undefined, message.removed)
+      const removed = message.removed
+      if (removed) {
+        this.retireMail(this.state.apps, undefined, removed)
+        this.mail.removed(removed.slug, [...this.mailboxes].find(([, box]) => box.slug === removed.slug && box.mailKey === removed.mailKey)?.[0])
+      }
       return
     }
     if (message.type === "apps" && !this.verifyRemoval(message)) return
