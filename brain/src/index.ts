@@ -341,7 +341,8 @@ const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
 interface ProposalCheck { target: Run | SendApproval; proposal: MacProposal; wait?: Promise<StopAction | undefined> }
-interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
+/** `queued`: it waits for a place and has no slot yet. `wake` has it look again. */
+interface Run extends Addressable { queued?: boolean; wake?: () => void; slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -2518,7 +2519,7 @@ export class Home extends DurableObject<Env> {
       const before = this.bots.snapshot().revision;
       try {
         this.bots.scheduled({
-          node, conn, live, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
+          node, conn, live, limit, zone, taken: this.working().map((r) => r.slot),
           wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, live), resolve: refuse, track: refuse,
         });
       } finally {
@@ -2891,6 +2892,7 @@ export class Home extends DurableObject<Env> {
     work.abort.abort();
     work.close?.();
     this.runs.delete(run);
+    this.wakeQueued();
   }
 
   private cancelReceipt(run: string): void {
@@ -3695,7 +3697,7 @@ export class Home extends DurableObject<Env> {
           }
           if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
           this.bots.change(message.command, {
-            node, conn: attached(ws).conn, live: botLive, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
+            node, conn: attached(ws).conn, live: botLive, limit, zone: timeZone, taken: this.working().map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
             answer: this.botAnswerer(home, install, timeZone, botLive),
             resolve: (id) => {
@@ -6208,7 +6210,7 @@ export class Home extends DurableObject<Env> {
     let stuck: string | undefined;
     const recent: string[] = [];
     const send = () => {
-      const status: RunStatus = { ...last, ...(last.state === "acting" && attachment.node ? { device_id: attachment.node } : {}), id, started_at: started, ...(run ? { label: run.label, slot: run.slot } : {}), ...(stuck ? { stuck } : {}) };
+      const status: RunStatus = { ...last, ...(last.state === "acting" && attachment.node ? { device_id: attachment.node } : {}), id, started_at: started, ...(run ? { label: run.label, ...(run.slot < 0 ? {} : { slot: run.slot }) } : {}), ...(stuck ? { stuck } : {}) };
       ws.send(JSON.stringify({ type: "status", ...status }));
       requester?.send(JSON.stringify({ type: "status", ...status }));
     };
@@ -6218,7 +6220,7 @@ export class Home extends DurableObject<Env> {
     const watching = () => {
       if (watch || closed) return;
       watch = setInterval(() => {
-        if (stuck || this.runs.get(id)?.asking || Date.now() - finished < STUCK_MS) return;
+        if (stuck || last.state === "queued" || this.runs.get(id)?.asking || Date.now() - finished < STUCK_MS) return;
         const minutes = Math.max(1, Math.round((Date.now() - finished) / 60_000));
         stuck = what() ? `No progress on ${what()} for ${minutes} min, trying another way` : `No progress for ${minutes} min, trying another way`;
         send();
@@ -6648,6 +6650,36 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  /** The runs that have a place. The others wait for one in the order he asked. */
+  private working(): Run[] {
+    return [...this.runs.values()].filter((run) => !run.queued);
+  }
+
+  private wakeQueued(): void {
+    for (const run of this.runs.values()) run.wake?.();
+  }
+
+  /** Waits until `run` is the first still waiting and a place is free, then takes it. A stopped run stops waiting. */
+  private async place(run: Run, limit: number, waiting: (ahead: number) => void): Promise<void> {
+    const { signal } = run.turn.abort;
+    for (let told = -1; run.queued && !signal.aborted;) {
+      const ahead = [...this.runs.values()].filter((other) => other.queued && !other.turn.abort.signal.aborted).indexOf(run);
+      const taken = [...this.working().map(({ slot }) => slot), ...this.bots.slots];
+      if (!ahead && taken.length < limit) {
+        run.queued = undefined;
+        run.slot = freeSlot(taken, limit) ?? 0;
+        break;
+      }
+      if (ahead !== told) waiting(told = ahead);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1000);
+        run.wake = () => { clearTimeout(timer); resolve(); };
+        signal.addEventListener("abort", run.wake, { once: true });
+      });
+    }
+    run.wake = undefined;
+  }
+
   private stopRun(run: Run) {
     this.cancelReceipt(run.id);
     run.quiet = true;
@@ -6696,7 +6728,7 @@ export class Home extends DurableObject<Env> {
     const now = Date.now();
     return this.say(ws, id, text, via, runs.map((run) => {
       const minutes = Math.floor((now - run.started) / 60_000);
-      const doing = run.status.state === "acting" ? run.status.step.charAt(0).toLowerCase() + run.status.step.slice(1) : "thinking";
+      const doing = run.status.state !== "thinking" ? run.status.step.charAt(0).toLowerCase() + run.status.step.slice(1) : "thinking";
       const name = named(run);
       return `${name.charAt(0).toUpperCase()}${name.slice(1)}: ${doing}${minutes ? `, ${minutes} min in` : ""}.`;
     }).join(" "));
@@ -7093,9 +7125,15 @@ export class Home extends DurableObject<Env> {
     if (!concurrent) for (const run of [...this.runs.values()]) if (run.from === from) this.replace(run, ws);
     const others = [...this.runs.values()];
     const specialists = this.bots.slots;
-    if (others.length + specialists.length >= limit) {
+    const working = this.working();
+    const full = working.length + specialists.length >= limit;
+    /** Whether it settles a question, which can't wait: by the time it started, the question would be gone. */
+    const settles = clarification || fresh || confirmId || resuming || approving || approveArchive || tappedMac || chosenRecipient
+      || (mine && this.waiting(ws) && (affirmative(text) || declines(text, others, true)));
+    const queued = concurrent && !settles && (full || (!carried && others.some((run) => run.queued && !run.turn.abort.signal.aborted)));
+    if (full && !queued) {
       link.close();
-      await this.say(ws, id, text, via, specialists.length ? "All agents are busy. Stop one in Bots to start this." : `You've got ${others.length} agents working: ${listed(others.map(named))}. Stop one and I'll start this.`);
+      await this.say(ws, id, text, via, specialists.length ? "All agents are busy. Stop one in Bots to start this." : `You've got ${working.length} agents working: ${listed(working.map(named))}. Stop one and I'll start this.`);
       return undefined;
     }
     if (!clarification && recipient && this.pendingRecipient !== recipient && chosenRecipient) {
@@ -7103,8 +7141,9 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, "That recipient question is no longer current. I didn't send anything.");
     }
     if (pendingRecipient?.node === install && this.pendingRecipient === pendingRecipient) this.pendingRecipient = undefined;
-    const taken = [...others.map((run) => run.slot), ...specialists];
-    tag.slot = carried && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
+    if (queued) mine = false;
+    const taken = [...working.map((run) => run.slot), ...specialists];
+    tag.slot = queued ? -1 : carried && carried.slot >= 0 && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;
     const unkeyed = mine && this.pendingAction !== undefined && this.pendingAction.tool !== REMY_MAC && !this.mayApprove(ws);
     const approvedCleanup = approveArchive && !unkeyed && cleanupPending === archive ? this.pendingAction : undefined;
     if (approveArchive && unkeyed) {
@@ -7154,7 +7193,6 @@ export class Home extends DurableObject<Env> {
     const turn = new Turn(link, text, work?.abort, mailScope);
     const own = this.usesCore(ws) ? workTools(this.core(), this.remy(),
       ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy")) : [];
-    if (own.length) await this.takeSeat(ws);
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
@@ -7179,7 +7217,7 @@ export class Home extends DurableObject<Env> {
       this.pendingRun = undefined;
     }
     const messaging = link.appOnly ? "" : messagingNote(text);
-    const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, editOf: carried?.editOf, ...(approvedCleanup ? { archive: true } : {}) };
+    const run: Run = { id, request: text, ...tag, queued, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, editOf: carried?.editOf, ...(approvedCleanup ? { archive: true } : {}) };
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
     if (approvalFor) run.sendHints = [];
     else if (messaging || carried?.sendHints) run.sendHints = sendRoles(run, messagingNote);
@@ -7213,6 +7251,12 @@ export class Home extends DurableObject<Env> {
       run.status = now;
       status(now);
     };
+    if (own.length) await this.takeSeat(ws);
+    if (queued) {
+      await this.place(run, limit, (ahead) => link.status({ state: "queued", step: ahead ? `Waiting to start, ${ahead} ahead` : "Waiting to start" }));
+      tag.slot = run.slot;
+      if (!turn.abort.signal.aborted) link.status({ state: "thinking" });
+    }
     const devices = this.devices();
     const sender = devices.find((device) => device.conn === from);
     const me = sender ?? { conn: from ?? "", kind: "mac" as Kind, name: "Mac", prefix: "mac", label: "Mac", remote: false };
@@ -7350,7 +7394,7 @@ export class Home extends DurableObject<Env> {
       },
     };
     const plan = view ? null : await this.plan(attachment.home);
-    const waited = () => !background && [...this.runs.values()].filter((other) => !BACKGROUND_TIER.test(other.request)).at(-1) === run;
+    const waited = () => !background && this.working().filter((other) => !BACKGROUND_TIER.test(other.request)).at(-1) === run;
     let cents = 0;
     const budget = this.budget(attachment.home, { waited, progress });
     const callBudget: Budget | undefined = budget && {
@@ -7737,6 +7781,7 @@ export class Home extends DurableObject<Env> {
       reply = "That action is no longer waiting for approval.";
     }
     if (this.runs.get(id) === run) this.runs.delete(id);
+    this.wakeQueued();
     let presentedClarification = false;
     if (turn.recipient && state === "done" && !turn.abort.signal.aborted) {
       const waitingRecipient = { ...turn.recipient, at: Date.now(), node: install, request: chosenRecipient ? recipient!.request : text };

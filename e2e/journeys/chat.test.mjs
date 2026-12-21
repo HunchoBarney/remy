@@ -53,6 +53,28 @@ test("the words of an answer reach the page as they are written, then its turn r
   assert.ok(frames.findLastIndex(({ type }) => type === "reply.partial") < frames.findIndex((one) => one.turn?.id === turn.id))
 })
 
+test("asking six things at once gets six answers, the last ones after waiting their turn", async () => {
+  const from = rig.mac.frames.length
+  const box = me.page.getByRole("textbox", { name: "Ask Remy" }).or(me.page.getByPlaceholder("Ask Remy")).first()
+  let working = 0, most = 0
+  const { respond } = rig.model
+  rig.model.respond = async (body) => {
+    if (!body.stream) return respond(body)
+    most = Math.max(most, ++working)
+    try { return await respond(body) } finally { working-- }
+  }
+  rig.model.thinks = 3_000
+  rig.model.override = (body) => body.stream ? "Answered" : undefined
+  try {
+    for (let n = 1; n <= 6; n++) { await box.fill("Research topic number " + n); await me.page.keyboard.press("Enter") }
+    const heard = (type) => rig.mac.frames.slice(from).filter(({ to, message }) => to === "mac" && message.type === type).map(({ message }) => message)
+    for (let tries = 0; heard("reply").length < 6 && tries < 200; tries++) await settle(100)
+    assert.deepEqual(heard("reply").map(({ text }) => text), Array(6).fill("Answered"))
+    assert.equal(new Set(heard("status").filter(({ state }) => state === "queued").map(({ id }) => id)).size, 2)
+    assert.equal(most, 4)
+  } finally { Object.assign(rig.model, { respond, thinks: 900, override: undefined }) }
+})
+
 test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brain stops a Mac's request as soon as its connection closes" }, async () => {
   rig.model.thinks = 4_000
   try {
