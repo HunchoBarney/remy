@@ -52,6 +52,7 @@ const YES: [RegExp, string][] = [[/SEND|REPLY|FORWARD/, "Send"], [/DELETE|TRASH|
 /** The word on the yes button; "Approve" when none fits. */
 const yes = (action: AppAction) => { const tool = String(isBulk(action) ? action.arguments.tool : action.tool); return YES.find(([test]) => test.test(tool))?.[1]; };
 
+const LABELS: Record<string, string> = { recipient_email: "To", extra_recipients: "Also to", cc: "Cc", bcc: "Bcc", body: "Message", message_body: "Message", summary: "Title", start_datetime: "Starts", end_datetime: "Ends", attendees: "Guests" };
 /** All of what a yes does, each part in full. */
 function details(action: AppAction): Request["details"] {
   if (isBulk(action)) {
@@ -60,8 +61,11 @@ function details(action: AppAction): Request["details"] {
     return [{ label: "What changes", value: `${ids?.length ?? 0} ${noun}` },
       ...(groups?.length ? groups.map((group, n) => ({ label: group.label || `Group ${n + 1}`, value: `${group.ids.length} ${noun}: ${how(group.args)}` })) : [{ label: "How", value: how() }])];
   }
-  return Object.entries(action.arguments).filter(([, value]) => value !== undefined && value !== null && value !== "")
-    .map(([key, value]) => ({ label: capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
+  const given = action.arguments;
+  /** The conversation a reply goes to and "me" tell him nothing the address doesn't. */
+  const plain = (key: string) => (key === "thread_id" && Boolean(given.recipient_email)) || (key === "user_id" && given[key] === "me");
+  return Object.entries(given).filter(([key, value]) => value !== undefined && value !== null && value !== "" && !plain(key))
+    .map(([key, value]) => ({ label: LABELS[key] ?? capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
 }
 
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */

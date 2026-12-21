@@ -55,7 +55,7 @@ test("a yes runs exactly what he saw, once, long after the app closed and the Br
   const [request] = await it.asked();
   assert.equal(request.title, "Send an email to priya@example.com: Friday");
   assert.equal(request.yes, "Send");
-  assert.deepEqual(request.details, [{ label: "Recipient email", value: "priya@example.com" }, { label: "Subject", value: "Friday" }, { label: "Body", value: "See you at 7." }]);
+  assert.deepEqual(request.details, [{ label: "To", value: "priya@example.com" }, { label: "Subject", value: "Friday" }, { label: "Message", value: "See you at 7." }]);
   await it.until(() => it.said(thread).length === 1);
   assert.equal(it.object("thread", thread).state, "needs_you");
   assert.deepEqual(it.ran, []);
