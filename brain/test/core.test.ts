@@ -387,6 +387,7 @@ test("a Mac that offers to run things is one runner across its connections, and 
   const old = connect();
   const runner = await join(old);
   assert.equal(runner, `dev_${"b".repeat(16)}`);
+  (home as any).dropped(old);
   const next = connect();
   assert.equal(await join(next), runner);
   old.readyState = 3;
