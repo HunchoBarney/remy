@@ -20,3 +20,14 @@ func request(_ command: [String: Any], revision: Int, turnId: String? = nil) thr
         #expect(throws: (any Error).self) { _ = try request(command, revision: 1) }
     }
 }
+
+@Test func openTerminalNamesOnlyAThread() throws {
+    guard case .openTerminal(let id) = try request(["type": "openTerminal", "threadId": "t"], revision: 1).command else {
+        Issue.record("not decoded")
+        return
+    }
+    #expect(id == "t")
+    for command: [String: Any] in [["type": "openTerminal"], ["type": "openTerminal", "threadId": " "]] {
+        #expect(throws: (any Error).self) { _ = try request(command, revision: 1) }
+    }
+}

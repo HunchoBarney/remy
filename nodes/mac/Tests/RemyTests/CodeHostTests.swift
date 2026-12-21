@@ -1,3 +1,4 @@
+import RemyCode
 import WebKit
 import XCTest
 @testable import Remy
@@ -307,6 +308,51 @@ final class CodeHostTests: XCTestCase {
         try host.attach(to: WKWebView(), account: UUID())
         await stops(host)
     }
+
+    @MainActor func testClaudeTerminalStopsWithCodeAndQuitWaitsForIt() async throws {
+        let (window, tally, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let terminal = FakeTerminal()
+        terminal.refusals = 1
+        window.codeHost.terminal = terminal
+        tally.retry = true
+        var answers: [Bool] = []
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateLater, "a terminal alone still holds quit")
+        for _ in 0..<100 where answers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(answers, [true])
+        XCTAssertEqual(terminal.stops, 2)
+        XCTAssertEqual(tally.retries, 1)
+        window.resumeAfterQuitCheck()
+        try window.codeHost.attach(to: WKWebView(), account: UUID())
+        terminal.refusals = 1
+        let refused = await window.codeHost.shutdown()
+        XCTAssertFalse(refused, "Code isn't stopped while its terminal runs")
+        let stopped = await window.codeHost.shutdown()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(terminal.stops, 4)
+    }
+
+    @MainActor func testAnUnstoppedTerminalKeepsCodeClosedUntilARetryStopsIt() async throws {
+        let (window, _, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let terminal = FakeTerminal()
+        window.codeHost.terminal = terminal
+        let first = UUID()
+        try window.codeHost.attach(to: WKWebView(), account: first)
+        terminal.refusals = 1
+        let refused = await window.codeHost.shutdown()
+        XCTAssertFalse(refused, "the terminal's Stop wasn't confirmed")
+        XCTAssertFalse(window.codeHost.installed, "the Code sessions themselves closed")
+        XCTAssertThrowsError(try window.codeHost.attach(to: WKWebView(), account: UUID()))
+        XCTAssertThrowsError(try window.codeHost.attach(to: WKWebView(), account: first),
+                             "nothing attaches while the terminal may still run in a copy")
+        let stopped = await window.codeHost.shutdown()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(terminal.stops, 2)
+        try window.codeHost.attach(to: WKWebView(), account: UUID())
+        let again = await window.codeHost.shutdown()
+        XCTAssertTrue(again)
+    }
 }
 
 @MainActor private final class Tally {
@@ -316,4 +362,21 @@ final class CodeHostTests: XCTestCase {
     var retries = 0
     var retry = false
     var delay = 0
+}
+
+@MainActor private final class FakeTerminal: ClaudeTerminal {
+    var state: EngineState = .ready
+    var workspace: URL?
+    var opened: [URL] = []
+    var refusals = 0
+    var stops = 0
+    func presentOfficialCLI(in workspace: URL) throws { opened.append(workspace) }
+    func stop() async -> Bool {
+        stops += 1
+        guard refusals == 0 else {
+            refusals -= 1
+            return false
+        }
+        return true
+    }
 }

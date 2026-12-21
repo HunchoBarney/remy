@@ -304,6 +304,9 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
         try await reopened.perform(request(["type": "send", "threadId": task.id, "folderId": folder.id,
                                             "text": "Continue"], revision: 0))
     }
+    await #expect(throws: CodeError.unconfirmed) {
+        try await reopened.perform(request(["type": "openTerminal", "threadId": task.id], revision: 0))
+    }
     #expect(await next.starts.isEmpty)
     #expect(await reopened.close())
     #expect(await original.close())
@@ -440,5 +443,95 @@ private actor HeldRunner: CodexRunning {
     }
     let stopped = try await sessions.perform(request(["type": "stop", "threadId": task.id], revision: 0, turnId: task.turnId))
     #expect(stopped.threads.first?.status == .interrupted)
+    #expect(await sessions.close())
+}
+
+private actor Presented {
+    var copies: [URL] = []
+    func add(_ copy: URL) { copies.append(copy) }
+}
+
+@Test func claudeTerminalOpensOnlyAnIdleVerifiedCopy() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let presented = Presented()
+    let refuse = Presented()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    present: { copy in
+        if await !refuse.copies.isEmpty { throw TerminalRefusal("Stop Claude Code first.") }
+        await presented.add(copy)
+    })
+    #expect(await sessions.snapshot.claude == .ready)
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Task"], revision: picked.revision))
+    let running = try await waitFor(.running, in: sessions)
+    let id = try #require(running.threads.first?.id)
+    func open(_ thread: String) async throws {
+        try await sessions.perform(request(["type": "openTerminal", "threadId": thread], revision: await sessions.snapshot.revision))
+    }
+    await #expect(throws: CodeError.stale) { try await open(id) }
+    await #expect(throws: CodeError.stale) { try await open("missing") }
+    await runner.emit(.finished(.completed))
+    _ = try await waitFor(.completed, in: sessions)
+    try await open(id)
+    let copy = try #require(await runner.starts.first?.cwd)
+    #expect(await presented.copies == [copy])
+    #expect(copy.standardizedFileURL.path != trial.project.standardizedFileURL.path)
+    await refuse.add(copy)
+    do {
+        try await open(id)
+        Issue.record("expected a refusal")
+    } catch let refusal as TerminalRefusal {
+        #expect(refusal.message == "Stop Claude Code first.")
+    }
+    try FileManager.default.removeItem(at: copy.appending(path: ".git/shallow"))
+    await #expect(throws: CodeError.folder) { try await open(id) }
+    #expect(await presented.copies == [copy])
+    #expect(await sessions.close())
+}
+
+private actor TerminalNow {
+    var state: EngineState = .ready
+    var workspace: URL?
+    func set(_ state: EngineState, _ workspace: URL?) {
+        self.state = state
+        self.workspace = workspace
+    }
+}
+
+@Test func aThreadOpenInClaudeIsNeitherResumedNorForgottenAndRefreshRereadsTheTerminal() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let now = TerminalNow()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, claude: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner },
+                                    present: { copy in await now.set(.ready, copy) },
+                                    terminal: { (await now.state, await now.workspace) })
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Task"], revision: picked.revision))
+    let id = try #require(try await waitFor(.running, in: sessions).threads.first?.id)
+    await runner.emit(.finished(.completed))
+    _ = try await waitFor(.completed, in: sessions)
+    try await sessions.perform(request(["type": "openTerminal", "threadId": id], revision: await sessions.snapshot.revision))
+    for command: [String: Any] in [["type": "forget", "threadId": id],
+                                   ["type": "send", "folderId": folder, "threadId": id, "text": "Continue"]] {
+        do {
+            try await sessions.perform(request(command, revision: await sessions.snapshot.revision))
+            Issue.record("expected a refusal")
+        } catch let refusal as TerminalRefusal {
+            #expect(refusal.message == "Quit Claude Code on this thread first.")
+        }
+    }
+    #expect(await runner.starts.count == 1)
+    await now.set(.missing, nil)
+    let refreshed = try await sessions.perform(request(["type": "refresh"], revision: 0))
+    #expect(refreshed.claude == .missing)
+    try await sessions.perform(request(["type": "forget", "threadId": id], revision: refreshed.revision))
+    #expect(await sessions.snapshot.threads.isEmpty)
     #expect(await sessions.close())
 }

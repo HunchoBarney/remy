@@ -13,7 +13,7 @@ public struct CodeSnapshot: Encodable, Sendable {
     public internal(set) var folders: [CodeFolder] = []
     public internal(set) var threads: [CodeThread] = []
     public internal(set) var codex: EngineState
-    public let claude: EngineState
+    public internal(set) var claude: EngineState
     public let modes: [Permission]
     public internal(set) var offline = false
 }
@@ -131,6 +131,15 @@ public struct CodeThread: Encodable, Sendable {
 }
 
 public protocol ClaudeTerminal: Sendable {
+    @MainActor var state: EngineState { get }
+    /// The working copy whose Claude process hasn't been reaped yet, if any.
+    @MainActor var workspace: URL? { get }
     @MainActor func presentOfficialCLI(in workspace: URL) throws
     @MainActor func stop() async -> Bool
+}
+
+/// The terminal declined to open, with a message fit to show the person.
+public struct TerminalRefusal: Error, Sendable, Equatable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
 }
