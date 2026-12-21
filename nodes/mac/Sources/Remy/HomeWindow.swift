@@ -374,19 +374,17 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     /// Sign-out goes ahead only once Code confirms every Stop; Code stays
-    /// sealed until signOutFinished.
+    /// sealed until signOutFinished. Quit and removal stay open meanwhile.
     func stopCodeForSignOut() async -> Bool {
-        guard !leaving else { return false }
-        leaving = true
         codeHost.seal()
         if await stopCodeForExit() { return true }
-        resumeCode()
+        signOutFinished()
         return false
     }
 
     func signOutFinished() {
-        guard leaving else { return }
-        resumeCode()
+        guard !leaving else { return }
+        reconnectCode()
     }
 
     /// Set from the moment quit, removal or sign-out starts until it finishes or is cancelled.
@@ -412,6 +410,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// Quit, removal or sign-out didn't happen: Code reconnects for whoever is signed in.
     private func resumeCode() {
         leaving = false
+        reconnectCode()
+    }
+
+    private func reconnectCode() {
         codeHost.unseal()
         codeAccountChanged()
     }
