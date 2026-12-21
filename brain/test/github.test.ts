@@ -1,0 +1,472 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, mock, test } from "node:test";
+import { unknownOutcome } from "../src/apps.ts";
+import { GitHubApp, type GitHubChange, type GitHubStatus, TOKEN_LIMITS } from "../src/github.ts";
+import { APP_EVENTS, APP_PERMISSIONS, CODING_PERMISSIONS, GitHubError } from "../src/github-api.ts";
+import { GitHubTools } from "../src/github-tools.ts";
+import type { Sql } from "../src/memory.ts";
+import { type Fault, OWNER_ID, StandInGitHub } from "./github-server.ts";
+import { memorySql } from "./sqlite.ts";
+
+const BASE = "https://brain.example.test";
+const KEY = "k".repeat(40);
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+
+const logged: string[] = [];
+beforeEach(() => {
+  logged.length = 0;
+  for (const level of ["log", "warn", "error"] as const) mock.method(console, level, (...args: unknown[]) => { logged.push(args.map(String).join(" ")); });
+});
+afterEach(() => mock.restoreAll());
+
+function setup({ key = KEY as string | undefined, sql = memorySql() as Sql, hub = new StandInGitHub() } = {}) {
+  const statuses: GitHubStatus[] = [], hints: { changes: GitHubChange[]; reviews: boolean }[] = [], work: Promise<unknown>[] = [];
+  let scheduled = 0;
+  const make = () => new GitHubApp({
+    sql, base: BASE, key, changed: (status) => statuses.push(status), hint: (changes, reviews) => hints.push({ changes, reviews }),
+    defer: (one) => work.push(one), schedule: () => { scheduled++; }, fetch: hub.fetch, now: () => hub.now, timeout: 20,
+  });
+  const f = {
+    hub, sql, statuses, hints, make, github: make(), browser: "b".repeat(43),
+    get scheduled() { return scheduled; },
+    settle: async () => { while (work.length) await work.shift(); },
+    ticket: async () => new URL(await f.github.connect()).searchParams.get("ticket")!,
+    /** From the link to GitHub's sign-in page. */
+    async authorize(): Promise<string> {
+      const step = await f.github.start(await f.ticket(), f.browser) as any;
+      if (step.go) return step.go;
+      const code = hub.create(JSON.parse(step.create.manifest));
+      return (await f.github.created(code, step.create.state, f.browser) as any).go;
+    },
+    async signIn(user = OWNER_ID): Promise<any> { return f.github.callback(hub.allow(await f.authorize(), user), f.browser); },
+    async connect(repositories: number[] | "all" = [1]): Promise<void> {
+      const step = await f.signIn();
+      hub.install(repositories);
+      await f.github.installed(new URL(step.go).searchParams.get("state")!, f.browser, false);
+      assert.equal(f.github.status().state, "connected");
+    },
+    token: (repository = "octo-owner/first", extra: object = {}, asker = { node: "a".repeat(64), live: () => true }) =>
+      f.github.answer({ type: "github.token", id: "1", repository, ...extra } as never, asker) as Promise<any>,
+    async event(event: string, data: object, { delivery = crypto.randomUUID(), signature }: { delivery?: string; signature?: string } = {}) {
+      const body = JSON.stringify(data);
+      return f.github.event({ event, delivery, signature: signature ?? hub.signed(body) }, body);
+    },
+    /** Everything the home has stored, as text. */
+    stored: () => JSON.stringify(["github_state", "github_flows", "github_tokens", "github_revoke", "github_audit", "github_deliveries"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray())),
+  };
+  return f;
+}
+const failing = (path: string | RegExp, fault: Fault, from = 1, to = Infinity) => (_method: string, at: string, nth: number): Fault =>
+  (typeof path === "string" ? at === path : path.test(at)) && nth >= from && nth <= to ? fault : undefined;
+const RENEW = "/login/oauth/access_token";
+
+// Creating the app and signing in
+
+test("creating the app, signing in and choosing repositories is one path, and each step says what's next", async () => {
+  const f = setup();
+  assert.equal(f.github.status().state, "needs_app");
+  const step = await f.github.start(await f.ticket(), undefined) as any;
+  assert.match(step.cookie, /^[\w-]{43}$/);
+  const manifest = JSON.parse(step.create.manifest);
+  assert.equal(manifest.public, false);
+  assert.deepEqual(manifest.default_permissions, APP_PERMISSIONS);
+  assert.deepEqual(manifest.default_events, APP_EVENTS);
+  assert.equal(manifest.hook_attributes.url, `${BASE}/v1/github/events`);
+  assert.deepEqual(manifest.callback_urls, [`${BASE}/v1/github/callback`]);
+  const go = (await f.github.created(f.hub.create(manifest), step.create.state, step.cookie) as any).go;
+  assert.equal(f.github.status().state, "signed_out");
+  const query = new URL(go).searchParams;
+  assert.equal(query.get("login"), "octo-owner");
+  assert.match(query.get("code_challenge")!, /^[\w-]{43}$/);
+  const install = await f.github.callback(f.hub.allow(go), step.cookie) as any;
+  assert.equal(f.github.status().state, "needs_install");
+  assert.equal(f.github.active, false);
+  assert.match(install.go, /^https:\/\/github\.com\/apps\/remy-[a-z0-9]+\/installations\/new\?state=/);
+  f.hub.install([1]);
+  const done = await f.github.installed(new URL(install.go).searchParams.get("state")!, step.cookie, false) as any;
+  assert.equal(done.ok, true);
+  assert.equal(f.github.status().state, "connected");
+  assert.equal(f.github.status().repositories, "selected");
+  assert.equal(f.github.active, true);
+  assert.equal(f.statuses.at(-1)!.state, "connected");
+  assert.deepEqual([...new Set(f.hub.calls.map(({ version }) => version))], ["2026-03-10"]);
+});
+
+test("secrets are sealed in storage, never logged or audited, and the app's private key is not kept", async () => {
+  const f = setup();
+  await f.connect();
+  const { token } = await f.token();
+  const everything = [f.stored(), ...logged, JSON.stringify(f.statuses), JSON.stringify(f.github.audit())].join("\n");
+  assert.ok(token);
+  for (const secret of [f.hub.app!.client_secret, f.hub.app!.webhook_secret, f.hub.app!.pem, ...f.hub.tokens.keys(), ...f.hub.refreshes.keys(), "code_standin", f.browser]) {
+    assert.equal(everything.includes(secret), false, secret);
+  }
+});
+
+test("a link opens in one browser only, expires, and a page GitHub sends back must match the browser and be fresh", async () => {
+  const f = setup();
+  const ticket = await f.ticket();
+  const first = await f.github.start(ticket, undefined) as any;
+  assert.match((await f.github.start(ticket, undefined) as any).say, /already been used/);
+  assert.ok((await f.github.start(ticket, first.cookie) as any).create, "the same browser may reload it");
+  const code = f.hub.create(JSON.parse(first.create.manifest));
+  assert.match((await f.github.created(code, first.create.state, "x".repeat(43)) as any).say, /couldn't match/);
+  assert.equal(f.github.status().state, "needs_app");
+  assert.equal(f.hub.seen(`/app-manifests/${code}/conversions`), 0);
+  const step = await f.github.created(code, first.create.state, first.cookie) as any;
+  assert.ok(step.go);
+  assert.match((await f.github.created(code, first.create.state, first.cookie) as any).say, /couldn't match/, "a state works once");
+  const allowed = f.hub.allow(step.go);
+  f.hub.now += 11 * MINUTE;
+  assert.match((await f.github.callback(allowed, first.cookie) as any).say, /couldn't match/);
+  const late = await f.ticket();
+  f.hub.now += 11 * MINUTE;
+  assert.match((await f.github.start(late, undefined) as any).say, /expired/);
+});
+
+test("only the account that made the app can sign in, and a stranger's sign-in is revoked", async () => {
+  const f = setup();
+  const step = await f.signIn(202);
+  assert.match(step.say, /different GitHub account/);
+  assert.equal(f.github.status().state, "signed_out");
+  assert.equal(f.hub.tokens.size, 0);
+  assert.equal(f.hub.refreshes.size, 0);
+});
+
+test("saying no, a failed exchange and a refused conversion change nothing and offer another try", async () => {
+  const f = setup();
+  const start = await f.github.start(await f.ticket(), f.browser) as any;
+  assert.match((await f.github.created("made-up-code", start.create.state, f.browser) as any).again, /ticket=/);
+  assert.equal(f.github.status().state, "needs_app");
+  const { state } = f.hub.allow(await f.authorize());
+  const no = await f.github.callback({ error: "access_denied", state }, f.browser) as any;
+  assert.match(no.say, /didn't allow/);
+  assert.match(no.again, /ticket=/);
+  f.hub.fault = failing(RENEW, { status: 502 });
+  assert.match((await f.signIn()).say, /didn't finish the sign-in/);
+  assert.equal(f.github.status().state, "signed_out");
+});
+
+test("a conversion GitHub didn't answer is asked again", async () => {
+  const f = setup();
+  f.hub.fault = failing(/conversions$/, "hang", 1, 1);
+  await f.connect();
+});
+
+test("without its key, or with the wrong one, GitHub is unavailable and nothing is sent", async () => {
+  const f = setup({ key: "short" });
+  assert.equal(f.github.status().state, "unavailable");
+  assert.equal((await f.github.answer({ type: "github.connect", id: "1" }, { node: "n", live: () => true })).error, "unavailable");
+  const g = setup();
+  await g.connect();
+  const other = setup({ key: "z".repeat(40), sql: g.sql, hub: g.hub });
+  const before = g.hub.calls.length;
+  g.hub.now += HOUR;
+  assert.equal((await other.token()).error, "unavailable");
+  assert.equal(other.github.status().state, "unavailable");
+  assert.equal(g.hub.calls.length, before);
+  assert.equal(g.make().status().state, "connected", "the right key still works");
+  await other.connect();
+  assert.equal(other.github.status().state, "connected", "connecting again under the new key starts over");
+});
+
+// Staying signed in
+
+test("access is renewed before it expires, by one request however many ask, and survives a restart", async () => {
+  const f = setup();
+  await f.connect();
+  const before = f.hub.seen(RENEW);
+  f.hub.now += 8 * HOUR - 20 * MINUTE;
+  await Promise.all([f.github.asHim("GET", "/user"), f.github.asHim("GET", "/user"), f.token(), f.token("octo-owner/first", { needs: ["rerun"] })]);
+  assert.equal(f.hub.seen(RENEW), before + 1);
+  assert.equal((await f.make().asHim("GET", "/user")).status, 200);
+  assert.equal(f.hub.seen(RENEW), before + 1);
+});
+
+test("while GitHub can't renew, what's left of the access is used and he stays signed in", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.now += 8 * HOUR - 20 * MINUTE;
+  for (const fault of ["hang", { status: 503 }, { status: 429, headers: { "retry-after": "30" } }] as Fault[]) {
+    f.hub.fault = failing(RENEW, fault);
+    assert.equal((await f.github.asHim("GET", "/user")).status, 200);
+    assert.equal(f.github.status().state, "connected");
+  }
+  f.hub.fault = () => undefined;
+  await f.github.asHim("GET", "/user");
+  f.hub.now += 7 * HOUR;
+  assert.equal((await f.github.asHim("GET", "/user")).status, 200);
+});
+
+test("a renewal whose answer was lost says so instead of signing him out silently", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.now += 8 * HOUR - 20 * MINUTE;
+  f.hub.fault = failing(RENEW, "lost");
+  await assert.rejects(f.github.asHim("GET", "/user"));
+  f.hub.fault = () => undefined;
+  await assert.rejects(f.make().asHim("GET", "/user"));
+  assert.equal(f.github.status().state, "expired");
+  assert.match(f.github.status().detail!, /answer got lost/);
+  assert.equal(f.github.active, true, "GitHub doesn't fall back to the old connection");
+  assert.match((await f.github.start(await f.ticket(), f.browser) as any).go, /login\/oauth\/authorize/);
+});
+
+test("a sign-in unused for six months has expired, and one he revoked on GitHub says revoked", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.now += 190 * 24 * HOUR;
+  assert.equal((await f.token()).error, "expired");
+  assert.equal(f.github.status().state, "expired");
+  const g = setup();
+  await g.connect();
+  g.hub.revokeAll();
+  await g.event("github_app_authorization", { action: "revoked", sender: { id: OWNER_ID } });
+  await g.settle();
+  assert.equal(g.github.status().state, "revoked");
+  assert.equal(g.statuses.at(-1)!.state, "revoked");
+  assert.equal((await g.token()).error, "revoked");
+});
+
+test("disconnecting while a renewal is running leaves nothing signed in, here or at GitHub", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.now += 8 * HOUR - 20 * MINUTE;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fetch = f.hub.fetch;
+  const slow = new GitHubApp({ sql: f.sql, base: BASE, key: KEY, changed: () => {}, now: () => f.hub.now, timeout: 5_000,
+    fetch: async (url, init) => { const reply = await fetch(url, init); if (url.endsWith(RENEW)) await held; return reply; } });
+  const asked = assert.rejects(slow.asHim("GET", "/user"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const gone = slow.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  release();
+  await Promise.all([asked, gone]);
+  assert.equal(slow.status().state, "signed_out");
+  assert.equal(f.hub.refreshes.size, 0);
+  assert.equal(f.hub.tokens.size, 0);
+});
+
+test("disconnecting works at once when GitHub is down, and the revocation is tried again until it lands", async () => {
+  const f = setup();
+  await f.connect();
+  const { token } = await f.token();
+  f.hub.fault = failing(/\/grant$/, { status: 503 });
+  const after = await f.github.disconnect();
+  assert.equal(after.state, "signed_out");
+  assert.equal(f.github.active, true, "the old connection doesn't come back");
+  assert.match(after.detail!, /hasn't confirmed/);
+  assert.equal((await f.token()).error, "signed_out");
+  assert.ok(f.hub.tokens.has(token));
+  assert.ok(f.scheduled > 0);
+  f.hub.fault = () => undefined;
+  assert.ok(f.github.nextSweep()! > f.hub.now);
+  f.hub.now = f.github.nextSweep()!;
+  await f.make().sweep();
+  assert.equal(f.hub.tokens.size, 0);
+  assert.equal(f.hub.refreshes.size, 0);
+  assert.equal(f.github.nextSweep(), undefined);
+  assert.equal(f.stored().includes("ghu_"), false);
+});
+
+// Installations
+
+test("suspended, uninstalled and pending installs each have their own state", async () => {
+  const f = setup();
+  await f.connect();
+  const install = f.hub.installations[0];
+  install.suspended_at = "2027-01-01T00:00:00Z";
+  await f.event("installation", { action: "suspend", installation: { id: install.id } });
+  await f.settle();
+  assert.equal(f.github.status().state, "suspended");
+  assert.equal((await f.token()).error, "suspended");
+  install.suspended_at = null;
+  await f.event("installation", { action: "unsuspend", installation: { id: install.id } });
+  await f.settle();
+  assert.equal(f.github.status().state, "connected");
+  f.hub.installations = [];
+  await f.event("installation", { action: "deleted", installation: { id: install.id } });
+  await f.settle();
+  assert.equal(f.github.status().state, "needs_install");
+  assert.match((await f.github.installed(undefined, undefined, true) as any).say, /approve/);
+});
+
+test("a stranger opening the installed address can't make Remy ask GitHub more than once in 5 seconds", async () => {
+  const f = setup();
+  await f.connect();
+  const before = f.hub.seen("/user/installations");
+  for (let i = 0; i < 5; i++) await f.github.installed("made-up", undefined, false);
+  assert.equal(f.hub.seen("/user/installations"), before);
+});
+
+// Tokens for the Mac
+
+test("a Mac gets a token for one repository with the coding permissions only, as him", async () => {
+  const f = setup();
+  await f.connect([1, 2]);
+  const reply = await f.token();
+  assert.deepEqual(Object.keys(reply).sort(), ["expires_at", "host", "id", "login", "repository", "token", "type"]);
+  assert.equal(reply.login, "octo-owner");
+  assert.ok(Date.parse(reply.expires_at) <= f.hub.now + 8 * HOUR);
+  const made = f.hub.tokens.get(reply.token)!;
+  assert.deepEqual(made.repositories, [1]);
+  assert.deepEqual(made.permissions, CODING_PERMISSIONS);
+  assert.equal(made.permissions!.workflows, undefined);
+  assert.equal((await f.token()).token, reply.token, "asked again, it's the same one");
+  const wider = f.hub.tokens.get((await f.token("octo-owner/first", { needs: ["workflows", "rerun"] })).token)!;
+  assert.equal(wider.permissions!.workflows, "write");
+  assert.equal(wider.permissions!.actions, "write");
+  const again = await f.token("octo-owner/first", { refused: true });
+  assert.notEqual(again.token, reply.token);
+  assert.equal(f.github.audit().filter(({ outcome }) => outcome === "minted").length, 3);
+});
+
+test("two asks at once share one token, and another Mac gets its own", async () => {
+  const f = setup();
+  await f.connect();
+  const [one, two] = await Promise.all([f.token(), f.token()]);
+  assert.equal(one.token, two.token);
+  const other = await f.token("octo-owner/first", {}, { node: "c".repeat(64), live: () => true });
+  assert.notEqual(other.token, one.token);
+  await f.github.macGone("a".repeat(64));
+  assert.equal(f.hub.tokens.has(one.token), false);
+  assert.equal(f.hub.tokens.has(other.token), true);
+});
+
+test("a repository he didn't choose, can't write to, or that is archived gets no token", async () => {
+  const f = setup();
+  await f.connect([1, 4]);
+  for (const repository of ["octo-owner/second", "octo-owner/locked", "octo-friend/readable", "octo-owner/missing"]) assert.equal((await f.token(repository)).error, "no_access", repository);
+  f.hub.repos[0].archived = true;
+  assert.equal((await f.token()).error, "no_access");
+  for (const bad of ["first", "../x", "octo-owner/..", "octo owner/x", 7]) assert.equal((await f.token(bad as string)).error, "invalid");
+  assert.equal((await f.token("octo-owner/first", { host: "example.test" })).error, "invalid");
+  assert.equal((await f.token("octo-owner/first", { needs: ["administration"] })).error, "invalid");
+  assert.equal(f.hub.calls.filter(({ path }) => path.endsWith("/scoped")).length, 0);
+});
+
+test("permissions he hasn't accepted yet are named, not guessed around", async () => {
+  const f = setup();
+  await f.connect();
+  delete f.hub.installations[0].permissions.workflows;
+  f.hub.now += 6 * MINUTE;
+  assert.equal((await f.token("octo-owner/first", { needs: ["workflows"] })).error, "needs_permission");
+  assert.ok((await f.token()).token);
+});
+
+test("a Mac that left while its token was being made never gets it, and the token is revoked", async () => {
+  const f = setup();
+  await f.connect();
+  let live = true;
+  f.hub.fault = (_method, path) => { if (path.endsWith("/scoped")) live = false; return undefined; };
+  const reply = await f.token("octo-owner/first", {}, { node: "a".repeat(64), live: () => live });
+  assert.equal(reply.token, undefined);
+  assert.equal(reply.error, "signed_out");
+  assert.equal([...f.hub.tokens.values()].filter(({ parent }) => parent).length, 0);
+});
+
+test("GitHub down, slow or limiting gives a plain reason, not a sign-out", async () => {
+  const f = setup();
+  await f.connect();
+  for (const fault of ["hang", "lost", { status: 500 }] as Fault[]) {
+    f.hub.fault = failing(/scoped$/, fault);
+    assert.equal((await f.token()).error, "unavailable");
+  }
+  f.hub.fault = failing(/scoped$/, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(f.hub.now / 1000 + 90) } });
+  const limited = await f.token();
+  assert.equal(limited.error, "rate_limited");
+  assert.equal(limited.retry_after, 90);
+  assert.equal(f.github.status().state, "connected");
+});
+
+test("one Mac's asks are limited by the hour, and each limit says when to come back", async () => {
+  const f = setup();
+  await f.connect();
+  for (let i = 0; i < TOKEN_LIMITS.minted; i++) assert.ok((await f.token("octo-owner/first", { refused: true })).token);
+  const over = await f.token("octo-owner/first", { refused: true });
+  assert.equal(over.error, "rate_limited");
+  assert.ok(over.retry_after > 0 && over.retry_after <= 3600);
+  assert.ok((await f.token("octo-owner/first", {}, { node: "d".repeat(64), live: () => true })).token);
+  f.hub.now += HOUR + 1;
+  assert.ok((await f.token("octo-owner/first", { refused: true })).token);
+});
+
+test("the app deleted on GitHub reads as not set up, and connecting makes a new one", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.app!.client_secret = "changed-by-him";
+  assert.equal((await f.token()).error, "needs_app");
+  assert.equal(f.github.status().state, "needs_app");
+  assert.ok((await f.github.start(await f.ticket(), f.browser) as any).create);
+});
+
+// Webhooks
+
+test("webhooks need GitHub's signature, count once, and carry only which pull request changed", async () => {
+  const f = setup();
+  await f.connect();
+  const sha = "a".repeat(40);
+  const data = { action: "opened", repository: { full_name: "octo-owner/first" }, pull_request: { number: 4, title: "private words", head: { sha } } };
+  assert.equal(await f.event("pull_request", data, { signature: f.hub.signed(JSON.stringify(data), "guess") }), 401);
+  assert.equal(await f.github.event({ event: "pull_request", delivery: "delivery-1", signature: null }, JSON.stringify(data)), 401);
+  assert.equal(f.hints.length, 0);
+  assert.equal(await f.event("pull_request", data, { delivery: "delivery-1" }), 202);
+  assert.equal(await f.event("pull_request", data, { delivery: "delivery-1" }), 200);
+  assert.equal(await f.event("pull_request", data, { delivery: "delivery-2" }), 200, "a replay under a new id is dropped");
+  assert.deepEqual(f.hints, [{ changes: [{ repository: "octo-owner/first", pull_request: 4, head: sha, kind: "pullRequest", at: f.hub.now }], reviews: true }]);
+  await f.event("check_run", { repository: { full_name: "octo-owner/first" }, check_run: { head_sha: sha, pull_requests: [] } });
+  await f.event("status", { repository: { full_name: "octo-owner/first" }, sha });
+  await f.event("issue_comment", { repository: { full_name: "octo-owner/first" }, issue: { number: 9 } });
+  await f.event("issue_comment", { repository: { full_name: "octo-owner/first" }, issue: { number: 4, pull_request: {} } });
+  assert.deepEqual(f.hints.slice(1).flatMap(({ changes }) => changes.map(({ kind, head, pull_request }) => [kind, head, pull_request])),
+    [["checks", sha, undefined], ["checks", sha, undefined], ["comment", undefined, 4]]);
+});
+
+// Remy's and his bots' actions
+
+test("an agent gets GitHub's answer without a token, within the repositories and access it was given", async () => {
+  const f = setup();
+  await f.connect("all");
+  f.hub.items = ["first", "second"].map((name, i) => ({ id: i, title: name, repository_url: `https://api.github.com/repos/octo-owner/${name}` }));
+  const remy = new GitHubTools(f.github);
+  const bot = new GitHubTools(f.github, { agent: "reviewer", repositories: ["octo-owner/first"], access: "read" });
+  const search = { tool: "GITHUB_SEARCH_ISSUES_AND_PULL_REQUESTS", arguments: { q: "is:open is:pr" } };
+  assert.equal(((await remy.run(search)).data as any).items.length, 2);
+  assert.deepEqual(((await bot.run(search)).data as any).items.map((item: any) => item.title), ["first"]);
+  const comment = { tool: "GITHUB_CREATE_AN_ISSUE_COMMENT", arguments: { owner: "octo-owner", repo: "first", issue_number: 1, body: "hi" } };
+  assert.match((await bot.run(comment)).text, /only read/);
+  assert.match((await bot.run({ tool: "GITHUB_GET_A_REPOSITORY", arguments: { owner: "octo-owner", repo: "second" } })).text, /wasn't given/);
+  const sent = await remy.run(comment);
+  assert.equal(sent.ok, true);
+  assert.equal(/ghu_|node_id|api\.github/.test(sent.text), false);
+  assert.equal((await remy.execute("GITHUB_GET_REPOSITORY_CONTENT", { owner: "octo-owner", repo: "first", path: "docs/a.md" }) as any).content, "héllo\n");
+});
+
+test("an action never drops an approved detail or leaves its repository", async () => {
+  const f = setup();
+  await f.connect();
+  const remy = new GitHubTools(f.github);
+  const before = f.hub.calls.length;
+  const at = { owner: "octo-owner", repo: "first" };
+  assert.match((await remy.run({ tool: "GITHUB_CREATE_AN_ISSUE", arguments: { ...at, title: "x", parent_issue_id: 3 } })).text, /can't set parent issue id/);
+  for (const args of [{ ...at, repo: ".." }, { ...at, owner: "a/b" }]) assert.equal((await remy.run({ tool: "GITHUB_GET_A_REPOSITORY", arguments: args })).ok, false);
+  assert.equal((await remy.run({ tool: "GITHUB_GET_REPOSITORY_CONTENT", arguments: { ...at, path: "../../second" } })).ok, false);
+  assert.equal((await remy.run({ tool: "GITHUB_DELETE_A_REPOSITORY", arguments: at })).ok, false);
+  assert.equal(f.hub.calls.length, before);
+});
+
+test("a write whose answer was lost is unknown, never reported as failed, and isn't sent twice", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.fault = failing(/comments$/, "lost");
+  const comment = { tool: "GITHUB_CREATE_AN_ISSUE_COMMENT", arguments: { owner: "octo-owner", repo: "first", issue_number: 1, body: "hi" } };
+  const error = await new GitHubTools(f.github).run(comment).then(() => undefined, (thrown) => thrown);
+  assert.ok(error instanceof GitHubError);
+  assert.equal(unknownOutcome(error), true);
+  assert.equal(f.hub.seen("/repos/octo-owner/first/issues/1/comments"), 1);
+  f.hub.fault = failing(/comments$/, { status: 502 });
+  assert.equal(unknownOutcome(await new GitHubTools(f.github).run(comment).catch((thrown) => thrown)), true);
+  f.hub.fault = failing(/comments$/, { status: 403 });
+  assert.equal((await new GitHubTools(f.github).run(comment)).ok, false);
+});
