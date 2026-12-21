@@ -340,6 +340,33 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
     assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
     assert.deepEqual(await helper.exited, { code: 0, signal: null });
   });
+
+  test("a continued thread runs each turn in the mode its turn.start names", async () => {
+    const run = scratch();
+    const helper = start(run);
+    await greet(helper);
+    let threadId;
+    for (const mode of ["workspaceWrite", "readOnly", "workspaceWrite"]) {
+      const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode, ...(threadId ? { threadId } : {}) });
+      const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
+      threadId ??= thread.params.threadId;
+      assert.equal(thread.params.threadId, threadId);
+      const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+      await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: false });
+      await helper.event("turn.finished", (params) => params.turnId === turnId);
+    }
+    const turnStarts = codexFrames(run).filter((entry) => entry.direction === "in" && entry.frame.method === "turn/start");
+    assert.deepEqual(
+      turnStarts.map((entry) => [entry.frame.params.approvalPolicy, entry.frame.params.sandboxPolicy.type]),
+      [
+        ["untrusted", "workspaceWrite"],
+        ["untrusted", "readOnly"],
+        ["untrusted", "workspaceWrite"],
+      ],
+    );
+    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
+    assert.deepEqual(await helper.exited, { code: 0, signal: null });
+  });
 });
 
 describe("turn diff", { timeout: 120_000 }, () => {
