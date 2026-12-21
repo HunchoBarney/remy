@@ -67,8 +67,8 @@ export const bundledCodex = (execPath: string): string | undefined => {
 
 /**
  * Runs the bundled Codex once before T3 probes it. macOS scans a newly signed binary on its first
- * launch, which took 8.7 s on the Mac (JARA-368), past the 5 s T3 gives its version probe, so the
- * first Code open after an install could read Codex as unavailable. Later launches take about
+ * launch (JARA-368's first hardened hello on the Mac took 7.7 s), which can outlast the 5 s T3 gives
+ * its version probe, so the first Code open after an install could read Codex as unavailable. Later launches take about
  * 50 ms. It runs in a scratch home, never the person's ~/.codex. A run that fails is ignored, and one
  * that outlasts its window is killed; T3 starts either way.
  */
