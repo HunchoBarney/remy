@@ -1,0 +1,19 @@
+{
+  "name": "remy-code-server-adapter",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.4",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  }
+}
