@@ -23,7 +23,7 @@ Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path). The fir
 
 ## Testing your branch
 
-Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass.
+Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass; a passing journey still marked `todo` shows as ✔ with its old reason.
 
 ## Writing a journey
 
@@ -45,5 +45,9 @@ rig.services.outbox                                // every email that would hav
 rig.mac.frames, rig.mac.pageFrames                 // everything said to the Brain and to the page
 rig.model.override = (body) => "Exact words"       // make the model say this
 ```
+
+The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and the invented keys. Turn on what is off there with `brainVars`: request receipts need `{ REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }`.
+
+With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on and the Mac asks for `core.v1`. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
 
 A request the model has no script for gets an answer that says so, so a missing script never looks like a Remy bug.

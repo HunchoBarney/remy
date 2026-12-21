@@ -237,6 +237,18 @@ test("today's single Mac is unchanged: no prefixes and no device note", async ()
   assert.deepEqual(mac.sent.filter((message) => message.type === "activity"), [], "the home's first device isn't announced");
 });
 
+test("a typed request's answer keeps its list; a spoken one is one line to say", async () => {
+  const h = home(() => [say("Tomorrow:\n\n- **Lunch** with Jordan\n- Investor update")]);
+  const mac = await h.connect("mac", { device: "Mac" }, 1);
+  for (const via of ["typed", "voice"]) {
+    await h.tell(mac, { type: "request", id: via, text: "What is on tomorrow?", via });
+    await h.settled();
+  }
+  assert.deepEqual(replies(mac).map(({ id, text }) => [id, text]), [["typed", "Tomorrow:\n\n- Lunch with Jordan\n- Investor update"], ["voice", "Tomorrow: - Lunch with Jordan - Investor update"]]);
+  const turns = mac.sent.filter((message) => message.type === "turn" && (message.turn as any).who === "remy").map(({ turn }) => (turn as any).markdown);
+  assert.deepEqual(turns, Array(2).fill("Tomorrow:\n\n- **Lunch** with Jordan\n- Investor update"), "what the text leaves out is there for a window that can show it");
+});
+
 test("a second device doesn't sign the first out; the same install reconnecting replaces its own socket and fails its calls", async () => {
   const { instance, sockets, connect } = home(() => []);
   const RealResponse = globalThis.Response;

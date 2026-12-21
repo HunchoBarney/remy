@@ -36,8 +36,8 @@ const INJECTED = `(() => {
 })()`
 
 export class Mac {
-  constructor({ dir, home, brain, keys, WebSocket, open = () => {}, code, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
-    Object.assign(this, { dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, version, timeZone, port, log })
+  constructor({ core = false, dir, home, brain, keys, WebSocket, open = () => {}, code, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
+    Object.assign(this, { core, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, version, timeZone, port, log })
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, "mac.json")
     this.saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { hidden: [], permissions: {}, receipts: {}, local: { calendars: [], events: [], lists: [], tasks: [], ...local } }
@@ -256,6 +256,7 @@ export class Mac {
       if (["feed.act", "task.help"].includes(type)) this.typed.set(id, "home")
       return this.forward(message) || LOADS.has(type) || fail("Remy can't reach its home right now.")
     }
+    if (this.core && type?.startsWith("core.")) return this.forward(message) || fail("Remy can't reach its home right now.")
     if (this.planner(message, ok, fail)) return
     switch (type) {
       case "hello": return this.hello()
@@ -405,6 +406,18 @@ export class Mac {
     }
   }
 
+  /** Sends one message as the page would and waits for the frame that answers it. */
+  async ask(message, wait = 5_000) {
+    const id = "rig-" + randomUUID()
+    const from = this.pageFrames.length
+    this.receive({ ...message, id })
+    for (const started = Date.now(); Date.now() - started < wait; await sleep(20)) {
+      const reply = this.pageFrames.slice(from).find((one) => one.to === "page" && one.message.id === id)
+      if (reply) return reply.message
+    }
+    throw new Error("Nothing answered " + message.type)
+  }
+
   forward(message) {
     const server = message.run && (this.receipts.get(message.run)?.run ?? this.reviewable.find((one) => one.id === message.run)?.run)
     return this.write(server ? { ...message, run: server } : message)
@@ -441,9 +454,9 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
+    if (!this.features.includes("request.receipts.v1")) return this.write(message)
     const request = randomUUID()
     this.localOf.set(request, id)
-    if (!this.features.includes("request.receipts.v1")) return this.write({ ...message, id: request })
     this.receipts.set(id, { request, frame: { ...message, id: request }, pending: true })
     this.write({ type: "request.reserve", request })
     this.expect(id)
@@ -552,7 +565,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress"],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", ...(this.core ? ["core.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)

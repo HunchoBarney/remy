@@ -137,6 +137,9 @@ export interface ActivityItem {
   existing?: true;
   /** A link to the exact result, never an app's home page. */
   proof?: { label: string; url: string };
+  /** The agent that did it on the shared core, and the thread it did it in. */
+  agent?: string;
+  thread?: string;
 }
 
 /** Where an app's answer links to the thing it made or changed. */
@@ -168,6 +171,8 @@ export interface Apps {
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
   run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }>;
+  /** The account a call goes to, when these apps choose one: the one named, or the one this agent may use. */
+  route?(tool: string, args: Record<string, unknown>, account?: string): Promise<AccountRoute | undefined>;
   /** Runs `tool` and returns its data alone, throwing on a failure: for reads the brain does itself, such as a scan. */
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
@@ -490,6 +495,15 @@ export class ComposioApps implements Apps {
     private readonly callback?: string,
     private readonly timeout = COMPOSIO_TIMEOUT_MS,
   ) {}
+
+  /** Where one file for `tool` goes: the address takes the bytes once, and `key` then names the file in that tool's arguments. */
+  async upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }> {
+    const reply = await this.request("POST", "/files/upload/request", { toolkit_slug: file.app, tool_slug: tool, filename: file.name, mimetype: file.mime, md5: file.md5 });
+    if (!reply.ok) throw new ComposioError(reply.status, "/files/upload/request", await failure(reply));
+    const made = (await reply.json()) as { key?: string; new_presigned_url?: string; metadata?: { storage_backend?: string } };
+    if (!made.key || !URL.canParse(made.new_presigned_url ?? "") || new URL(made.new_presigned_url!).protocol !== "https:") throw new Error("Composio gave nowhere to put the file");
+    return { key: made.key, url: made.new_presigned_url!, ...(made.metadata?.storage_backend === "azure_blob_storage" ? { headers: { "x-ms-blob-type": "BlockBlob" } } : {}) };
+  }
 
   /** Every call to Composio, abandoned with a TimeoutError once `timeout` passes, so a hung read can't hold up the home. */
   private request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
