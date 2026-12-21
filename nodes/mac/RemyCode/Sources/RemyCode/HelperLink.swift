@@ -9,6 +9,8 @@ public actor HelperLink {
     private let spawn: Spawn
     private var current: CodeHelper?
     private var starting: Task<(CodeHelper, HelperHello), Error>?
+    /// The helper the start spawned, kept if its hello fails until its exit is confirmed.
+    private var spawned: CodeHelper?
     private let authSink: AsyncStream<HelperAuth>.Continuation
     /// The sign-in state of whichever helper is current.
     public nonisolated let authUpdates: AsyncStream<HelperAuth>
@@ -26,11 +28,19 @@ public actor HelperLink {
         let task = Task { [spawn] in
             if let old, !(await old.ended()) { throw HelperFailure.transport }
             let helper = try spawn()
+            self.spawned = helper
             return (helper, try await helper.start())
         }
         starting = task
-        defer { starting = nil }
-        let (helper, hello) = try await task.value
+        defer {
+            starting = nil
+            spawned = nil
+        }
+        let helper: CodeHelper, hello: HelperHello
+        do { (helper, hello) = try await task.value } catch {
+            if let spawned { current = spawned }
+            throw error
+        }
         current = helper
         authSink.yield(hello.auth)
         Task { [weak self] in
@@ -51,7 +61,7 @@ public actor HelperLink {
     /// starting, confirms its exit.
     public func shutdown() async -> Bool {
         let started = await (try? starting?.value)?.0
-        guard let helper = started ?? current else { return true }
+        guard let helper = started ?? spawned ?? current else { return true }
         guard await helper.shutdown() else { return false }
         if current === helper { current = nil }
         return true

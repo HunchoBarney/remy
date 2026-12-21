@@ -115,7 +115,11 @@ public actor CodeHelper {
     /// Says hello, refusing any other protocol. Call once, first.
     public func start() async throws -> HelperHello {
         listen()
-        let reply = try await call("hello", ["protocol": Self.protocolVersion])
+        let reply: JSON
+        do { reply = try await call("hello", ["protocol": Self.protocolVersion]) } catch {
+            _ = await fail()
+            throw error
+        }
         guard reply["protocol"]?.int == Self.protocolVersion, let version = reply["version"]?.string,
               let upstream = reply["upstream"]?.string, let auth = HelperAuth(reply["auth"])
         else {

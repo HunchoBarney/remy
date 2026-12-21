@@ -24,6 +24,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     var holdForget = false
     /// hello goes unanswered until `answerHello()`.
     var holdHello = false
+    var helloError: String?
     private var heldHello: Int?
     private var heldForget: Int?
     private var heldStart: Int?
@@ -48,6 +49,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         lock.withLock { log.append((method, params)) }
         switch method {
         case "hello":
+            if let helloError { return error(id, helloError) }
             if holdHello { return lock.withLock { heldHello = id } }
             reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
         case "turn.start":
@@ -806,4 +808,24 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(spawned.count == 2, "a start turned away by an idle exit is retried once, not more")
     #expect(spawned[1].calls("turn.start").count == 1)
     #expect(await sessions.close())
+}
+
+@Test func aHelperWhoseHelloFailsIsEndedAndKeptUntilItsExitIsConfirmed() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = {
+        $0.helloError = "invalid"
+        $0.terminates = false
+    }
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1)
+    #expect(spawned[0].terminations > 0, "a helper whose hello fails is ended")
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "no second helper while the first may still run")
+    #expect(await sessions.close() == false)
+    spawned[0].terminates = true
+    #expect(await sessions.close())
+    #expect(await sessions.snapshot.codex == .unavailable)
 }
