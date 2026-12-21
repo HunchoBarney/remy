@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Switches on Remy's phone number (docs/phone.md). It asks for the Twilio details, checks them, puts them straight into
 // the deployed Workers' secret stores, points the number at Remy and checks that a call would work. It prints no
-// secret, writes none to disk and passes none as an argument. Run it from brain/ after both Workers are deployed:
+// secret, writes none to disk and passes none as an argument. The first run adds the phone's storage to both Workers'
+// wrangler.toml and stops there, since they have to be deployed with it. Run it from brain/:
 //
 //   node scripts/phone-setup.mjs          set everything up, or change the number or the token later
 //   node scripts/phone-setup.mjs check    ask again whether a call would work
 //   node scripts/phone-setup.mjs off      stop answering and making calls; every setting is kept
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,6 +20,30 @@ const shown = (number) => number.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "($1) $2-
 
 export const brainURL = (toml = readFileSync(join(root, "wrangler.toml"), "utf8")) => /^BRAIN_URL\s*=\s*"([^"]+)"/m.exec(toml)[1].replace(/\/+$/, "");
 export const sign = (token, url, params = {}) => createHmac("sha1", token).update(url + Object.keys(params).sort().map((name) => name + params[name]).join("")).digest("base64");
+
+const STORAGE = { ".": ["PHONE_LINE", "PhoneLine"], "../jarvis-keys": ["PHONE_CALLS", "PhoneLive"] };
+/** A Worker's wrangler.toml with the phone's storage in it, or unchanged when it's there already. It goes after the migrations of `toml` so Cloudflare runs it last. */
+export function withStorage(toml, [name, className]) {
+  if (toml.includes(`class_name = "${className}"`)) return toml;
+  const last = [...toml.matchAll(/^\[\[migrations\]\]\n(?:[^\n[].*\n)*/gm)].at(-1);
+  if (!last) throw new Error("This wrangler.toml has no migrations to add the phone's storage after.");
+  const at = last.index + last[0].length;
+  return `${toml.slice(0, at)}\n[[migrations]]\ntag = "phone-v1"\nnew_sqlite_classes = ["${className}"]\n\n[[durable_objects.bindings]]\nname = "${name}"\nclass_name = "${className}"\n${toml.slice(at)}`;
+}
+
+/** Adds the phone's storage to both Workers' settings. True when it was all there, so the setup can go on. */
+export async function addStorage({ ask, say, read = (folder) => readFileSync(join(root, folder, "wrangler.toml"), "utf8"), write = (folder, toml) => writeFileSync(join(root, folder, "wrangler.toml"), toml) }) {
+  const missing = Object.entries(STORAGE).map(([folder, storage]) => ({ folder, toml: read(folder), next: withStorage(read(folder), storage) })).filter(({ toml, next }) => toml !== next);
+  if (!missing.length) return true;
+  say("The phone needs its own storage in jarvis-keys and the Brain. Once they're deployed with it, Cloudflare can't roll either back to a version from before it. You can still switch the phone off, or deploy a newer version.");
+  if (!/^yes$/i.test(await ask("Add it to both wrangler.toml files? (yes/no) ", (text) => /^(yes|no)$/i.test(text) || "Type yes or no."))) {
+    say("Nothing was changed.");
+    return false;
+  }
+  for (const { folder, next } of missing) write(folder, next);
+  say("Added. Now commit both files, so later deploys keep the phone, deploy jarvis-keys and then the Brain, and run this again.");
+  return false;
+}
 
 /** What Twilio says about the account and its numbers. Throws a sentence he can act on. */
 export function twilio({ sid, token, send = fetch }) {
@@ -57,13 +82,13 @@ export async function check({ base, token, number, send = fetch }) {
   try { reply = await send(url, { method: "POST", headers: { "x-twilio-signature": sign(token, url), "content-type": "application/x-www-form-urlencoded" }, body: "", signal: AbortSignal.timeout(20_000) }); } catch {
     return { problems: ["Remy's Brain can't be reached. Check your connection and run the check again."] };
   }
-  if (reply.status === 404) return { problems: ["The deployed Brain doesn't have the phone switched on. Deploy it with this version, then run this again."] };
+  if (reply.status === 404) return { problems: ["The deployed Brain doesn't have the phone's storage or isn't switched on. Deploy it from this folder, then run this again."] };
   if (reply.status === 403) return { problems: ["The deployed Brain has a different Auth Token. Run this script again and paste the current one."] };
   if (!reply.ok) return { problems: [`The Brain answered ${reply.status}. Look at its logs.`] };
   const found = await reply.json();
   return { found, problems: [
     ...(number && found.number !== number ? [`The Brain has ${shown(found.number)}, not ${shown(number)}. Run this script again.`] : []),
-    ...(found.voice === "ready" ? [] : [/refused with 404/.test(found.voice) ? "jarvis-keys doesn't have phone calls switched on. Deploy it with this version, then run this script again."
+    ...(found.voice === "ready" ? [] : [/refused with 404/.test(found.voice) ? "jarvis-keys doesn't have the phone's storage or isn't switched on. Deploy it from this folder, then run this script again."
       : /refused with (401|402|403|429)/.test(found.voice) ? "jarvis-keys refuses live voice to the Brain's own token. Put that install on the developer tier (jarvis-keys/README.md)."
       : `Remy's voice can't start (${found.voice}). Look at jarvis-keys' logs.`]),
   ], todo: [
@@ -158,7 +183,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const token = await ask("Auth Token (hidden): ", (text) => text ? true : "Paste the token.", true);
       const result = await finish({ base, token, send: fetch, say: console.log, tries: 1 });
       process.exitCode = result.problems.length ? 1 : 0;
-    } else {
+    } else if (await addStorage({ ask, say: console.log })) {
       const result = await setUp({ ask, say: console.log, base });
       process.exitCode = result?.problems?.length ? 1 : 0;
     }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/app.ts";
@@ -185,6 +186,19 @@ afterEach(() => {
 });
 
 describe("phone socket admission", () => {
+  it("has no storage in the Worker's own settings, so a deploy can be rolled back until the phone is switched on", () => {
+    const own = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8").split("[env.")[0];
+    expect([...own.matchAll(/^class_name = "(\w+)"/gm)].map(([, name]) => name)).toEqual(["LedgerObject", "LiveMeter"]);
+    expect([...own.matchAll(/^\[\[migrations\]\]\ntag = "([\w-]+)"/gm)].map(([, tag]) => tag)).toEqual(["v1", "v2"]);
+  });
+
+  it("answers 404 without that storage, even when switched on", async () => {
+    const h = harness();
+    delete h.env.PHONE_CALLS;
+    expect((await h.connect()).status).toBe(404);
+    expect(h.dial).not.toHaveBeenCalled();
+  });
+
   it("is off unless PHONE_LIVE is on, and needs Live metering and an upgrade", async () => {
     for (const value of ["", "off", "1"]) {
       const off = harness({ PHONE_LIVE: value });

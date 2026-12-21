@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // @ts-expect-error a plain script, without types
-import { brainURL, check, setUp, sign } from "../scripts/phone-setup.mjs";
+import { addStorage, brainURL, check, setUp, sign } from "../scripts/phone-setup.mjs";
 import { signature } from "../src/phone/twilio.ts";
 
 const SID = "AC" + "1".repeat(32), TOKEN = "2".repeat(32), BASE = "https://brain.test", NUMBER = "+14155550100";
@@ -67,11 +68,36 @@ test("the check says what to do about each thing that would stop a call", async 
   assert.match(await of({ status: 404 }), /Deploy it/);
   assert.match(await of({ status: 403 }), /different Auth Token/);
   assert.match(await of({ found: { ...READY, voice: "refused with 403" } }), /developer tier/);
-  assert.match(await of({ found: { ...READY, voice: "refused with 404" } }), /jarvis-keys doesn't have phone calls/);
+  assert.match(await of({ found: { ...READY, voice: "refused with 404" } }), /jarvis-keys doesn't have the phone's storage/);
   assert.match(await of({ found: { ...READY, number: "+14155550111" } }), /has \(415\) 555-0111/);
 });
 
 test("it signs as the Brain expects, and reads the Brain's address from its own settings", async () => {
   assert.equal(sign(TOKEN, `${BASE}/v1/phone/check`), await signature(TOKEN, `${BASE}/v1/phone/check`, new URLSearchParams()));
   assert.match(brainURL(), /^https:\/\/[^/]+$/);
+});
+
+const config = (folder: string) => readFileSync(new URL(`../${folder}/wrangler.toml`, import.meta.url), "utf8");
+const classes = (toml: string) => ({
+  bound: [...toml.matchAll(/^class_name = "(\w+)"/gm)].map(([, name]) => name),
+  migrated: [...toml.matchAll(/^\[\[migrations\]\]\ntag = "([\w-]+)"\nnew_sqlite_classes = \["(\w+)"\]/gm)].map(([, tag, name]) => `${tag} ${name}`),
+});
+
+test("the Brain's own settings hold no phone storage, so a deploy can be rolled back until the phone is switched on", () => {
+  assert.deepEqual(classes(config(".")), { bound: ["Home", "Directory"], migrated: ["v1 Home", "v2 Directory"] });
+});
+
+test("the first run adds the phone's storage to both Workers only after a yes, and the next one goes on", async () => {
+  const files: Record<string, string> = { ".": config("."), "../jarvis-keys": config("../jarvis-keys") };
+  const before = { ...files }, said: string[] = [];
+  const run = (answer: string) => addStorage({ ask: async () => answer, say: (line: string) => said.push(line), read: (folder: string) => files[folder], write: (folder: string, toml: string) => { files[folder] = toml; } });
+  assert.equal(await run("no"), false);
+  assert.deepEqual(files, before);
+  assert.equal(await run("yes"), false);
+  assert.match(said.join("\n"), /can't roll either back[\s\S]*commit both files/);
+  assert.deepEqual(classes(files["."]), { bound: ["Home", "Directory", "PhoneLine"], migrated: ["v1 Home", "v2 Directory", "phone-v1 PhoneLine"] });
+  assert.equal(classes(files["../jarvis-keys"]).migrated.at(-1), "phone-v1 PhoneLive");
+  const after = { ...files };
+  assert.equal(await run("no"), true, "nothing left to ask");
+  assert.deepEqual(files, after);
 });

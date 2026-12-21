@@ -135,6 +135,20 @@ test("a bot changes what it read in an earlier step, he sees every part of the c
   assert.match(it.asks.at(-1)!.all, /it's done[\s\S]*Forgot 1/);
 });
 
+test("what an agent changed in his apps, or tried to, is told to his windows with who did it and where", async (t) => {
+  const emails = [{ recipient_email: "ana@b.c", subject: "One", body: "x" }, { recipient_email: "bo@b.c", subject: "Two", body: "y" }];
+  const it = lab(t, (ask) => /He said yes/.test(last(ask.input)) ? say("Done.") : ask.all.includes("He has been asked") ? say("Waiting.") : emails.map((args) => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: args })));
+  it.onApp(() => Promise.resolve(it.ran.at(-1)!.args.subject === "One" ? Response.json({ result_type: "completed", data: { data: { id: "m1", threadId: "t1", labelIds: ["SENT"] }, successful: true } }) : Response.json({ error: { message: "bad address" } }, { status: 400 })));
+  const ws = await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to both" })).made;
+  for (const request of await it.asked(2)) await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  const told = ws.sent.filter((message) => message.type === "activity").map(({ item }) => item);
+  assert.deepEqual(told.map(({ app, agent, thread, verified, undoable }) => ({ app, agent, thread, verified, undoable })).sort((a) => (a.verified ? -1 : 1)),
+    [{ app: "gmail", agent: "remy", thread, verified: true, undoable: false }, { app: "gmail", agent: "remy", thread, verified: undefined, undoable: false }]);
+  assert.match(told.map(({ text }) => text).sort().join("\n"), /^Done: .*ana@b\.c[\s\S]*Failed: .*bo@b\.c/);
+});
+
 test("a question goes to Needs you and its answer comes back to the bot", async (t) => {
   const it = lab(t, (ask) => ask.all.includes("He answered") ? say("Booked for Tuesday.") : ask.all.includes("He has been asked") ? [] .concat(say("I need a day.") as never) : use("ask_him", { questions: [{ text: "Which day?", options: ["Monday", "Tuesday"] }] }));
   await it.open();
