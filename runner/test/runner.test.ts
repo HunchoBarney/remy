@@ -258,15 +258,19 @@ test("a stop that was waiting for a killed runner beats the runs it would pick u
 });
 
 test("a stop finds a process that left the run's group", { skip: process.platform !== "linux" && "only Linux can see it" }, async (t) => {
-  const { root, brain, start } = await setUp(t);
-  const file = join(root, "daemon");
-  start();
-  await brain.command("run.start", spec("a", [{ sh: `setsid sh -c 'echo $$ > "${file}"; exec sleep 600' & exec sleep 600` }]));
-  while (!existsSync(file) || !readFileSync(file, "utf8")) await sleep(50);
-  const pid = Number(readFileSync(file, "utf8"));
-  assert.ok(alive(pid));
-  assert.deepEqual(await brain.command("run.stop", { runId: "a" }), { stopped: true, unconfirmed: [] });
-  assert.ok(!alive(pid));
+  // Another runner on this computer has a run of the same name, which must be left alone.
+  const [mine, other] = await Promise.all([1, 2].map(async () => {
+    const { root, brain, start } = await setUp(t);
+    const file = join(root, "daemon");
+    start();
+    await brain.command("run.start", spec("a", [{ sh: `setsid sh -c 'echo $$ > "${file}"; exec sleep 600' & exec sleep 600` }]));
+    while (!existsSync(file) || !readFileSync(file, "utf8")) await sleep(50);
+    return { brain, pid: Number(readFileSync(file, "utf8")) };
+  }));
+  assert.ok(alive(mine!.pid) && alive(other!.pid));
+  assert.deepEqual(await mine!.brain.command("run.stop", { runId: "a" }), { stopped: true, unconfirmed: [] });
+  assert.ok(!alive(mine!.pid));
+  assert.ok(alive(other!.pid));
 });
 
 test("runs don't see the runner's own environment", async (t) => {
@@ -278,7 +282,7 @@ test("runs don't see the runner's own environment", async (t) => {
   await brain.ended("a");
   const names: string[] = JSON.parse(git(remote, "show", "remy/a:env.json"));
   assert.ok(!names.includes("RUNNER_ONLY"));
-  assert.ok(names.includes("REMY_RUN_ID"));
+  assert.ok(names.includes("REMY_RUN_TREE"));
 });
 
 test("a bad job is refused by name", async (t) => {

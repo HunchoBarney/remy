@@ -212,7 +212,7 @@ export class Runner {
       const live = this.live.get(journal.id);
       live?.abort.abort(new Stopped("stop"));
       await live?.finished;
-      return (await sweep(journal.id, this.options.as?.uid)) ? [] : [journal.id];
+      return (await sweep(this.workspaces.tree(journal.id), this.options.as?.uid)) ? [] : [journal.id];
     }))).flat();
     return { stopped: unconfirmed.length === 0, unconfirmed };
   }
@@ -286,7 +286,7 @@ export class Runner {
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
         // Nothing a run started outlives it, however it ended.
-        if (!(await sweep(live.journal.id, this.options.as?.uid))) this.emit(live.journal, "step", { title: "Something it started may still be running" });
+        if (!(await sweep(this.workspaces.tree(live.journal.id), this.options.as?.uid))) this.emit(live.journal, "step", { title: "Something it started may still be running" });
         this.working--;
         this.end(live, outcome);
         this.next();
@@ -314,11 +314,11 @@ export class Runner {
     const { spec } = journal.saved;
     const { signal } = abort;
     const limit = setTimeout(() => abort.abort(new Stopped("time")), (spec.minutes ?? 240) * 60_000);
-    const env = { ...this.options.env, [RUN_MARK]: spec.runId };
     const cwd = this.workspaces.tree(spec.runId);
+    const env = { ...this.options.env, [RUN_MARK]: cwd };
     try {
       if (journal.saved.attempts >= ATTEMPTS) throw new Error("The runner restarted too many times during this run.");
-      if (live.recovered && !(await sweep(spec.runId, this.options.as?.uid))) throw new Error("Something from before the runner restarted wouldn't stop.");
+      if (live.recovered && !(await sweep(cwd, this.options.as?.uid))) throw new Error("Something from before the runner restarted wouldn't stop.");
       signal.throwIfAborted();
       journal.update({ attempts: journal.saved.attempts + 1 });
       this.state(journal, "running");

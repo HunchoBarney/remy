@@ -3,8 +3,8 @@ import { createWriteStream, readdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const WINDOWS = process.platform === "win32";
-/** Names the run in every process it starts. */
-export const RUN_MARK = "REMY_RUN_ID";
+/** Names the run in every process it starts, by its worktree: two runners on one computer may use the same run ids. */
+export const RUN_MARK = "REMY_RUN_TREE";
 
 export interface Identity { uid: number; gid: number }
 
@@ -99,10 +99,10 @@ export async function endGroup(pid: number | undefined, graceMs = 2_000): Promis
  * has the environment it was started with. True once none is left. False if one won't die, or if one that runs as
  * `uid` hides its environment. Only Linux shows this, so elsewhere it is always true.
  */
-export async function sweep(runId: string, uid?: number): Promise<boolean> {
+export async function sweep(tree: string, uid?: number): Promise<boolean> {
   if (process.platform !== "linux") return true;
   for (let i = 0; i < 40; i++) {
-    const { found, hidden } = marked(runId, uid);
+    const { found, hidden } = marked(tree, uid);
     if (!found.length) return !hidden;
     for (const pid of found) try { process.kill(pid, "SIGKILL"); } catch {}
     await sleep(25);
@@ -110,7 +110,7 @@ export async function sweep(runId: string, uid?: number): Promise<boolean> {
   return false;
 }
 
-function marked(runId: string, uid?: number): { found: number[]; hidden: boolean } {
+function marked(tree: string, uid?: number): { found: number[]; hidden: boolean } {
   const found: number[] = [];
   let hidden = false;
   for (const name of readdirSync("/proc")) {
@@ -120,7 +120,7 @@ function marked(runId: string, uid?: number): { found: number[]; hidden: boolean
       const status = readFileSync(`/proc/${pid}/status`, "latin1");
       if (/^State:\s+[ZX]/m.test(status)) continue;
       try {
-        if (readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(`${RUN_MARK}=${runId}`)) found.push(pid);
+        if (readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(`${RUN_MARK}=${tree}`)) found.push(pid);
       } catch (error) {
         if (uid !== undefined && (error as NodeJS.ErrnoException).code === "EACCES" && Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]) === uid) hidden = true;
       }
