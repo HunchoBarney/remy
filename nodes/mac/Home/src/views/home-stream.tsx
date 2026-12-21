@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType } from "react"
+import { Suspense } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
@@ -10,14 +10,10 @@ import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
+import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
 
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
-type CodeSlot = { section: "decisions" | "working" | "ready"; openCode: () => void }
-const code = Object.values(import.meta.glob<{ CodeHome: ComponentType<CodeSlot> }>("./code-home.tsx")).at(0)
-const bots = Object.values(import.meta.glob<{ BotWork: ComponentType<{ openBots: () => void }> }>("./bots-home.tsx")).at(0)
-const CodeHome = code && lazy(async () => ({ default: (await code()).CodeHome }))
-const BotWork = bots && lazy(async () => ({ default: (await bots()).BotWork }))
 const homeParts = ["feed", "apps", "suggestions", "tasks", "calendar"] as const
 
 function Checks() {

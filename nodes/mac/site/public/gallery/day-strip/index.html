@@ -25,7 +25,7 @@
 </style>
 <main>
   <header>
-    <h1>Home · Day strip</h1>
+    <h1>Home · Day strip and Stream</h1>
     <form><label><input id="dark" type="checkbox"> Dark</label><label><input id="reduced" type="checkbox"> Reduce motion</label></form>
   </header>
   <p>Mac Home uses the existing calendar and weather. All examples here are synthetic. WHOOP is available only in the preview.</p>
@@ -47,7 +47,10 @@
     }
     scenes.innerHTML = `
       <h2 id="home">Home without WHOOP</h2>
-      ${frame("home","Day strip, visible decisions, calendar, tasks and active runs")}
+      ${frame("home","Ask, review drafts, stop active work and see what’s ready beside today’s calendar and tasks")}
+      ${frame("waiting","Waiting on · a 23-day support case and a suggested next step, without sending a reply")}
+      ${frame("minimum","Home in a 720 × 540 preview · day grid, one decision and two active runs")}
+      ${frame("navigation","Sidebar at the same size · only decisions count toward the Inbox badge")}
       ${frame("off","53° now, 48° near the 6:05 PM departure for Climbing")}
       <h2 id="sample">With the preview sample</h2>
       ${frame("sample","Sleep and Recovery alongside the weather")}

@@ -148,7 +148,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       className="relative flex shrink-0 flex-col overflow-hidden"
     >
       <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
-      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px]">
+      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px] [@media(max-height:600px)]:hidden">
         <RemyMark size={26} className="shrink-0" />
         <motion.span {...label} className="font-heading text-[15px] font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
       </div>

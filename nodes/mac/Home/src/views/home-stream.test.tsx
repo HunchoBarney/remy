@@ -9,6 +9,7 @@ import { Shell } from "@/shell"
 import { Home } from "./home"
 
 vi.mock("./settings", () => ({ SettingsView: () => null }))
+vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined }))
 vi.mock("@/lib/dither", () => ({ useDither: () => false }))
 vi.mock("@/components/details", () => ({ DetailHost: () => null }))
 

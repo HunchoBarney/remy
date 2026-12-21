@@ -119,12 +119,9 @@
   [data-shell="inbox"] [data-item] > [data-press-row] > [data-row-actions] { opacity: 1; margin-left: 32px; }
   [data-shell="inbox"] [data-item] p { white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
   [data-shell="inbox"] [data-item] p > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-  [data-remy-calendar] header { padding-inline: 4px; gap: 3px; }
-  [data-remy-calendar] header button { padding-inline: 5px; font-size: 12px; }
-  [data-remy-calendar] header h2 { font-size: 12px; }
 }
 @media (max-height: 600px) {
-  [data-shell] > aside nav button { height: 27px; }
+  [data-shell] > aside nav button { height: 26px; }
   [data-shell] > aside nav button.mt-2 { margin-top: 3px; }
   .day-todos { max-height: 30%; }
   .day-gap { font-size: 12px; }
