@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { memorySql } from "./sqlite.ts";
+import type { BotFollowups } from "../src/bot-followups.ts";
 import type { Bots } from "../src/bots.ts";
+import type { Kept } from "../src/feed.ts";
 
 registerHooks({
   resolve: (specifier, context, next) => specifier === "cloudflare:workers"
@@ -175,6 +177,25 @@ test("a Gmail unlink retires the in-flight inventory and notifies both Macs even
   for (const frames of [f.sent, other]) {
     assert.ok(frames.some((m: any) => m.type === "apps" && m.removed?.slug === "gmail" && !m.apps));
   }
+});
+
+test("unlinking Gmail forgets its tracked threads, so reconnecting the same mailbox does not bring them back", async () => {
+  const f = fixture();
+  const followups = (f.home as unknown as { followups: BotFollowups }).followups;
+  const gmail = { app: "gmail" as const, account: "private-account", key: "a".repeat(64), allowed: () => true };
+  const outlook = { ...gmail, app: "outlook" as const, key: "b".repeat(64) };
+  const from = { name: "Help Desk", handle: "support@example.test" };
+  const waiting = (source: typeof gmail): Kept => ({
+    id: `${source.app}:${source.key}:one`, app: source.app, kind: "waiting", from, title: "Login issue",
+    snippet: "Can you check why I still can't sign in?", at: Date.UTC(2026, 7, 22), ref: { message: "one", thread: "case" },
+    ...(source.app === "outlook" ? { outlookAccount: source.account } : { gmailAccount: source.account }),
+  } as Kept);
+  assert.equal(followups.track(waiting(gmail), [gmail, outlook]), true);
+  assert.equal(followups.track(waiting(outlook), [gmail, outlook]), true);
+  Object.assign(f.home, { apps: async () => ({ disconnect: async () => {}, list: async () => [] }) });
+  await f.send({ type: "apps.disconnect", slug: "gmail" });
+  await f.finish();
+  assert.deepEqual(followups.list([gmail, outlook]).map((row) => row.item), [waiting(outlook).id]);
 });
 
 test("unlinking Gmail does not retire a connected Outlook mailbox from the refreshed inventory", async () => {
