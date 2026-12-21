@@ -1,4 +1,4 @@
-import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useState, type ComponentType, type ReactNode } from "react"
+import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react"
 import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
@@ -34,7 +34,7 @@ import "./next.css"
 
 const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const ContactsView = retryableLazy<object>(() => import("@/views/contacts").then((m) => ({ default: m.ContactsView })))
-const NotesView = retryableLazy<{ openCode?: () => void }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
+const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const DevicesView = retryableLazy<object>(() => import("@/views/devices").then((m) => ({ default: m.DevicesView })))
 const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
 
@@ -50,6 +50,12 @@ function CodeArea({ route, container }: { route: Route; container: HTMLElement |
   if (place.page === "issues") return <Issues route={route} container={container} />
   if (place.page === "pulls") return <Pulls route={route} />
   return <CodeOverview route={route} />
+}
+
+function NotesArea({ route }: { route: Route }) {
+  const { page, id } = useAreaPlace(route, "notes")
+  const target = useMemo(() => (id ? { id, ...(page === "note" && { tab: "notes" as const }) } : undefined), [page, id])
+  return <NotesView target={target} openCode={() => route.go({ area: "code" })} />
 }
 
 /** The name of what is open, for the bar. Conversations carry their own title. */
@@ -133,7 +139,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} /> : <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go({ area: "home", page: "new" })} /></div>
       case "calendar": return <CalendarView />
       case "contacts": return <ContactsView />
-      case "notes": return <NotesView openCode={() => route.go({ area: "code" })} />
+      case "notes": return <NotesArea route={route} />
       case "devices": return <DevicesView />
       case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={(v) => route.go(placeFor(v))} /></div>
     }
