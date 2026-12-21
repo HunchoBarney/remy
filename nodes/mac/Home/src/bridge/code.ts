@@ -38,8 +38,17 @@ export type CodeCommand =
   | { type: "review"; threadId: string }
   | { type: "connect" }
   | { type: "disconnect" }
+/** What the Code view keeps for this Home while it is closed: unsent text by draft, where it was, and a pending sign-in. Never a context grant. */
+export type CodeKept = {
+  drafts: Record<string, string>
+  target?: { folderId?: string; threadId?: string }
+  signingIn?: boolean
+  /** The open Code view, told about answers that reach a view already closed. */
+  view?: { restore(key: string, text: string): void; signingIn(): void }
+}
 export type CodeClient = {
   handoff?: { nonce: number; folderId?: string; text: string }
+  kept?: CodeKept
   getSnapshot(): CodeSnapshot
   subscribe(listener: () => void): () => void
   send(command: CodeCommand): Promise<void>
@@ -65,6 +74,7 @@ const disconnected: CodeSnapshot = {
 
 export class LocalCode implements CodeClient {
   handoff?: CodeClient["handoff"]
+  kept: CodeKept = { drafts: {} }
   private state = disconnected
   private listeners = new Set<() => void>()
   private nonce = 0
@@ -86,6 +96,7 @@ export class LocalCode implements CodeClient {
       this.home = home
       this.generation = generation
       this.handoff = undefined
+      this.kept = { drafts: {} }
       this.awaitingRefresh = true
       this.update(disconnected)
     }
