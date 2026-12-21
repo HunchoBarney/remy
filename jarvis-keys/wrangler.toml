@@ -59,8 +59,8 @@ crons = ["*/5 * * * *"]
 [vars]
 PAUSED = "0"
 LIVE_MODEL = "gpt-live-1.1"
-# "on" serves phone calls at GET /v1/live/phone; anything else answers 404.
-PHONE_LIVE = "off"
+# Phone calls at GET /v1/live/phone are off (404) until brain/scripts/phone-setup.mjs sets PHONE_LIVE to "on" as a secret.
+# Don't add PHONE_LIVE here: deploying a var deletes the secret of the same name.
 RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"

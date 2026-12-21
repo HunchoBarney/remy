@@ -399,7 +399,7 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000},"gpt-6-luna":{"input":10,"cachedInput":1,"output":50}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` at `cachedInput`, cache writes at 1.25× `input` for 30 minutes and 2.5× for 12 hours (`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`; `cache_write_tokens` OpenAI doesn't split takes the lifetime the request asked for), and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
 | `JEV_CALL_CENTS` | 0.5 | Charged per Jev call |
 | `LIVE_MODEL` | `gpt-live-1.1` | The only GPT-Live model a session uses |
-| `PHONE_LIVE` | `off` | `on` serves phone calls at `GET /v1/live/phone`; anything else answers 404 |
+| `PHONE_LIVE` | unset | `on`, set as a secret by `brain/scripts/phone-setup.mjs`, serves phone calls at `GET /v1/live/phone`; anything else answers 404 |
 | `MAX_LIVE_BYTES` | 262144 | Largest Live session request (offer, instructions and history), and largest `phone.start` |
 | `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |

@@ -1,0 +1,79 @@
+# Remy's phone number
+
+He calls Remy's own number and talks to the same Remy: his memory, conversation, accounts and tools. Remy can call him, and can call a store, restaurant or person for him and report back in the thread. It is off until `brain/scripts/phone-setup.mjs` switches it on.
+
+## Switching it on
+
+Only he can do steps 1 to 4. Prices are from Twilio's own pages, read on 21 December 2026.
+
+1. **Make a paid Twilio account** at console.twilio.com. A trial account blocks live audio. Upgrading asks for a card, a photo ID and a selfie. Twilio's terms limit its services to business or trade use, while its docs also offer an Individual profile, so ask Twilio support whether a personal assistant is fine before relying on it.
+2. **Add a small balance and leave auto-recharge off.** Twilio has no spending limit, so the balance is the hard stop. $20 is plenty to start.
+3. **Buy one US local number that takes voice calls**: $1.15 a month. Under Voice → Settings → Geo permissions, allow the United States only, with the high-risk groups off.
+4. **Copy the Account SID and Auth Token** from the console's front page.
+5. **Deploy jarvis-keys, then the Brain.** Each adds a storage migration that Cloudflare can't roll back past. To back out, switch the phone off or deploy forward.
+6. **Run `node scripts/phone-setup.mjs`** in `brain/` and paste the two values. It checks them, saves them in Cloudflare, points the number at Remy and says whether a call would work.
+7. **In Remy, open Settings → Phone.** Add his phone number and a PIN, then press **Call me now**.
+8. **For calls to businesses**, also add his name and a callback number there and turn on "Let Remy call businesses for me".
+
+`node scripts/phone-setup.mjs off` stops it at once and keeps every setting. `check` asks again whether a call would work.
+
+| | Each minute |
+|---|---|
+| He calls Remy | about 6.3¢: Twilio 0.85¢ and 0.44¢ for live audio, GPT-Live 5¢ |
+| Remy calls out | about 6.8¢: Twilio 1.4¢ and 0.44¢, GPT-Live 5¢ |
+
+Looking up what kind of line a number is costs 0.8¢ a call. What Remy's own models cost while working is on top. The daily minutes in Settings (60 at first) cap all of it.
+
+## How a call runs
+
+```mermaid
+flowchart LR
+  P[His phone or a store] <--> T[Twilio]
+  T <-->|signed webhooks and live audio| L[Brain: PhoneLine]
+  L <-->|sound| K[jarvis-keys: PhoneLive] <--> G[GPT-Live]
+  L <-->|what he asks for| H[Brain: his Home]
+```
+
+- `PhoneLine` (brain/src/phone/) is a Durable Object apart from his Home, so sound never waits on other work. The Brain never holds the OpenAI key and jarvis-keys never holds Twilio's.
+- GPT-Live only listens and talks. What he asks for goes to his Home as a normal voice request, and the answer is spoken.
+- If the voice or the sound drops, Remy reconnects on the same call with what was said so far.
+- Sound is never stored. The transcript stays with the call until he deletes it.
+
+## Who gets in
+
+- Caller ID can be faked, so it only earns the question. The PIN (6 to 10 digits, typed) lets him in. Until then nothing of his is loaded and no sound leaves for the voice.
+- Three wrong PINs end a call. Five within an hour, from any numbers, lock incoming calls for an hour. When a call shows his own number, Remy then calls that number back, which a faked caller can't answer.
+- Every request must carry Twilio's signature for the address in `BRAIN_URL`. A copied request can't open a call again, and each audio connection needs a ticket that works once.
+- On a call he can approve a message with a clear yes. Anything riskier waits in the app and still works after he hangs up.
+
+## Calls for him
+
+His request for one call to one business is the yes for that call. The number and purpose show in the app for 8 seconds, with Cancel, before it dials.
+
+- The line itself says first: "Hi, I'm Remy, an AI assistant calling for (name). This call is being transcribed. I'm calling to (purpose). Is it okay to continue?" It ends with his callback number.
+- The voice on such a call has no connection to his Home, so nothing said to it can reach his accounts. It can press menu keys, ask him a question in the app, or finish.
+- If they say no, what they said is deleted and Remy never calls that number again.
+- Cell phones, toll-free numbers and numbers with no source page wait for his tap with the reason. A person also needs his word that they agreed to calls from his AI assistant.
+- Never: emergency and other three-digit lines, premium numbers, numbers outside the 50 states and DC, lists of places, selling, or voicemail messages.
+- Limits: 9 to 8 where the number is, one at a time, 10 minutes each, 10 a day, and 2 a day or 3 a month to the same number (1 a day to a cell phone or a person).
+
+These follow an engineer's reading of the US rules, not legal advice. Two points are unsettled in California. A transcript may count as a recording, so the opening says there is one and asks. An automatic-dialer law wants a live person to announce such calls, and whether it reaches a live AI voice hasn't been decided; the opening doesn't solve that one.
+
+**Texting is left out.** US carriers require registration, and Twilio says texts to yourself can't be registered (error 30532).
+
+## Messages
+
+`features.types` includes `phone.v1` in the owner's home while the phone is on. Types are in `brain/src/phone/store.ts`.
+
+| The window sends | The Brain answers |
+|---|---|
+| `phone.get {id}` | `phone {id, phone}`: number, settings, minutes used, the last 30 calls, waiting requests |
+| `phone.set {id, changes}` | `phone`, or `bad_number`, `weak_pin`, `bad_hours`, `bad_minutes`, `bad_name`, `need_name`, `need_callback` |
+| `phone.ring {id}` | `phone.call`: Remy calls him now |
+| `phone.call.get {id, call}` | `phone.call` with its `transcript` |
+| `phone.call.answer {id, call, yes, action, consent?}` | `phone.call`, or `changed`, `need_consent`, `gone`, `busy`. `action` is the one shown, so a yes covers only what he saw |
+| `phone.call.stop {id, call}` | `phone.call` |
+| `phone.call.reply {id, call, question, text}` | `phone.call` |
+| `phone.call.delete {id, call}`, `phone.request.answer {id, request, yes}` | `phone` |
+
+Errors come as `error {id, error}`. `phone {phone}` and `phone.call {call}` arrive without an `id` when something changes.

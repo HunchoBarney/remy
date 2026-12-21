@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+// @ts-expect-error a plain script, without types
+import { brainURL, check, setUp, sign } from "../scripts/phone-setup.mjs";
+import { signature } from "../src/phone/twilio.ts";
+
+const SID = "AC" + "1".repeat(32), TOKEN = "2".repeat(32), BASE = "https://brain.test", NUMBER = "+14155550100";
+const READY = { number: NUMBER, voice: "ready", owner_number_set: false, pin_set: false, calls_for_you: false };
+
+function world(options: { account?: Record<string, unknown>; numbers?: unknown[]; found?: unknown; status?: number; answers?: string[]; secrets?: string[] } = {}) {
+  const said: string[] = [], puts: [string, string, string][] = [], connected: Record<string, string>[] = [];
+  const answers = options.answers ?? [SID, TOKEN];
+  const send = async (url: string, init: RequestInit) => {
+    const { hostname, pathname } = new URL(url);
+    if (hostname === "brain.test") return Response.json(options.found ?? READY, { status: options.status ?? 200 });
+    if (new Headers(init.headers).get("authorization") !== `Basic ${btoa(`${SID}:${TOKEN}`)}`) return new Response("{}", { status: 401 });
+    if (init.method === "POST") connected.push({ path: pathname, ...Object.fromEntries(new URLSearchParams(String(init.body))) });
+    if (pathname.endsWith("IncomingPhoneNumbers.json")) return Response.json({ incoming_phone_numbers: options.numbers ?? [{ sid: "PN1", phone_number: NUMBER, capabilities: { voice: true }, voice_url: "https://demo.twilio.com/welcome/voice/" }] });
+    return Response.json({ status: "active", type: "Full", ...options.account });
+  };
+  const run = () => setUp({
+    base: BASE, send, say: (line: string) => said.push(line), list: async () => options.secrets ?? [],
+    put: async (folder: string, name: string, value: string) => { puts.push([folder, name, value]); },
+    ask: async (_question: string, valid: (text: string) => true | string) => { const answer = answers.shift()!; assert.equal(valid(answer), true); return answer; },
+  });
+  return { said, puts, connected, run, send };
+}
+
+test("the setup saves what the Brain needs, points the number at Remy and switches the phone on last", async () => {
+  const { said, puts, connected, run } = world();
+  await run();
+  assert.deepEqual(puts.map(([folder, name]) => `${folder} ${name}`), [". TWILIO_ACCOUNT_SID", ". TWILIO_AUTH_TOKEN", ". TWILIO_NUMBER", ". PHONE_SECRET", "../jarvis-keys PHONE_LIVE", ". PHONE"]);
+  assert.ok(puts[3][2].length >= 32);
+  assert.deepEqual(connected, [{ path: `/2010-04-01/Accounts/${SID}/IncomingPhoneNumbers/PN1.json`, VoiceUrl: `${BASE}/v1/phone/voice`, VoiceMethod: "POST", VoiceFallbackUrl: "", VoiceApplicationSid: "", TrunkSid: "", StatusCallback: `${BASE}/v1/phone/status`, StatusCallbackMethod: "POST" }]);
+  assert.match(said.join("\n"), /\(415\) 555-0100 is ready[\s\S]*add your phone number, then choose a PIN/);
+  for (const secret of [SID, TOKEN, puts[3][2]]) assert.equal(said.join().includes(secret), false);
+});
+
+test("running it again keeps his PIN working", async () => {
+  const { puts, run } = world({ secrets: ["PHONE_SECRET"] });
+  await run();
+  assert.equal(puts.some(([, name]) => name === "PHONE_SECRET"), false);
+});
+
+test("a wrong token, a trial account or no number stops before anything is saved", async () => {
+  for (const [options, why] of [[{ answers: [SID, "3".repeat(32)] }, /doesn't accept/], [{ account: { type: "Trial" } }, /trial account/], [{ account: { status: "suspended" } }, /suspended/],
+    [{ numbers: [{ sid: "PN2", phone_number: "+442071838750", capabilities: { voice: true } }] }, /no US number/]] as const) {
+    const { puts, connected, run } = world(options as never);
+    await assert.rejects(run, why);
+    assert.equal(puts.length + connected.length, 0);
+  }
+});
+
+test("a number that already answers with something else is replaced only after a yes", async () => {
+  const numbers = [{ sid: "PN1", phone_number: NUMBER, capabilities: { voice: true }, voice_url: "https://shop.example/ivr" }];
+  const no = world({ numbers, answers: [SID, TOKEN, "no"] });
+  await no.run();
+  assert.equal(no.puts.length + no.connected.length, 0);
+  const yes = world({ numbers, answers: [SID, TOKEN, "yes"] });
+  await yes.run();
+  assert.equal(yes.connected.length, 1);
+});
+
+test("the check says what to do about each thing that would stop a call", async () => {
+  const of = async (options: { found?: unknown; status?: number }) => (await check({ base: BASE, token: TOKEN, number: NUMBER, send: world(options).send })).problems.join();
+  assert.equal(await of({}), "");
+  assert.match(await of({ status: 404 }), /Deploy it/);
+  assert.match(await of({ status: 403 }), /different Auth Token/);
+  assert.match(await of({ found: { ...READY, voice: "refused with 403" } }), /developer tier/);
+  assert.match(await of({ found: { ...READY, voice: "refused with 404" } }), /jarvis-keys doesn't have phone calls/);
+  assert.match(await of({ found: { ...READY, number: "+14155550111" } }), /has \(415\) 555-0111/);
+});
+
+test("it signs as the Brain expects, and reads the Brain's address from its own settings", async () => {
+  assert.equal(sign(TOKEN, `${BASE}/v1/phone/check`), await signature(TOKEN, `${BASE}/v1/phone/check`, new URLSearchParams()));
+  assert.match(brainURL(), /^https:\/\/[^/]+$/);
+});

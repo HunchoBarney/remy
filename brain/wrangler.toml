@@ -35,6 +35,11 @@ class_name = "Home"
 name = "DIRECTORY"
 class_name = "Directory"
 
+# Remy's phone number (docs/phone.md). It does nothing until PHONE is "on" and the Twilio secrets are set.
+[[durable_objects.bindings]]
+name = "PHONE_LINE"
+class_name = "PhoneLine"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Home"]
@@ -42,6 +47,10 @@ new_sqlite_classes = ["Home"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["Directory"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["PhoneLine"]
 
 [[services]]
 binding = "KEYS"
@@ -86,6 +95,8 @@ BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
+# Remy's phone number is off. scripts/phone-setup.mjs turns it on by setting PHONE, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN,
+# TWILIO_NUMBER and PHONE_SECRET as secrets. Don't add PHONE here: deploying a var deletes the secret of the same name.
 # The Mail view (src/mail-desk.ts): his Gmail inside Home. Unset is off, and Home shows nothing of it.
 # MAIL_VIEW = "on"
 # Outlook mail is off. No broker is bound. See README.md ("Outlook mail grant") for the pre-provisioning requirements.

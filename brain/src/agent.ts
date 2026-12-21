@@ -19,6 +19,7 @@ import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
+import { type Calls, CALLS_GUIDE, callTools } from "./tools/calls.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
@@ -248,6 +249,8 @@ export class Turn {
   others: NodeLink[] = [];
   /** The screens tool, offered only when his own words ask to see, resize or close a screen (src/screens.ts). */
   screens?: Tool;
+  /** Remy's phone line, when it's on. */
+  calls?: Calls;
   /** The node's error from the last screenshot or screen action that failed, until a screenshot works again. */
   screenFailed?: string;
   /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
@@ -888,7 +891,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
-    ...(cleanup ? [inboxTool(cleanup, turn)] : []),
+    ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...(turn.calls ? callTools(turn.calls, turn) : []),
     ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(screens ? [screens] : []),
   ];
   const tools = [...core, ...passthrough, ...elsewhere];
@@ -927,9 +930,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       : appOnly ? [
         "You are Remy in typed Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
         "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
-        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "",
+        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", turn.calls ? CALLS_GUIDE : "",
       ].filter(Boolean).join("\n\n")
-      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", turn.calls ? CALLS_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },
