@@ -214,3 +214,36 @@ it("keeps an unsent specialist draft when the user leaves Bots and comes back in
   click("Writer")
   expect(input().value).toBe("")
 })
+
+it.each(["after", "before"])("does not bring back a sent request as a draft when the user leaves Bots and returns %s it is acknowledged", async when => {
+  const { host, root, push, sent, client } = setup()
+  let go: (view: string) => void = () => {}
+  function Pane() {
+    const [view, setView] = useState("bots")
+    go = setView
+    return view === "bots" ? <BotsView /> : <p>Home</p>
+  }
+  push(online)
+  push(features)
+  act(() => root.render(<StrictMode><RemyProvider client={client}><Pane /></RemyProvider></StrictMode>))
+  const snapshot = { type: "bots" as const, revision: 1, tracking: false, history: [], bots: [bot] }
+  await act(async () => {
+    for (const m of sent.filter(m => m.type === "bots.get" || m.type === "bots.change")) push({ ...snapshot, id: m.id })
+  })
+  const click = (name: string) => act(() => [...host.querySelectorAll("button")].find(b => b.textContent?.includes(name))!.click())
+  const input = () => host.querySelector<HTMLInputElement>('input[aria-label^="Ask "]')!
+  click("Planner")
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "Plan Friday")
+    input().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Send to bot"]')!.click())
+  const run = sent.at(-1)!
+  expect(run).toMatchObject({ type: "bots.change", command: { op: "run", bot: bot.id, request: "Plan Friday" } })
+  await act(async () => go("home"))
+  if (when === "before") await act(async () => go("bots"))
+  await act(async () => { push({ ...snapshot, revision: 2, id: run.id }) })
+  if (when === "after") await act(async () => go("bots"))
+  click("Planner")
+  expect(input().value).toBe("")
+})

@@ -88,7 +88,9 @@ function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boole
 }
 
 type Draft = { text: string }
-const keptDrafts = new WeakMap<ReturnType<typeof useClient>, { generation: number; drafts: Record<string, Draft | undefined> }>()
+type Drafts = Record<string, Draft | undefined>
+type KeptDrafts = { generation: number; drafts: Drafts; show?: (drafts: Drafts) => void }
+const keptDrafts = new WeakMap<ReturnType<typeof useClient>, KeptDrafts>()
 
 function Specialist({ bot, disabled, edit, recent, draft, update }: {
   bot: Bot; disabled: boolean; edit: () => void; recent?: string
@@ -147,12 +149,23 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
   const [detail, setDetail] = useState(false)
   const [recent, setRecent] = useState<string>()
   const [editor, setEditor] = useState<Bot | "new">()
-  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>(() => {
+  const [generation] = useState(() => client.state.homeGeneration)
+  const [drafts, setDrafts] = useState<Drafts>(() => {
     const kept = keptDrafts.get(client)
-    return kept?.generation === client.state.homeGeneration ? kept.drafts : {}
+    return kept?.generation === generation ? kept.drafts : {}
   })
-  useEffect(() => { keptDrafts.set(client, { generation: client.state.homeGeneration, drafts }) }, [client, drafts])
-  const update = (next?: Draft) => setDrafts(current => !next && current[id] !== drafts[id] ? current : { ...current, [id]: next })
+  useEffect(() => {
+    const kept: KeptDrafts = { generation, drafts, show: setDrafts }
+    keptDrafts.set(client, kept)
+    return () => { kept.show = undefined }
+  }, [client, generation, drafts])
+  const update = (next?: Draft) => {
+    if (next) return setDrafts(current => ({ ...current, [id]: next }))
+    const kept = keptDrafts.get(client)
+    if (kept?.generation !== generation || kept.drafts[id] !== drafts[id]) return
+    kept.drafts = { ...kept.drafts, [id]: undefined }
+    kept.show?.(kept.drafts)
+  }
   useEffect(() => {
     if (!bots) {
       setDrafts({})
