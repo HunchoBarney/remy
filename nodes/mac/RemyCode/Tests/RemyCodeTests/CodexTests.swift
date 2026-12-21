@@ -157,10 +157,18 @@ struct CodexTests {
     }
 
     @Test func declinesPatchesThatLeaveThroughAnInnerLink() async throws {
+        try await declinesWithoutApproval("escape")
+    }
+
+    @Test func declinesPatchesThroughDanglingInnerLinks() async throws {
+        try await declinesWithoutApproval("dangling")
+    }
+
+    private func declinesWithoutApproval(_ prompt: String) async throws {
         let client = try fixture()
         defer { cleanUp() }
         var events: [CodexEvent] = []
-        for await event in await client.start(.init(cwd: work, prompt: "escape")) { events.append(event) }
+        for await event in await client.start(.init(cwd: work, prompt: prompt)) { events.append(event) }
         #expect(!events.contains { if case .approval = $0 { true } else { false } })
         #expect(events.last == .finished(.completed))
     }
@@ -284,6 +292,12 @@ if prompt == 'escape':
     outside.mkdir(parents=True)
     os.symlink(outside, os.path.join(work, 'l'))
     for key, path in enumerate(['l/../escape.txt', os.path.join(work, 'l', '..', 'escape.txt')]):
+        event('item/started',item=dict(type='fileChange',id='i',status='inProgress',changes=[dict(path=path,kind=dict(type='add'),diff='+x')]))
+        ask(file,key)
+        expect(key,'decline')
+if prompt == 'dangling':
+    os.symlink(root/'outside'/'missing', os.path.join(work, 'd'))
+    for key, path in enumerate(['d', 'd/x.txt', os.path.join(work, 'd')]):
         event('item/started',item=dict(type='fileChange',id='i',status='inProgress',changes=[dict(path=path,kind=dict(type='add'),diff='+x')]))
         ask(file,key)
         expect(key,'decline')

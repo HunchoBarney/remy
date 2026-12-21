@@ -131,7 +131,8 @@ enum CanonicalPath {
             if let resolved = try? resolve(existing) {
                 return missing.reduce(resolved) { $0.appending(path: $1) }
             }
-            guard existing.path != "/" else { return nil }
+            var status = stat()
+            guard existing.path != "/", lstat(existing.path, &status) != 0, errno == ENOENT else { return nil }
             missing.insert(existing.lastPathComponent, at: 0)
             existing.deleteLastPathComponent()
         }
