@@ -121,7 +121,16 @@ export class Adapter {
     this.exit = input.exit;
     const { worktrees, userHome, baseDir } = input.options;
     if (worktrees !== undefined) {
-      this.harness = new Harness({ baseDir, worktrees, userHome, path: process.env.PATH ?? "", log: (message) => this.diagnostics.log(message) });
+      this.harness = new Harness({
+        baseDir,
+        worktrees,
+        userHome,
+        path: process.env.PATH ?? "",
+        log: (message) => this.diagnostics.log(message),
+        emit: this.emit,
+        redact: (secret) => this.diagnostics.redact(secret),
+        running: (threadId) => this.activeByThread.has(threadId),
+      });
     }
     this.armIdle();
   }
@@ -548,6 +557,7 @@ export class Adapter {
     void turn.finished.then((outcome) => {
       if (this.activeByThread.get(threadId) === turn) this.activeByThread.delete(threadId);
       this.harness?.update(threadId, { outcome });
+      void this.harness?.announceSize(threadId);
       this.pruneTurns();
       this.armIdle();
     });
@@ -600,8 +610,9 @@ export class Adapter {
   }
 
   private async prepareTask(harness: Harness, turn: Turn, plan: Plan, modelSelection: ModelSelection, prompt: string, signal: AbortSignal) {
+    let baseCommit: string;
     try {
-      await harness.build(plan, signal, (stage, status, detail) =>
+      baseCommit = await harness.build(plan, signal, (stage, status, detail) =>
         turn.prepare("turn.setup", { stage, status, ...(detail === undefined ? {} : { detail }) }),
       );
       signal.throwIfAborted();
@@ -610,7 +621,7 @@ export class Adapter {
       turn.preparing = undefined;
       return turn.finish(signal.aborted ? "stopped" : "failed");
     }
-    const { path, branch, base, baseCommit } = plan;
+    const { path, branch, base } = plan;
     turn.prepare("turn.workspace", { threadId: turn.threadId, path, branch, base, baseCommit });
     // From here the engine may work in the worktree, so it is never undone again.
     harness.update(turn.threadId, { launched: true });
