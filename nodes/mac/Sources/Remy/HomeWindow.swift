@@ -606,13 +606,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         codeHost.documentChanged(webView)
     }
 
-    /// The page never navigates away: a web link opens in the browser.
+    /// The page never navigates away: a web link opens in the browser. A mail's own frame holds only the cleaned
+    /// message Home wrote into it, and nothing in it opens unless he clicks it.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         if surface != nil, action.request.url?.scheme == Self.scheme {
             return CodeHost.trusted(action.request.url) && action.targetFrame?.isMainFrame == true ? .allow : .cancel
         }
         guard let url = action.request.url, url.scheme != Self.scheme else { return .allow }
-        if ["http", "https", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+        let framed = action.targetFrame?.isMainFrame == false
+        if framed, url.absoluteString == "about:srcdoc" { return .allow }
+        if ["http", "https", "mailto"].contains(url.scheme), !framed || action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
         return .cancel
     }
 
