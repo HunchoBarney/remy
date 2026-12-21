@@ -292,6 +292,7 @@ export class Voice {
     if (this.closed) return;
     const mine = this.heard.filter((fragment) => fragment.start <= offset + 300);
     this.heard = this.heard.filter((fragment) => fragment.start > offset + 300);
+    this.endLine("caller");
     this.hooks.asked(delegation, mine.map((fragment) => fragment.text).join("").replace(/\s+/g, " ").trim());
   }
 

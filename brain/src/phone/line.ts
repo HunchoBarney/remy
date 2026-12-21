@@ -137,12 +137,13 @@ export class Line {
     if (!row.inner.sid) {
       row.inner.sid = sid;
       this.store.save(row);
+      if (row.inner.stopped) this.deps.wait(this.deps.twilio.end(sid).catch(() => {}));
     }
     if (kind === "status") {
       await this.status(row, params);
       return "";
     }
-    if (!OPEN.includes(row.state)) return hangup();
+    if (!OPEN.includes(row.state) || row.inner.stopped) return hangup();
     if (kind === "key") return this.key(row, params);
     return kind === "after" ? this.after(row) : hangup();
   }
@@ -275,7 +276,8 @@ export class Line {
     this.live(row);
     if (!you && !again) this.store.say(row.id, { who: "remy", text: disclosure(this.store.settings().owner_name ?? "", row.purpose ?? ""), at: this.now() });
     let context: Awaited<ReturnType<HomeSide["context"]>> | undefined;
-    const seconds = Math.max(60, Math.min(you ? OWNER_SECONDS : ERRAND_SECONDS, this.left));
+    const remaining = Math.max(0, Math.min((you ? OWNER_SECONDS : ERRAND_SECONDS) - (this.now() - (row.answered_at ?? this.now())) / 1000, this.left));
+    const seconds = Math.max(60, Math.ceil(remaining));
     const voice = new Voice(ws, stream, () => this.deps.live(), (resumed) => {
       const now = this.store.get(row.id) ?? row;
       const settings = this.store.settings();
@@ -294,7 +296,7 @@ export class Line {
     }, this.now);
     const call: Active = { id: row.id, ws, voice, pin: "", verified: !you || row.inner.verified === true, since: this.now(), timers: new Set() };
     this.active.set(row.id, call);
-    this.later(call, seconds * 1000 - (this.now() - (row.answered_at ?? this.now())), () => {
+    this.later(call, remaining * 1000, () => {
       this.finish(call, { say: you ? "That's the time limit for this call. Goodbye." : undefined }, "limit");
     });
     if (call.verified) void voice.warm(this.takeWarm(row.id)).catch(() => {});
@@ -606,13 +608,14 @@ export class Line {
     this.dialing.set(id, setTimeout(() => this.deps.wait(this.dial(id)), ms));
   }
 
-  private cancel(row: Row): Row {
+  private cancel(row: Row, why?: string): Row {
     clearTimeout(this.dialing.get(row.id));
     this.dialing.delete(row.id);
     return this.update(row.id, (now) => {
       now.state = "cancelled";
       now.ended_at = this.now();
       now.starts_at = undefined;
+      if (why) now.summary = why;
     });
   }
 
@@ -623,8 +626,12 @@ export class Line {
     if (!row || (row.state !== "starting" && row.state !== "asking")) return;
     const settings = this.store.settings();
     const seconds = Math.min(ERRAND_SECONDS, this.left);
-    if (!settings.calls_for_you || this.store.blocked(row.number) || seconds < 60) return void this.cancel(row);
     const now = this.now();
+    const why = !settings.calls_for_you ? "Calling for you is off, so Remy didn't call."
+      : this.store.blocked(row.number) ? "They asked not to be called by Remy, so it didn't call."
+      : seconds < 60 ? "Today's phone minutes are used up, so Remy didn't call."
+      : !decentHour(row.number, now, settings.time_zone) ? "It's outside 9 in the morning to 8 in the evening where that number is, so Remy didn't call." : undefined;
+    if (why) return void this.cancel(row, why);
     this.store.countDialed(row.number, now);
     Object.assign(row, { state: "dialing", at: now, starts_at: undefined });
     row.inner.opened = now;
@@ -657,7 +664,9 @@ export class Line {
     this.deps.alarm(this.now() + CHECK_MS);
     try {
       const sid = await this.deps.twilio.place({ to: row.number, twiml: answer, status: this.url("status", row.id), seconds });
-      this.update(row.id, (now) => { now.inner.sid = sid; }, true);
+      const now = this.store.get(row.id);
+      if (now) this.update(row.id, (one) => { one.inner.sid = sid; }, true);
+      if (!now || now.inner.stopped) await this.deps.twilio.end(sid).catch(() => {});
     } catch (error) {
       this.log("phone_dial_failed", error instanceof TwilioError ? { status: error.status, code: error.code } : { error: "unreachable" });
       if (error instanceof TwilioError && error.status < 500) await this.over(row.id, "dropped", 0, true);
@@ -749,7 +758,7 @@ export class Line {
       if (found === null) continue;
       if (!found || ["completed", "failed", "canceled", "busy", "no-answer"].includes(found.status)) {
         await this.over(row.id, found?.status === "busy" ? "busy" : found?.status === "no-answer" ? "no_answer" : undefined, 0, found?.status === "failed");
-      } else if (now - (row.answered_at ?? row.at) > (row.kind === "you" ? OWNER_SECONDS : ERRAND_SECONDS) * 1000 + 60_000) await this.deps.twilio.end(row.inner.sid).catch(() => {});
+      } else if (row.inner.stopped || now - (row.answered_at ?? row.at) > (row.kind === "you" ? OWNER_SECONDS : ERRAND_SECONDS) * 1000 + 60_000) await this.deps.twilio.end(row.inner.sid).catch(() => {});
     }
     for (const due of this.store.rings(now)) await this.callHim(due, true).catch((error) => this.log("phone_ring_skipped", { reason: error instanceof PhoneError ? "refused" : "failed" }));
     const next = this.store.nextRing();
@@ -874,6 +883,11 @@ export class Line {
           if (state === "asking" || state === "starting") this.cancel(row!);
           const call = this.active.get(row!.id);
           if (call) this.finish(call, {});
+          if (OPEN.includes(state)) this.update(row!.id, (now) => {
+            now.inner.stopped = true;
+            now.inner.ticket = undefined;
+            if (state === "dialing") now.summary = "You stopped this call before anyone answered.";
+          });
           if (OPEN.includes(state) && inner.sid) await this.deps.twilio.end(inner.sid);
           return shows(row!.id);
         }

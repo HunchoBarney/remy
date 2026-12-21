@@ -99,6 +99,11 @@ export function errandStart(row: Row, name: string, lines: Line[], resumed: bool
   };
 }
 
+const NOT = /\b(?:\w+n['’]?t|not|never|before|without)\b[^,.!;]*$/i;
 const FAREWELL = /(?:^|\b)(?:good\s?bye|bye(?:[\s-]*bye)?|hang up|talk (?:to you )?later|see you|see ya)[\s.!]*(?:remy)?[\s.!]*$/i;
 /** Whether these words end the call: a short goodbye, not a request that mentions one. */
-export const farewell = (text: string) => text.trim().split(/\s+/).length <= 10 && !text.includes("?") && FAREWELL.test(text.trim());
+export function farewell(text: string): boolean {
+  const said = text.trim();
+  const found = said.split(/\s+/).length <= 10 && !said.includes("?") ? FAREWELL.exec(said) : null;
+  return found !== null && !NOT.test(said.slice(0, found.index));
+}

@@ -61,6 +61,8 @@ export interface Inner {
   tries?: number;
   /** He heard the tone, typed nothing, and is asked for the PIN in words next. */
   prompt?: "next" | "said";
+  /** He stopped the call, maybe before Twilio said which call it was. */
+  stopped?: boolean;
   /** Remy has finished: what Twilio says before it hangs up, if anything. */
   ending?: { say?: string };
   /** What Remy tells him first when it calls him, or what to find out on a call for him. */

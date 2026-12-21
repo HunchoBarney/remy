@@ -5,6 +5,7 @@ import { Line, type LineDeps } from "../src/phone/line.ts";
 import type { Call, Line as Said } from "../src/phone/store.ts";
 import { TwilioError, type PlacedCall } from "../src/phone/twilio.ts";
 import { PhoneError, type Socket } from "../src/phone/voice.ts";
+import { farewell } from "../src/phone/words.ts";
 import { memorySql } from "./sqlite.ts";
 
 const REMY = "+14157362100", HIM = "+14157362199", STORE = "+14157362150", PIN = "482913";
@@ -387,6 +388,25 @@ test("a silent line, his daily minutes and a lost webhook all end a call", async
   assert.match(await ring(world.line, 3), /today's phone minutes/);
 });
 
+test("sound that drops and comes back leaves him the rest of his minutes, and no more", async (t) => {
+  const world = setup(t);
+  await ready(world.line, { day_minutes: 5 });
+  const { phone } = await talking(world);
+  const chat = async (wire: Wire, seconds: number) => { for (let i = 0; i < seconds / 10; i++) { await pass(10_000); media(wire, LOUD, 20); media(wire, SILENT, 30); } };
+  await chat(phone, 120);
+  phone.end();
+  const again = stream(world.line, sidOf(1), ticketOf(await hook(world.line, "after", { CallSid: sidOf(1) }, world.line.store.bySid(sidOf(1))!.id)));
+  await chat(again, 170);
+  assert.equal(again.closed, undefined, "ten seconds are left");
+  await pass(11_000);
+  assert.equal(again.closed, 1000);
+});
+
+test("a goodbye ends the call, and asking Remy not to hang up doesn't", () => {
+  for (const words of ["Bye", "No, bye.", "I can't talk now, goodbye Remy", "Okay hang up", "Thanks, talk to you later!"]) assert.equal(farewell(words), true, words);
+  for (const words of ["Don't hang up.", "Wait, don't say goodbye", "Please do not hang up", "One thing before you hang up", "Never say bye"]) assert.equal(farewell(words), false, words);
+});
+
 const ERRAND = { kind: "business" as const, who: "Main Street Hardware", number: "(415) 736-2150", purpose: "To ask if you have a DeWalt 20 volt charger in stock.", source_url: "https://mainsthardware.example/contact", asked: true };
 /** Remy has dialed the store and they've answered. */
 async function calling(world: World) {
@@ -442,6 +462,7 @@ test("a call he asked for is shown first, says what it is before listening, and 
   delegate(live, "For sales press 2");
   await pass(500);
   await until(() => phone.of("dtmf").length === 1);
+  assert.match(world.state.asked[0].at(-1)!.text, /For sales press 2/, "the next step is decided with the words that asked for it");
   assert.equal(phone.of("dtmf")[0].dtmf.digits, "2");
   delegate(live, "It's 79 dollars, want me to hold one?");
   await pass(500);
@@ -500,6 +521,35 @@ test("calls that need his tap wait for it, and a yes covers only what he was sho
   const answer = { type: "phone.call.answer", id: "b", call: person.id, yes: true, action: person.action };
   assert.equal((await world.line.message(answer)).error, "need_consent");
   assert.equal((await world.line.message({ ...answer, consent: true })).type, "phone.call");
+});
+
+test("a yes that comes after hours doesn't dial", async (t) => {
+  const world = setup(t);
+  await ready(world.line, { calls_for_you: true });
+  mock.timers.setTime(new Date("2026-12-22T03:59:00Z").getTime());
+  const call = await world.line.propose({ ...ERRAND, asked: false });
+  mock.timers.setTime(new Date("2026-12-22T04:01:00Z").getTime());
+  const { call: shown } = await world.line.message({ type: "phone.call.answer", id: "a", call: call.id, yes: true, action: call.action });
+  assert.equal(shown.state, "cancelled");
+  assert.match(shown.summary, /outside 9 in the morning to 8 in the evening/);
+  assert.equal(world.placed.length, 0);
+});
+
+test("stopping a call while Twilio is still placing it hangs it up", async (t) => {
+  const sid = "CA" + "1".padStart(32, "f"), ended: string[] = [];
+  let placed: ((sid: string) => void) | undefined;
+  const world = setup(t, { twilio: { place: () => new Promise((resolve) => { placed = resolve; }), end: async (one) => { ended.push(one); }, call: async () => undefined, lineType: async () => "landline" } });
+  await ready(world.line, { calls_for_you: true });
+  const call = await world.line.propose(ERRAND);
+  await pass(8_100);
+  await until(() => placed);
+  await world.line.message({ type: "phone.call.stop", id: "x", call: call.id });
+  assert.deepEqual(ended, []);
+  placed!(sid);
+  await until(() => ended.length);
+  assert.deepEqual(ended, [sid]);
+  await hook(world.line, "status", { CallSid: sid, CallStatus: "completed" }, call.id);
+  assert.match(world.line.store.get(call.id)!.summary!, /You stopped this call/);
 });
 
 test("Remy refuses calls it shouldn't make", async (t) => {
