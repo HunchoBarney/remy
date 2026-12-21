@@ -260,7 +260,7 @@ function scheduled(env: Record<string, unknown> = {}, link: Record<string, unkno
 test("a daily bot runs at its local time from the alarm, with Home closed, billed as a normal run", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:30:00") });
   const { send, alarm, alarms, calls, sent } = scheduled();
-  const saved = await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } });
+  const saved = await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 }, consent: true });
   const bot = saved.bots.find((b: { name: string }) => b.name === "Morning");
   assert.equal(bot.time, 480);
   assert.equal(alarms.at(-1), at("2026-12-21T08:00:00"));
@@ -286,9 +286,9 @@ test("a daily bot runs at its local time from the alarm, with Home closed, bille
 test("a scheduled bot that asks first only waits for approval, and a paused one doesn't run", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
   const { send, alarm, calls } = scheduled();
-  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 } });
-  await send({ op: "save", bot: { ...draft, name: "Confirms", tasks: "off", trigger: "daily", time: 8 * 60, confirmRun: true } });
-  const quiet = (await send({ op: "save", bot: { ...draft, name: "Paused", tasks: "off", trigger: "daily", time: 8 * 60 } }))
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 }, consent: true });
+  await send({ op: "save", bot: { ...draft, name: "Confirms", tasks: "off", trigger: "daily", time: 8 * 60, confirmRun: true }, consent: true });
+  const quiet = (await send({ op: "save", bot: { ...draft, name: "Paused", tasks: "off", trigger: "daily", time: 8 * 60 }, consent: true }))
     .bots.find((b: { name: string }) => b.name === "Paused");
   await send({ op: "pause", bot: quiet.id, version: quiet.version, paused: true });
   await alarm();
@@ -302,7 +302,7 @@ test("a scheduled bot that asks first only waits for approval, and a paused one 
 test("a scheduled run left waiting for approval doesn't wake the alarm every minute, and stopping it brings back today's turn", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
   const { send, alarm, alarms, calls } = scheduled();
-  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 } });
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 }, consent: true });
   await alarm();
   assert.equal((await send()).history[0].state, "waiting");
   const armed = alarms.length;
@@ -312,9 +312,9 @@ test("a scheduled run left waiting for approval doesn't wake the alarm every min
   assert.equal(alarms.length, armed, "yesterday's waiting run arms no alarm, so nothing polls");
   const waiting = (await send()).history[0];
   assert.equal(waiting.state, "waiting");
-  t.mock.timers.setTime(at("2026-12-22T09:00:00"));
+  t.mock.timers.setTime(at("2026-12-22T08:30:00"));
   await send({ op: "stop", run: waiting.id });
-  assert.ok(alarms.at(-1)! <= at("2026-12-22T09:01:00"), "stopping it reschedules today's turn");
+  assert.ok(alarms.at(-1)! <= at("2026-12-22T08:31:00"), "stopping it reschedules today's turn");
   t.mock.timers.setTime(alarms.at(-1)!);
   await alarm();
   const { history } = await send();
@@ -327,7 +327,7 @@ test("a failed plan lookup skips this alarm's bots but still schedules the next 
   let reset = false;
   const directory = { spendCharge: async () => {}, home: async () => "acct_0123456789abcdef0123", plan: async () => { if (reset) throw new Error("directory reset"); return null; } };
   const { send, alarm, alarms, calls } = scheduled({ DIRECTORY: { idFromName: String, get: () => directory } }, { home: "acct_0123456789abcdef0123" });
-  assert.equal((await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } })).type, "bots");
+  assert.equal((await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 }, consent: true })).type, "bots");
   reset = true;
   const armed = alarms.length;
   await alarm();
@@ -342,7 +342,7 @@ test("store: daily schedules follow the local zone, skip paused bots, and wait f
   let calls = 0;
   ctx.answer = async () => { calls++; return "Done."; };
   ctx.zone = LA;
-  change({ op: "save", bot: { ...draft, name: "Allow", tasks: "off", trigger: "daily", time: 6 * 60 + 30 } });
+  change({ op: "save", bot: { ...draft, name: "Allow", tasks: "off", trigger: "daily", time: 6 * 60 + 30 }, consent: true });
   const allow = { ...store.snapshot().bots.at(-1)! };
   assert.equal(store.nextDue(Date.now(), LA), at("2026-12-21T06:30:00"));
   assert.deepEqual(store.due(at("2026-12-21T06:29:59"), LA), []);
@@ -394,7 +394,7 @@ test("the alarm leaves untimed bots to a visit, and saving without a time takes 
   await alarm();
   assert.equal(calls.length, 0);
   assert.equal((await send()).history.length, 0);
-  const timed = (await send({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily", time: 10 * 60 } }))
+  const timed = (await send({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily", time: 10 * 60 }, consent: true }))
     .bots.find((b: { id: string }) => b.id === bot.id);
   assert.equal(timed.time, 600);
   assert.equal(alarms.at(-1), at("2026-12-21T10:00:00"));
@@ -411,7 +411,7 @@ test("the alarm leaves untimed bots to a visit, and saving without a time takes 
 test("with BOT_SCHEDULES unset the alarm starts nothing and sets no bot wake; a visit after the time still runs it", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:30:00") });
   const { send, alarm, alarms, calls } = scheduled({ BOT_SCHEDULES: undefined });
-  await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } });
+  await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 }, consent: true });
   assert.ok(!alarms.includes(at("2026-12-21T08:00:00")));
   t.mock.timers.setTime(at("2026-12-21T08:00:00"));
   await alarm();
@@ -431,7 +431,7 @@ test("the OpenBot templates are tool-free drafts that save as bots and end with 
     assert.equal(template.draft.instructions.split("\n").at(-1), NO_SEND);
     assert.doesNotMatch(template.draft.instructions, /render_ui|create_routine|remember_personal_fact|artifact_|ask_person|openbot/i);
     assert.ok(template.draft.tasks !== "allow" && template.draft.calendar !== "allow", "a template asks before it reads");
-    change({ op: "save", bot: template.draft });
+    change({ op: "save", bot: template.draft, ...(template.draft.time !== undefined ? { consent: true as const } : {}) });
     const saved = store.snapshot().bots.at(-1)!;
     assert.equal(saved.name, template.draft.name);
     assert.equal(saved.instructions, template.draft.instructions);
@@ -447,12 +447,12 @@ test("the OpenBot templates are tool-free drafts that save as bots and end with 
 
 test("a time the clocks skip runs as late as the skip, never early, and other days keep their local time", async () => {
   const { store, change } = fixture();
-  change({ op: "save", bot: { ...draft, name: "Skip", tasks: "off", trigger: "daily", time: 2 * 60 + 30 } });
+  change({ op: "save", bot: { ...draft, name: "Skip", tasks: "off", trigger: "daily", time: 2 * 60 + 30 }, consent: true });
   assert.equal(store.nextDue(Date.parse("2027-03-14T00:00:00-08:00"), LA), Date.parse("2027-03-14T03:30:00-07:00"));
   assert.equal(store.nextDue(Date.parse("2027-03-15T00:00:00-07:00"), LA), Date.parse("2027-03-15T02:30:00-07:00"));
   assert.equal(store.nextDue(Date.parse("2027-11-07T00:00:00-07:00"), LA), Date.parse("2027-11-07T02:30:00-08:00"));
   const two = fixture();
-  two.change({ op: "save", bot: { ...draft, name: "Two", tasks: "off", trigger: "daily", time: 2 * 60 } });
+  two.change({ op: "save", bot: { ...draft, name: "Two", tasks: "off", trigger: "daily", time: 2 * 60 }, consent: true });
   assert.equal(two.store.nextDue(Date.parse("2027-03-14T00:00:00-08:00"), LA), Date.parse("2027-03-14T03:00:00-07:00"));
 });
 
@@ -460,7 +460,7 @@ test("a skipped midnight runs when the day begins, not the evening before", asyn
   for (const [zone, day, offset] of [["America/Santiago", "2027-09-05", "-03:00"], ["America/Havana", "2027-03-14", "-04:00"]] as const) {
     for (const time of [0, 30]) {
       const { store, change } = fixture();
-      change({ op: "save", bot: { ...draft, name: "Midnight", tasks: "off", trigger: "daily", time } });
+      change({ op: "save", bot: { ...draft, name: "Midnight", tasks: "off", trigger: "daily", time }, consent: true });
       const opens = Date.parse(`${day}T01:00:00${offset}`);
       assert.equal(store.nextDue(opens, zone), opens + time * 60_000, `${zone} ${time}`);
     }
@@ -485,4 +485,30 @@ test("a Mac hears bots.schedule only while BOT_SCHEDULES is on", async () => {
     assert.ok(features.includes("bots.v1"));
     assert.equal(features.includes("bots.schedule"), expected);
   }
+});
+
+test("Brain refuses a new or changed daily time without consent, and keeps an unchanged one", () => {
+  const { change, store } = fixture();
+  assert.throws(() => change({ op: "save", bot: { ...draft, name: "Timed", trigger: "daily", time: 480 } }), /Confirm the daily time/);
+  change({ op: "save", bot: { ...draft, name: "Timed", trigger: "daily", time: 480 }, consent: true });
+  const bot = { ...store.snapshot().bots.at(-1)! };
+  assert.throws(() => change({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Timed", trigger: "daily", time: 420 } }), /Confirm the daily time/);
+  change({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Timed renamed", trigger: "daily", time: 480 } });
+  assert.equal(store.snapshot().bots.at(-1)!.time, 480);
+  assert.throws(() => change({ op: "save", bot: { ...draft, name: "Bad", trigger: "daily", time: 480 }, consent: false }));
+});
+
+test("the schedule starts a timed bot at most an hour late; after that it waits for a visit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:00:00") });
+  const { send, alarm, alarms, calls } = scheduled();
+  await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 }, consent: true });
+  t.mock.timers.setTime(at("2026-12-21T09:00:01"));
+  await alarm();
+  assert.equal(calls.length, 0, "two hours late: the Mac was asleep, so the schedule skips today");
+  assert.equal(alarms.at(-1), at("2026-12-22T08:00:00"));
+  await send({ op: "visit" });
+  assert.equal(calls.length, 1, "opening Bots still runs it");
+  t.mock.timers.setTime(at("2026-12-22T08:59:00"));
+  await alarm();
+  assert.equal(calls.length, 2, "within the hour it still starts");
 });

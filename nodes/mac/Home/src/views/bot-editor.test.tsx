@@ -66,6 +66,8 @@ it("starts a bot from a template, sets its time with explicit consent, and saves
   const [save] = ui.saved()
   expect(save.op).toBe("save")
   expect(save.bot).toMatchObject({ name: "Plan my day", trigger: "daily", time: 7 * 60 + 15, tasks: "ask", calendar: "ask", instructions: plan.draft.instructions })
+  expect(save.consent).toBe(true)
+  expect(document.body.textContent).toContain("more than an hour after that, it waits until you open Bots")
 })
 
 it("without schedules a template stays visit-only: no time option and no time saved", async () => {
@@ -85,11 +87,15 @@ it("Blank clears a template, and choosing a daily visit or on-demand run takes a
   const ui = await setup(["bots.v1", "bots.schedule"], [existing], existing)
   expect(document.querySelector('[aria-label="Start from"]')).toBeNull()
   expect(ui.consent()?.getAttribute("aria-checked")).toBe("true")
+  act(() => ui.consent()!.click())
+  expect(ui.consent()?.getAttribute("aria-checked")).toBe("false")
+  expect(ui.button("Save changes")!.disabled, "unticking withdraws consent").toBe(true)
   ui.change(ui.field<HTMLSelectElement>("select"), "visit")
   expect(ui.consent()).toBeNull()
   await act(async () => ui.button("Save changes")!.click())
   expect(ui.saved()[0]).toMatchObject({ op: "save", edit: "p", version: 3 })
   expect(ui.saved()[0].bot).not.toHaveProperty("time")
+  expect(ui.saved()[0]).not.toHaveProperty("consent")
 
   const fresh = await setup(["bots.v1", "bots.schedule"])
   act(() => fresh.option("Status update").click())

@@ -8,6 +8,8 @@ import type { Sql } from "./memory.ts";
 import { freeSlot } from "./runs.ts";
 import { untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 
+/** How late the schedule may still start a timed bot, say after the Mac wakes; later than that it waits for a visit to Bots. */
+export const BOT_CATCHUP_MS = 60 * 60 * 1000;
 const id = z.string().min(1).max(64);
 const version = z.number().int().nonnegative();
 const access = z.enum(["off", "ask", "allow"]);
@@ -21,7 +23,7 @@ const draft = z.strictObject({
   tasks: access, calendar: access,
 });
 const commands = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("save"), bot: draft, edit: id.optional(), version: version.optional() }),
+  z.strictObject({ op: z.literal("save"), bot: draft, edit: id.optional(), version: version.optional(), consent: z.literal(true).optional() }),
   z.strictObject({ op: z.literal("pause"), bot: id, version, paused: z.boolean() }),
   z.strictObject({ op: z.literal("run"), bot: id, version, request: z.string().trim().min(1).max(2000).optional() }),
   z.strictObject({ op: z.literal("visit") }),
@@ -111,7 +113,8 @@ export class Bots {
   due(now: number, zone: string, scheduled = false): Bot[] {
     const today = localDay(now, zone);
     return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
-      && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now && !this.busy(bot));
+      && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now
+      && (!scheduled || now - dueOn(bot, today, zone) <= BOT_CATCHUP_MS) && !this.busy(bot));
   }
 
   /**
@@ -123,7 +126,8 @@ export class Bots {
     let next: number | undefined;
     for (const bot of this.state.bots) {
       if (bot.paused || bot.trigger !== "daily" || bot.time === undefined || this.busy(bot)?.state === "waiting") continue;
-      const at = this.state.visits[bot.id] === today ? dueOn(bot, nextDay(today), zone) : dueOn(bot, today, zone);
+      const due = dueOn(bot, today, zone);
+      const at = this.state.visits[bot.id] === today || now - due > BOT_CATCHUP_MS ? dueOn(bot, nextDay(today), zone) : due;
       if (next === undefined || at < next) next = at;
     }
     return next;
@@ -181,6 +185,7 @@ export class Bots {
         if (!prior && bots.length >= 18) throw new Refusal("You can have up to 16 custom bots.");
         const names = ["Remy", "Follow-ups", "Code", ...bots.filter((b) => b !== prior).map((b) => b.name)];
         if (names.some((name) => name.toLowerCase() === cmd.bot.name.toLowerCase())) throw new Refusal("Choose a different bot name.");
+        if (cmd.bot.time !== undefined && cmd.bot.time !== prior?.time && !cmd.consent) throw new Refusal("Confirm the daily time first.");
         if (prior) {
           Object.assign(prior, cmd.bot, { version: prior.version + 1 });
           if (cmd.bot.time === undefined) delete prior.time;

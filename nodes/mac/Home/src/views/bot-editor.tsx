@@ -62,7 +62,7 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
   const disabled = writing["bots-change"] || paused || connection !== "online"
   const save = async () => {
     if (!valid || disabled) return
-    const reply = await client.bots({ op: "save", bot: draft, ...(existing && { edit: existing.id, version: existing.version }) })
+    const reply = await client.bots({ op: "save", bot: draft, ...(existing && { edit: existing.id, version: existing.version }), ...(timed && { consent: true as const }) })
     if (reply) close(existing?.id ?? reply.bots.at(-1)?.id)
   }
   return <Dialog open onOpenChange={(open) => { if (!open) close() }}>
@@ -99,6 +99,7 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
               <Checkbox className="mt-0.5" checked={consented} onCheckedChange={(on) => setAgreed(on === true ? draft.time : undefined)} />
               <span>Runs daily at {clock(draft.time!)} while your Mac is on; uses your Remy budget.</span>
             </label>
+            <p className="pl-6.5 text-small text-muted-foreground">If your Mac is off or asleep for more than an hour after that, it waits until you open Bots.</p>
           </div>}
           <div className="space-y-2">
             <h3 className="font-medium">Read access and approvals</h3>

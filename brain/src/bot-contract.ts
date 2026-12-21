@@ -28,7 +28,7 @@ export interface BotSnapshot {
   tracking: boolean;
 }
 export type BotCommand =
-  | { op: "save"; bot: BotDraft; edit?: string; version?: number }
+  | { op: "save"; bot: BotDraft; edit?: string; version?: number; consent?: true }
   | { op: "pause"; bot: string; version: number; paused: boolean }
   | { op: "run"; bot: string; version: number; request?: string }
   | { op: "visit" }
