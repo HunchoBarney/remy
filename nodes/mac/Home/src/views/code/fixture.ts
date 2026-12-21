@@ -1,6 +1,6 @@
 import type { CodeClient, CodeCommand, CodeFolder, CodeSnapshot, CodeThread } from "@/bridge/code"
 
-export const scenarios = ["approval", "running", "completed", "handoff", "empty", "offline", "failed", "rejected", "missing", "signedOut", "limit", "long"] as const
+export const scenarios = ["approval", "question", "running", "completed", "handoff", "empty", "offline", "failed", "rejected", "missing", "signedOut", "limit", "long"] as const
 type Scenario = typeof scenarios[number]
 
 const patch = `diff --git a/src/cart.ts b/src/cart.ts
@@ -46,6 +46,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
   let selected = task
   if (["completed", "handoff", "missing", "signedOut", "limit"].includes(scenario)) selected = { ...task, status: "completed", approval: undefined,
     steps: [...task.steps, { kind: "tool", text: "npm test -- cart\n8 passed · 0 failed" }, { kind: "assistant", text: "All eight cart tests passed." }] }
+  if (scenario === "question") selected = { ...task, approval: { id: "cart-q", kind: "question", detail: "Should the empty cart show $0.00 or a dash?" } }
   if (scenario === "running") selected = { ...task, status: "running", approval: undefined }
   if (scenario === "failed" || scenario === "rejected" || scenario === "offline")
     selected = { ...task, status: "failed", approval: undefined, error: "Connection lost before the tests finished." }
@@ -54,6 +55,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
   let state: CodeSnapshot = {
     revision: 1, modes: ["ask", "edit"],
     codex: scenario === "limit" || scenario === "missing" || scenario === "signedOut" ? scenario : "ready",
+    codexAccount: ["limit", "missing", "signedOut"].includes(scenario) ? undefined : "ChatGPT Plus",
     claude: "unavailable", offline: scenario === "offline",
     open: scenario === "handoff" ? { nonce: 1, draft: "Review the shipping estimate on the checkout page." } : undefined,
     folders: scenario === "empty" ? [] : [atlas, store],
@@ -77,6 +79,11 @@ export function createCodeFixture(scenario: Scenario = "approval") {
       const name = `Project-${++id}`
       return push({ folders: [...state.folders, { ...atlas, id: name, name, path: `/Projects/${name}` }] })
     }
+    if (cmd.type === "connect") {
+      setTimeout(() => push({ codex: "ready", codexAccount: "ChatGPT Plus" }), 1800)
+      return
+    }
+    if (cmd.type === "disconnect") return push({ codex: "signedOut", codexAccount: undefined })
     if (cmd.type === "mode") return push({ folders: state.folders.map(f => f.id === cmd.folderId ? { ...f, mode: cmd.mode } : f) })
     const thread = state.threads.find(t => t.id === cmd.threadId)
     if (cmd.type === "send") {

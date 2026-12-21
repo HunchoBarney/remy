@@ -285,4 +285,30 @@ describe("Code workspace", () => {
     } else expect(v.button("Choose folder")).toBeTruthy()
     expect(v.send).not.toHaveBeenCalled()
   })
+
+  it("connects ChatGPT from the engine menu, waits for the browser, then shows the account and disconnects", async () => {
+    const v = mount({ codex: "signedOut" })
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    expect(v.send).toHaveBeenLastCalledWith({ type: "connect" })
+    expect(document.body.textContent).toContain("Finish signing in in your browser.")
+    act(() => v.push({ codex: "ready", codexAccount: "ChatGPT Plus" }))
+    expect(document.body.textContent).toContain("ChatGPT Plus")
+    expect(document.body.textContent).not.toContain("Finish signing in")
+    await v.click("Disconnect")
+    expect(v.send).toHaveBeenLastCalledWith({ type: "disconnect" })
+  })
+
+  it("keeps ChatGPT connected while a task runs", async () => {
+    const v = mount({ threads: [{ ...thread, status: "running" }], codexAccount: "ChatGPT Plus" })
+    await v.click("Engine")
+    expect(v.button("Disconnect").disabled).toBe(true)
+  })
+
+  it("offers only Decline for a question", () => {
+    const v = mount({ threads: [{ ...waiting, approval: { id: "q", kind: "question", detail: "Which file should change?" } }] })
+    expect(v.el.textContent).toContain("Codex asked a question")
+    expect([...v.el.querySelectorAll("button")].some(b => b.textContent === "Allow once")).toBe(false)
+    expect(v.button("Decline").disabled).toBe(false)
+  })
 })

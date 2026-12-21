@@ -13,6 +13,8 @@ public struct CodeSnapshot: Encodable, Sendable {
     public internal(set) var folders: [CodeFolder] = []
     public internal(set) var threads: [CodeThread] = []
     public internal(set) var codex: EngineState
+    /// The connected ChatGPT account's display label, never a token.
+    public internal(set) var codexAccount: String?
     public let claude: EngineState
     public let modes: [Permission]
     public internal(set) var offline = false
@@ -45,7 +47,8 @@ public struct CodeThread: Encodable, Sendable {
     }
 
     public struct Approval: Encodable, Sendable {
-        public enum Kind: String, Encodable, Sendable { case command, file }
+        /// `question` can only be declined.
+        public enum Kind: String, Encodable, Sendable { case command, file, question }
         public let id: String
         public let kind: Kind
         public let detail: String
@@ -97,7 +100,7 @@ public struct CodeThread: Encodable, Sendable {
         case .approval(let request):
             status = .waiting
             approval = Approval(
-                id: request.id, kind: request.command == nil ? .file : .command,
+                id: request.id, kind: !request.allowable ? .question : request.command == nil ? .file : .command,
                 detail: [request.scope, request.cwd, request.command, request.changes, request.reason]
                     .compactMap { $0 }.joined(separator: "\n")
             )

@@ -71,6 +71,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     return { threadId: last?.id, folderId: last?.folderId ?? state.folders.at(-1)?.id }
   })
   const [panel, setPanel] = useState<"Changes" | "Context">()
+  const [signingIn, setSigningIn] = useState(false)
   const panelTrigger = useRef<HTMLButtonElement | null>(null)
   const back = useRef<HTMLButtonElement>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => client.handoff
@@ -141,6 +142,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     const position = navigation.current
     try {
       await client.send(command)
+      if (command.type === "connect") setSigningIn(true)
       const next = client.getSnapshot()
       if (command.type === "send" || command.type === "forget") {
         if (command.type === "send" && target.handoff != null && client.handoff?.nonce === target.handoff) {
@@ -233,18 +235,19 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
             {thread && approval && <div key={JSON.stringify([thread.id, thread.turnId, approval.id, approval.kind, approval.detail])}
               className="mb-2" role="group" aria-label="Permission request">
               <h3 className="flex items-center gap-2 font-semibold"><ShieldQuestion className="size-5 text-event-yellow" />
-                {approval.kind === "file" ? "Allow file change?" : "Allow command?"}
+                {approval.kind === "question" ? "Codex asked a question" : approval.kind === "file" ? "Allow file change?" : "Allow command?"}
               </h3>
               <pre tabIndex={0} className="my-2 max-h-[15vh] overflow-auto font-mono text-small wrap-anywhere whitespace-pre-wrap">{approval.detail}</pre>
+              {approval.kind === "question" && <p className="mb-2 text-small text-muted-foreground">Remy can only decline questions for now.</p>}
               <div className="flex gap-2">
-                {[false, true].map(allow => (
+                {(approval.kind === "question" ? [false] : [false, true]).map(allow => (
                   <Button key={String(allow)} variant={allow ? "default" : "outline"}
                     disabled={sending || stopping || state.offline || !folder || (allow && (!supported || state.codex !== "ready"))}
                     onKeyDown={e => { if (e.repeat) e.preventDefault() }}
                     onClick={e => {
                       if (e.detail < 2) void run({ type: "answer", threadId: thread.id, approvalId: approval.id, allow })
                     }}>
-                    {allow ? "Allow once" : "Deny"}
+                    {allow ? "Allow once" : approval.kind === "question" ? "Decline" : "Deny"}
                   </Button>
                 ))}
               </div>
@@ -264,7 +267,10 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
                   if (!e.repeat) send()
                 }} />}
             <div className="flex flex-wrap items-center gap-1">
-              <Engine state={state} refresh={refresh} busy={pending.includes("refresh")} />
+              <Engine state={state} refresh={refresh} busy={pending.includes("refresh") || pending.includes("connect") || pending.includes("disconnect")}
+                connect={() => void run({ type: "connect" }, "connect")}
+                disconnect={() => void run({ type: "disconnect" }, "disconnect")}
+                signingIn={signingIn && state.codex === "signedOut"} working={state.threads.some(active)} />
               {folder && <Permissions folder={folder} modes={state.modes} disabled={busy || sending || changing || !!state.offline}
                 change={mode => void run({ type: "mode", mode, folderId: folder.id }, `mode:${folder.id}`)} />}
               {running && thread ?

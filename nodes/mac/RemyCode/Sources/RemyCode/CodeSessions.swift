@@ -26,6 +26,9 @@ public actor CodeSessions {
     private let present: Present
     private let forgetThread: @Sendable (String) async throws -> Bool
     private let finish: @Sendable () async -> Bool
+    private let signIn: @Sendable () async throws -> URL
+    private let signOut: @Sendable () async throws -> HelperAuth
+    private let open: @Sendable (URL) async -> Void
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -49,13 +52,15 @@ public actor CodeSessions {
     public init(
         directory: URL, account: UUID, helper: CodeHelper, hello: HelperHello, claude: EngineState = .unavailable,
         editingEnabled: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
-        present: @escaping Present = { _ in throw CodeError.unavailable }
+        present: @escaping Present = { _ in throw CodeError.unavailable },
+        open: @escaping @Sendable (URL) async -> Void = { _ in }
     ) throws {
         try self.init(directory: directory, account: account, codex: hello.auth.engine, claude: claude,
                       editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: { helper.runner() },
                       createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present,
                       forgetThread: { try await helper.forget(threadId: $0) }, finish: { await helper.shutdown() },
-                      auth: helper.authUpdates)
+                      signIn: { try await helper.connect() }, signOut: { try await helper.disconnect() }, open: open,
+                      auth: helper.authUpdates, codexAccount: hello.auth.state == .connected ? hello.auth.account : nil)
     }
 
     /// The working copies directory for an account, the helper's only allowed root.
@@ -72,7 +77,10 @@ public actor CodeSessions {
         present: @escaping Present = { _ in throw CodeError.unavailable },
         forgetThread: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         finish: @escaping @Sendable () async -> Bool = { true },
-        auth: AsyncStream<HelperAuth>? = nil
+        signIn: @escaping @Sendable () async throws -> URL = { throw CodeError.unavailable },
+        signOut: @escaping @Sendable () async throws -> HelperAuth = { throw CodeError.unavailable },
+        open: @escaping @Sendable (URL) async -> Void = { _ in },
+        auth: AsyncStream<HelperAuth>? = nil, codexAccount: String? = nil
     ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
@@ -82,6 +90,9 @@ public actor CodeSessions {
         self.present = present
         self.forgetThread = forgetThread
         self.finish = finish
+        self.signIn = signIn
+        self.signOut = signOut
+        self.open = open
         self.pick = pick
         self.confirm = confirm
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -92,7 +103,7 @@ public actor CodeSessions {
                 if !modes.contains(folder.mode) { folder.mode = .ask }
                 return folder
             },
-            threads: store.history, codex: codex, claude: claude, modes: modes
+            threads: store.history, codex: codex, codexAccount: codexAccount, claude: claude, modes: modes
         )
         if let auth {
             Task { [weak self] in
@@ -102,8 +113,10 @@ public actor CodeSessions {
     }
 
     private func follow(_ auth: HelperAuth) {
-        guard !closed, snapshot.codex != auth.engine else { return }
+        let account = auth.state == .connected ? auth.account : nil
+        guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
         snapshot.codex = auth.engine
+        snapshot.codexAccount = account
         publish()
     }
 
@@ -192,6 +205,20 @@ public actor CodeSessions {
             do { try await present(session.workspace.root) }
             catch let refusal as TerminalRefusal { throw refusal }
             catch { throw CodeError.unavailable }
+            return snapshot
+        case .connect:
+            guard snapshot.codex == .signedOut else { throw CodeError.stale }
+            let page: URL
+            do { page = try await signIn() } catch { throw CodeError.unavailable }
+            guard !closed else { throw CodeError.stale }
+            await open(page)
+            return snapshot
+        case .disconnect:
+            guard snapshot.codex == .ready || snapshot.codex == .limit, turns.isEmpty else { throw CodeError.stale }
+            let auth: HelperAuth
+            do { auth = try await signOut() } catch { throw CodeError.unavailable }
+            guard !closed else { throw CodeError.stale }
+            follow(auth)
             return snapshot
         case .forget(let id):
             guard reviews[id] == nil, turns[id] == nil, let i = position(id), !snapshot.threads[i].status.active
