@@ -21,7 +21,11 @@ final class AppVoiceTests: XCTestCase {
             if fails { throw VoiceError("fixture") }
             armed = true
         }
-        func listenNow() -> Bool { armed }
+        func listenNow() -> Bool {
+            if armed { onState?(.listening) }
+            return armed
+        }
+        func hush() { onState?(.idle) }
         func disarm() { armed = false }
         func reply(to id: String, text: String, quiet: Bool, brain: [BrainCallTiming]) { if !quiet { said.append(text) } }
         func timeSent(_ id: String) {}
@@ -38,13 +42,16 @@ final class AppVoiceTests: XCTestCase {
         let engine = Engine()
         let talk: AppVoice
         let sent = Box()
-        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = [] }
+        let defaults = UserDefaults(suiteName: "AppVoiceTests-\(UUID())")!
+        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = []; var listening: [Bool] = [] }
 
         init(offer: Bool = true) {
             let engine = engine, sent = sent
             brain.offerVoice = offer
-            talk = AppVoice(brain: brain) { engine }
+            talk = AppVoice(brain: brain, defaults: defaults) { engine }
             talk.microphone = { true }
+            talk.allowed = { true }
+            talk.onListening = { sent.listening.append($0) }
             talk.settleAfter = .milliseconds(20)
             talk.onShown = { sent.shown.append($0) }
             brain.frames = { sent.frames.append($0) }
@@ -172,6 +179,62 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertEqual(turns, [[["who": "you", "text": "How are you?"], ["who": "remy", "text": "Good, thanks."]]])
     }
 
+    func testHeyRemyIsOffUntilHeTurnsItOnHereWhateverAnOlderVersionSaved() async {
+        let rig = Rig()
+        rig.defaults.set(true, forKey: ListenForWake.key)
+        rig.connect()
+        rig.talk.listen()
+        XCTAssertFalse(rig.talk.wake)
+        XCTAssertFalse(rig.engine.armed)
+        rig.talk.microphone = { false }
+        let denied = await rig.talk.setWake(true)
+        XCTAssertEqual(denied, AppVoice.allowMicrophone)
+        XCTAssertFalse(rig.talk.wake)
+        rig.talk.microphone = { true }
+        let on = await rig.talk.setWake(true)
+        XCTAssertNil(on)
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+        XCTAssertEqual(rig.sent.listening, [true])
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        _ = await rig.talk.setWake(false)
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.sent.listening, [true, false])
+    }
+
+    func testHeyRemyKeepsListeningAfterATalkAndStopsForPauseAndSignOut() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        rig.engine.onState?(.listening)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.talk.stop()
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        XCTAssertTrue(rig.engine.armed, "only the talk ended")
+        let pressed = await rig.talk.start()
+        XCTAssertNil(pressed)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.talk.blocked = { "Resume Remy to talk." }
+        rig.talk.listen()
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        rig.talk.blocked = { nil }
+        rig.talk.listen()
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes, "back on by itself, as he left it")
+        XCTAssertEqual(rig.sent.listening, [true, false, true])
+        rig.talk.close()
+        XCTAssertFalse(rig.engine.armed)
+    }
+
+    func testTurningHeyRemyOnMidTalkTakesOverWhenTheTalkEnds() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        _ = await rig.talk.setWake(true)
+        XCTAssertFalse(rig.engine.wakes)
+        rig.talk.stop()
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+    }
+
     func testRequestsAndTheirAnswersStayOutOfTheExchange() {
         var exchange = SpokenExchange()
         XCTAssertNil(exchange.heard(delta("What's on today?", 0, 800)))
@@ -194,7 +257,7 @@ final class AppVoiceTests: XCTestCase {
         home.talk = (available: { available }, press: { on in
             pressed.append(on)
             return nil
-        })
+        }, wake: { false }, setWake: { _ in nil })
         home.window.onMessage?(["type": "voice.start", "id": "1"])
         await Task.yield()
         XCTAssertEqual(pressed, [])
@@ -228,6 +291,6 @@ final class AppVoiceTests: XCTestCase {
               case .error(let button?) = Voice.stateAfterLiveClosed(.connectionLost, listening: true, wakes: false) else { return XCTFail("no error") }
         XCTAssertTrue(wake.contains("Hey Remy"))
         XCTAssertFalse(button.contains("Hey Remy"))
-        XCTAssertFalse(AppVoice.instructions.contains("Hey Remy"))
+        XCTAssertFalse(AppVoice.instructions(wakes: false).contains("Hey Remy"))
     }
 }

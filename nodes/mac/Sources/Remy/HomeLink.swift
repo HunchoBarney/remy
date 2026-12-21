@@ -34,7 +34,7 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> String?)?
     /// The app window's talk button (`AppVoice`), nil unless this Mac offers it: whether it shows, and pressing it on or off.
-    var talk: (available: () -> Bool, press: (_ on: Bool) async -> String?)?
+    var talk: (available: () -> Bool, press: (_ on: Bool) async -> String?, wake: () -> Bool, setWake: (_ on: Bool) async -> String?)?
     private var talking = AppVoice.Shown()
     var permissionsChanged: (() -> Void)?
     var pause: ((Bool) -> Void)?
@@ -436,20 +436,23 @@ final class HomeLink {
                 }
                 retiredConfirmations[id] = expiry.intValue
                 allowed = true
-            case "voice.start", "voice.stop":
-                guard let talk, talk.available() else {
+            case "voice.start", "voice.stop", "wake.settings":
+                let on = type == "wake.settings" ? Self.wakeSetting(message["on"]) : type == "voice.start"
+                guard let talk, talk.available(), let on else {
                     allowed = false
                     break
                 }
                 Task {
-                    if let reason = await talk.press(type == "voice.start") {
+                    let reason = type == "wake.settings" ? await talk.setWake(on) : await talk.press(on)
+                    if type == "wake.settings" { settingsChanged() }
+                    if let reason {
                         window.send(["type": "error", "id": id, "error": reason])
                     } else {
                         ok(id)
                     }
                 }
                 return
-            case "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
+            case "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
             case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
             default: allowed = true
@@ -818,7 +821,7 @@ final class HomeLink {
             "appOnly": brain.appOnly,
             "hotkey": brain.appOnly ? "" : "⌃⌥Space",
             "apps": apps,
-            "wake": ["on": !brain.appOnly && (wake?() ?? true)],
+            "wake": ["on": brain.appOnly ? talk?.wake() ?? false : wake?() ?? true],
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
         ]

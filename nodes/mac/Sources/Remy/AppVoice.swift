@@ -16,6 +16,7 @@ protocol TalkEngine: AnyObject {
     func arm(allowSpeechAuthorization: Bool) throws
     func listenNow() -> Bool
     func disarm()
+    func hush()
     func reply(to id: String, text: String, quiet: Bool, brain: [BrainCallTiming])
     func timeSent(_ id: String)
     func timeBrain(_ id: String, _ marks: BrainMarks)
@@ -25,13 +26,16 @@ extension Voice: TalkEngine {}
 
 /// Talking in Remy's window, without hands-free or Mac control (docs/node-protocol.md, "Talking in the app"). A press
 /// opens the microphone and a Live conversation; what he asks goes to the brain as a spoken request in the same chat,
-/// and Live says the answer. The microphone closes when he presses again or goes quiet, and never opens by itself.
+/// and Live says the answer. The microphone closes when he presses again or goes quiet. It opens by itself only while
+/// "Listen for Hey Remy" is on, which is his to turn on: then the wake word is heard on this Mac, and starts the same talk.
 @MainActor
 final class AppVoice {
     /// The brain runs spoken requests from an app-only Mac only where both sides name this.
     nonisolated static let capability = "app-only.voice.v1"
     /// `defaults write com.karanvirkang.remy voice.app -bool false` takes the button away at the next connection.
     nonisolated static let key = "voice.app"
+    /// Its own switch, off until he turns it on here: `wake.enabled` was on by default in the versions that ran the Mac.
+    nonisolated static let wakeKey = "voice.app.wake"
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
     static let tapToApprove = "You can approve it on the card in Remy."
     static let allowMicrophone = "Allow Remy to use the microphone in System Settings → Privacy & Security → Microphone, then try again."
@@ -51,11 +55,16 @@ final class AppVoice {
     var blocked: () -> String? = { nil }
     var onShown: ((Shown) -> Void)?
     var onRequested: ((_ id: String, _ text: String) -> Void)?
+    /// The microphone started or stopped waiting for "Hey Remy".
+    var onListening: ((Bool) -> Void)?
+    /// Something he asked for out loud waits for a tap.
+    var onNeedsTap: (() -> Void)?
     /// Asks for the microphone where macOS hasn't yet, and says whether Remy has it.
     var microphone: @MainActor () async -> Bool = {
         if !Permission.microphone.granted { await Permission.microphone.ask() }
         return Permission.microphone.granted
     }
+    var allowed: @MainActor () -> Bool = { Permission.microphone.granted }
     /// How long after his last word, or Remy's, the window goes back to listening.
     var settleAfter: Duration = .milliseconds(1500)
 
@@ -69,10 +78,13 @@ final class AppVoice {
     /// When Live finishes saying what it has transcribed: the words can arrive ahead of the sound.
     private var speaksUntil = ContinuousClock.now
     private var starts = 0
+    private let defaults: UserDefaults
+    private(set) var listening = false
 
     /// `engine` is made at the first press, so a Mac that never talks loads no audio.
-    init(brain: BrainLink, engine: @escaping () -> TalkEngine) {
+    init(brain: BrainLink, defaults: UserDefaults = .standard, engine: @escaping () -> TalkEngine) {
         self.brain = brain
+        self.defaults = defaults
         makeEngine = engine
     }
 
@@ -81,32 +93,83 @@ final class AppVoice {
 
     func start() async -> String? {
         if let reason = refusal { return reason }
-        if engine?.armed == true { return nil }
+        if let engine, engine.armed {
+            if shown.phase == .standby { _ = engine.listenNow() }
+            return nil
+        }
         starts += 1
         let start = starts
         guard await microphone() else { return Self.allowMicrophone }
         guard start == starts, engine?.armed != true else { return nil }
         if let reason = refusal { return reason }
-        let engine = engine ?? wired()
-        do { try engine.arm(allowSpeechAuthorization: false) } catch {
-            Self.log.error("app_voice_arm_failed \(error.localizedDescription, privacy: .private)")
-            return "Remy couldn't start the microphone. Check that an input device is available, then try again."
-        }
-        guard engine.listenNow() else {
-            engine.disarm()
+        if let reason = arm(wakes: wake) { return reason }
+        guard engine?.listenNow() == true else {
+            close()
             return "The microphone isn't ready. Try again."
         }
-        exchange = SpokenExchange()
-        show(Shown(phase: .listening))
         return nil
     }
 
-    /// Closes the microphone and quiets Remy at once. Work he already asked for goes on, and its answer lands in the chat.
+    /// Ends the talk and quiets Remy at once. Work he already asked for goes on, and its answer lands in the chat.
     func stop() {
+        starts += 1
+        guard let engine, engine.armed else { return }
+        guard listening else {
+            close()
+            listen()
+            return
+        }
+        if shown.phase != .standby { engine.hush() }
+    }
+
+    /// Closes the microphone, whatever it was open for.
+    func close() {
         starts += 1
         guard let engine, engine.armed else { return }
         engine.disarm()
         ended()
+    }
+
+    /// Listen for "Hey Remy".
+    var wake: Bool { defaults.bool(forKey: Self.wakeKey) }
+
+    func setWake(_ on: Bool) async -> String? {
+        if on {
+            if let reason = refusal { return reason }
+            guard await microphone() else { return Self.allowMicrophone }
+        }
+        defaults.set(on, forKey: Self.wakeKey)
+        if !on, listening { close() }
+        return on ? listen() : nil
+    }
+
+    /// Waits for "Hey Remy" wherever he left it on and nothing rules it out, and closes the microphone once something does.
+    @discardableResult
+    func listen() -> String? {
+        guard available, blocked() == nil else {
+            close()
+            return refusal
+        }
+        guard wake, engine?.armed != true, allowed() else { return nil }
+        return arm(wakes: true)
+    }
+
+    private func arm(wakes: Bool) -> String? {
+        let engine = engine ?? wired()
+        engine.wakes = wakes
+        engine.instructions = Self.instructions(wakes: wakes)
+        do { try engine.arm(allowSpeechAuthorization: false) } catch {
+            Self.log.error("app_voice_arm_failed \(error.localizedDescription, privacy: .private)")
+            return "Remy couldn't start the microphone. Check that an input device is available, then try again."
+        }
+        waits(wakes)
+        return nil
+    }
+
+    private func waits(_ on: Bool) {
+        guard on != listening else { return }
+        listening = on
+        onListening?(on)
     }
 
     /// The brain's answer to a request. One he spoke is said out loud while he's still talking to Remy.
@@ -114,6 +177,7 @@ final class AppVoice {
         guard working.remove(id) != nil, let engine, engine.armed else { return }
         if !quiet { exchange.replied() }
         engine.reply(to: id, text: state == "confirm" ? "\(text) \(Self.tapToApprove)" : text, quiet: quiet, brain: timing)
+        if state == "confirm" { onNeedsTap?() }
         settle()
     }
 
@@ -130,8 +194,6 @@ final class AppVoice {
 
     private func wired() -> TalkEngine {
         let engine = makeEngine()
-        engine.wakes = false
-        engine.instructions = Self.instructions
         engine.onRequest = { [weak self] id, text, _, trust in
             guard let self else { return }
             working.insert(id)
@@ -159,10 +221,16 @@ final class AppVoice {
         }
         engine.onState = { [weak self] state in
             guard let self, let engine = self.engine else { return }
-            var problem: String?
-            if case .error(let message) = state { problem = message }
-            if !engine.armed { return ended(problem) }
-            if let problem { show(Shown(phase: shown.phase, error: problem)) }
+            switch state {
+            case .error(let message): ended(message)
+            case .idle, .done:
+                ended()
+                if !engine.armed { listen() }
+            case .listening where engine.armed && shown.phase == .standby:
+                exchange = SpokenExchange()
+                show(Shown(phase: .listening))
+            default: break
+            }
         }
         brain.onRequestSent = { [weak engine] id in engine?.timeSent(id) }
         brain.onBrainMarks = { [weak engine] id, marks in engine?.timeBrain(id, marks) }
@@ -174,6 +242,7 @@ final class AppVoice {
         settling?.cancel()
         keep(exchange.end())
         working = []
+        if engine?.armed != true { waits(false) }
         show(Shown(error: problem))
     }
 
@@ -183,7 +252,7 @@ final class AppVoice {
         let quiet = max(speaksUntil, .now) + settleAfter
         settling = Task { [weak self] in
             do { try await Task.sleep(until: quiet, clock: .continuous) } catch { return }
-            guard let self, engine?.armed == true else { return }
+            guard let self, engine?.armed == true, shown.phase != .standby else { return }
             keep(exchange.settled())
             show(Shown(phase: working.isEmpty ? .listening : .thinking, partial: exchange.partial))
         }
@@ -199,9 +268,9 @@ final class AppVoice {
         onShown?(next)
     }
 
-    static let instructions = """
+    static func instructions(wakes: Bool) -> String { """
         You are \(Voice.name), a calm, friendly voice for the person's assistant, in the Remy app on their Mac. Talk like a person: short, warm, natural. One short sentence at a time.
-        They pressed the talk button to speak to you, and may type in the same chat.
+        They \(wakes ? "said “Hey \(Voice.name)” or " : "")pressed the talk button to speak to you, and may type in the same chat.
 
         Delegation policy:
         Backend tools:
@@ -224,7 +293,7 @@ final class AppVoice {
         When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site. Never add a source it didn't give. If it asks a question, ask it.
 
         Interruption policy: stop speaking as soon as the person talks.
-        """
+        """ }
 }
 
 /// What he and Live say to each other with no request, so the chat holds it too. Words a request took, and Live reading

@@ -189,7 +189,7 @@ function Plan() {
 
 function Voice() {
   const client = useClient()
-  const { settings, paused } = useRemyState()
+  const { settings, paused, appOnly } = useRemyState()
   if (!settings) return null
   return (
     <>
@@ -205,11 +205,11 @@ function Voice() {
         </Row>
         <Row label="Microphone" hint="Remy uses the input chosen in System Settings → Sound."><span className="shrink-0 text-[12px] text-muted-foreground">Mac default</span></Row>
       </Group>
-      <Group title="Keyboard">
+      {!appOnly && <Group title="Keyboard">
         <Row label="Open Remy" hint="Opens this window from any app.">
           <span className="flex shrink-0 gap-1">{["⌃", "⌥", "Space"].map((k) => <Kbd key={k}>{k}</Kbd>)}</span>
         </Row>
-      </Group>
+      </Group>}
     </>
   )
 }
@@ -562,7 +562,7 @@ export function SettingsView({ go, section, personal }: { go?: (view: View) => v
     setCurrent(id)
     root.current?.closest(".overflow-y-auto")?.scrollTo({ top: 0 })
   }
-  const visible = appOnly ? sections.filter((s) => s.id !== "voice") : sections
+  const visible = appOnly && !settings?.talk ? sections.filter((s) => s.id !== "voice") : sections
   const meta = visible.find((s) => s.id === selected) ?? visible[0]
   const current = meta.id
   return (

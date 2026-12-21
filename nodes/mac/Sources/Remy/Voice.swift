@@ -59,6 +59,8 @@ final class Voice {
     /// Off for the app's talk button (`AppVoice`): no wake engine runs, and the microphone closes with the conversation.
     var wakes = true
     var instructions: String = Voice.instructions
+    /// This conversation was opened by a press, so his words are for Remy and keep it open.
+    private var pressed = false
     /// His words and Live's as they're transcribed, and each time Live hands words over as a request.
     var onHeard: ((LiveTranscriptDelta) -> Void)?
     var onSpoke: ((LiveTranscriptDelta) -> Void)?
@@ -393,6 +395,7 @@ final class Voice {
         guard armed else { return false }
         if onMac == nil, session == nil || awaitingConfirm || gated {
             wake(at: ProcessInfo.processInfo.systemUptime)
+            pressed = true
         }
         return true
     }
@@ -403,6 +406,13 @@ final class Voice {
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
+    }
+
+    /// `sleep`, without the last of what Live was saying.
+    func hush() {
+        guard let session else { return ended() }
+        session.silence()
+        sleep()
     }
 
     /// Where a briefing goes: its items, said on this Mac with Live asleep, or, while another request's spoken answer is still
@@ -744,7 +754,7 @@ final class Voice {
                     return
                 }
             }
-            if !wakes { lastActivity = now }
+            if !wakes || pressed { lastActivity = now }
             onHeard?(delta)
             onState?(.listening)
         case .outputTranscript(let delta):
@@ -908,6 +918,7 @@ final class Voice {
         captureStart = nil
         working.removeAll()
         wokeAt = nil
+        pressed = false
         microphone.relay.stop()
         onLiveListening?(false)
         guard wakes else {

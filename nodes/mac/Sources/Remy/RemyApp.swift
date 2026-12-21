@@ -70,6 +70,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     /// The window's talk button, nil while it's switched off (`AppVoice.key`).
     private lazy var talk: AppVoice? = AppVoice.offered() ? AppVoice(brain: brain, engine: { [unowned self] in self.voice }) : nil
+    private lazy var listeningMenu = ListeningMenu(open: { [weak self] in self?.home.window.show() }, stop: { [weak self] in
+        guard let self else { return }
+        Task { _ = await self.talk?.setWake(false); self.home.settingsChanged() }
+    })
     private lazy var buddy = RemyBuddy()
     private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
@@ -395,6 +399,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tvAllowed = types.contains("tv") || types.contains("devices.pair")
             onboarding.tvEnabled = tvAllowed || TVSettings(.standard).enabled
             onboarding.devicesEnabled = types.contains("devices.link")
+            talk?.listen()
             home.settingsChanged()
         }
         home.ask = { [weak self] id, text, receipt in
@@ -409,7 +414,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(on, forKey: Self.pausedKey)
             home.paused(on)
             if on {
-                talk?.stop()
+                talk?.close()
                 brain.stop(pausing: true)
             } else { startServices() }
         }
@@ -443,8 +448,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if on { return await talk.start() }
             talk.stop()
             return nil
-        })
+        }, wake: { talk.wake }, setWake: { await talk.setWake($0) })
         home.window.onClose = { talk.stop() }
+        talk.onListening = { [weak self] in self?.listeningMenu.show($0) }
+        talk.onNeedsTap = { [weak self] in
+            guard let self, !home.window.visible else { return }
+            home.window.show()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -552,7 +562,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if brain.frames != nil { return }
         #endif
         brain.start()
-        if !appOnly { startVoice() }
+        if appOnly { talk?.listen() } else { startVoice() }
     }
 
     /// First run's steps that talk to the brain, over its socket.
@@ -624,7 +634,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func requireSignIn(_ status: Account.Status) {
         markSignInProblem(status)
         brain.stop()
-        if appOnly { talk?.stop() } else { voice.disarm() }
+        if appOnly { talk?.close() } else { voice.disarm() }
         onboarding.suspend()
         recoverSignIn()
     }
@@ -661,7 +671,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func holdForSignOut() {
         if appOnly {
             if signOutIntent.pending { home.window.present(.waiting(Self.signingOutMessage)) }
-            talk?.stop()
+            talk?.close()
             brain.stop()
             return
         }
@@ -760,6 +770,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if appOnly {
             onboarding.cameBack()
             home.refreshPermissions()
+            if started { talk?.listen() }
             return
         }
         Task { await offerAlerts.refreshPermission(); home.settingsChanged() }
@@ -869,7 +880,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if appOnly {
-            talk?.stop()
+            talk?.close()
             return
         }
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
