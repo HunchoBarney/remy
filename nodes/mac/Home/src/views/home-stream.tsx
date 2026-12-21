@@ -3,6 +3,7 @@ import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
+import { HomeMail } from "@/components/home-mail"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
 import { Proactive, ScanStatus } from "@/components/proactive"
@@ -92,6 +93,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream decisions={decisions ?? slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><HomeMail needs={limit} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
           <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1

@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import test, { type TestContext } from "node:test";
 import { fakeComposio, type FakeAccount, type FakeMail } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
+import { gist } from "../src/recent-mail.ts";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -139,4 +140,86 @@ test("a disconnected mailbox's late mail never reaches Home", async (t) => {
   await inside.connectionRemoved("gmail", "ca_mail");
   await settle();
   assert.ok(feeds().every(({ items }: any) => !items.length));
+});
+
+const digest = async (t: TestContext, accounts: FakeAccount[]) => {
+  const home = await window(t, accounts);
+  await home.say({ type: "feed.get", id: "first", mail: true });
+  await home.settle();
+  return { ...home, mail: () => home.feeds().at(-1).mail as any[] };
+};
+const newsletter = (n: number, ago: number) => mail("news" + n, "Morning Brew <crew@morningbrew.test>", "Issue #" + n + ": top stories", "Unsubscribe any time. Markets rose.", ago, ["INBOX", "CATEGORY_PROMOTIONS"]);
+
+test("a quiet mailbox he keeps read still fills Home: mail already read and weeks old is listed", async (t) => {
+  const { feeds, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", delay: 3 * WAIT, mail: [
+    { ...ask(), id: "old", labels: ["INBOX"], at: Date.now() - 20 * DAY },
+    mail("bill", "City Power <billing@citypower.test>", "Your bill is ready", "Amount due: $48.00 by Dec 28.", 9 * DAY, ["INBOX", "CATEGORY_UPDATES"]),
+  ] }]);
+  assert.deepEqual([feeds()[0].mail, feeds()[0].reading], [[], ["gmail"]]);
+  assert.deepEqual(rows().map((row) => [row.title, row.mail_kind, row.matters, row.unread]), [["Your bill is ready", "bill", true, undefined], ["Contract question", "person", true, undefined]]);
+  assert.equal(rows()[0].snippet, "Amount due: $48.00 by Dec 28.");
+  assert.ok(rows().every((row) => row.connection_key && !("ref" in row) && !("gmailAccount" in row)));
+});
+
+test("a mailbox of newsletters is shown as what it is, with nothing claimed to need him", async (t) => {
+  const { feeds, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: Array.from({ length: 30 }, (_, n) => newsletter(n, n * HOUR)) }]);
+  assert.equal(rows().length, 30);
+  assert.ok(rows().every((row) => !row.matters && row.reply_expected === false));
+  assert.deepEqual(feeds().at(-1).items, []);
+});
+
+test("a busy mailbox lists its newest conversations once each and marks the ones he already answered", async (t) => {
+  const busy = Array.from({ length: 300 }, (_, n) => mail("m" + n, "Sam " + n + " <sam" + n + "@work.test>", "Topic " + n, "Can you look at this?", (n + 1) * HOUR));
+  busy[0].thread = busy[5].thread = "same";
+  const { mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [...busy, { ...mail("sent", "me@example.test", "Re: Topic 1", "Done", HOUR / 2, ["SENT"]), thread: "m1", to: "sam1@work.test" }] }]);
+  assert.equal(rows().length, 49);
+  assert.deepEqual(rows().slice(0, 3).map((row) => [row.title, row.answered ?? false, row.matters]), [["Topic 0", false, true], ["Topic 1", true, false], ["Topic 2", false, true]]);
+});
+
+test("every connected mailbox is listed together, and one that fails doesn't hide the others", async (t) => {
+  const accounts: FakeAccount[] = [
+    { app: "gmail", id: "ca_home", mail: [ask()] }, { app: "gmail", id: "ca_work", mail: [mail("w", "Lee <lee@work.test>", "Standup", "Moving to ten.", HOUR)] },
+    { app: "gmail", id: "ca_broken", fail: 500 },
+  ];
+  const { feeds, mail: rows } = await digest(t, accounts);
+  assert.deepEqual(rows().map((row) => row.title), ["Standup", "Contract question"]);
+  assert.equal(new Set(rows().map((row) => row.connection_key)).size, 2);
+  assert.deepEqual([feeds().at(-1).partial, feeds().at(-1).reading], [["gmail"], undefined]);
+});
+
+test("mail that comes in after the last read reaches what needs him, without waiting out the hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, feeds } = await digest(t, accounts);
+  t.mock.timers.tick(6 * 60_000);
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 60_000));
+  await say({ type: "feed.get", id: "again", mail: true });
+  await settle();
+  assert.deepEqual(feeds().at(-1).items.map((item: any) => item.title).sort(), ["Contract question", "Quick question"]);
+});
+
+test("any listed mail opens, muted senders stop mattering, and a removed mailbox leaves nothing behind", async (t) => {
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [{ ...ask(), labels: ["INBOX"], at: Date.now() - 6 * DAY }, newsletter(1, HOUR)] }];
+  const { say, settle, sent, feeds, inside, mail: rows } = await digest(t, accounts);
+  const asked = rows().find((row) => row.title === "Contract question");
+  await say({ type: "feed.detail", id: "open", item: asked.id });
+  await settle();
+  assert.equal(sent.find(({ type, id }) => type === "feed.detail" && id === "open")?.item.thread[0].text, "Can you confirm the start date by Friday?");
+  await say({ type: "feed.act", id: "mute", item: asked.id, action: "mute" });
+  await say({ type: "feed.get", id: "muted", mail: true });
+  await settle();
+  assert.deepEqual(rows().map((row) => row.matters), [false, false]);
+  accounts.pop();
+  await inside.connectionRemoved("gmail", "ca_mail");
+  await say({ type: "feed.get", id: "gone", mail: true });
+  await settle();
+  assert.deepEqual(feeds().at(-1).mail, []);
+  assert.equal(inside.feed.item(asked.id), undefined);
+});
+
+test("the preview line is the message's own first words", () => {
+  assert.equal(gist("Hi Alex,\n\nCan you send the deck? https://x.test/a?b=1\n\nOn Mon, Lee wrote:\n> old"), "Can you send the deck?");
+  assert.equal(gist("<html><head><style>p{color:red}</style></head><body><p>Your order&nbsp;shipped.</p></body></html>"), "Your order shipped.");
+  assert.equal(gist("\u034f\u200c\u00ad\u034f View in browser | Sale ends soon"), "Sale ends soon");
+  assert.ok(gist("word ".repeat(200)).length <= 161);
 });
