@@ -421,3 +421,22 @@ private actor Opened {
     #expect(waiting.threads.first?.approval?.kind == .question)
     #expect(await sessions.close())
 }
+
+@Test func connectAndDisconnectRefuseTheWrongStateARunningTurnAndAStaleRevision() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let (sessions, _) = try await trial.sessions(fake)
+    await #expect(throws: CodeError.stale) { try await perform(sessions, ["type": "connect"]) }
+    #expect(fake.calls("auth.connect").isEmpty)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    await #expect(throws: CodeError.stale) { try await perform(sessions, ["type": "disconnect"]) }
+    let stale = await sessions.snapshot.revision - 1
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "disconnect"], revision: stale))
+    }
+    #expect(fake.calls("auth.disconnect").isEmpty)
+    #expect(await sessions.close())
+}
