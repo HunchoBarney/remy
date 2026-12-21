@@ -9,10 +9,12 @@
 #   scripts/build-code-server.sh <out> [<vendor dir for node>]
 set -euo pipefail
 
-OUT="${1:?usage: build-code-server.sh <out> [<vendor dir>]}"
 MAC="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$MAC/../.." && pwd)"
-VENDOR="${2:-$MAC/build/vendor}"
+# Absolute, so the pinned Node stays first on PATH after the cds below.
+absolute() { mkdir -p "$1" && (cd "$1" && pwd); }
+OUT="$(absolute "$(dirname "${1:?usage: build-code-server.sh <out> [<vendor dir>]}")")/$(basename "$1")"
+VENDOR="$(absolute "${2:-$MAC/build/vendor}")"
 NODE_VERSION=26.14.0
 PNPM_VERSION=12.26.0
 
@@ -25,12 +27,18 @@ esac
 sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$@"; else sha256sum "$@"; fi; }
 
 INPUTS=(vendor/t3code vendor/scripts/stage-code-server.mjs vendor/scripts/check-helper-bundle.mjs nodes/mac/CodeServer nodes/mac/scripts/build-code-server.sh)
-stamp="$(cd "$ROOT" && {
-    echo "node $NODE_VERSION $platform $sha pnpm $PNPM_VERSION"
-    git ls-files -s -- "${INPUTS[@]}"
-    git diff --no-ext-diff HEAD -- "${INPUTS[@]}"
-    git ls-files --others --exclude-standard -- "${INPUTS[@]}" | while read -r f; do sha256 "$f"; done
-} | sha256 | cut -d' ' -f1)"
+# Each git call runs on its own, so set -e stops the build when one fails.
+tracked="$(git -C "$ROOT" ls-files -s -- "${INPUTS[@]}")"
+changed="$(git -C "$ROOT" diff --no-ext-diff HEAD -- "${INPUTS[@]}")"
+untracked="$(git -C "$ROOT" ls-files --others --exclude-standard -- "${INPUTS[@]}")"
+[ -n "$tracked" ] || { echo "build-code-server: no tracked inputs under $ROOT" >&2; exit 1; }
+untracked_sums=""
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    untracked_sums+="$(sha256 "$ROOT/$f")"$'\n'
+done <<<"$untracked"
+stamp="$(printf 'node %s %s %s pnpm %s\n%s\n%s\n%s' "$NODE_VERSION" "$platform" "$sha" "$PNPM_VERSION" \
+    "$tracked" "$changed" "$untracked_sums" | sha256 | cut -d' ' -f1)"
 if [ -f "$OUT/.inputs" ] && [ "$(cat "$OUT/.inputs")" = "$stamp" ] && [ -x "$OUT/remy-code-server" ]; then
     echo "build-code-server: $OUT is current"
     exit 0
@@ -47,23 +55,26 @@ if [ ! -x "$node_dir/bin/node" ] || [ "$(cat "$node_dir/.pinned" 2>/dev/null)" !
     tar -xzf "$work/node.tar.gz" -C "$VENDOR"
     echo "$sha" > "$node_dir/.pinned"
 fi
+NODE="$node_dir/bin/node"
 export PATH="$node_dir/bin:$PATH"
-[ "$(node --version)" = "v$NODE_VERSION" ] || { echo "build-code-server: expected Node $NODE_VERSION" >&2; exit 1; }
+[ "$("$NODE" --version)" = "v$NODE_VERSION" ] || { echo "build-code-server: expected Node $NODE_VERSION" >&2; exit 1; }
 
-(cd "$ROOT/vendor/t3code" && npx --yes "pnpm@$PNPM_VERSION" install --frozen-lockfile --ignore-scripts \
+(cd "$ROOT/vendor/t3code" && "$node_dir/bin/npx" --yes "pnpm@$PNPM_VERSION" install --frozen-lockfile --ignore-scripts \
     --filter 't3...' --filter '@t3tools/scripts')
-(cd "$MAC/CodeServer" && npm ci --no-audit --no-fund && npm run build)
+(cd "$MAC/CodeServer" && "$node_dir/bin/npm" ci --no-audit --no-fund && "$node_dir/bin/npm" run build)
 
 next="$OUT.next"
 rm -rf "$next"
-node "$ROOT/vendor/scripts/stage-code-server.mjs" --vendor "$ROOT/vendor/t3code" --out "$next" \
+"$NODE" "$ROOT/vendor/scripts/stage-code-server.mjs" --vendor "$ROOT/vendor/t3code" --out "$next" \
     --adapter "$MAC/CodeServer/dist/remy-code-server-adapter.mjs"
-node "$ROOT/vendor/scripts/check-helper-bundle.mjs" "$next"
+"$NODE" -e 'const v = require(process.argv[1]).node; if (v !== process.argv[2]) { console.error(`build-code-server: the helper embeds Node ${v}`); process.exit(1); }' \
+    "$next/helper-size.json" "$NODE_VERSION"
+"$NODE" "$ROOT/vendor/scripts/check-helper-bundle.mjs" "$next"
 mkdir -p "$next/licenses"
 cp "$ROOT/vendor/t3code/LICENSE" "$next/licenses/T3CODE-LICENSE"
 cp "$node_dir/LICENSE" "$next/licenses/NODE-LICENSE"
 # The helper as Swift spawns it: hello, then shutdown, exit 0.
-node "$MAC/CodeServer/test/smoke-helper.mjs" "$next/remy-code-server"
+"$NODE" "$MAC/CodeServer/test/smoke-helper.mjs" "$next/remy-code-server"
 echo "$stamp" > "$next/.inputs"
 rm -rf "$OUT"
 mv "$next" "$OUT"

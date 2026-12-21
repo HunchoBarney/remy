@@ -64,12 +64,17 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Build the helper as make app does (pinned Node, bundle check, hello and shutdown)
+      - name: Build the helper with make app's own target and paths (pinned Node, bundle check, hello and shutdown)
         working-directory: nodes/mac
         run: |
           echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
           export npm_config_store_dir="$RUNNER_TEMP/pnpm-store"
-          scripts/build-code-server.sh "$RUNNER_TEMP/helper" "$RUNNER_TEMP/vendor"
+          make code-server
+          test "$(build/vendor/code-server/remy-code-server --remy-t3 --version)" != ""
+          node -e 'const s = require("./build/vendor/code-server/helper-size.json"); if (s.node !== process.argv[1]) process.exit(1)' "$NODE_VERSION"
+          make code-server > "$RUNNER_TEMP/again.txt"
+          grep -q 'is current' "$RUNNER_TEMP/again.txt"
+          cp -R build/vendor/code-server "$RUNNER_TEMP/helper"
       - name: Swift's arguments run the adapter; T3 runs only behind --remy-t3
         run: |
           helper="$RUNNER_TEMP/helper/remy-code-server"

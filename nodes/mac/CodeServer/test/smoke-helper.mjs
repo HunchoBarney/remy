@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const [helper] = process.argv.slice(2);
 if (!helper) {
@@ -16,7 +16,7 @@ if (!helper) {
 }
 const root = mkdtempSync(join(tmpdir(), "remy-adapter-smoke-"));
 for (const dir of ["base", "workspace"]) mkdirSync(join(root, dir));
-const child = spawn(helper, ["--base-dir", join(root, "base"), "--allowed-root", join(root, "workspace")], {
+const child = spawn(resolve(helper), ["--base-dir", join(root, "base"), "--allowed-root", join(root, "workspace")], {
   cwd: join(root, "base"),
   env: { HOME: join(root, "base"), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "en_US.UTF-8" },
   stdio: ["pipe", "pipe", "inherit"],
