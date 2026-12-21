@@ -7,6 +7,7 @@ public actor CodeSessions {
 
     private struct Turn {
         let id: String
+        var preparation: Task<Workspace, Error>?
         var runner: (any CodexRunning)?
         var requests: [CodexApproval] = []
         var answering = false
@@ -16,6 +17,7 @@ public actor CodeSessions {
     private var turns: [String: Turn] = [:]
     private var closed = false
     private let makeRunner: MakeRunner
+    private let createWorkspace: @Sendable (ProjectFolder, URL) async throws -> Workspace
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -27,9 +29,21 @@ public actor CodeSessions {
         editingEnabled: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner
     ) throws {
+        try self.init(directory: directory, account: account, codex: codex, claude: claude,
+                      editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: makeRunner,
+                      createWorkspace: { try Workspace.create(for: $0, in: $1) })
+    }
+
+    init(
+        directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
+        editingEnabled: Bool = false, pick: @escaping PickFolder,
+        confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
+        createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace
+    ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
         self.makeRunner = makeRunner
+        self.createWorkspace = createWorkspace
         self.pick = pick
         self.confirm = confirm
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -140,19 +154,24 @@ public actor CodeSessions {
         }
         snapshot.threads[i].append(.user, text)
         snapshot.threads[i].context = context
-        turns[sessionId] = Turn(id: turnId)
         let copies = store.copies
+        let preparation = Task.detached { [createWorkspace] in
+            try Task.checkCancellation()
+            guard let copy = session?.workspace else {
+                return try await createWorkspace(project.folder, copies)
+            }
+            guard copy.root.deletingLastPathComponent().standardizedFileURL.path == copies.standardizedFileURL.path
+            else { throw CodeError.folder }
+            try copy.verify(for: project.folder)
+            return copy
+        }
+        turns[sessionId] = Turn(id: turnId, preparation: preparation)
         Task {
             do {
-                let workspace = try await Task.detached {
-                    try project.folder.verify()
-                    let copy = try session?.workspace ?? Workspace.create(for: project.folder, in: copies)
-                    try copy.verify(for: project.folder)
-                    guard copy.root.deletingLastPathComponent().standardizedFileURL.path == copies.standardizedFileURL.path
-                    else { throw CodeError.folder }
-                    return copy
-                }.value
-                guard !closed, turns[sessionId]?.id == turnId, let index = position(sessionId) else { return }
+                let workspace = try await preparation.value
+                guard !closed, turns[sessionId]?.id == turnId, let index = position(sessionId),
+                      snapshot.threads[index].status == .starting else { return }
+                turns[sessionId]?.preparation = nil
                 snapshot.threads[index].branch = workspace.branch
                 try store.save(.init(id: sessionId, folderId: folderId, workspace: workspace,
                                      providerId: session?.providerId, status: .starting, turnId: turnId))
@@ -169,9 +188,15 @@ public actor CodeSessions {
                     handle(event, for: sessionId)
                     if case .finished = event { return }
                 }
-                if turns[sessionId]?.id == turnId { handle(.finished(.crashed), for: sessionId) }
+                guard turns[sessionId]?.id == turnId, let i = position(sessionId),
+                      snapshot.threads[i].status != .stopping else { return }
+                let exited = await runner.stop()
+                if turns[sessionId]?.id == turnId {
+                    handle(.finished(exited ? .crashed : .stopUnconfirmed), for: sessionId)
+                }
             } catch {
-                guard turns[sessionId]?.id == turnId, let index = position(sessionId) else { return }
+                guard !closed, turns[sessionId]?.id == turnId, let index = position(sessionId),
+                      snapshot.threads[index].status != .stopping else { return }
                 handle(.finished(.failed), for: sessionId)
                 snapshot.threads[index].error = (error as? CodeError ?? .folder).localizedDescription
                 publish()
@@ -244,7 +269,23 @@ public actor CodeSessions {
         snapshot.threads[i].context = nil
         snapshot.threads[i].status = .stopping
         publish()
-        let verified = await turn.runner?.stop() ?? true
+        let verified: Bool
+        if let preparation = turn.preparation {
+            preparation.cancel()
+            let result = await preparation.result
+            guard turns[id]?.id == turn.id else { return true }
+            switch result {
+            case .success(let copy) where store.session(id) == nil:
+                do {
+                    try copy.discardUnadopted(in: store.copies)
+                    verified = true
+                } catch { verified = false }
+            case .failure(CodeError.unconfirmed): verified = false
+            default: verified = true
+            }
+        } else {
+            verified = await turn.runner?.stop() ?? false
+        }
         if turns[id]?.id == turn.id {
             handle(.finished(verified ? .stopped : .stopUnconfirmed), for: id)
         }

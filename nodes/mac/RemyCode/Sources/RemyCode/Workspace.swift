@@ -36,21 +36,32 @@ public struct Workspace: Sendable, Codable, Equatable {
         let id = UUID().uuidString
         let root = directory.appending(path: id, directoryHint: .isDirectory)
         let branch = "remy/\(id)"
+        try Task.checkCancellation()
         try FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
         )
+        guard let created = try? DirectoryIdentity(root) else { throw CodeError.unconfirmed }
         do {
             try Git.snapshot(baseline, from: folder.root, into: root, branch: branch)
             let workspace = try Workspace(
                 root: root, branch: branch, baseline: baseline,
                 project: folder, identity: RepositoryIdentity(root)
             )
+            guard workspace.identity.root == created else { throw WorkspaceError.changed }
             try workspace.verify(for: folder)
             return workspace
         } catch {
-            try? FileManager.default.removeItem(at: root)
+            guard (try? DirectoryIdentity(root)) == created else { throw CodeError.unconfirmed }
+            do { try FileManager.default.removeItem(at: root) }
+            catch { throw CodeError.unconfirmed }
             throw error
         }
+    }
+
+    func discardUnadopted(in directory: URL) throws {
+        guard root.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path,
+              try RepositoryIdentity(root) == identity else { throw WorkspaceError.changed }
+        try FileManager.default.removeItem(at: root)
     }
 
     public func verify(for folder: ProjectFolder) throws {
@@ -221,6 +232,7 @@ private enum Git {
     static func run(
         _ directory: URL?, _ arguments: [String], input: FileHandle = .nullDevice, scratch: URL? = nil
     ) throws -> String {
+        try Task.checkCancellation()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.environment = [

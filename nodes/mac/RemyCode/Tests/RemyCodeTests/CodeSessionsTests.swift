@@ -143,6 +143,51 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
     #expect(FileManager.default.fileExists(atPath: try #require(starts.first).cwd.path))
 }
 
+@Test(.timeLimit(.minutes(1)), arguments: [false, true]) func stopJoinsNewCopyPreparation(close: Bool) async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let prepared = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready,
+                                    pick: { trial.project }, confirm: { _ in false }, makeRunner: { runner },
+                                    createWorkspace: { folder, copies in
+        let copy = try Workspace.create(for: folder, in: copies)
+        await withCheckedContinuation { prepared.continuation.yield($0) }
+        return copy
+    })
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let id = try #require(picked.folders.first?.id)
+    let copies = trial.directory.appending(path: trial.account.uuidString).appending(path: "workspaces")
+    let starting = try await sessions.perform(request(["type": "send", "folderId": id, "text": "Test"],
+                                                     revision: picked.revision))
+    let task = try #require(starting.threads.first)
+    let gate = try #require(await prepared.stream.first(where: { _ in true }))
+    let stop = Task {
+        if close { return await sessions.close() }
+        try await sessions.perform(request(["type": "stop", "threadId": task.id],
+                                           revision: starting.revision, turnId: task.turnId))
+        return true
+    }
+    let state = await sessions.updates.first { $0.threads.first?.status != .starting }
+    #expect(state?.threads.first?.status == .stopping)
+    gate.resume()
+    #expect(try await stop.value)
+    #expect(await sessions.snapshot.threads.first?.status == .interrupted)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: copies.path).isEmpty)
+    #expect(await runner.starts.isEmpty)
+}
+
+@Test func unadoptedCopyCleanupRejectsDirectoryReplacement() throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let copy = try Workspace.create(for: ProjectFolder.pick(trial.project), in: trial.directory)
+    let moved = copy.root.appendingPathExtension("moved")
+    try FileManager.default.moveItem(at: copy.root, to: moved)
+    try FileManager.default.copyItem(at: moved, to: copy.root)
+    #expect(throws: (any Error).self) { try copy.discardUnadopted(in: trial.directory) }
+    #expect(FileManager.default.fileExists(atPath: copy.root.path))
+}
+
 @Test func failedResumeDoesNotStrandLocalReview() async throws {
     let trial = try Fixture()
     defer { try? FileManager.default.removeItem(at: trial.directory) }
