@@ -36,7 +36,7 @@ final class ClaudeTerminalTests: XCTestCase {
         {
           echo "args=$#"
           echo "pwd=$(pwd -P)"
-          if [ -t 0 ] && [ -t 1 ]; then echo "tty=yes"; else echo "tty=no"; fi
+          if [ -t 0 ] && [ -t 2 ]; then echo "tty=yes"; else echo "tty=no"; fi
           env | cut -d= -f1 | sort | sed 's/^/env=/'
         } > started.tmp
         \(exitAtOnce ? "mv started.tmp started; exit 3" : "")
@@ -68,6 +68,12 @@ final class ClaudeTerminalTests: XCTestCase {
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
     }
 
+    private static func real(_ url: URL?) -> String? {
+        guard let url, let resolved = realpath(url.path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     private static func gone(_ pid: pid_t) async throws -> Bool {
         for _ in 0..<200 {
             if kill(pid, 0) == -1, errno == ESRCH { return true }
@@ -88,7 +94,7 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertEqual(pane.state, .missing, "others can rewrite it")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
         XCTAssertEqual(pane.state, .ready)
-        XCTAssertEqual(ClaudeLaunch.executable(home: home, environment: pane.environment), bin.appending(path: "claude"))
+        XCTAssertEqual(Self.real(ClaudeLaunch.executable(home: home, environment: pane.environment)), Self.real(bin.appending(path: "claude")))
     }
 
     @MainActor func testNothingInsideTheCLIsOwnDataDirectoryIsUsed() throws {
@@ -103,7 +109,7 @@ final class ClaudeTerminalTests: XCTestCase {
     @MainActor func testTheInstallersPathsComeFirst() throws {
         _ = try standIn()
         let native = try standIn(at: home.appending(path: ".local/bin"))
-        XCTAssertEqual(ClaudeLaunch.executable(home: home, environment: ["PATH": bin.path]), native)
+        XCTAssertEqual(Self.real(ClaudeLaunch.executable(home: home, environment: ["PATH": bin.path])), Self.real(native))
     }
 
     @MainActor func testRunsTheCLIUnmodifiedInTheWorkingCopyWithItsOwnLogin() async throws {
