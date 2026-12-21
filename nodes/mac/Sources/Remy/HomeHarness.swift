@@ -31,6 +31,14 @@ enum HomeHarness {
         let window = home.window
         window.forgetStoredPage = {}
         home.localSignIn = { nil }
+        // `--code`: Code serves a stand-in account from a throwaway directory, never the person's.
+        let codeDirectory = CommandLine.arguments.contains("--code")
+            ? FileManager.default.temporaryDirectory.appending(path: "remy-code-harness-\(UUID().uuidString)") : nil
+        var codeAccount = UUID()
+        if let codeDirectory {
+            window.codeHost.directory = { codeDirectory }
+            window.codeAccount = { codeAccount }
+        }
         var sent: [String] = []
         var answers: [Bool] = []
         brain.frames = {
@@ -123,6 +131,23 @@ enum HomeHarness {
                             }
                         }
                     }
+                    if codeDirectory != nil {
+                        let reply = try? await web.callAsyncJavaScript(
+                            "return await window.webkit.messageHandlers.remyCode.postMessage({command: {type: 'refresh'}, revision: 0})",
+                            in: nil, contentWorld: .page)
+                        guard (reply as? [String: Any])?["revision"] != nil else { exit(13) }
+                        if attempt == 1 {
+                            codeAccount = UUID()
+                            window.codeAccountChanged()
+                            for _ in 0..<50 where !window.codeHost.serves(codeAccount, on: web) { try? await Task.sleep(for: .milliseconds(100)) }
+                            guard window.codeHost.serves(codeAccount, on: web) else { exit(15) }
+                        }
+                        var answers: [Bool] = []
+                        let decision = window.requestQuit { answers.append($0) }
+                        for _ in 0..<50 where answers.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+                        guard decision == .terminateLater, answers == [true], !window.codeHost.installed else { exit(14) }
+                        print("code attempt=\(attempt) quit=\(answers)")
+                    }
                     await post(home, ["type": "request", "id": "test\(attempt)", "text": "open Safari"])
                     await post(home, ["type": "voice.start"])
                     await post(home, ["type": "stop"])
@@ -142,6 +167,7 @@ enum HomeHarness {
                 guard window.webView == nil, case .setup(let model) = window.surface?.page, model.step == .signIn else { exit(9) }
                 check("signed out")
             }
+            if let codeDirectory { try? FileManager.default.removeItem(at: codeDirectory) }
             print("PASS \(scenario) loaded=\(loaded) frames=\(sent)")
             exit(0)
         }

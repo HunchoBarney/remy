@@ -340,7 +340,10 @@ public actor CodeSessions {
 
     public func close() async -> Bool {
         closed = true
-        guard await stopAll() else { return false }
+        guard await stopAll() else {
+            closed = false
+            return false
+        }
         changes.finish()
         return true
     }

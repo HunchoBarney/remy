@@ -141,6 +141,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// this key. nil (signed out, or a sign-in problem) shows none.
     var savedHomeKey: @MainActor () -> String? = { nil }
 
+    /// The signed-in Remy account's stable Code identity, the same on every
+    /// sign-in to that account; nil signed out or held. Code serves only it.
+    var codeAccount: @MainActor () -> UUID? = { nil }
+
     /// The saved Home's key as the page sees it from its first line of script.
     static func savedHomeKeyScript(_ key: String?) -> WKUserScript {
         let value = key.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
@@ -220,17 +224,53 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         notes.webView = webView
         window.contentView = surface?.host(webView: webView) ?? webView
         guard let url = URL(string: "\(Self.scheme)://app/index.html") else { return }
-        guard surface != nil, let key = savedHomeKey(), let account = UUID(uuidString: key) else {
+        guard surface != nil, codeAccount() != nil else {
             webView.load(URLRequest(url: url))
             return
         }
         Task { [weak self, weak webView] in
             guard let self, let webView, self.webView === webView else { return }
-            let stopped = await codeHost.shutdown()
+            await connectCode(webView)
             guard self.webView === webView else { return }
-            if stopped, savedHomeKey() == key { try? codeHost.install(on: webView, account: account) }
             webView.load(URLRequest(url: url))
         }
+    }
+
+    /// The signed-in account changed or arrived: Code follows it on the open
+    /// page without waiting for the window to reopen.
+    func codeAccountChanged() {
+        guard surface != nil, let webView else { return }
+        Task { [weak self, weak webView] in
+            guard let self, let webView else { return }
+            await connectCode(webView)
+        }
+    }
+
+    /// Serves Code for the current account on this page, after the previous
+    /// account's sessions confirm they stopped. Signed out, Code stays off.
+    private func connectCode(_ webView: WKWebView) async {
+        guard surface != nil, self.webView === webView else { return }
+        if let account = codeAccount() {
+            if codeHost.serves(account, on: webView) { return }
+            if (try? codeHost.attach(to: webView, account: account)) != nil { return }
+        }
+        guard await codeHost.shutdown(), self.webView === webView, let account = codeAccount() else { return }
+        try? codeHost.attach(to: webView, account: account)
+    }
+
+    /// A Stop that wasn't confirmed keeps its sessions: the open page gets them
+    /// back, so the task can be stopped again.
+    private func reattachCode() {
+        guard surface != nil, let webView, let account = codeAccount() else { return }
+        try? codeHost.attach(to: webView, account: account)
+    }
+
+    private func codeStopRefused() {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Code couldn’t confirm its task stopped."
+        alert.informativeText = "Stop the task in Code, then try again."
+        alert.beginSheetModal(for: window)
     }
 
     #if DEBUG
@@ -285,32 +325,47 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     func shouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        guard let window, let webView, pageReady else { return stopCodeBeforeQuit(app) }
+        requestQuit { app.reply(toApplicationShouldTerminate: $0) }
+    }
+
+    /// Notes saves or is let go first; then any Code work must confirm it
+    /// stopped. Later answers through reply.
+    func requestQuit(_ reply: @escaping @MainActor (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard let window, let webView, pageReady else {
+            guard let stop = stopCode() else { return .terminateNow }
+            HomeClose.quit(after: true, stopping: stop, reply: reply)
+            return .terminateLater
+        }
         let accepted = requestClose(window, webView) { [self] allowed in
-            HomeClose.quit(after: allowed, stopping: stopCode()) { app.reply(toApplicationShouldTerminate: $0) }
+            HomeClose.quit(after: allowed, stopping: stopCode(), reply: reply)
         }
         return accepted ? .terminateLater : .terminateCancel
     }
 
-    private func stopCodeBeforeQuit(_ app: NSApplication) -> NSApplication.TerminateReply {
-        guard let stop = stopCode() else { return .terminateNow }
-        HomeClose.quit(after: true, stopping: stop) { app.reply(toApplicationShouldTerminate: $0) }
-        return .terminateLater
-    }
-
     private func stopCode() -> (@MainActor () async -> Bool)? {
         guard codeHost.installed else { return nil }
-        let host = codeHost
-        return { await host.shutdown() }
+        return { [weak self] in
+            guard let self else { return false }
+            if await codeHost.shutdown() { return true }
+            reattachCode()
+            codeStopRefused()
+            return false
+        }
     }
 
+    /// Removal starts only after Notes is saved or let go and Code confirms
+    /// every Stop; otherwise nothing is removed.
     func closeBeforeRemoval(_ remove: @escaping @MainActor () -> Void) {
         guard closing.pending == nil else { return }
-        guard let window, let webView, pageReady else { return remove() }
-        requestClose(window, webView) { allowed in
-            guard allowed else { return }
-            window.close()
-            remove()
+        guard let window, let webView, pageReady else {
+            return HomeClose.quit(after: true, stopping: stopCode()) { if $0 { remove() } }
+        }
+        requestClose(window, webView) { [self] allowed in
+            HomeClose.quit(after: allowed, stopping: stopCode()) { stopped in
+                guard stopped else { return }
+                window.close()
+                remove()
+            }
         }
     }
 
