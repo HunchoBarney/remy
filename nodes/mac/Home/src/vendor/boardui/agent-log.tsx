@@ -93,6 +93,12 @@ export function ShimmerText({ children }: { children: string }) {
   return (
     <span aria-label={children} className="agent-progress-loading-text">
       {children}
+      <span aria-hidden className="agent-progress-loading-band">
+        <span>{children}</span>
+      </span>
+      <span aria-hidden className="agent-progress-loading-band">
+        <span>{children}</span>
+      </span>
     </span>
   );
 }

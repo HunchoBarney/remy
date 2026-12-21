@@ -426,20 +426,65 @@
 :root { --border-strong: rgb(27 30 38 / 0.16); }
 .dark { --border-strong: rgb(255 255 255 / 0.16); }
 
-@keyframes ai-chat-text-shimmer {
-  from { background-position: 200% center; }
-  to { background-position: -100% center; }
+/* The line is drawn twice through complementary gradient masks: once in the secondary colour with the band cut out, once
+   in the primary colour seen only through the band, the two summed with plus-lighter inside an isolated group so every
+   pixel matches the gradient-filled text it replaces. Each masked layer slides across while its copy slides back the
+   same distance, so the glyphs stay put and only transforms animate: the compositor moves the layers and nothing
+   repaints. The masks tile every three line-widths and move three line-widths per 1.7 s, which is exactly the repeating
+   background-position shimmer (300% wide, 200% to -100% over 3.4 s) this replaces. The in-flow text only sizes the box. */
+@keyframes agent-progress-band {
+  from { transform: translateX(calc(-200% / 3)); }
+  to { transform: translateX(calc(-100% / 6)); }
+}
+
+@keyframes agent-progress-copy {
+  from { transform: translateX(400%); }
+  to { transform: translateX(100%); }
 }
 
 .agent-progress-loading-text {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
   color: transparent;
-  background-image: linear-gradient(100deg, var(--color-text-secondary) 16%, var(--color-text-secondary) 38%, var(--color-text-primary) 50%, var(--color-text-secondary) 62%, var(--color-text-secondary) 84%);
-  background-position: 200% center;
-  background-size: 300% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  animation: ai-chat-text-shimmer 3.4s linear infinite;
-  will-change: background-position;
+  isolation: isolate;
+}
+
+.agent-progress-loading-band {
+  --band: linear-gradient(100deg, #000 38%, transparent 50%, #000 62%);
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 600%;
+  pointer-events: none;
+  mask: var(--band) 0 0 / 50% 100% repeat-x;
+  -webkit-mask: var(--band) 0 0 / 50% 100% repeat-x;
+  animation: agent-progress-band 1.7s linear infinite;
+  will-change: transform;
+}
+
+.agent-progress-loading-band + .agent-progress-loading-band {
+  --band: linear-gradient(100deg, transparent 38%, #000 50%, transparent 62%);
+  mix-blend-mode: plus-lighter;
+}
+
+.agent-progress-loading-band > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(100% / 6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+  animation: agent-progress-copy 1.7s linear infinite;
+  will-change: transform;
+}
+
+.agent-progress-loading-band + .agent-progress-loading-band > span {
+  color: var(--color-text-primary);
 }
 
 @keyframes text-shimmer {
@@ -453,7 +498,8 @@
 }
 
 /* Endless shimmers repaint every frame: they hold still while the window is hidden or in the background (use-awake.ts). */
-:root[data-asleep] .agent-progress-loading-text,
+:root[data-asleep] .agent-progress-loading-band,
+:root[data-asleep] .agent-progress-loading-band > span,
 :root[data-asleep] .text-shimmer {
   animation-play-state: paused;
 }
@@ -467,7 +513,8 @@
     --tw-exit-translate-x: 0 !important;
     --tw-exit-translate-y: 0 !important;
   }
-  .agent-progress-loading-text { color: var(--color-text-secondary); background-image: none; animation: none; }
+  .agent-progress-loading-text { color: var(--color-text-secondary); }
+  .agent-progress-loading-band { display: none; }
   .column-highlight {
     animation: none;
     background-color: var(--calendar-highlight);
