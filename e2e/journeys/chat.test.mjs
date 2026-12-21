@@ -41,7 +41,7 @@ test("while Remy works, the conversation shows it and offers Stop", { todo: "Onl
   } finally { rig.model.thinks = 900 }
 })
 
-test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The 0.2.0 Mac app gives up on a request when its connection drops. The answer still arrives, below that message" }, async () => {
+test("Wi-Fi dropping for two seconds doesn't lose the answer", async () => {
   rig.model.thinks = 4_000
   try {
     const answer = me.ask("Plan tomorrow", { wait: 60_000 })
@@ -56,18 +56,20 @@ test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The 0.2.
 for (const [when, off] of [["while Wi-Fi was off", 4_000], ["after Wi-Fi came back", 500]]) {
   test("an answer finished " + when + " is in Chat, and nobody is said to have stopped it", async () => {
     const said = "Board call at four, " + when + "."
+    const question = "When is the board call, " + when + "?"
     rig.model.override = () => said
     rig.model.thinks = 2_500
     try {
-      const asked = me.ask("When is the board call?", { wait: 60_000 })
+      const asked = me.ask(question, { wait: 60_000 })
       await settle(1_000)
       rig.mac.setOnline(false)
       await settle(off)
       rig.mac.setOnline(true)
-      await asked
+      assert.equal((await asked).text, said)
       await me.sees(said, 15_000)
       assert.equal((await conversation()).split(said).length, 2, "the answer is there once")
-      assert.doesNotMatch(await conversation(), /I stopped/)
+      assert.equal((await conversation()).split(question).length, 2, "the question is there once")
+      assert.doesNotMatch(await conversation(), /I stopped|lost its connection/)
     } finally { rig.model.override = undefined; rig.model.thinks = 900 }
   })
 }

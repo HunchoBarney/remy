@@ -74,4 +74,75 @@ struct BrainLinkSettlementTests {
 
         #expect(replies == ["still-stopping"])
     }
+
+    private static let warning = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
+
+    /// An app-only Mac whose one typed request, sent without a receipt, was cut off by a dropped connection.
+    private func dropped() -> (link: BrainLink, timer: BrainLinkReceiptsTests.Timer, sent: () -> [[String: Any]], replies: () -> [String]) {
+        let timer = BrainLinkReceiptsTests.Timer()
+        let link = BrainLink(scheduleReceiptTimer: { timer.schedule($0, $1) })
+        var sent: [[String: Any]] = []
+        var replies: [String] = []
+        link.frames = { sent.append($0) }
+        link.onReply = { id, text, state, _, _, _ in replies.append("\(id):\(state):\(text)") }
+        connect(link)
+        link.request(id: "typed", text: "Plan tomorrow")
+        link.disconnect(message: "lost", reconnecting: true)
+        sent = []
+        return (link, timer, { sent }, { replies })
+    }
+
+    private func connect(_ link: BrainLink, resumes: Bool = true) {
+        link.handle(.object(["type": .string("ready")]))
+        let types = ["app-only.v1"] + (resumes ? [BrainLink.resumeCapability] : [])
+        link.handle(.object(["type": .string("features"), "types": .array(types.map { JSONValue.string($0) })]))
+    }
+
+    private func resumed(_ state: String) -> JSONValue {
+        .object(["type": .string("request.resumed"), "id": .string("typed"), "state": .string(state)])
+    }
+
+    @Test func aDroppedRequestAsksTheNextConnectionForItsAnswer() {
+        let mac = dropped()
+        #expect(mac.replies().isEmpty)
+        connect(mac.link)
+        #expect(mac.sent().map { $0["type"] as? String } == ["request.resume"])
+        #expect(mac.sent().last?["id"] as? String == "typed")
+        mac.link.handle(resumed("running"))
+        #expect(mac.timer.fire(after: mac.link.reconcileFor) == 1)
+        #expect(mac.replies().isEmpty)
+        mac.link.handle(.object(["type": .string("reply"), "id": .string("typed"), "text": .string("Lunch at noon"), "state": .string("done")]))
+        #expect(mac.replies() == ["typed:done:Lunch at noon"])
+    }
+
+    @Test func aDroppedRequestIsGivenUpOnceWhenTheBrainHasNothingOrNeverSays() {
+        let unknown = dropped()
+        connect(unknown.link)
+        unknown.link.handle(resumed("unknown"))
+        unknown.link.handle(resumed("unknown"))
+        #expect(unknown.replies() == ["typed:error:" + Self.warning])
+
+        let older = dropped()
+        connect(older.link, resumes: false)
+        #expect(older.sent().isEmpty)
+        #expect(older.replies() == ["typed:error:" + Self.warning])
+
+        let silent = dropped()
+        #expect(silent.timer.fire(after: silent.link.reconcileFor) == 1)
+        connect(silent.link)
+        #expect(silent.sent().isEmpty)
+        #expect(silent.replies() == ["typed:error:" + Self.warning])
+    }
+
+    @Test func aStopPressedWhileOfflineReachesTheNextConnection() {
+        let mac = dropped()
+        mac.link.stopRun("typed")
+        connect(mac.link)
+        let sent = mac.sent().filter { $0["run"] as? String == "typed" || $0["id"] as? String == "typed" }.compactMap { $0["type"] as? String }
+        #expect(sent.suffix(2) == ["stop", "request.resume"])
+        mac.link.handle(resumed("running"))
+        #expect(mac.replies().isEmpty)
+        mac.link.handle(.object(["type": .string("reply"), "id": .string("typed"), "text": .string("Okay, I stopped."), "state": .string("done")]))
+        #expect(mac.replies() == ["typed:done:Okay, I stopped."])
+    }
 }

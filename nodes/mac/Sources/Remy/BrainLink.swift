@@ -9,6 +9,7 @@ final class BrainLink {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "brain")
     private static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
+    private static let stoppedMessage = "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
     static let receiptsCapability = "request.receipts.v1"
     /// Offered only by a link whose profile requires receipts; without its echo that link sends no request at all.
     static let requiredReceiptsCapability = "request.receipts.required.v1"
@@ -170,6 +171,16 @@ final class BrainLink {
         var pipelined = false
     }
 
+    /// The brain can say what became of a request that went out without a receipt.
+    static let resumeCapability = "request.resume.v1"
+    /// Requests that went out without a receipt and were still unanswered when the connection dropped, by id. The brain
+    /// finishes them, so the next connection asks for each one's answer.
+    private var missing: [String: Missing] = [:]
+    private struct Missing {
+        let since: ContinuousClock.Instant
+        var stopping = false
+    }
+
     private let requiresReceipts: Bool
 
     init(tools: NodeTools? = nil, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts,
@@ -326,7 +337,7 @@ final class BrainLink {
                 continue
             }
             guard reconnecting, let receipt = receiptOf[id] else {
-                settle(id, message)
+                if reconnecting, appOnly { miss(id) } else { settle(id, message) }
                 continue
             }
             if !receipt.lost { lose(id) }
@@ -524,6 +535,21 @@ final class BrainLink {
         }
     }
 
+    /// Waits for the next connection to say what became of a request without a receipt, and gives it today's warning if it hasn't in time.
+    private func miss(_ id: String) {
+        guard missing[id] == nil else { return }
+        let since = ContinuousClock.now
+        missing[id] = Missing(since: since)
+        scheduleReceiptTimer(reconcileFor) { [weak self] in
+            guard let self, let missed = missing[id], missed.since == since else { return }
+            giveUp(id, missed)
+        }
+    }
+
+    private func giveUp(_ id: String, _ missed: Missing) {
+        settle(id, missed.stopping ? Self.stoppedMessage : Self.disconnectedMessage)
+    }
+
     /// Settles a receipt's request, or, when its reply already came (a held approval), only forgets the receipt.
     private func close(_ id: String, _ message: String, state: String = "error") {
         if sentAt[id] == nil { forgetReceipt(id) } else { settle(id, message, state: state) }
@@ -532,7 +558,15 @@ final class BrainLink {
     /// The new connection's features are in: ask what became of each request the old one dropped,
     /// and send the requests that never reached a socket. A pipelined request the brain hadn't accepted goes out again
     /// under the same UUID, which the brain runs at most once.
-    private func resume() {
+    private func resume(asking: Bool) {
+        for (id, missed) in missing {
+            guard asking else {
+                giveUp(id, missed)
+                continue
+            }
+            if missed.stopping { send(["type": "stop", "run": id]) }
+            send(["type": "request.resume", "id": id])
+        }
         for (id, var receipt) in receiptOf where receipt.lost {
             guard receipts else {
                 close(id, Self.disconnectedMessage)
@@ -618,7 +652,7 @@ final class BrainLink {
             if receipt.pipelined, receipt.pending, receipt.run == nil, message["run"] == nil {
                 close(id, receipt.stopping ? "Okay, I stopped." : Self.untakenMessage, state: receipt.stopping ? "done" : "error")
             } else if receipt.stopping, receipt.sent {
-                close(id, "Remy stopped anything more from happening, but a step may already have gone out. Check what happened.")
+                close(id, Self.stoppedMessage)
             } else if receipt.stopping {
                 close(id, "Okay, I stopped.", state: "done")
             } else {
@@ -640,6 +674,7 @@ final class BrainLink {
     private func settle(_ id: String, _ message: String, state: String = "error") {
         guard let started = sentAt.removeValue(forKey: id) else { return }
         held[id] = nil
+        missing[id] = nil
         forgetReceipt(id)
         if runs[id] != nil { finish(id, keepQuestion: false) }
         onReplyWithoutHistory?(id)
@@ -663,7 +698,10 @@ final class BrainLink {
                 local.append(id)
                 continue
             }
-            guard var receipt = receiptOf[id] else { continue }
+            guard var receipt = receiptOf[id] else {
+                missing[id]?.stopping = true
+                continue
+            }
             receipt.stopping = true
             receipt.frame = nil
             receiptOf[id] = receipt
@@ -906,6 +944,7 @@ final class BrainLink {
         case "reply":
             guard let id = message["id"]?.string, !id.hasPrefix("rr_") else { return }
             acting = nil
+            missing[id] = nil
             if message["state"]?.string != "confirm", let receipt = receiptOf[id] {
                 if let run = receipt.run { send(["type": "request.result_ack", "request": receipt.request, "run": run]) }
                 forgetReceipt(id)
@@ -929,6 +968,7 @@ final class BrainLink {
         case "ended":
             guard let id = message["id"]?.string else { return }
             sentAt[id] = nil
+            missing[id] = nil
             forgetReceipt(id)
             finish(id)
             onRunEnded?(id)
@@ -952,7 +992,7 @@ final class BrainLink {
             if !clarificationReplies { onClarificationRetired?(nil) }
             onFeatures?(types)
             onHome?(message)
-            resume()
+            resume(asking: types.contains(Self.resumeCapability))
             if types.contains("scan.connect") { scan.status() }
         case "scan":
             scan.fromBrain(message)
@@ -968,6 +1008,9 @@ final class BrainLink {
             }
         case "request.receipt":
             received(message)
+        case "request.resumed":
+            guard let id = message["id"]?.string, let missed = missing[id] else { return }
+            if message["state"]?.string != "running" { giveUp(id, missed) } else if !missed.stopping { missing[id] = nil }
         case "confirm", "confirm.cleared":
             if voiceConfirmations { spokenQuestions.receive(message, at: voiceNow()) }
             if message["type"]?.string == "confirm.cleared", message["outcome"]?.string != "yes" { tools?.consent.clear() }
