@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,7 +7,7 @@ import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
 import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
-import { bundledCodex, t3Environment } from "../src/t3server.ts";
+import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
   const splitter = new LineSplitter(64);
@@ -113,6 +113,36 @@ test("the pinned Codex staged beside the shipped helper goes first on T3's PATH,
     assert.equal(t3Environment({}, bin).PATH, bin);
     assert.equal(bundledCodex(join(root, "missing")), undefined);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the bundled Codex runs once before T3 probes it, in a scratch home, and a slow or failing run never blocks the start", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-warm-")));
+  try {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const record = join(root, "record");
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\nsleep "\${SLOW:-0}"\nprintf '%s\\n' "$*" "$HOME" "$CODEX_HOME" "$PATH" > "${record}"\nmkdir -p "$HOME/.codex/tmp"\necho codex-cli 0.166.0\n`);
+    chmodSync(join(bin, "codex"), 0o755);
+    const started = Date.now();
+    await warmCodex(bin);
+    const [args, home, codexHome, path] = readFileSync(record, "utf8").trim().split("\n");
+    assert.equal(args, "--version");
+    assert.notEqual(home, process.env.HOME, "never the person's home, so ~/.codex is untouched");
+    assert.equal(codexHome, home);
+    assert.equal(path, "/usr/bin:/bin:/usr/sbin:/sbin");
+    assert.equal(existsSync(home), false, "the scratch home is removed");
+    assert.ok(Date.now() - started < 5_000);
+    rmSync(record);
+    process.env.SLOW = "30";
+    const slow = Date.now();
+    await warmCodex(bin, 300);
+    assert.ok(Date.now() - slow < 5_000, "a run past its window is abandoned, not awaited");
+    delete process.env.SLOW;
+    await warmCodex(join(root, "missing"));
+  } finally {
+    delete process.env.SLOW;
     rmSync(root, { recursive: true, force: true });
   }
 });
