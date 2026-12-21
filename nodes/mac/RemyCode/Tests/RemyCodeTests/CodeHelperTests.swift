@@ -15,6 +15,12 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     var shutdownConfirms = true
     var exitsAfterShutdown = true
     var terminates = true
+    /// terminate() waits until this is cleared.
+    var holdTerminate: Bool {
+        get { lock.withLock { heldTerminate } }
+        set { lock.withLock { heldTerminate = newValue } }
+    }
+    private var heldTerminate = false
     var startError: String?
     /// turn.start goes unanswered until `answerStart()`.
     var holdStart = false
@@ -136,6 +142,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
 
     func terminate() async -> Bool {
         lock.withLock { terminations += 1 }
+        while holdTerminate { try? await Task.sleep(for: .milliseconds(5)) }
         return terminates
     }
 }
@@ -867,4 +874,46 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(fake.calls("auth.connect").count == 2, "the helper decides: it joins a live flow or starts a fresh one")
     #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy&state=second"])
     #expect(await sessions.close())
+}
+
+@Test func aConfirmedCloseSealsTheLinkSoNoLaterWorkStartsAHelper() async throws {
+    let spawned = Spawned()
+    let link = HelperLink { spawned.make() }
+    _ = try await link.helper()
+    #expect(await link.shutdown())
+    #expect(spawned[0].calls("shutdown").count == 1, "the running helper confirmed its own shutdown")
+    await #expect(throws: HelperFailure.transport) { _ = try await link.helper() }
+    #expect(spawned.count == 1, "a confirmed close permits no later launch")
+
+    let idled = Spawned()
+    let idle = HelperLink { idled.make() }
+    _ = try await idle.helper()
+    idled[0].exitIdle()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await idle.shutdown())
+    await #expect(throws: HelperFailure.transport) { _ = try await idle.helper() }
+    #expect(idled.count == 1, "work that wanted the idle helper back gets no replacement after close")
+}
+
+@Test(arguments: [true, false])
+func workWaitingOnTheOldHelpersEndStartsNoHelperOnceCloseBegins(gone: Bool) async throws {
+    let spawned = Spawned()
+    let link = HelperLink { spawned.make() }
+    _ = try await link.helper()
+    spawned[0].holdTerminate = true
+    spawned[0].terminates = gone
+    spawned[0].hangUp()
+    while spawned[0].terminations == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    let work = Task { try await link.helper() }
+    try await Task.sleep(for: .milliseconds(50))
+    let closing = Task { await link.shutdown() }
+    try await Task.sleep(for: .milliseconds(50))
+    spawned[0].holdTerminate = false
+    await #expect(throws: HelperFailure.transport) { _ = try await work.value }
+    #expect(await closing.value == gone, "close confirms only the old helper's own exit")
+    #expect(spawned.count == 1, "work that waited on the old helper's end starts no replacement after close")
+    spawned[0].terminates = true
+    #expect(await link.shutdown())
+    await #expect(throws: HelperFailure.transport) { _ = try await link.helper() }
+    #expect(spawned.count == 1)
 }
