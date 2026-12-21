@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, StrictMode } from "react"
+import { act, StrictMode, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
@@ -32,7 +32,7 @@ function setup() {
   const enter = (key = "bots") => act(() => root.render(<StrictMode><RemyProvider client={client}><BotsView key={key} /></RemyProvider></StrictMode>))
   const push = (message: Inbound) => act(() => emit(message))
   const visits = () => sent.filter(m => m.type === "bots.change" && m.command.op === "visit")
-  return { client, host, sent, enter, push, visits, focus, hidden }
+  return { client, host, root, sent, enter, push, visits, focus, hidden }
 }
 
 it.each(["offline", "paused", "signed out", "signing in", "hidden", "background", "hidden pane"])("never defers a daily visit opened while %s", state => {
@@ -75,6 +75,26 @@ it("sends a visit only on foreground entry, not reconnect, unpause or another si
   push(features)
   expect(visits()).toHaveLength(1)
   expect(sent.some(m => m.type === "bots.get")).toBe(true)
+})
+
+it("still visits on the next entry when a Home reset closed the view instead of remounting it", async () => {
+  const { client, root, push, visits } = setup()
+  let start = "bots"
+  let go: (view: string) => void = () => {}
+  function Pane() {
+    const [view, setView] = useState(start)
+    go = setView
+    return view === "bots" ? <BotsView /> : null
+  }
+  push(online)
+  push(features)
+  act(() => root.render(<StrictMode><RemyProvider client={client}><Pane /></RemyProvider></StrictMode>))
+  expect(visits()).toHaveLength(1)
+  start = "home"
+  push({ type: "snapshot.clear" })
+  expect(visits()).toHaveLength(1)
+  await act(async () => go("bots"))
+  expect(visits()).toHaveLength(2)
 })
 
 it("explains storage and hosted plan usage before saving and all effective inputs before approval", async () => {

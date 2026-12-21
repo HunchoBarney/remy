@@ -31,7 +31,11 @@ export function useBotWork(view?: RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (!view) return
     const generation = client.state.homeGeneration
-    return () => { if (client.state.homeGeneration !== generation) resetWhileOpen.set(client, client.state.homeGeneration) }
+    return () => {
+      if (client.state.homeGeneration === generation) return
+      resetWhileOpen.set(client, client.state.homeGeneration)
+      queueMicrotask(() => resetWhileOpen.delete(client))
+    }
   }, [client, view])
   useEffect(() => {
     if (reopened.current === undefined && view) {
