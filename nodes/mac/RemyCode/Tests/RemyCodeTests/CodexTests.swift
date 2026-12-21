@@ -155,6 +155,15 @@ struct CodexTests {
         #expect(events.filter { if case .resolved = $0 { true } else { false } }.count == 1)
         #expect(events.last == .finished(.completed))
     }
+
+    @Test func declinesPatchesThatLeaveThroughAnInnerLink() async throws {
+        let client = try fixture()
+        defer { cleanUp() }
+        var events: [CodexEvent] = []
+        for await event in await client.start(.init(cwd: work, prompt: "escape")) { events.append(event) }
+        #expect(!events.contains { if case .approval = $0 { true } else { false } })
+        #expect(events.last == .finished(.completed))
+    }
 }
 
 private let fake = #"""
@@ -270,6 +279,14 @@ if prompt == 'stale':
     assert 'error' in read()
     ask(cmd,7,command='make',cwd=work,futureAccess=True)
     expect(7,'decline')
+if prompt == 'escape':
+    outside = root/'outside'/'inner'
+    outside.mkdir(parents=True)
+    os.symlink(outside, os.path.join(work, 'l'))
+    for key, path in enumerate(['l/../escape.txt', os.path.join(work, 'l', '..', 'escape.txt')]):
+        event('item/started',item=dict(type='fileChange',id='i',status='inProgress',changes=[dict(path=path,kind=dict(type='add'),diff='+x')]))
+        ask(file,key)
+        expect(key,'decline')
 if prompt == 'update':
     change = dict(path='a',kind=dict(type='add'),diff='+hello')
     event('item/started',item=dict(type='fileChange',id='i',status='inProgress',changes=[change]))
