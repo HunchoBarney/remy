@@ -212,6 +212,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     #if DEBUG
+    /// For the app-only check: the window renders but stays transparent, off
+    /// screen and never takes focus.
+    func showHidden() {
+        let window = window ?? make()
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
+        window.orderBack(nil)
+    }
+
     /// For the harnesses: the page in a borderless window placed off
     /// every display, which macOS never pulls back onto a screen the way it
     /// does a titled one, and never ordered to the front. WebKit stops
