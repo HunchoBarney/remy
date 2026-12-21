@@ -78,6 +78,7 @@ jobs:
           printf 'console.log(["adapter-loaded", ...process.argv.slice(2)].join(" "));\n' > "$adapter"
           out="$("$helper" --base-dir probe)"
           explicit="$("$helper" --remy-adapter probe)"
+          hidden="$("$helper" __remy-probe 2>&1 || true)"
           if "$helper" --remy-t3 --help > "$RUNNER_TEMP/t3-help.txt" 2>&1; then t3=ok; else t3=failed; fi
           rm "$adapter"
           if "$helper" --base-dir probe > /dev/null 2>&1; then missing=ran; else missing=refused; fi
@@ -85,7 +86,10 @@ jobs:
           printf '%s\n' "$out" "$explicit" "$t3" "$missing"
           test "$out" = "adapter-loaded --remy-adapter --base-dir probe"
           test "$explicit" = "adapter-loaded --remy-adapter probe"
-          test "$t3" = ok && ! grep -q adapter-loaded "$RUNNER_TEMP/t3-help.txt"
+          if grep -q adapter-loaded <<<"$hidden"; then exit 1; fi
+          grep -q 'Unknown command "__remy-probe"' <<<"$hidden"
+          test "$t3" = ok
+          if grep -q adapter-loaded "$RUNNER_TEMP/t3-help.txt"; then exit 1; fi
           test "$missing" = refused
       - name: Through the app's Contents/MacOS symlink, the helper finds its adapter
         run: |
