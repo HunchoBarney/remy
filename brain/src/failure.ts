@@ -21,17 +21,15 @@ const WRITES = new Set(["feed.send", "feed.act", "confirm.answer", "memory.remem
 /** Why nothing works when Composio refuses Remy's own key, so nobody is sent to reconnect an account that is fine. */
 export const REMY_FAULT = "the service that links Remy to your apps turned Remy away. That's a problem on Remy's side, not with your account, so there's nothing to reconnect.";
 
-/** Which kind of failure it was, for the Mac's own connection log: never the app, the account or the error's text. */
-export function failureCode(error: unknown): string {
-  if (error instanceof Refusal) return "refused";
+/** Why the service behind his apps failed, for the Mac's own connection log: never the app, the account or the error's text. Undefined for any other failure. */
+export function failureCode(error: unknown): string | undefined {
   if (error instanceof ComposioError) {
     if (error.refusedRemy) return "app_service_refused_remy";
     if (error.status === 401 || error.status === 403) return "app_signed_out";
     if (error.status === 429) return "app_limited";
     return error.status >= 500 || error.status === 408 ? "app_service_no_answer" : "app_refused";
   }
-  if (limitReply(error)) return "limit";
-  return transient(error) ? "no_answer" : "remy_error";
+  return transient(error) ? "no_answer" : undefined;
 }
 
 /** The one sentence Home shows when a request failed without a Refusal of its own: what failed, why, and what to do, never the error's own text. */

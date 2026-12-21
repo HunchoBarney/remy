@@ -494,6 +494,9 @@ final class HomeLink {
         case "hello":
             showingContacts = false
             hello()
+        case "reconnect":
+            brain.reconnect(.asked)
+            if brain.connected { window.send(connection(true)) }
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
             ok(id)
