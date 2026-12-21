@@ -64,7 +64,7 @@ function WaitingOn({ go }: { go: Navigate }) {
   )
 }
 
-export function HomeStream({ go, needsConnect, limit }: { go: Navigate; needsConnect: boolean; limit: number }) {
+export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
@@ -77,9 +77,10 @@ export function HomeStream({ go, needsConnect, limit }: { go: Navigate; needsCon
         <Checks />
         <ScanStatus />
         <StaleLine parts={["apps"]} />
+        {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream decisions={slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
-        {needsConnect && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
+        {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || CodeHome || BotWork) && (
           <Section title="Working on" className="day-optional" action={live.length > 1
             ? <Button size="xs" variant="ghost" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>{CodeHome || BotWork ? "Stop Remy runs" : "Stop all"}</Button>

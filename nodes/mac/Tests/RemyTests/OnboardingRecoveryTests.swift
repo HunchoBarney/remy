@@ -108,9 +108,9 @@ final class OnboardingRecoveryTests: XCTestCase {
 
     func testPrivacyAppearsBeforePermissionsForNewSetupWithoutInterruptingLaterResume() {
         XCTAssertEqual(Onboarding.plan(account: .signedOut, missing: [.microphone], resuming: false, privacyPending: true),
-                       [.signIn, .privacy, .permission(.microphone), .apps, .devices, .hello])
+                       [.signIn, .privacy, .permission(.microphone), .email, .watch, .apps, .devices, .hello])
         XCTAssertEqual(Onboarding.plan(account: .signedIn, missing: [], resuming: true, at: .privacy, privacyPending: true),
-                       [.privacy, .apps, .devices, .hello])
+                       [.privacy, .email, .watch, .apps, .devices, .hello])
         XCTAssertEqual(Onboarding.plan(account: .signedIn, missing: [], resuming: true, at: .devices),
                        [.devices, .hello])
         XCTAssertEqual(Onboarding.Step(key: "privacy"), .privacy)

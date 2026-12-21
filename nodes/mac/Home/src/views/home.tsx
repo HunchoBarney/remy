@@ -10,6 +10,7 @@ import { Composer } from "@/components/composer"
 import { Section } from "@/components/cards"
 import { NextEvent, useNextEvent } from "@/components/next-up"
 import Counter from "@/vendor/react-bits/Counter"
+import { needsEmail } from "@/components/needs-you"
 import { HomeStream } from "./home-stream"
 import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
@@ -120,14 +121,14 @@ function Starters({ go }: { go: (view: View) => void }) {
 }
 
 function useDay() {
-  const { confirms, agenda, loaded, apps, calendar, connection, travel, feed, stale } = useRemyState()
+  const { confirms, agenda, loaded, apps, calendar, connection, travel, feed, stale, settings } = useRemyState()
   const next = useNextEvent()
   const hidden = new Set(calendar?.calendars.filter((c) => !c.shown).map((c) => c.id))
   const visible = agenda.filter((item) => !item.calendar || !hidden.has(item.calendar))
   const connected = apps.some((a) => a.status === "connected")
   const needsConnect = connection !== "offline" && loaded.apps && stale.apps === undefined && !connected && confirms.length === 0 && feed.length === 0
   const { minutes, departure, until } = dayWindow(next.ready && calendar?.incomplete?.length === 0 ? next.left : [], travel, next.now)
-  return { agenda: visible, needsConnect, next, minutes, departure, until }
+  return { agenda: visible, needsConnect, needsEmail: loaded.apps && needsEmail(settings, apps), next, minutes, departure, until }
 }
 
 const HOUR_PX = 44
@@ -244,7 +245,7 @@ export function DayTimeline() {
 }
 
 export function Home({ go, preview }: { go: (view: View) => void; preview?: ReactNode }) {
-  const { needsConnect, agenda, next, minutes, departure, until } = useDay()
+  const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
   const date = new Date(next.now)
@@ -291,7 +292,7 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
           <AnswerPeek go={go} />
           <Starters go={go} />
         </div>
-        <HomeStream needsConnect={needsConnect} go={go} limit={compact ? 1 : 2} />
+        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} />
       </div>
     </div>
   )
