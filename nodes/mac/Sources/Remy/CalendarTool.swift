@@ -11,7 +11,8 @@ enum CalendarTool {
     private static var refs: [String: (id: String, start: Date)] = [:]
     private static var nextRef = 1
 
-    static func run(_ tool: String, _ args: [String: JSONValue],
+    /// `alwaysAsk`: every move asks first, not only one that tells guests (typed Chat, ChatTools).
+    static func run(_ tool: String, _ args: [String: JSONValue], alwaysAsk: Bool = false,
                     loadStore: () async -> EKEventStore? = { await AppIntegrations.store(for: .event) },
                     confirm: (String) -> NodeResult?) async -> NodeResult {
         let store = await loadStore()
@@ -19,7 +20,7 @@ enum CalendarTool {
         guard let store else { return .failed("Remy isn't allowed to use Calendar.") }
         switch tool {
         case "calendar_events": return events(in: store, args)
-        case "move_event": return move(in: store, args, confirm: confirm)
+        case "move_event": return move(in: store, args, alwaysAsk: alwaysAsk, confirm: confirm)
         default: return delete(in: store, args, confirm: confirm)
         }
     }
@@ -51,7 +52,30 @@ enum CalendarTool {
         return NodeResult(text: "From \(window): " + lines.joined(separator: "; ") + "." + more)
     }
 
-    private static func move(in store: EKEventStore, _ args: [String: JSONValue], confirm: (String) -> NodeResult?) -> NodeResult {
+    /// new_event: adds one event to the default calendar, unless it's already there.
+    static func add(_ args: [String: JSONValue], _ integrations: AppIntegrations) async -> NodeResult {
+        let iso = ISO8601DateFormatter()
+        guard let title = args["title"]?.string, let start = args["start"]?.string.flatMap(iso.date(from:)),
+              let end = args["end"]?.string.flatMap(iso.date(from:)), end > start else {
+            return .failed("An event needs a title and a start before its end, in ISO 8601.")
+        }
+        let allDay = args["all_day"]?.bool ?? false
+        let event = AppIntegrations.NewEvent(title: title, start: start, end: end, allDay: allDay, place: args["place"]?.string, notes: args["notes"]?.string)
+        switch await integrations.addEvent(event) {
+        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(when(start, allDay: allDay)).")
+        case .exists: return NodeResult(text: "\(title) is already on the calendar, \(when(start, allDay: allDay)).")
+        case .denied: return .failed("Remy isn't allowed to use Calendar.")
+        case .failed: return .failed("Calendar didn't save the event.")
+        }
+    }
+
+    /// What a move asks first: nil when it tells nobody and needn't ask.
+    static func moveQuestion(_ title: String, to when: String, guests: Int, alwaysAsk: Bool) -> String? {
+        guard guests > 0 || alwaysAsk else { return nil }
+        return "Move “\(title)” to \(when)?" + (guests > 0 ? " Its \(guests) guest\(guests == 1 ? "" : "s") will get an update." : "")
+    }
+
+    private static func move(in store: EKEventStore, _ args: [String: JSONValue], alwaysAsk: Bool, confirm: (String) -> NodeResult?) -> NodeResult {
         let iso = ISO8601DateFormatter()
         let ref = args["id"]?.string ?? ""
         guard let event = occurrence(ref, in: store) else { return .failed("I can't find event \(ref); read the calendar again.") }
@@ -62,8 +86,8 @@ enum CalendarTool {
         if let organizer = event.organizer, !organizer.isCurrentUser {
             return .failed("\(organizer.name ?? "Someone else") organizes “\(event.title ?? "that event")”, so only they can move it.")
         }
-        if let guests = event.attendees?.count, guests > 0,
-           let stop = confirm("Move “\(event.title ?? "Untitled")” to \(when(start, allDay: event.isAllDay))? Its \(guests) guest\(guests == 1 ? "" : "s") will get an update.") {
+        if let question = moveQuestion(event.title ?? "Untitled", to: when(start, allDay: event.isAllDay), guests: event.attendees?.count ?? 0, alwaysAsk: alwaysAsk),
+           let stop = confirm(question) {
             return stop
         }
         guard !Task.isCancelled else { return .failed("This request was stopped.") }

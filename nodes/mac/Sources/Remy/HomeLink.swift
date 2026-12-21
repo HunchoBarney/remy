@@ -409,6 +409,8 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
+        var answering: String?
         if brain.appOnly {
             guard held?() != true else { return }
             let allowed: Bool
@@ -420,6 +422,7 @@ final class HomeLink {
                     return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
                 }
                 retiredConfirmations[id] = expiry.intValue
+                answering = card["run"] as? String
                 allowed = true
             case "voice.start", "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
@@ -456,8 +459,8 @@ final class HomeLink {
                 message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
-                if !brain.appOnly {
-                    if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+                if let consent = brain.appOnly ? brain.chatTools?.consent : LocalConsent.shared {
+                    if message["yes"] as? Bool == true { consent.tapped(run: answering ?? request) } else { consent.clear() }
                 }
             }
             return forward(message) { [weak self] in
