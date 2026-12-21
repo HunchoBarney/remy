@@ -3738,6 +3738,36 @@ test("Home connections: removal checks every page before and after one delete, t
   assert.doesNotMatch(JSON.stringify(log.mock.calls.map(({ arguments: args }) => args)), /ca_old|ca_keep|same@example/);
 });
 
+test("Home connections: a verified Gmail removal names its mailbox to this home's specialist-capable sockets before the receipt", async (t) => {
+  const { ws, say, sent, connect } = home({ COMPOSIO_API_KEY: "fixture" });
+  ws.serializeAttachment({ home: "owner", bots: true });
+  const other = connect();
+  other.ws.serializeAttachment({ home: "owner", bots: true });
+  const plain = connect();
+  const foreign = connect();
+  foreign.ws.serializeAttachment({ home: "other", bots: true });
+  let listed = 0;
+  t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const { pathname } = new URL(url);
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (pathname.endsWith("/connected_accounts")) {
+      return Response.json({ items: listed++ === 0 ? [connectionFixture("ca_keep"), connectionFixture("ca_old")] : [connectionFixture("ca_keep")] });
+    }
+    if (pathname.endsWith("/session")) return Response.json({ session_id: "fresh" });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  const removed = { slug: "gmail", key: fixtureKey("ca_old") };
+  await say({ type: "apps.remove", id: "remove", ...removed });
+  const retired = { type: "apps", removed: { slug: "gmail", mailKey: accountKey("ca_old") } };
+  const frame = { type: "apps", removed, apps: [{ slug: "gmail", name: "Gmail", status: "connected", account: "same@example.test",
+    accounts: [{ key: fixtureKey("ca_keep"), status: "connected", account: "same@example.test" }] }] };
+  assert.deepEqual(sent, [retired, { ...frame, id: "remove" }]);
+  assert.deepEqual(other.sent, [retired, frame]);
+  assert.deepEqual(plain.sent, [frame]);
+  assert.deepEqual(foreign.sent, []);
+});
+
 test("Home connections: unverified, malformed, mismatched and stale removals fail closed without a slug fallback", async (t) => {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
