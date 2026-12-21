@@ -9,6 +9,7 @@ import { DetailHost } from "./components/details"
 import { TooltipProvider } from "./components/ui/tooltip"
 import { openDetail } from "./lib/detail"
 import { RemyProvider } from "./state"
+import { Tasks } from "./views/tasks"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -49,6 +50,44 @@ it("keeps a thread open on reconnect but never opens or fetches a matching menti
   } finally {
     act(() => root.unmount())
     openDetail(null)
+    el.remove()
+    client.dispose()
+  }
+})
+
+it("starts the next Home with an empty, unlocked task draft when a reset lands mid-Add", () => {
+  const sent: Outbound[] = []
+  let receive!: (m: Inbound) => void
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (f) => { receive = f; return () => {} } })
+  client.start()
+  const push = (m: Inbound) => act(() => receive(m))
+  const lists = (id: string): Inbound => ({ type: "tasks", lists: [{ id, name: id, source: "remy", writable: true, default: true }], tasks: [] })
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  try {
+    push({ type: "connection", state: "online" })
+    push(lists("a-list"))
+    act(() => root.render(<TooltipProvider><RemyProvider client={client}><Tasks /></RemyProvider></TooltipProvider>))
+    const input = () => el.querySelector<HTMLInputElement>('input[aria-label="New task"]')!
+    const add = () => [...el.querySelectorAll("button")].find((b) => b.getAttribute("type") === "submit")!
+    const type = (text: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), text)
+      input().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    type("Call mom")
+    act(() => add().click())
+    expect(input().readOnly).toBe(true)
+    push({ type: "snapshot.clear" })
+    push({ type: "settings", settings: { epoch: "next", account_key: "b", hotkey: "", apps: [] } })
+    push(lists("b-list"))
+    expect(input().value).toBe("")
+    expect(input().readOnly).toBe(false)
+    type("Pay rent")
+    act(() => add().click())
+    expect(sent.filter((m) => m.type === "tasks.create").map((m) => (m as { task: { list: string; title: string } }).task)).toMatchObject([{ list: "a-list", title: "Call mom" }, { list: "b-list", title: "Pay rent" }])
+  } finally {
+    act(() => root.unmount())
     el.remove()
     client.dispose()
   }
