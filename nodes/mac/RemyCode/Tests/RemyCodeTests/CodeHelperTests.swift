@@ -868,3 +868,22 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy&state=second"])
     #expect(await sessions.close())
 }
+
+@Test func aConfirmedCloseSealsTheLinkSoNoLaterWorkStartsAHelper() async throws {
+    let spawned = Spawned()
+    let link = HelperLink { spawned.make() }
+    _ = try await link.helper()
+    #expect(await link.shutdown())
+    #expect(spawned[0].calls("shutdown").count == 1, "the running helper confirmed its own shutdown")
+    await #expect(throws: HelperFailure.transport) { _ = try await link.helper() }
+    #expect(spawned.count == 1, "a confirmed close permits no later launch")
+
+    let idled = Spawned()
+    let idle = HelperLink { idled.make() }
+    _ = try await idle.helper()
+    idled[0].exitIdle()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await idle.shutdown())
+    await #expect(throws: HelperFailure.transport) { _ = try await idle.helper() }
+    #expect(idled.count == 1, "work that wanted the idle helper back gets no replacement after close")
+}
