@@ -340,7 +340,8 @@ export class Line {
     if (call.closed) return;
     if (message.event === "media") {
       if (call.verified && message.media?.track !== "outbound" && typeof message.media?.payload === "string" && /^[\w+/=]{1,4096}$/.test(message.media.payload)) call.voice.hear(message.media.payload);
-    } else if (message.event === "dtmf" && !call.verified) this.digit(call, String(message.dtmf?.digit ?? ""));
+    } else if (message.event === "mark") call.voice.marked(String(message.mark?.name ?? ""));
+    else if (message.event === "dtmf" && !call.verified) this.digit(call, String(message.dtmf?.digit ?? ""));
     else if (message.event === "stop") this.dropped(call);
   }
 

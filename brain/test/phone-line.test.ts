@@ -402,6 +402,24 @@ async function calling(world: World) {
   return { id: call.id, sid, phone, live: world.lives.at(-1)! };
 }
 
+test("a menu that talks while Remy presses a key can't make it lose the key", async (t) => {
+  const world = setup(t, { steps: [{ do: "press", digits: "1w2" }] });
+  await ready(world.line, { calls_for_you: true });
+  const { phone, live } = await calling(world);
+  const speak = () => { for (let i = 0; i < 20; i++) live.say({ type: "session.output_audio.delta", delta: LOUD }); };
+  speak();
+  delegate(live, "For sales press 1, then 2");
+  await pass(500);
+  await until(() => phone.of("dtmf").length === 1);
+  const cleared = phone.of("clear").length;
+  const talkOver = async () => { media(phone, SILENT, 30); await pass(400); speak(); media(phone, LOUD, 12); await pass(40); };
+  await talkOver();
+  assert.equal(phone.of("clear").length, cleared, "a clear now would delete the key");
+  phone.say({ event: "mark", mark: { name: phone.of("mark")[0].mark.name } });
+  await talkOver();
+  assert.equal(phone.of("clear").length, cleared + 1, "once the keys are out, talking over Remy stops it again");
+});
+
 test("a call he asked for is shown first, says what it is before listening, and reports back", async (t) => {
   const world = setup(t, { steps: [{ do: "press", digits: "2" }, { do: "ask", question: "The 20 volt is $79. Hold one?" }, { do: "finish", outcome: "answered", summary: "They have three, $79 each, and close at 6.", follow_ups: ["Pick up the charger"] }] });
   await ready(world.line, { calls_for_you: true });

@@ -34,6 +34,8 @@ const START_MS = 10_000;
 /** Tries in a row to get the voice back, about eight seconds of them. A session that ran for a minute earns them all again. */
 const RECONNECTS = 5;
 const STEADY_MS = 60_000;
+/** Longer than twelve keys and their pauses take to play. */
+const PRESS_MOST_MS = 10_000;
 /** The caller's last four seconds, kept while a voice session starts so their first words aren't lost. */
 const EARLY_FRAMES = 200;
 /** The most one append may hold (500 tokens), kept well under in characters. */
@@ -86,6 +88,8 @@ export class Voice {
   private readonly answers: number[] = [];
   private readonly stops: number[] = [];
   private talkedOver?: number;
+  /** Keys on their way out: until Twilio says they're done, a clear would delete them. */
+  private pressing?: { mark: string; until: number };
   /** Calls these when nothing is left to play. */
   private drained: (() => void)[] = [];
   private drainTimer?: ReturnType<typeof setTimeout>;
@@ -212,7 +216,7 @@ export class Voice {
     }
     const change = this.ear.hear(decode(payload), now);
     if (change === "began") {
-      if (this.playout.audible) {
+      if (this.playout.audible && !(this.pressing && this.pressing.until > now)) {
         this.talkedOver = now;
         this.playout.interrupt();
       }
@@ -313,9 +317,16 @@ export class Voice {
     this.append("instructions", text, null);
   }
 
-  /** Presses keys on the other end's phone menu. */
+  /** Presses keys on the other end's phone menu, ahead of anything Remy was still saying. */
   press(digits: string): void {
+    this.playout.interrupt();
+    this.pressing = { mark: crypto.randomUUID(), until: this.now() + PRESS_MOST_MS };
     this.toPhone({ event: "dtmf", streamSid: this.stream, dtmf: { digits } });
+    this.toPhone({ event: "mark", streamSid: this.stream, mark: { name: this.pressing.mark } });
+  }
+  /** Twilio finished playing everything up to this mark. */
+  marked(name: string): void {
+    if (this.pressing?.mark === name) this.pressing = undefined;
   }
 
   /** Runs `then` once Remy has said something after now and gone quiet, or after `most` ms. */
