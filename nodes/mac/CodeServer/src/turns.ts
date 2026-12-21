@@ -88,6 +88,8 @@ export class Turn {
   readonly approvals = new Map<string, Approval>();
   readonly finished: Promise<TurnOutcome>;
   stopping = false;
+  /** Set while a task's worktree is being made. `settled` ends once the engine has the turn, or never will. */
+  preparing: { readonly abort: AbortController; readonly settled: Promise<void> } | undefined;
   /** Set once Swift's Stop is accepted: no answer for this turn reaches T3 after that. */
   stopRequested = false;
 
@@ -137,6 +139,11 @@ export class Turn {
 
   get pendingApprovals() {
     return [...this.approvals.values()].filter((approval) => !approval.resolved).length;
+  }
+
+  /** Events about getting the turn ready, before the engine has any. */
+  prepare(event: "turn.setup" | "turn.workspace", params: Record<string, unknown>) {
+    this.send(event, params);
   }
 
   private send(event: string, params: Record<string, unknown>) {
