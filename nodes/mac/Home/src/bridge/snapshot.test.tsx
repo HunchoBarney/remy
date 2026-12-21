@@ -403,6 +403,8 @@ describe("stale rows on screen (KAR-525)", () => {
     act(() => root.render(<TooltipProvider><RemyProvider client={client}><Home go={() => {}} /></RemyProvider></TooltipProvider>))
     const retries = () => [...el.querySelectorAll<HTMLButtonElement>('button[aria-label^="Retry "]')]
     expect(retries()).toEqual([])
+    act(() => el.querySelector<HTMLElement>('[aria-label="Needs you"] h2')!.click())
+    expect(retries().map((b) => b.getAttribute("aria-label"))).toEqual(["Retry Inbox"])
     act(() => vi.advanceTimersByTime(STALE_LINE_DELAY_MS))
     const before = sent.length
     for (const section of ["Calendar", "To-dos", "From Remy"]) {
