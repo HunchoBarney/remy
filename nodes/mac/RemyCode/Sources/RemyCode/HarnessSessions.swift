@@ -64,6 +64,8 @@ public actor HarnessSessions: CodeServing {
     /// Token hand-overs under way, and when each repository last got one.
     var handing: [String: Task<Bool, Never>] = [:]
     var handed: [String: ContinuousClock.Instant] = [:]
+    /// Counts sign-outs of GitHub: a token asked for before one is worth nothing after it.
+    var signOuts = 0
 
     var terminalOutput: [String: String] = [:]
     var terminalExits: [String: Int?] = [:]

@@ -316,6 +316,69 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await sessions.close())
 }
 
+@Test func aTokenAskedForBeforeSigningOutNeverStaysAfterIt() async throws {
+    for late in [false, true] {
+        let trial = try HarnessTrial()
+        defer { trial.remove() }
+        let sessions = try trial.sessions()
+        _ = try await trial.ready(sessions)
+        let helper = trial.world.helper
+        trial.github.delay = .milliseconds(late ? 0 : 200)
+        // Signed out while the Brain is asked, or while the helper is taking the token.
+        if late {
+            helper.on("github.token") { helper, id, params in
+                helper.answer(id, "github.token", params, after: params["token"] is String ? 0.2 : 0)
+            }
+        }
+        helper.event("github.needed", ["host": "github.com", "repository": "acme/shop", "reason": "missing"])
+        try await eventually { late ? helper.calls("github.token").count == 1 : trial.github.requests.count == 1 }
+        trial.github.sink.yield(.account(GitHubAccount(state: .signedOut)))
+        try await eventually { helper.calls("github.token").last?["token"] is NSNull }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(helper.calls("github.token").last?["token"] is NSNull, "the helper's last word on it is that there is none")
+        if !late { #expect(helper.calls("github.token").allSatisfy { $0["token"] is NSNull }, "it never even sees the token") }
+        #expect(await sessions.close())
+    }
+}
+
+@Test func noMessageStartsATurnWhileChatGPTIsBeingDisconnected() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    trial.world.helper.on("auth.disconnect") { _, _, _ in }
+    let leaving = Task { _ = try? await sessions.run(["type": "disconnect"]) }
+    try await eventually { trial.world.calls("auth.disconnect").count == 1 }
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "message", "threadId": task.id, "text": "More", "delivery": "queue"]) }
+    #expect(trial.world.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+    leaving.cancel()
+}
+
+@Test func olderMessagesLandInTheirOwnTaskWhenAnotherGoesAwayMeanwhile() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let gone = try await trial.start(sessions, folder, "Going away")
+    trial.world.helper.finish(gone.thread)
+    let task = try await trial.start(sessions, folder, "Long one")
+    for n in 0..<150 { trial.world.say(task.thread, "step", "line \(n)") }
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.threads.allSatisfy { $0.status == .completed } }
+    trial.world.helper.on("thread.read") { helper, id, params in helper.answer(id, "thread.read", params, after: 0.1) }
+    let reading = Task { try await sessions.run(["type": "older", "threadId": task.id]) }
+    try await eventually { trial.world.calls("thread.read").count == 1 }
+    try await sessions.run(["type": "forget", "threadId": gone.id])
+    let state = try await reading.value
+    #expect(state.threads.map(\.id) == [task.id])
+    #expect(state.thread(task.id)?.steps.first?.text == "Long one" && state.thread(task.id)?.steps.last?.text == "line 149")
+    #expect(await sessions.close())
+}
+
 // MARK: turns that overlap
 
 @Test func openingARunningTaskKeepsItsPastAndWhatIsStreaming() async throws {

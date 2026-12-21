@@ -47,6 +47,7 @@ extension HarnessSessions {
             publish()
         }
         guard account.state == .signedOut else { return }
+        signOuts += 1
         let given = handed.keys
         handed.removeAll()
         guard let helper = await running else { return }
@@ -63,9 +64,14 @@ extension HarnessSessions {
         guard !request.repository.contains(" "), !request.host.contains(" "), let helper = await running else { return false }
         let key = "\(request.host) \(request.repository)"
         if let under = handing[key] { return await under.value }
-        let task = Task { [github] in
-            let result = await Self.fetch(request, from: github)
+        let task = Task { [github, signOuts] in
+            var result = await Self.fetch(request, from: github)
+            if signOuts != self.signOuts { result = .failure(GitHubTokenRefusal(error: "signed_out", detail: "Connect GitHub first.")) }
             guard (try? await helper.give(result, host: request.host, repository: request.repository)) != nil else { return false }
+            if signOuts != self.signOuts {
+                try? await helper.forgetToken(host: request.host, repository: request.repository)
+                return false
+            }
             if case .failure(let refusal) = result {
                 handed[key] = nil
                 if snapshot.github.state == .connected, let detail = refusal.detail {

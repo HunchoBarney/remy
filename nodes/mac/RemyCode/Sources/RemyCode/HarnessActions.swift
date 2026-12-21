@@ -373,6 +373,7 @@ extension HarnessSessions {
     private func message(_ id: String, _ text: String, steer: Bool) async throws {
         _ = try task(id)
         await lives[id]?.begin?.value
+        guard !authChanging else { throw CodeRefusal("Wait until ChatGPT has finished connecting or disconnecting.") }
         let thread = try helperId(id)
         edit(id) { $0.kept = nil }
         guard try task(id).status.active else {
@@ -560,7 +561,8 @@ extension HarnessSessions {
         guard let i = position(id) else { throw CodeError.stale }
         let old = snapshot.threads[i].readOnly == true
         if !old, snapshot.threads[i].steps.first?.id == nil { try await read(id) }
-        guard let first = position(id).flatMap({ snapshot.threads[$0].steps.first?.id }), snapshot.threads[i].more,
+        // Reading takes a while, and other tasks may have come or gone meanwhile.
+        guard let i = position(id), let first = snapshot.threads[i].steps.first?.id, snapshot.threads[i].more,
               let thread = old ? store.old.session(id)?.providerId : lives[id]?.thread else { return }
         let page = try await act { try await $0.read(thread: thread, before: first, limit: 100) }
         guard let i = position(id), snapshot.threads[i].steps.first?.id == first else { throw CodeError.stale }

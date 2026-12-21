@@ -245,6 +245,7 @@ final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     let sink: AsyncStream<GitHubUpdate>.Continuation
     private let lock = NSLock()
     private var asked: [GitHubTokenRequest] = []
+    var delay: Duration = .milliseconds(30)
     var result: Result<GitHubToken, GitHubTokenRefusal> =
         .success(GitHubToken(host: "github.com", repository: "acme/shop", token: FakeGitHub.secret, expiresAt: "2026-12-21T11:00:00Z", login: "sam"))
 
@@ -255,7 +256,7 @@ final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     func connect() async throws -> URL { URL(string: "https://github.com/login")! }
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken {
         lock.withLock { asked.append(request) }
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: delay)
         return try result.get()
     }
 }
