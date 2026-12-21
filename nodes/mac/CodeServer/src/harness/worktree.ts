@@ -84,7 +84,8 @@ export const snapshotUncommitted = async (git: Git, root: string, ignores: Ignor
     if (existsSync(own)) copyFileSync(own, index);
     const env = { GIT_INDEX_FILE: index };
     const options = { env, timeoutMs: 300_000, ...(signal ? { signal } : {}) };
-    await git.run(root, [...ignores, "add", "--all", "--", "."], options);
+    const submodules = await git.submodules(root);
+    await git.run(root, [...ignores, "add", "--all", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
     const tree = await git.line(root, ["write-tree"], options);
     return tree === (await git.line(root, ["rev-parse", "HEAD^{tree}"])) ? undefined : tree;
   } finally {

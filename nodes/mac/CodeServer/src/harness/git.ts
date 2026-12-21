@@ -135,6 +135,12 @@ export class Git {
     return parts.filter((_, index) => index % 3 === 0 && off.has(parts[index + 2] ?? ""));
   }
 
+  /** The submodules a folder's index names. `git add` looks for changes inside each one, following its settings. */
+  async submodules(cwd: string, at: readonly string[] = []): Promise<string[]> {
+    const { text } = await this.run(cwd, [...at, "ls-files", "--stage", "-z"]);
+    return zeroSplit(text).flatMap((entry) => (entry.startsWith("160000 ") ? [entry.slice(entry.indexOf("\t") + 1)] : []));
+  }
+
   env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     return {
       PATH: this.environment.path,

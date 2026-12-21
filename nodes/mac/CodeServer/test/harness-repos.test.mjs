@@ -120,6 +120,23 @@ test("a file that needs a program to be stored safely doesn't come along", async
   assert.equal(existsSync(join(root, "hook-ran")), false);
 });
 
+test("copying uncommitted work doesn't start what a submodule's own settings name", async () => {
+  const root = scratch();
+  const folder = await shapes["submodules checked out"](root);
+  const library = join(folder, "vendor/library");
+  installPrograms(root, library);
+  write(library, { ".gitattributes": "* filter=plain\n" });
+  git(folder, "config", "-f", ".gitmodules", `submodule.${git(folder, "config", "-f", ".gitmodules", "--name-only", "--get-regexp", "path").split(".")[1]}.ignore`, "none");
+  write(library, { "README.md": "changed\n" });
+  write(folder, { "new.txt": "new\n" });
+  rmSync(join(root, "hook-ran"), { force: true });
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { plan } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+  assert.equal(existsSync(join(root, "hook-ran")), false);
+  assert.ok(existsSync(join(plan.path, "new.txt")));
+});
+
 test("settings added after a project was opened are switched off too", async () => {
   const root = scratch();
   const folder = plainRepo(root);
