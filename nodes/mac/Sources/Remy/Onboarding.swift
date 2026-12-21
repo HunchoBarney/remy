@@ -569,6 +569,7 @@ final class Onboarding {
     @ObservationIgnored private var start: (() -> Void)?
     @ObservationIgnored private var completed: (() -> Void)?
     private(set) var appOnly = false
+    private var embeddedHidden = false
     @ObservationIgnored var onSignedIn: (() -> Void)?
     @ObservationIgnored var onInstallRejected: ((Account.Status) -> Void)?
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
@@ -630,6 +631,21 @@ final class Onboarding {
         codeError = nil
         if recoveryMessage == nil { defaults.set(true, forKey: Self.resumeKey) }
         entered()
+    }
+
+    func hideSetup() {
+        embeddedHidden = true
+        left()
+    }
+
+    func reopenSetup() {
+        guard embeddedHidden else { return }
+        embeddedHidden = false
+        reconnectDevices()
+    }
+
+    func reconnectDevices() {
+        if !embeddedHidden, step == .devices, devices.link == nil { devices.start() }
     }
 
     func skipPermission() {
@@ -853,14 +869,14 @@ final class Onboarding {
         if recoveryMessage == nil { defaults.set(step.key, forKey: Self.stepKey) }
         if [.apps, .devices, .hello].contains(step) { begin() }
         if step == .apps { apps.refresh() }
-        if step == .devices { devices.start() }
+        if step == .devices, !embeddedHidden { devices.start() }
         refresh()
     }
 
     /// Leaving the devices step stops its code renewal and any TV search.
     private func left() {
         guard step == .devices else { return }
-        devices.stop()
+        devices.stop(clearLink: appOnly)
         tv.cancel()
     }
 

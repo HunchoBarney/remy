@@ -120,6 +120,8 @@ final class BrainLink {
     var onClarificationPrompt: ((ClarificationPrompt) -> Void)?
     var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
+    private var acknowledgedAppOnly = false
+    private var canStartWork: Bool { !appOnly || (connected && acknowledgedAppOnly) }
     private var receipts = false
     /// Whether it also echoed `pipelineCapability`.
     private var pipelined = false
@@ -240,6 +242,7 @@ final class BrainLink {
         connected = false
         readsUnsure = false
         negotiated = false
+        acknowledgedAppOnly = false
         clarificationReplies = false
         voiceConfirmations = false
         spokenQuestions = SpokenConfirmations()
@@ -375,6 +378,7 @@ final class BrainLink {
             if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
             return hold(id, message)
         }
+        guard canStartWork else { return settle(id, Self.notSentMessage) }
         let startedAt = sentAt[id]
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
@@ -477,7 +481,7 @@ final class BrainLink {
                 close(id, Self.disconnectedMessage)
                 continue
             }
-            if pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+            if canStartWork, pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
                let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
@@ -506,6 +510,7 @@ final class BrainLink {
         switch state {
         case "reserved":
             guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
+            guard canStartWork else { return close(id, Self.notSentMessage) }
             if receipt.lost, frame["clarification"] != nil { return settle(id, "That clarification is no longer connected.") }
             if let confirmation = receipt.confirmation, captureConfirmation(began: confirmation.began) != confirmation {
                 return settle(id, Self.untakenMessage)
@@ -531,6 +536,7 @@ final class BrainLink {
             localOf[run] = id
         case "unsent":
             guard receipt.lost, !receipt.stopping, receipt.run == nil else { return }
+            guard canStartWork else { return close(id, Self.notSentMessage) }
             guard let frame = receipt.frame else { return settle(id, Self.untakenMessage) }
             if frame["clarification"] != nil {
                 return settle(id, "That clarification is no longer connected.")
@@ -615,6 +621,15 @@ final class BrainLink {
 
     /// A Home window request for the brain, on this same socket. A run Home names goes by the brain's id for it.
     func forward(_ message: [String: Any], failed: @escaping () -> Void) {
+        if !canStartWork {
+            switch message["type"] as? String {
+            case "request", "request.reserve", "resume.run", "task.help": return failed()
+            case "feed.act" where !["done", "snooze", "mute"].contains(message["action"] as? String ?? ""): return failed()
+            case "suggestion.act" where message["action"] as? String == "accept": return failed()
+            case "confirm.answer" where message["yes"] as? Bool != false: return failed()
+            default: break
+            }
+        }
         var message = message
         if let run = message["run"] as? String, let server = receiptOf[run]?.run ?? reviewable.last(where: { $0.id == run })?.run { message["run"] = server }
         send(message, failed: failed)
@@ -834,6 +849,7 @@ final class BrainLink {
         case "features":
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
+            acknowledgedAppOnly = connected && types.contains("app-only.v1")
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
             voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)

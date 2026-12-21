@@ -55,7 +55,7 @@ enum HomeHarness {
         }
         func connect() {
             brain.handle(.object(["type": .string("ready")]))
-            brain.handle(.object(["type": .string("features"), "types": .array([])]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
         }
         window.show()
         setup(scenario == "fresh" ? .signedOut : .signedIn)

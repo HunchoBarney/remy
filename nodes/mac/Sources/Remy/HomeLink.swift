@@ -70,6 +70,7 @@ final class HomeLink {
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var confirmations: [String: [String: Any]] = [:]
+    private var retiredConfirmations: [String: Int] = [:]
     private var voiceState = "standby"
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
@@ -183,13 +184,18 @@ final class HomeLink {
 
     // MARK: from the Mac
 
+    private func retireConfirmations() {
+        for (id, card) in confirmations {
+            retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+        }
+        confirmations.removeAll()
+    }
+
     func connected(_ up: Bool) {
         if !up {
             features = nil
-            for id in confirmations.keys {
-                window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
-            }
-            confirmations.removeAll()
+            retireConfirmations()
             typed = typed.filter { $0.value != .mailOffer }
         }
         if up { retryAt = nil }
@@ -338,11 +344,14 @@ final class HomeLink {
         case "error":
             if let id = object["id"] as? String, typed[id] == .mailOffer { typed[id] = nil }
         case "confirm" where brain.appOnly:
-            guard let id = object["id"] as? String, object["remote"] as? Bool != true,
+            retiredConfirmations = retiredConfirmations.filter { $0.value > now }
+            guard let id = object["id"] as? String, retiredConfirmations[id] == nil, object["remote"] as? Bool != true,
                   let expires = object["expires_at"] as? NSNumber, expires.intValue > now else { return }
             confirmations[id] = object
         case "confirm.cleared":
-            if let id = object["id"] as? String { confirmations[id] = nil }
+            if let id = object["id"] as? String, let card = confirmations.removeValue(forKey: id) {
+                retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            }
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
         default: break
@@ -365,6 +374,7 @@ final class HomeLink {
                       let expiry = card["expires_at"] as? NSNumber, expiry.intValue > now else {
                     return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
                 }
+                retiredConfirmations[id] = expiry.intValue
                 allowed = true
             case "voice.start", "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
@@ -489,6 +499,7 @@ final class HomeLink {
             typed[request] = .home
             answer?(request, yes)
         case "stop":
+            if brain.appOnly, message["run"] as? String == nil { retireConfirmations() }
             stop?(message["run"] as? String)
             ok(id)
         case "voice.start":
@@ -629,6 +640,7 @@ final class HomeLink {
         asked = [:]
         question = nil
         confirmations.removeAll()
+        retiredConfirmations.removeAll()
         place = nil
         features = nil
     }

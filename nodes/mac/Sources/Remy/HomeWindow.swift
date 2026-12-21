@@ -34,7 +34,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     func present(_ page: AppSurface.Page) {
         guard let surface else { return }
+        if case .setup(let model) = surface.page { model.hideSetup() }
         surface.page = page
+        if window == nil, case .setup(let model) = page { model.hideSetup() }
         if let window {
             retirePage()
             loadContent(in: window)
@@ -182,6 +184,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     private func loadContent(in window: NSWindow) {
         if let surface {
+            if case .setup(let model) = surface.page { model.reopenSetup() }
             switch surface.page {
             case .waiting, .setup:
                 window.contentView = surface.host(webView: nil)
@@ -214,6 +217,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     #endif
 
     func windowWillClose(_ notification: Notification) {
+        if case .setup(let model) = surface?.page { model.hideSetup() }
         retirePage()
         window = nil
     }

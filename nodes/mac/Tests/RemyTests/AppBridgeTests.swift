@@ -42,7 +42,7 @@ final class AppBridgeTests: XCTestCase {
             XCTAssertTrue(capabilities.contains(BrainLink.receiptsCapability))
             XCTAssertTrue(Set(capabilities).isDisjoint(with: BrainLink.localSpeechCapabilities + [BrainLink.windowLayoutCapability, BrainLink.typingVerifyCapability, BrainLink.offerAlertsCapability, SpokenConfirmations.capability]))
             brain.handle(.object(["type": .string("ready")]))
-            brain.handle(.object(["type": .string("features"), "types": .array([])]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
             brain.handle(.object(["type": .string("call"), "id": .string("old"), "tool": .string("computer")]))
             XCTAssertEqual(sent.last?["type"] as? String, "result")
             XCTAssertEqual(sent.last?["ok"] as? Bool, false)
@@ -106,11 +106,34 @@ final class AppBridgeTests: XCTestCase {
         brain.handle(.object(["type": .string("ready")]))
         brain.handle(.object(["type": .string("features"), "types": .array([.string(BrainLink.receiptsCapability)])]))
         brain.request(id: "three", text: "ask")
+        brain.handle(.object(["type": .string("call"), "id": .string("old"), "tool": .string("computer")]))
+        brain.forward(["type": "suggestion.act", "action": "accept"]) {}
+        brain.forward(["type": "confirm.answer", "yes": false]) {}
         for type in ["resume.run", "task.help", "feed.act", "confirm.answer", "calendar.get", "apps.connect"] {
             brain.forward(["type": type, "id": "test"]) {}
         }
         brain.stopRun()
-        XCTAssertEqual(sent, ["calendar.get", "apps.connect", "stop"])
+        XCTAssertEqual(sent, ["result", "confirm.answer", "calendar.get", "apps.connect", "stop"])
+    }
+
+    func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
+        for state in ["reserved", "unsent"] {
+            let brain = BrainLink()
+            var sent: [[String: Any]] = []
+            var errors: [String] = []
+            brain.frames = { sent.append($0) }
+            brain.onReply = { id, _, state, _, _, _ in if state == "error" { errors.append(id) } }
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1"), .string(BrainLink.receiptsCapability)])]))
+            brain.request(id: "typed", text: "open Safari")
+            let request = try XCTUnwrap(sent.last?["request"] as? String)
+            brain.disconnect(message: "lost", reconnecting: true)
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string(BrainLink.receiptsCapability)])]))
+            brain.handle(.object(["type": .string("request.receipt"), "request": .string(request), "state": .string(state)]))
+            XCTAssertEqual(sent.compactMap { $0["type"] as? String }, ["request.reserve", "request.status"])
+            XCTAssertEqual(errors, ["typed"])
+        }
     }
 
     func testStopAllRetiresApprovalsButTargetedStopDoesNot() {
@@ -145,14 +168,21 @@ final class AppBridgeTests: XCTestCase {
             if message["type"] as? String == "devices.link", let id = message["id"] as? String { asked.append(id) }
         }
         let window = HomeWindow(appOnly: true)
-        model.embed([.devices], start: {}, completed: {})
         window.present(.setup(model))
+        model.embed([.devices], start: {}, completed: {})
+        XCTAssertTrue(asked.isEmpty)
+        model.reopenSetup()
         let first = try XCTUnwrap(asked.last)
         tv.start()
         window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
         model.devices.fromBrain(["type": "devices.link", "id": first, "code": "ABCDEF", "url": "https://example.invalid/link"])
         XCTAssertNil(model.devices.link)
         XCTAssertEqual(tv.state, .idle)
+        model.reconnectDevices()
+        XCTAssertEqual(asked, [first])
+        model.reopenSetup()
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertNotEqual(first, asked.last)
         model.devices.stop()
         tv.cancel()
     }

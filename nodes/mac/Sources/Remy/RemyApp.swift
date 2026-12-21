@@ -326,6 +326,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #endif
         LegacyDefaults.migrateOnce()
+        HandsFreeTouchStore().pruneOldFiles()
         diagnostics.start()
         wireWindow()
         home.window.show()
@@ -354,7 +355,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             home.connected(up)
             guard up else { return surface.disconnected() }
             if onboarding.step == .apps { onboarding.apps.refresh() }
-            if onboarding.step == .devices, onboarding.devices.link == nil { onboarding.devices.start() }
+            onboarding.reconnectDevices()
             relinkIfNeeded()
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
@@ -412,11 +413,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func wireTV() {
-        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings() : nil }
+        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings(allowForget: true) : nil }
         home.tvRequest = { [weak self] type, message in
             guard let self else { return }
             Task {
-                guard await self.tvPairing.handle(type, message, reply: { self.home.window.send($0) }) else { return }
+                let changed = await self.tvPairing.handle(type, message, reply: { self.home.window.send($0) })
+                guard changed || type == "tv.forget" else { return }
                 self.home.settingsChanged()
                 if type == "tv.settings", !self.paused, !self.held {
                     self.brain.stop()
