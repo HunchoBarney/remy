@@ -98,6 +98,7 @@ describe("Code workspace", () => {
     await v.reopen()
     expect(v.field().value).toBe("Keep this unsent task 王秀英")
     expect(v.el.textContent).not.toContain("One time")
+    expect(v.el.textContent).not.toContain("Attached once")
     await v.click("Cart, Completed")
     v.type("Thread follow-up")
     await v.reopen()
