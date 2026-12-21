@@ -2711,8 +2711,13 @@ export class Home extends DurableObject<Env> {
 
   private async pushMailFeed(sockets: WebSocket[], home: string | undefined, timeZone: string, gmail: MailSource[], partial: string[], fresh: boolean, current: (ws: WebSocket) => boolean, gmailCurrent?: () => boolean) {
     if (this.gmailUnlinks || gmailCurrent?.() === false) return;
-    const snapshot = fresh && sockets.some(current) ? await this.feedNow(home, timeZone, undefined, false, true) : undefined;
-    if (this.gmailUnlinks || gmailCurrent?.() === false || snapshot?.gmailCurrent?.() === false) return;
+    const whole = async (digest: boolean) => {
+      if (!fresh || !sockets.some((ws) => current(ws) && (attached(ws).digest === true) === digest)) return;
+      const { open: _open, ...feed } = await this.feedNow(home, timeZone, undefined, false, true, false, false, false, digest);
+      return feed;
+    };
+    const plain = await whole(false), listed = await whole(true);
+    if (this.gmailUnlinks || gmailCurrent?.() === false || plain?.gmailCurrent?.() === false || listed?.gmailCurrent?.() === false) return;
     for (const socket of sockets) {
       const link = attached(socket);
       if (!link.mailActions || link.home !== home) continue;
@@ -2722,6 +2727,7 @@ export class Home extends DurableObject<Env> {
         && read.keys === this.gmailInventory?.keys && gmail.length === read.keys.size && gmail.every((s) => read.keys.has(s.key));
       const original = current(socket);
       if (!original && !confirmed) continue;
+      const snapshot = link.digest ? listed : plain;
       const projection = original && snapshot ? snapshot : this.mailUpdates(gmail, timeZone, partial);
       this.pushToSocket(socket, JSON.stringify({ type: "feed", ...projection, updates_for: inventory }));
     }
@@ -5439,12 +5445,13 @@ export class Home extends DurableObject<Env> {
   /** Requests waiting on an app's sign-in, by connection and app; memory only, so they never outlive this object. */
   private readonly resumes = new Map<string, Resume>();
 
-  private withMailReply(item: FeedItem): FeedItem {
+  /** `judged` is null where the caller lays the mail judgment over the items itself. */
+  private withMailReply(item: FeedItem, judged: boolean | null = this.recentMail.expects(item.id)): FeedItem {
     if ((item.app !== "gmail" && item.app !== "outlook") || item.kind !== "reply") return item;
     if (this.feed.mailAnswered(item.id)) return { ...item, reply_expected: false, draft: undefined };
     if (item.reply_expected === false) return { ...item, draft: undefined };
-    let reply_expected: boolean | null = null;
-    try { reply_expected = this.mail.get(item.id, item.at)?.reply_expected ?? null; }
+    let reply_expected = judged;
+    try { reply_expected ??= this.mail.get(item.id, item.at)?.reply_expected ?? null; }
     catch (error) { console.warn(JSON.stringify({ event: "feed_mail_state_failed", app: item.app, ...feedFailure(error) })); }
     return { ...item, reply_expected, ...(reply_expected === false ? { draft: undefined } : {}) };
   }
@@ -5537,7 +5544,7 @@ export class Home extends DurableObject<Env> {
       partial.push("googlecalendar");
       failed.push("googlecalendar");
     }
-    const shown = this.withJudgment(mailActions ? items.map((item) => this.withMailReply(item)) : items, mail?.rows ?? []).filter((item) => !mailActions || item.reply_expected !== false);
+    const shown = this.withJudgment(mailActions ? items.map((item) => mail ? this.withMailReply(item, null) : this.withMailReply(item)) : items, mail?.rows ?? []).filter((item) => !mailActions || item.reply_expected !== false);
     const answered = new Set(mail?.rows.flatMap((row) => row.answered ? [row.id] : []));
     const discarded = mailActions && gmailCurrent?.() === false;
     const updates = mailActions && !kinds?.length && !discarded ? this.mailUpdates(gmail, timeZone, partial).updates : [];

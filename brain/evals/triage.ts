@@ -24,8 +24,9 @@ export function score(cases: Case[], judged: Record<string, Judged> = {}, header
   const misses: string[] = [];
   const count = { mails: cases.length, needed: 0, needed_shown: 0, noise: 0, noise_shown: 0, answers: 0, answers_sure: 0, answers_unsure: 0, no_answer: 0, wrongly_asked: 0, unsure_no: 0, acts: 0, acts_right: 0, acted_wrongly: 0, quiet: 0, settled_by_rules: 0, settled_wrongly: 0 };
   for (const test of cases) {
-    const first = triage(mailOf(test, headers));
-    const found = settle(first, judged[test.id]);
+    const mail = mailOf(test, headers);
+    const first = triage(mail);
+    const found = settle(first, judged[test.id], mail.at);
     const wrong: string[] = [];
     if (test.matters === "must") { count.needed++; if (found.matters) count.needed_shown++; else wrong.push("missed"); }
     if (test.matters === "no") { count.noise++; if (found.matters) { count.noise_shown++; wrong.push("noise shown"); } }

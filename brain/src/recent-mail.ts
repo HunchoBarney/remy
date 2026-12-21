@@ -162,6 +162,14 @@ export class RecentMails {
     return reading;
   }
 
+  /** Whether a listed email deserves an answer, as Home shows it; null when it isn't listed or nobody can say yet. */
+  expects(id: string): boolean | null {
+    const [app, key] = id.split(":");
+    const row = this.saved(app + ":" + key + VERSION)?.value.rows.find((one) => one.id === id);
+    const reply = row && settle(row.first, row.first.sure ? undefined : this.judged(id), row.at).reply;
+    return !reply || reply === "maybe" ? null : reply === "yes";
+  }
+
   /** What it has now, waiting up to `wait` for a read, and the apps still being read or that couldn't be. */
   async get(sources: readonly MailSource[], wait: number, retry = false, timeZone = "UTC"): Promise<{ rows: RecentMail[]; open: OpenMail[]; reading: string[]; failed: string[] }> {
     const wanted = sources.filter((source) => source.allowed?.() !== false).map((source) => ({ source, key: cacheKey(source) }));
@@ -185,7 +193,7 @@ export class RecentMails {
       for (const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, first, text, known, labels, ...row } of value?.rows ?? []) {
         const judged = first.sure ? undefined : this.judged(row.id);
         if (!first.sure && !judged) open.push({ id: row.id, mail: { from: row.from!, subject: row.title, text: text ?? "", labels, known, at: row.at } });
-        const { matters, reply, act, why, due } = settle(first, judged);
+        const { matters, reply, act, why, due } = settle(first, judged, row.at);
         rows.push({ ...row, matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
       }
     }

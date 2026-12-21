@@ -22,6 +22,10 @@ export interface Triage {
   why: string;
   /** The day it prints as a deadline or date, at midnight UTC. */
   due?: number;
+  /** Every day still ahead that it prints, so the judge can say which one he must act by. */
+  days?: number[];
+  /** The sender says no answer is needed, which nobody overrules. */
+  told?: true;
   /** The words settle it. Without this the rest is only a careful guess, and the judge (mail-judge.ts) reads it. */
   sure?: true;
 }
@@ -35,9 +39,9 @@ const OBLIGATION = /\b(?:due|expir\w+|renew\w*|charged?|overdue|deliver\w*|appoi
 const NO_ANSWER = /\bno (?:need to|need for a) (?:reply|respond|answer)\b|\bno (?:reply|response) (?:is )?(?:needed|necessary|required)\b|\b(?:don['’]?t|do not) need to (?:reply|respond|answer)\b/i;
 const RSVP = /^(?:accepted|tentatively accepted):/i;
 
-/** The first day still ahead that an email prints, at midnight UTC. */
-const printedDue = (text: string, at: number) =>
-  datesIn(text, at).map(({ value }) => Date.UTC(value.y, value.m - 1, value.d)).find((day) => day >= at - 86_400_000);
+/** The days still ahead that a text prints, at midnight UTC. */
+export const printedDays = (text: string, at: number) =>
+  datesIn(text, at).map(({ value }) => Date.UTC(value.y, value.m - 1, value.d)).filter((day) => day >= at - 86_400_000);
 
 /** What an email's own words settle without a model, and a careful guess for the rest. It never hides mail: the whole inbox stays visible, and this only orders it and decides what Remy offers. */
 export function triage(mail: TriageMail): Triage {
@@ -49,11 +53,12 @@ export function triage(mail: TriageMail): Triage {
   if (mail.answered) return no("You answered this");
   if (!mail.known && TO_SOFTWARE.test(all)) return no("Written to steer software, not to you");
   if (RSVP.test(mail.subject)) return no("They accepted");
-  const due = printedDue(own, mail.at);
-  const dated = due === undefined ? {} : { due };
-  if (human) return { kind, matters: true, reply: NO_ANSWER.test(own) ? "no" : "maybe", act: "none", why: "From " + mail.from.name, ...dated };
+  const days = printedDays(own, mail.at);
+  const told = NO_ANSWER.test(own);
+  const said = { ...(days.length ? { due: days[0], days } : {}), ...(told ? { told: true as const } : {}) };
+  if (human) return { kind, matters: true, reply: told ? "no" : "maybe", act: "none", why: "From " + mail.from.name, ...said };
   if (CODE.test(all)) return no("A sign-in code");
   if (PAID.test(all) && !TROUBLE.test(all)) return no("Already taken care of");
   if ((kind === "promotion" || kind === "newsletter") && (OFFER.test(all) || mail.headers?.has("list-id")) && !OBLIGATION.test(all) && !/@\w/.test(own)) return no(kind === "promotion" ? "An offer" : "A newsletter");
-  return { kind, matters: home, reply: "no", act: "none", why: home ? "About your " + (kind === "account" ? "account" : "plans") : "A routine notice", ...dated };
+  return { kind, matters: home, reply: "no", act: "none", why: home ? "About your " + (kind === "account" ? "account" : "plans") : "A routine notice", ...said };
 }

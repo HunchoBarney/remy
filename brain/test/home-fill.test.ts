@@ -203,10 +203,12 @@ function judge(says: Record<string, Record<string, unknown>>) {
   const asked: any[] = [];
   const KEYS = { fetch: async (request: Request) => {
     const body = await request.json() as any;
+    const said = (text: unknown) => Response.json({ id: "r", object: "response", status: "completed", model: body.model, output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(text), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+    if (body.text.format.name === "drafts") return said({ drafts: ["Yes, go ahead."] });
     asked.push(body);
     const mails = JSON.parse(/\[\{[\s\S]*\}\]/.exec(body.input)![0]) as { n: number; subject: string }[];
     const emails = mails.map(({ n, subject }) => ({ n, matters: false, reply: "no", act: "none", why: "Nothing to do", due: null, ...says[subject] }));
-    return Response.json({ id: "r", object: "response", status: "completed", model: body.model, output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ emails }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+    return said({ emails });
   } };
   return { asked, env: { KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", MODEL: "m", MAIL_JUDGE: "on" } };
 }
@@ -234,6 +236,31 @@ test("Needs you leads with who is really waiting on him, and drops the photos no
   await settle();
   assert.deepEqual(feeds().at(-1).items.map((item: any) => item.title), ["Contract redlines"]);
   assert.equal(feeds().at(-1).mail.length, 4);
+});
+
+test("an email judged to need an answer gets its draft unasked, opens as one, and stays put when new mail is pushed", async (t) => {
+  const { env } = judge({ "Old thread": { matters: true, reply: "yes", act: "draft", why: "Asked for your address" } });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [
+    mail("photos", "Lena <lena@studio.test>", "Photos from Tahoe", "Finally uploaded them!", HOUR),
+    mail("old", "Omar <omar@studio.test>", "Old thread", "I still need your address.", 6 * DAY, ["INBOX"]),
+  ] }];
+  const { say, settle, sent, feeds, inside, ws } = await digest(t, accounts, env);
+  const needs = () => feeds().at(-1).items.map((item: any) => [item.title, item.reply_expected, item.draft]);
+  assert.deepEqual(needs(), [["Old thread", true, undefined]]);
+  const { id } = feeds().at(-1).items[0];
+  await say({ type: "feed.draft", id: "draft", items: [id] });
+  await settle();
+  assert.deepEqual(needs(), [["Old thread", true, "Yes, go ahead."]]);
+  await say({ type: "feed.detail", id: "open", item: id });
+  await settle();
+  assert.equal(sent.find((frame) => frame.type === "feed.detail" && frame.id === "open")?.item.reply_expected, true);
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, updateInventory: "now" });
+  const { gmail } = await inside.cloudReads("owner", false);
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], true, () => true);
+  assert.equal(feeds().at(-1).updates_for, "now");
+  assert.deepEqual(needs(), [["Old thread", true, "Yes, go ahead."]]);
+  assert.equal(feeds().at(-1).mail.length, 2);
+  assert.ok(!("open" in feeds().at(-1)));
 });
 
 test("with the judge off or failing, Home keeps every person's mail and asks for nothing", async (t) => {

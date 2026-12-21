@@ -8,7 +8,8 @@ import { memorySql } from "./sqlite.ts";
 
 const cases = JSON.parse(readFileSync(new URL("../evals/triage-cases.json", import.meta.url), "utf8")) as Case[];
 const HOUR = 3_600_000;
-const mail = (subject: string, text: string, more = {}) => ({ from: { name: "Dana Wu", handle: "dana@studio.test" }, subject, text, at: Date.parse("2026-12-15T18:00:00Z"), labels: ["INBOX"], ...more });
+const AT = Date.parse("2026-12-15T18:00:00Z");
+const mail = (subject: string, text: string, more = {}) => ({ from: { name: "Dana Wu", handle: "dana@studio.test" }, subject, text, at: AT, labels: ["INBOX"], ...more });
 
 test("the rules settle only what they get right, with Gmail's headers or without them", () => {
   for (const headers of [true, false]) {
@@ -41,15 +42,40 @@ test("mail that gives software orders is set aside from a stranger, and still re
 
 test("the judge can't overrule what is settled, or draft a reply it says isn't wanted", () => {
   const says = { matters: true, reply: "yes" as const, act: "draft" as const, why: "Wants an answer", due: null };
-  assert.equal(settle(triage(mail("Re: deck", "Can you?", { answered: true })), says).reply, "no");
-  assert.equal(settle(triage(mail("Keys rotated", "No reply needed. Old ones are dead.")), says).reply, "no");
-  assert.equal(settle(triage(mail("Hi", "Photos are up.")), { ...says, reply: "no" }).act, "none");
-  assert.deepEqual(triage(mail("Hi", "Photos are up.")), settle(triage(mail("Hi", "Photos are up.")), undefined));
+  assert.equal(settle(triage(mail("Re: deck", "Can you?", { answered: true })), says, AT).reply, "no");
+  assert.equal(settle(triage(mail("Keys rotated", "No reply needed. Old ones are dead.")), says, AT).reply, "no");
+  const party = triage(mail("Invitation: Team dinner", "Dinner is at 7. No reply needed."));
+  assert.deepEqual([party.kind, settle(party, says, AT).reply, settle(party, says, AT).act], ["invite", "no", "none"]);
+  assert.equal(settle(triage(mail("Hi", "Photos are up.")), { ...says, reply: "no" }, AT).act, "none");
+  assert.deepEqual(triage(mail("Hi", "Photos are up.")), settle(triage(mail("Hi", "Photos are up.")), undefined, AT));
+});
+
+test("the deadline is the printed day the judge names, never another one or one it made up", () => {
+  const first = triage(mail("Offsite", "The offsite is on December 22. Please choose a room by December 28."));
+  const due = (said: string | null) => settle(first, { matters: true, reply: "no", act: "reminder", why: "Choose a room", due: said }, AT).due;
+  assert.deepEqual(["by December 28", "December 22", "December 30", "soon", null].map(due), [Date.UTC(2026, 11, 28), Date.UTC(2026, 11, 22), undefined, undefined, undefined]);
 });
 
 test("the judge is sent an email's own words without addresses, links or the thread below", () => {
   const [sent] = judgeInput([mail("Deck", "Send it to boss@studio.test or https://x.test/a?token=1\n\nOn Mon, Lee wrote:\n> secret")]);
   assert.deepEqual([sent.domain, sent.text], ["studio.test", "Send it to [address] or [link]"]);
+  const [bare] = judgeInput([mail("For boss@studio.test: https://x.test/a?token=1", "Hi", { from: { name: "dana@studio.test", handle: "dana@studio.test" } })]);
+  assert.deepEqual([bare.from, bare.domain, bare.subject], ["[address]", "studio.test", "For [address] [link]"]);
+});
+
+test("emails the model gives no usable answer for are asked about three times, then left until tomorrow", async () => {
+  let now = Date.now(), sent = 0;
+  const judge = new MailJudge(memorySql(), () => now);
+  const open = Array.from({ length: 300 }, (_, n) => ({ id: "gmail:k:" + n, mail: mail("m" + n, "hello") }));
+  const nothing = async (mails: unknown[]) => { sent += mails.length; return mails.map(() => undefined); };
+  for (let pass = 0; pass < 4; pass++) await judge.check(open.slice(0, 8), nothing);
+  assert.equal(sent, 24);
+  judge.removeConnection("gmail:k:");
+  for (let pass = 0; pass < 30; pass++) await judge.check(open, nothing);
+  assert.equal(sent, 200);
+  now += 25 * HOUR;
+  await judge.check(open.slice(0, 8), nothing);
+  assert.equal(sent, 208);
 });
 
 test("each email is judged once, a failed batch is tried again, and a day has a limit", async () => {
@@ -61,10 +87,10 @@ test("each email is judged once, a failed batch is tried again, and a day has a 
   assert.equal(await judge.check(open, answer), true);
   assert.deepEqual([calls, judge.get("gmail:k:0")?.why, judge.get("gmail:k:24")], [3, "Nothing", undefined]);
   for (let pass = 0; pass < 20; pass++) await judge.check(open, answer);
-  assert.equal(calls, 25);
+  assert.equal(calls, 22);
   now += 25 * HOUR;
   await judge.check(open, answer);
-  assert.equal(calls, 28);
+  assert.equal(calls, 25);
   judge.removeConnection("gmail:k:");
   assert.equal(judge.get("gmail:k:0"), undefined);
 });
