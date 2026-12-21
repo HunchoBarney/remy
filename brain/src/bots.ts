@@ -68,7 +68,8 @@ export class Bots {
   private jobs = new Map<string, { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string }>();
   private wiped = false;
 
-  constructor(private sql: Sql) {
+  /** `ended` hears of each run that finished, failed, or was cut short by something other than him. */
+  constructor(private sql: Sql, private ended: (bot: Bot | undefined, run: BotRun, cut?: string) => void = () => {}) {
     sql.exec("CREATE TABLE IF NOT EXISTS bot_work (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
     const row = sql.exec("SELECT data FROM bot_work WHERE id=1").toArray()[0];
     this.state = row ? JSON.parse(String(row.data)) : {
@@ -82,11 +83,17 @@ export class Bots {
     this.state.waitingConnections ??= {};
     if (this.state.history.some((r) => r.state === "running" || r.usage === "pending")) {
       for (const r of this.state.history) {
-        if (r.state === "running") r.state = "stopped";
         if (r.usage === "pending") r.usage = "unknown";
+        if (r.state !== "running") continue;
+        r.state = "stopped";
+        this.report(r, "Remy restarted while it was working.");
       }
       this.save();
     }
+  }
+
+  private report(run: BotRun, cut?: string) {
+    if (!this.wiped) this.ended(this.state.bots.find((bot) => bot.id === run.bot), run, cut);
   }
 
   private save() {
@@ -145,7 +152,10 @@ export class Bots {
       if (!active(run)) continue;
       const owner = this.jobs.get(run.id)?.node ?? this.state.waitingNodes[run.id];
       const origin = this.jobs.get(run.id)?.conn ?? this.state.waitingConnections[run.id];
-      if ((node === undefined || owner === node) && (conn === undefined || origin === undefined || origin === conn)) this.stop(run);
+      if ((node === undefined || owner === node) && (conn === undefined || origin === undefined || origin === conn)) {
+        if (run.state === "running") this.report(run, "Your Mac disconnected while it was working.");
+        this.stop(run);
+      }
     }
   }
 
@@ -283,8 +293,10 @@ export class Bots {
     this.save();
     ctx.wait((async () => {
       let timer: ReturnType<typeof setTimeout>;
+      let cut: string | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
+          if (run.state === "running") cut = "It ran out of time.";
           abort.abort();
           reject(new Error("Bot timed out"));
         }, 90_000);
@@ -315,6 +327,7 @@ export class Bots {
         if (run.state === "running") run.state = "stopped";
         if (run.usage === "pending") run.usage = "unknown";
         if (this.jobs.delete(run.id)) this.save();
+        if (cut || run.state === "done" || run.state === "failed") this.report(run, cut);
       }
     })());
   }

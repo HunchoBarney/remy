@@ -4356,3 +4356,48 @@ test("Stop ends the words at once, a cut-off answer is never passed off as whole
     assert.deepEqual(bodies.map(({ stream }) => stream), [true, undefined, undefined]);
   } finally { await done(); }
 });
+
+const record = async (home: any, ws: any, sent: any[]) => {
+  await home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "record" }));
+  return sent.findLast((frame) => frame.type === "did" && frame.id === "record").items;
+};
+
+test("the record says how a text ended, once, without its words", async () => {
+  for (const [result, text, state] of [
+    [{ ok: true, text: "Sent!" }, "Sent a text to Amrit", "done"],
+    [{ ok: false, error: "Messages isn't signed in." }, "Couldn't send a text to Amrit", "failed"],
+    [{ ok: false, unsure: true, error: "Messages didn't say." }, "Tried to send a text to Amrit, but couldn't confirm it", "unconfirmed"],
+  ] as const) {
+    const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "messages", { action: "send", ...messageArgs }) : modelSays("Done."));
+    const send = ws.send;
+    ws.send = (raw) => {
+      send(raw);
+      const frame = JSON.parse(raw);
+      if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ...result })));
+    };
+    try {
+      await say("send", "Text Amrit I'm running late", "voice");
+      await settle(() => replies(sent).length > 0);
+      const rows = await record(home, ws, sent);
+      assert.deepEqual(rows.map((row: any) => [row.text, row.state, row.why]), [[text, state, "You asked Remy to."]]);
+      assert.doesNotMatch(JSON.stringify(rows), /running late/);
+    } finally { await done(); }
+  }
+});
+
+test("an event a request added is in the record with its undo, and undoing it from there marks it", async () => {
+  const start = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) + "T09:00";
+  const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "add_event", { title: "Dentist", start, calendar: "remy" }) : modelSays("Added."));
+  try {
+    await say("add", "Add dentist tomorrow at 9", "typed");
+    await settle(() => replies(sent).length > 0);
+    const [row, ...rest] = await record(home, ws, sent);
+    assert.deepEqual(rest, []);
+    assert.match(row.text, /^Added “Dentist”/);
+    assert.deepEqual([row.why, row.undo, row.run], ["You asked: “Add dentist tomorrow at 9”", true, "add"]);
+    assert.ok(sent.some((frame) => frame.type === "activity" && frame.item.id === row.id));
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "run.review", id: "undo", run: row.run, keep: false, activity: row.id }));
+    const [after] = await record(home, ws, sent);
+    assert.deepEqual([after.id, after.undone, after.undo], [row.id, true, undefined]);
+  } finally { await done(); }
+});

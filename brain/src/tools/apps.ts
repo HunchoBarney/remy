@@ -244,8 +244,10 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         const running = apps.run(action, turn.abort.signal, action.tool.startsWith("GMAIL_") ? mail?.account : undefined);
         const result = await (read ? running : attempted(running)).catch((error) => {
           if (!turn.abort.signal.aborted && !turn.uncertain) turn.actions.push(`${app.name} ${action.tool}: failed (${/no (active )?connected account/i.test(String(error)) ? "not connected" : "no answer"})`);
+          if (!read) turn.acted?.(action, app, { ok: false, unsure: unknownOutcome(error), text: error instanceof Error ? error.message : "" });
           throw error;
         });
+        if (!read) turn.acted?.(action, app, result);
         if (found && result.ok) rememberPage(found, result.data);
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;

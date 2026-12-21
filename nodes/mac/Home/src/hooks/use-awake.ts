@@ -47,6 +47,15 @@ const read = <T,>(value: () => T) => () => {
 const isAwake = read(() => awake)
 const isShown = read(() => shown)
 
+/** Calls `fn` now and each time the window comes on or goes off screen, whatever is showing in it. */
+export function onShown(fn: (shown: boolean) => void) {
+  let last: boolean | undefined
+  const tell = () => { if (shown !== last) fn(last = shown) }
+  const stop = subscribe(tell)
+  tell()
+  return stop
+}
+
 /** True while the window is shown and focused; always-on effects stop when it isn't, so a Home left open in the background draws nothing. */
 export function useAwake() {
   return useSyncExternalStore(subscribe, isAwake, isAwake)

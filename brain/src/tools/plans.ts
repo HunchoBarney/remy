@@ -12,6 +12,8 @@ export interface Plans {
   cloud(calendar?: boolean): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute }>;
   timeZone: string;
   changed(item: ActivityItem, what: "calendar" | "tasks"): void;
+  /** An add the app refused, or never answered (`unsure`). */
+  failed?(what: "calendar" | "tasks", title: unknown, unsure: boolean): void;
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -25,7 +27,7 @@ const seconds = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 
  * `mac` runs the Mac's own tools: with no calendar app connected, an event goes to the Mac's Calendar instead of Remy's (KAR-319).
  */
 export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
-  const write = async (step: string, what: "calendar" | "tasks", final: unknown, made: () => Promise<ActivityItem | string>): Promise<string> => {
+  const write = async (step: string, what: "calendar" | "tasks", { title, final }: { title?: unknown; final?: unknown }, made: () => Promise<ActivityItem | string>): Promise<string> => {
     try {
       turn.abort.signal.throwIfAborted();
       turn.onTool?.(step, final === true);
@@ -38,6 +40,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
     } catch (error) {
       if (turn.abort.signal.aborted) throw error;
       turn.uncertain ||= unknownOutcome(error);
+      if (!(error instanceof Refusal)) plans.failed?.(what, title, unknownOutcome(error));
       console.error(JSON.stringify({ event: "plan_tool_failed", step, error: error instanceof Error ? error.name : "error" }));
       return error instanceof Refusal ? `Not done: ${error.message}` : "Failed: the app didn't take it.";
     }
@@ -61,7 +64,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         additionalProperties: false,
       } as any,
       strict: false,
-      execute: (args: any) => write("add_event", "calendar", args.final, async () => {
+      execute: (args: any) => write("add_event", "calendar", args, async () => {
         const allDay = BARE.test(String(args.start ?? ""));
         const start = instant(args.start, plans.timeZone);
         const end = allDay ? startOfDay(nextDay(String(args.end || args.start).slice(0, 10)), plans.timeZone) : args.end ? instant(args.end, plans.timeZone) : start + HOUR;
@@ -93,7 +96,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         additionalProperties: false,
       } as any,
       strict: false,
-      execute: (args: any) => write("add_task", "tasks", args.final, async () => {
+      execute: (args: any) => write("add_task", "tasks", args, async () => {
         const { apps, run } = await plans.cloud();
         const list = await plans.tasks.target(apps, run, String(args.list ?? ""));
         turn.abort.signal.throwIfAborted();

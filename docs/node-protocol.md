@@ -132,6 +132,23 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
 - `status {id, started_at, label?, slot?, state, device, device_id?, step, stuck?}` and `activity` for a run go to the device that asked and to the device it acts on. A step on another device names that device, and so does the run's log ("Opening Chrome on the PC"). `device` is the kind's prefix (`mac`, `pc`, `iphone`, `tv`), and `device_id` is the acting install's SHA-256, as in `devices`.
 - **A remote run is visible.** A call from another device's request carries `from` (the requester's label, such as `"Mac"`). While that run acts, the target shows "Remy is working from <from>". At the run's first step there, every other online device gets `activity {item: {id: "remote:<run>", text: "Remy is working on your PC from your Mac.", stop: "<run>"}}`, and its Stop is `stop {run}`, which sends `cancel` to the target at once.
 - `reply` goes to the requester only.
+
+## The record of what was done
+
+`activity {item}` is a receipt for the windows open right now. The record is what the home keeps: one row for each thing Remy or a bot did, for 90 days or 2,000 rows (brain/src/did.ts). A brain that has it lists `did.get` in `features.types`; with one that doesn't, a client shows `activity`.
+
+- `did.get {id, before?, agent?}` answers `did {id, items, more}`, newest first, 50 at a time. `before` is the `at` of the last row the client has. Rows of one moment always arrive on one page, so none is skipped. `agent` keeps one agent's rows.
+- After its first `did.get`, a socket is pushed `did {items, gone?}` with no `id` whenever rows are added or change. `items` replace rows with the same `id`, and `gone` names rows to drop, such as a failed try that a later one made good.
+- A row is `{id, at, agent, name?, text, app?, about?, item?, why?, state, undo?, run?, undone?, thread?}`:
+  - `id` is the same as the row's `activity` receipt when it has one, so a client that shows both shows it once.
+  - `agent` is `remy` or a bot's id, and `name` is the bot's name when it did this.
+  - `text` is one plain line in the past tense, `about` is what it was about when the line doesn't say, and `why` is one line for when the person opens it.
+  - `item {kind, id?, title?, url?}` is the exact thing: `mail`, `message`, `event`, `task`, `issue`, `pull_request`, `page` or `agent`.
+  - `state` is `done`, `failed` or `unconfirmed`. The last means the app or device never said, so it may have gone through.
+  - `undo: true` is there only while it can be taken back: with `run`, by `run.review {run, keep: false, activity: id}`, otherwise by `activity.undo {activities: [id]}`. Once it is, the row comes back with `undone: true`.
+  - `thread` is the conversation it happened in, for work in the shared core (docs/core-protocol.md).
+
+The home writes a row where it learns how something ended, never where it was only asked for. A row never holds a message's words, a code, an amount or a credential. Removing an account takes the names, titles and links out of its rows, and deleting chat turns takes out the requests they quote.
 - A run's `reply` may carry `marks {context_ms?, first_model_ms?, first_call_ms?}`: whole milliseconds after the brain began the request when its context was ready, its first model call answered, and its first `call` went out. Times only, never content; a part that didn't happen is left out, and a node that doesn't read them ignores them (KAR-506).
 - Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
 - A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run from any device.
