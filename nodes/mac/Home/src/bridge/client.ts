@@ -3,7 +3,7 @@ import { clock } from "@/lib/clock"
 import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
-import { MailDesk } from "./mail"
+import { MailLoader } from "./mail-loader"
 import { toast } from "sonner"
 import type { SourceCheck } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -222,7 +222,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
-  readonly mail = new MailDesk((message) => this.bridge.send(message))
+  readonly mail = new MailLoader((message) => this.bridge.send(message))
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()

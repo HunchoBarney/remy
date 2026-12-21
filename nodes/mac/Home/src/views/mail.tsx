@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ConversationList } from "@/components/mail/list"
 import { KeysCard } from "@/components/mail/keys-card"
 import { LabelCard } from "@/components/mail/label-card"
@@ -13,6 +13,7 @@ import { mailKey } from "@/lib/mail-rows"
 import { useClient, useRemyState } from "@/state"
 
 export { MailSide } from "@/components/mail/side"
+export { useMailContext } from "@/lib/mail-context"
 
 const loadReader = () => import("@/components/mail/reader")
 const Reader = retryableLazy(loadReader)
@@ -24,18 +25,6 @@ const TWO_PANES = 700
 const BLOCKED = "input, textarea, select, [contenteditable=true], [role=dialog], [role=alertdialog], [role=menu]"
 
 let desk: MailDesk | undefined
-
-/** The conversation he has open in Mail, for whatever Remy is asked while it's on screen. */
-export function useMailContext(): { account: string; id: string; subject: string } | undefined {
-  const client = useClient()
-  const text = useSyncExternalStore(client.mail.subscribe, () => {
-    const { open } = client.mail.snapshot()
-    return open && JSON.stringify([open.account, open.id, client.mail.threadOf(open).thread?.subject ?? client.mail.row(mailKey(open))?.subject ?? ""])
-  })
-  if (!text) return
-  const [account, id, subject] = JSON.parse(text) as string[]
-  return { account, id, subject }
-}
 
 /** Puts Remy's words in the reply under the open conversation, opening one if he hasn't. Nothing is sent, and what he had typed is one press away. */
 export function setMailDraft(id: string, text: string): boolean {
