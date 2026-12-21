@@ -5,6 +5,18 @@ const june = (day: number, hour: number, minute = 0) => new Date(2026, 5, day, h
 const now = june(17, 12)
 
 describe("Calendar quick add", () => {
+  it("keeps a two-hour duration when the draft is written on spring-forward day", () => {
+    vi.stubEnv("TZ", "America/Los_Angeles")
+    try {
+      const now = new Date(2026, 2, 8, 12).getTime()
+      const start = new Date(2026, 2, 13, 15).getTime()
+      expect(parseQuickEvent("Guitar Friday at 3 for 2 hours", now)).toEqual({ title: "Guitar", start, end: start + 7_200_000 })
+      expect(parseQuickEvent("Guitar Sunday at 2:30am", new Date(2026, 2, 5, 12).getTime())).toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it("recognizes either occurrence of the repeated local hour", () => {
     vi.stubEnv("TZ", "America/Los_Angeles")
     try {

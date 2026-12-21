@@ -41,7 +41,8 @@ export function parseQuickEvent(text: string, now: number): { title: string; sta
   const nextWeek = from.getTime() <= now && !event.start.isCertain("day") && !/\bthis\b/i.test(event.text)
   const timestamp = (date: Date) => (nextWeek ? addWeeks(date, 1) : date).getTime()
   const start = timestamp(from)
-  const length = duration ? duration.date().getTime() - reference.getTime() : 1_800_000
+  const fixed = { instant: new Date(0), timezone: 0 }
+  const length = duration ? (parse(duration.text, fixed)[0]?.date().getTime() ?? NaN) : 1_800_000
   const end = to ? timestamp(to) : start + length
   if (!(start > now && end > start)) return
   return { title, start, end }
