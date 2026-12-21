@@ -33,7 +33,7 @@ function Checks() {
     const failed = errors[`load-${key}`] || (key === "feed" && partial.length)
     if (!failed && !found.length) return null
     const at = stale[key]
-    if (at !== undefined && !found.length && !(key === "feed" && partial.length)) return null
+    if (at !== undefined && (errors[`load-${key}`] || !found.length) && !(key === "feed" && partial.length)) return null
     const status = found.some(read => read.status === "failed") ? "Couldn’t check" : found.some(read => read.status === "partial") ? "Check incomplete" : "Not checked"
     return (
       <div key={key} role="status" className="flex items-center justify-between gap-2 px-3 text-small">
