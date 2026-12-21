@@ -364,13 +364,14 @@ export function fileKind(mime: unknown, name: unknown): FileRef["kind"] {
 }
 
 const ASKS = /\?|\b(?:can|could|would|will) you\b|\blet me know\b|\bneeds? (?:your|you to|an answer)\b|\byour (?:ok|okay|approval|sign-?off|signature|decision|answer|reply)\b|\bif you (?:agree|approve|(?:are|'re|’re) (?:ok|okay|happy|good))\b|\bwaiting (?:for|on) you\b|\bplease (?:reply|confirm|review|send|sign|approve|check|look)\b/i;
+const HELD = /\bneeds? (?:your (?:ok|okay|approval|sign-?off|signature|decision|answer)|you to (?:approve|sign|decide|confirm)|an answer)\b|\bwaiting (?:for|on) you\b/i;
 const SOON = /\b(?:today|tonight|tomorrow|this (?:morning|afternoon|evening)|end of (?:the )?day|eod|asap|urgent(?:ly)?|right away|deadline|(?:by|before) (?:\d{1,2}(?::\d\d)?\s*(?:am|pm)|noon|mon|tues|wednes|thurs|fri|satur|sun))/i;
-/** Where a person's email ranks by its own words: one that asks for something soon, one that asks, one that only says something. */
-const replyTier = ({ title, snippet }: FeedItem) => { const text = `${title}\n${snippet ?? ""}`; return !ASKS.test(text) ? 4 : SOON.test(text) ? 2.5 : 3; };
+/** Where a person's email ranks by its own words: one held up on him or wanted soon, one that asks, one that only says something. */
+const replyTier = ({ title, snippet }: FeedItem) => { const text = `${title}\n${snippet ?? ""}`; return !ASKS.test(text) ? 4 : HELD.test(text) || SOON.test(text) ? 2.5 : 3; };
 
 /**
  * Each item with its rank, its evidence chip and whether it bundles, in the order given. Rank runs 0..n: due or overdue,
- * invites starting within a day, then people waiting on him (direct messages, emails that ask for something soon, mentions and emails that ask,
+ * invites starting within a day, then people waiting on him (direct messages, emails held up on him or wanted soon, mentions and emails that ask,
  * then the other emails, longest waiting first in each), then money, then the rest, newest first.
  */
 export function arrange(items: FeedItem[], now: number, timeZone: string): FeedItem[] {
