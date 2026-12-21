@@ -16,6 +16,7 @@ import type { ConnectedApp, FeedItem, Settings } from "@/bridge/types"
 import { DRAFT_BATCH } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
+import { inboxItems, reviewMail } from "@/lib/inbox"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
@@ -42,6 +43,8 @@ const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply"
   assigned: { label: "Open", action: "open" },
 }
 
+const mainAction = (item: FeedItem) => reviewMail(item) ? { label: "Review", action: "reply" as const } : primary[item.kind]
+
 function dueLabel(ms: number) {
   const hours = Math.round((ms - clock()) / 3_600_000)
   if (hours < 1) return "due now"
@@ -64,7 +67,7 @@ function act(client: ReturnType<typeof useClient>, item: FeedItem, main: NonNull
 /** One line per item: who, what, and the evidence for its rank. */
 function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
-  const main = primary[item.kind]
+  const main = mainAction(item)
   const name = app?.name ?? item.app
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="items-center py-1">
@@ -108,7 +111,7 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
   const { errors, replyEdits } = useRemyState()
   const draft = stream && draftable(item) && !item.maybe_sent && (replyEdits[item.id] ?? item.draft)?.trim()
   const target = `feed-${item.id}`
-  const main = primary[item.kind]
+  const main = mainAction(item)
   const name = app?.name ?? item.app
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
@@ -116,7 +119,7 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
-          <span className="shrink-0">{item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
+          <span className="shrink-0">{reviewMail(item) ? "For review" : item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
@@ -147,7 +150,7 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
 
 const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promised"])
 /** The brain drafts replies for Gmail and Slack items (feed.draft), so only those get one on their card. */
-const draftable = (item: FeedItem) => item.reply_expected !== false && replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
+const draftable = (item: FeedItem) => !reviewMail(item) && item.reply_expected !== false && replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
 /** Items Home has asked to draft this session; the brain keeps a draft for 7 days, so each is asked for once. */
 const askedFor = homeCache(() => new Set<string>())
 const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
@@ -207,7 +210,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
 /** Home's Needs you: a card per item, with the message itself and its attachment. A reply comes drafted. */
 function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
-  const main = primary[item.kind]
+  const main = mainAction(item)
   const name = app?.name ?? item.app
   const file = item.files?.[0]
   if (draftable(item)) {
@@ -370,13 +373,14 @@ export function NeedsYou(props: NeedsYouProps) {
 function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
-  const { feed, apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale } = state
+  const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale } = state
+  const { feed, count: inboxCount } = inboxItems(state)
   const incomplete = issues(state)
   const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
-  const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite" && !(stream && theirs(f)))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+  const ranked = feed.filter((f) => full || !(stream && theirs(f))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
   const forYou = ranked.filter((f) => !theirs(f))
   const items = tab === "waiting" && waiting.length ? waiting : forYou
@@ -431,6 +435,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
               <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
           ) : !stream && loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          {onSeeAll && inboxCount > 0 && <span className="tabular">{inboxCount} total</span>}
           {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
       }
@@ -448,7 +453,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
               <p className="text-small text-muted-foreground">No connected apps</p>
               <Button size="xs" variant="outline" className="rounded-full" onClick={onConnect}>Connect an app</Button>
             </div>
-          ) : !full && feed.length && onSeeAll ? (
+          ) : tab === "you" && inboxCount ? null : !full && feed.length && onSeeAll ? (
             <Button size="xs" variant="ghost" onClick={onSeeAll}>View in Inbox</Button>
           ) : <Empty>{paused || checked ? emptyReason({ apps, connection, paused }) : "No items to show"}</Empty>
         ) : (
@@ -507,7 +512,7 @@ const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google 
 const mail = ["gmail", "outlook"]
 
 /** Home leads with Connect your email after first run skipped it, until a mail app is connected. */
-export const needsEmail = (settings: Settings | null | undefined, apps: ConnectedApp[]) =>
+export const needsEmail = (settings: Settings | null | undefined, apps: ConnectedApp[] = []) =>
   Boolean(settings?.connect_email) && !apps.some((a) => mail.includes(a.slug) && a.status === "connected")
 
 function ConnectButton({ slug, name }: { slug: string; name: string }) {

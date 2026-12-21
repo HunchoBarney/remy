@@ -1,5 +1,6 @@
 import { useEffect, useId } from "react"
 import { animate, motion, useMotionValue, useReducedMotionConfig } from "motion/react"
+import { useAwake } from "@/hooks/use-awake"
 
 const eye = "M0,5.6 C0,1.6 2,0 4.3,0 C6.6,0 8.6,1.6 8.6,5.6 C8.6,9.6 6.6,11.2 4.3,11.2 C2,11.2 0,9.6 0,5.6Z"
 
@@ -7,11 +8,12 @@ export function RemyMark({ size = 28, blink = true, className }: { size?: number
   const id = useId().replace(/:/g, "")
   const reduce = useReducedMotionConfig()
   const lids = useMotionValue(1)
+  const awake = useAwake()
   useEffect(() => {
-    if (!blink || reduce) return
+    if (!blink || reduce || !awake) return
     const timer = setInterval(() => animate(lids, [1, 0.1, 1], { duration: 0.31, ease: "easeInOut" }), 5200)
     return () => clearInterval(timer)
-  }, [blink, reduce, lids])
+  }, [blink, reduce, awake, lids])
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className={className} aria-hidden>
       <mask id={`m${id}`}>

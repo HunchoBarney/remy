@@ -366,6 +366,7 @@ final class CodeHostTests: XCTestCase {
 
 @MainActor private final class FakeTerminal: ClaudeTerminal {
     var state: EngineState = .ready
+    var workspace: URL?
     var opened: [URL] = []
     var refusals = 0
     var stops = 0

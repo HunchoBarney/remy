@@ -98,8 +98,12 @@ final class HomeEventKit {
         let verified: Bool
     }
 
-    /// Adds an event unless one with the same title, start and end is already
-    /// on any of the person's calendars; the new one is read back by its id.
+    static func matchesBooking(_ reference: String?, target: String?, calendar: String?, notes: String?) -> Bool {
+        guard let reference else { return true }
+        guard let calendar, target == prefix + calendar else { return false }
+        return cardRef(notes) == reference
+    }
+
     func add(event fields: [String: Any]) throws -> Made {
         guard calendarAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Calendar. Allow it in Settings.") }
         if let start = fields["start"] as? Double, let end = fields["end"] as? Double, end >= start {
@@ -110,7 +114,7 @@ final class HomeEventKit {
             let ref = Self.cardRef(fields["notes"] as? String)
             if let same = store.events(matching: window).first(where: {
                 ($0.title ?? "").trimmingCharacters(in: .whitespaces).lowercased() == title
-                    && (ref == nil || ($0.notes ?? "").contains(ref!))
+                    && Self.matchesBooking(ref, target: fields["calendar"] as? String, calendar: $0.calendar?.calendarIdentifier, notes: $0.notes)
                     && (allDay ? $0.isAllDay && Calendar.current.isDate($0.startDate, inSameDayAs: from)
                         : $0.startDate == from && $0.endDate == to)
             }) {

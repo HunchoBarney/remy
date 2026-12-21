@@ -13,7 +13,7 @@ import { InlineError } from "@/components/inline-error"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
-import { homeCache } from "@/lib/home-cache"
+import { taskDrafts, type TaskDraft, type TaskFilter } from "@/lib/todos"
 import { undatedCount } from "@/lib/todos"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
@@ -45,8 +45,6 @@ function group(t: Task, now: number) {
 }
 const order = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date"]
 
-type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string }; unconfirmed?: { previousReceipt?: number; text: string } }
-const emptyDraft: TaskDraft = { text: "", listId: "" }
 
 function Row({ task, list }: { task: Task; list?: TaskList }) {
   const client = useClient()
@@ -89,10 +87,6 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   )
 }
 
-type TaskFilter = "today" | "upcoming" | "undated" | "all"
-const taskDrafts = homeCache((): { draft: TaskDraft; nextFilter?: TaskFilter } => ({ draft: emptyDraft }))
-/** Opens Tasks on this filter the next time it mounts, as Home's "N more" does to show to-dos past today. */
-export const openTasksOn = (client: ReturnType<typeof useClient>, filter: TaskFilter) => { taskDrafts(client).nextFilter = filter }
 
 export function Tasks() {
   const client = useClient()

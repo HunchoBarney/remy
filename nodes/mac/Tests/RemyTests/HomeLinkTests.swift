@@ -7,6 +7,14 @@ import Testing
 struct HomeLinkTests {
     private let defaults = UserDefaults(suiteName: "HomeLinkTests-\(UUID().uuidString)")!
 
+    @Test func ticketReceiptsRequireTheBookingAndChosenCalendar() {
+        let reference = "Remy ref 012abc"
+        #expect(HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "one", notes: reference))
+        #expect(!HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "two", notes: reference))
+        #expect(!HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "one", notes: "Remy ref 345def"))
+        #expect(!HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "one", notes: nil))
+    }
+
     private func home() -> HomeLink {
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: defaults)
         home.window.forgetStoredPage = {}

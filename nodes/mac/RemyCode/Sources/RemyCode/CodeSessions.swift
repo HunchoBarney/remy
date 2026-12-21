@@ -5,6 +5,8 @@ public actor CodeSessions {
     public typealias PickFolder = @Sendable () async -> URL?
     public typealias MakeRunner = @Sendable () throws -> any CodexRunning
     public typealias Present = @Sendable (URL) async throws -> Void
+    /// The Claude terminal now: its state, and the copy it has open.
+    public typealias Terminal = @Sendable () async -> (state: EngineState, workspace: URL?)
 
     private struct Turn {
         let id: String
@@ -24,8 +26,11 @@ public actor CodeSessions {
     private let createWorkspace: @Sendable (ProjectFolder, URL) async throws -> Workspace
     private let compare: @Sendable (Workspace) async throws -> String
     private let present: Present
+    private let terminal: Terminal?
     private let forgetThread: @Sendable (String) async throws -> Bool
     private let finish: @Sendable () async -> Bool
+    /// Threads whose helper copy is being forgotten: no terminal opens on them meanwhile.
+    private var forgetting: Set<String> = []
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -36,11 +41,11 @@ public actor CodeSessions {
         directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
         editingEnabled: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
-        present: @escaping Present = { _ in throw CodeError.unavailable }
+        present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil
     ) throws {
         try self.init(directory: directory, account: account, codex: codex, claude: claude,
                       editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: makeRunner,
-                      createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present)
+                      createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal)
     }
 
     /// Sessions on the account's Code server helper, after its hello: turns
@@ -49,11 +54,11 @@ public actor CodeSessions {
     public init(
         directory: URL, account: UUID, helper: CodeHelper, hello: HelperHello, claude: EngineState = .unavailable,
         editingEnabled: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
-        present: @escaping Present = { _ in throw CodeError.unavailable }
+        present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil
     ) throws {
         try self.init(directory: directory, account: account, codex: hello.auth.engine, claude: claude,
                       editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: { helper.runner() },
-                      createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present,
+                      createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal,
                       forgetThread: { try await helper.forget(threadId: $0) }, finish: { await helper.shutdown() },
                       auth: helper.authUpdates)
     }
@@ -69,7 +74,7 @@ public actor CodeSessions {
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
         createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace,
         compare: @escaping @Sendable (Workspace) async throws -> String = { try $0.patch() },
-        present: @escaping Present = { _ in throw CodeError.unavailable },
+        present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil,
         forgetThread: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         finish: @escaping @Sendable () async -> Bool = { true },
         auth: AsyncStream<HelperAuth>? = nil
@@ -80,6 +85,7 @@ public actor CodeSessions {
         self.createWorkspace = createWorkspace
         self.compare = compare
         self.present = present
+        self.terminal = terminal
         self.forgetThread = forgetThread
         self.finish = finish
         self.pick = pick
@@ -124,7 +130,15 @@ public actor CodeSessions {
             }
         }
         switch request.command {
-        case .refresh: return snapshot
+        case .refresh:
+            if let terminal {
+                let claude = await terminal().state
+                if !closed, snapshot.claude != claude {
+                    snapshot.claude = claude
+                    publish()
+                }
+            }
+            return snapshot
         case .stop(let id):
             guard turns[id]?.id == request.turnId, request.turnId != nil else { throw CodeError.stale }
             guard await stop(id) else { throw CodeError.unconfirmed }
@@ -164,6 +178,7 @@ public actor CodeSessions {
             try store.setMode(mode, for: id)
             if let i = snapshot.folders.firstIndex(where: { $0.id == id }) { snapshot.folders[i].mode = mode }
         case .send(let folder, let id, let text, let context):
+            if let id { try await refuseWhileOpen(id, revision: request.revision) }
             try begin(folderId: folder, id: id, text: text, context: context)
         case .review(let id):
             guard reviews[id] == nil, turns[id] == nil else { throw CodeError.stale }
@@ -181,7 +196,7 @@ public actor CodeSessions {
             snapshot.threads[i].diff = patch
             snapshot.threads[i].baseline = String(session.workspace.baseline.prefix(8))
         case .openTerminal(let id):
-            guard reviews[id] == nil, turns[id] == nil, let i = position(id), !snapshot.threads[i].status.active
+            guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), let i = position(id), !snapshot.threads[i].status.active
             else { throw CodeError.stale }
             guard let session = store.session(id), let project = store.project(session.folderId),
                   session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.copies.standardizedFileURL.path
@@ -197,13 +212,17 @@ public actor CodeSessions {
             catch { throw CodeError.unavailable }
             return snapshot
         case .forget(let id):
-            guard reviews[id] == nil, turns[id] == nil, let i = position(id), !snapshot.threads[i].status.active
+            try await refuseWhileOpen(id, revision: request.revision)
+            guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), let i = position(id),
+                  !snapshot.threads[i].status.active
             else { throw CodeError.stale }
             guard let provider = store.session(id)?.providerId else {
                 try store.forget(id)
                 snapshot.threads.remove(at: i)
                 break
             }
+            forgetting.insert(id)
+            defer { forgetting.remove(id) }
             guard (try? await forgetThread(provider)) == true else { throw CodeError.unavailable }
             guard !closed, turns[id] == nil, let j = position(id) else { throw CodeError.stale }
             try store.forget(id)
@@ -212,6 +231,16 @@ public actor CodeSessions {
         }
         publish()
         return snapshot
+    }
+
+    /// A thread whose copy is open in the Claude terminal is neither resumed nor forgotten.
+    private func refuseWhileOpen(_ id: String, revision: Int) async throws {
+        guard let terminal, let copy = store.session(id)?.workspace.root else { return }
+        let open = await terminal().workspace
+        guard !closed, !kept, revision == snapshot.revision else { throw CodeError.stale }
+        if open?.standardizedFileURL.path == copy.standardizedFileURL.path {
+            throw TerminalRefusal("Quit Claude Code on this thread first.")
+        }
     }
 
     private func begin(folderId: String, id: String?, text: String, context: String?) throws {

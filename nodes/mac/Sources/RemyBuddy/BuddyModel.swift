@@ -11,7 +11,7 @@ enum BuddyCard: Equatable {
 /// Drives the mark's motion for each state. It follows the brand timeline:
 /// the eyes always lead, every change picks up from where the last one is,
 /// and nothing runs between events at rest apart from a blink every few
-/// seconds and a glance now and then.
+/// seconds and a glance now and then. Reduce Motion stops both.
 @MainActor
 @Observable
 final class BuddyModel {
@@ -46,6 +46,7 @@ final class BuddyModel {
     var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         didSet {
             guard reduceMotion != oldValue else { return }
+            startBlinker()
             waving = state == .thinking && !reduceMotion ? 1 : 0
             if reduceMotion {
                 presses = [0, 0, 0, 0]
@@ -71,7 +72,7 @@ final class BuddyModel {
     @ObservationIgnored var onStop: ((String?) -> Void)?
     @ObservationIgnored var onOpenHome: (() -> Void)?
     @ObservationIgnored private var loop: Task<Void, Never>?
-    @ObservationIgnored private var blinker: Task<Void, Never>?
+    @ObservationIgnored private(set) var blinker: Task<Void, Never>?
 
     init(size: CGFloat) {
         self.size = size
@@ -234,16 +235,21 @@ final class BuddyModel {
         withAnimation(.easeOut(duration: 0.16)) { presses[arm.rawValue] = 0 }
     }
 
+    /// Blinks every few seconds, as Home's character does; none under Reduce Motion.
     private func startBlinker() {
+        blinker?.cancel()
+        blinker = nil
+        blinking = false
+        guard !reduceMotion else { return }
         blinker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(Int.random(in: 3500...7000)))
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, !reduceMotion else { return }
                 if case .done = state { continue }
                 if case .error = state { continue }
-                withAnimation(reduceMotion ? .easeInOut(duration: 0.1) : .timingCurve(0.77, 0, 0.175, 1, duration: 0.07)) { blinking = true }
-                try? await Task.sleep(for: .milliseconds(reduceMotion ? 100 : 70))
-                withAnimation(reduceMotion ? .easeInOut(duration: 0.1) : .timingCurve(0.23, 1, 0.32, 1, duration: 0.13)) { blinking = false }
+                withAnimation(.timingCurve(0.77, 0, 0.175, 1, duration: 0.07)) { blinking = true }
+                try? await Task.sleep(for: .milliseconds(70))
+                withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.13)) { blinking = false }
             }
         }
     }

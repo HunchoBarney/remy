@@ -376,3 +376,34 @@ private func pending(_ fake: FakeHelper) async throws {
     await #expect(throws: (any Error).self) { _ = try await flooding.start() }
     #expect(await flooding.shutdown(), "an oversized line ends the helper, confirmed")
 }
+
+private actor OpenCopy {
+    var copy: URL?
+    func set(_ copy: URL?) { self.copy = copy }
+}
+
+@Test func aThreadOpenInClaudeIsNotForgottenOnTheHelper() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let open = OpenCopy()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    claude: .ready, pick: { trial.project }, confirm: { _ in true },
+                                    present: { await open.set($0) }, terminal: { (.ready, await open.copy) })
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    try await perform(sessions, ["type": "openTerminal", "threadId": task.id])
+    await #expect(throws: TerminalRefusal("Quit Claude Code on this thread first.")) {
+        try await perform(sessions, ["type": "forget", "threadId": task.id])
+    }
+    #expect(fake.calls("thread.forget").isEmpty, "the helper keeps the thread while Claude has its copy")
+    await open.set(nil)
+    try await perform(sessions, ["type": "forget", "threadId": task.id])
+    #expect(fake.calls("thread.forget").count == 1)
+    #expect(await sessions.close())
+}

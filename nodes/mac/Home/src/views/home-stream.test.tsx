@@ -90,7 +90,7 @@ it("asks a new Home to draft an item even when a previous Home already asked for
   const el = document.createElement("div")
   document.body.append(el)
   const root = createRoot(el)
-  const item = { ...reply, id: "shared", draft: undefined }
+  const item = { ...reply, id: "shared", draft: undefined, reply_expected: true }
   const home = () => act(() => {
     receive({ type: "connection", state: "online" })
     receive({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
@@ -114,7 +114,7 @@ it("asks a new Home to draft an item even when a previous Home already asked for
 it.each(["apps", "feed"])("holds automatic drafts, bulk drafts and triage keys until %s is current", (part) => {
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   const write = vi.spyOn(client, "write").mockResolvedValue(undefined)
-  const item = { ...reply, id: `saved-${part}`, draft: undefined }
+  const item = { ...reply, id: `saved-${part}`, draft: undefined, reply_expected: true }
   client.state = {
     ...client.state, connection: "online", loaded: { ...client.state.loaded, feed: true, apps: true },
     stale: { [part]: at }, feed: [item],

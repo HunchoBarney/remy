@@ -5799,6 +5799,21 @@ test("KAR-556: app-only.v1 acknowledges the mode on this socket, not a capabilit
   await drain();
 });
 
+test("KAR-558: specialists negotiate alongside app-only mode and only on a Mac that offers them", async (t) => {
+  const { connect, frame, drain } = fixture(t, false);
+  const app = await connect("mac", { kind: "mac", appOnly: true, capabilities: ["bots.v1"] });
+  const types = app.last("features")!.types;
+  assert.ok(types.includes("app-only.v1") && types.includes("bots.v1"));
+  await frame(app, "bots.get", { id: "load" });
+  await drain();
+  assert.equal(app.sent.findLast((m) => m.id === "load")?.type, "bots");
+  const without = await connect("mac", { kind: "mac", appOnly: true });
+  assert.ok(!without.last("features")!.types.includes("bots.v1"));
+  await frame(without, "bots.get", { id: "refused" });
+  await drain();
+  assert.equal(without.sent.findLast((m) => m.id === "refused")?.type, "error");
+});
+
 for (const appOnly of [true, false]) test(`KAR-556: Gmail offers and stale reminder taps respect the current socket (app-only: ${appOnly})`, async (t) => {
   const { connect, frame, access, drain } = fixture(t, false);
   const ws = await connect("mac", { kind: "mac", appOnly, capabilities: ["mail.actions.v1"] });
