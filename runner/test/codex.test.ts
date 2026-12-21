@@ -12,13 +12,13 @@ const skip = !dir && "set CODEX_DIR to an unpacked Codex package";
 const codexSpec = (runId: string, script: string, change = {}) => ({ ...spec(runId, []), engine: "codex", prompt: `Do the work. script: ${script}`, ...change });
 const fixIt = "printf 'exports.sum = (a, b) => a + b;\\n' > sum.js";
 
-async function withCodex(t: Parameters<typeof setUp>[0], scripts: ConstructorParameters<typeof Model>[0], sandbox: "codex" | "container" = "container") {
+async function withCodex(t: Parameters<typeof setUp>[0], scripts: ConstructorParameters<typeof Model>[0]) {
   const all = await setUp(t);
   const model = await new Model(scripts).listen();
   const home = join(all.root, "codex-home");
   mkdirSync(home);
   writeFileSync(join(home, "auth.json"), '{"stand-in":"sign-in-secret"}', { mode: 0o600 });
-  const codex = new Codex({ dir: dir!, home, scratch: join(all.root, "scratch"), env, config: model.config(), model: "stand-in", sandbox });
+  const codex = new Codex({ dir: dir!, home, scratch: join(all.root, "scratch"), env, config: model.config(), model: "stand-in" });
   t.after(() => model.close());
   return { ...all, model, codex, start: () => all.start({ engines: { codex } }) };
 }
@@ -109,21 +109,6 @@ test("a model that is down for longer than Codex waits is tried again, with what
   assert.equal(model.outputs.get("two")!.length, 2);
 });
 
-test("Codex's own sandbox keeps a run to its worktree, and leaving it takes a yes", { skip }, async (t) => {
-  const { root, remote, brain, model, start } = await withCodex(t, {
-    out: [{ cmd: "echo in > in.txt" }, { cmd: `echo out > ${"../".repeat(4)}plain` }, { cmd: `echo out > ${"../".repeat(4)}asked`, sandbox_permissions: "require_escalated", justification: "Write outside" }, "Tried"],
-  }, "codex");
-  start();
-  await brain.command("run.start", codexSpec("a", "out"));
-  const request = await brain.event("a", (event) => event.kind === "request");
-  assert.equal(request.data.title, "Write outside");
-  await brain.command("run.answer", { runId: "a", requestId: String(request.data.requestId), allow: false });
-  assert.equal((await brain.ended("a")).state, "done");
-  assert.equal(git(remote, "show", "remy/a:in.txt"), "in");
-  assert.match(model.outputs.get("out")![1]!, /Read-only file system|Permission denied|Operation not permitted/);
-  assert.ok(!existsSync(join(root, "plain")) && !existsSync(join(root, "asked")));
-});
-
 test("a tool server in Codex's settings is never started", { skip }, async (t) => {
   const { root, brain, start } = await withCodex(t, { fix: [{ cmd: fixIt }, "Fixed"] });
   const tool = (name: string) => `[mcp_servers.${name}]\ncommand = "/bin/sh"\nargs = ["-c", "touch ${join(root, name)}; exec sleep 600"]\n`;
@@ -154,7 +139,7 @@ async function withBroken(t: Parameters<typeof setUp>[0], behaviour: string) {
     }).on("close", () => {});
     setInterval(() => {}, 1000);`);
   program("codex-exec-server", `console.log("ws://127.0.0.1:1234"); setInterval(() => {}, 1000);`);
-  const codex = new Codex({ dir, home: join(all.root, "codex-home"), scratch: join(all.root, "scratch"), env, sandbox: "container", startMs: 1_000 });
+  const codex = new Codex({ dir, home: join(all.root, "codex-home"), scratch: join(all.root, "scratch"), env, startMs: 1_000 });
   all.start({ engines: { codex } });
   return { ...all, pids: () => readFileSync(join(all.root, "pids"), "utf8").trim().split("\n").map(Number) };
 }

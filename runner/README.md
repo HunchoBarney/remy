@@ -47,10 +47,10 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 
 ## Codex
 
-`src/codex.ts` runs OpenAI's Codex as OpenAI publishes it.
+`src/codex.ts` runs OpenAI's Codex as OpenAI publishes it. It is only for a runner in a container of its own: nothing else limits what a run can reach.
 
 - **One Codex, many runs.** A single `codex app-server` holds the sign-in and every conversation. OpenAI asks that one sign-in isn't shared by jobs running at once, so there is never a second process using it.
-- **Commands run elsewhere.** Each run has its own `codex-exec-server`, in the run's process group and, in a container, as another user. Ending it ends what the agent started, and a command can't read the sign-in.
+- **Commands run elsewhere.** Each run has its own `codex-exec-server`, in the run's process group and as another user. Ending it ends what the agent started, and a command can't read the sign-in.
 - **Nothing from the repository runs beside the sign-in.** Hooks, plugins, tool servers and Codex's own agents are off.
 - **An unreachable model is waited for.** Codex keeps trying, and the run says once that it is waiting.
 

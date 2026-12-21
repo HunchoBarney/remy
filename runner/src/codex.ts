@@ -18,11 +18,6 @@ export interface CodexOptions {
   /** Extra `-c key=value` settings, such as another model provider. */
   config?: string[];
   model?: string;
-  /**
-   * `codex`: Codex's own sandbox keeps each run to its worktree, with no network.
-   * `container`: the whole runner is already inside one, which is the boundary (OpenAI's `externalSandbox`).
-   */
-  sandbox: "codex" | "container";
   /** The user commands run as, and the one Codex itself does, which owns `home`. Two, so a command can't read the sign-in. */
   as?: Identity;
   self?: Identity;
@@ -38,7 +33,7 @@ const OFF = ["hooks", "plugins", "remote_plugin", "apps", "skill_mcp_dependency_
   "browser_use", "browser_use_external", "computer_use", "in_app_browser", "daemon_auto_start"].map((name) => `features.${name}=false`);
 
 type Json = Record<string, any>;
-interface Thread { notify(method: string, params: Json): void; ask(method: string, params: Json): Promise<Json>; lost(error: Error): void }
+interface Thread { notify(method: string, params: Json): void; lost(error: Error): void }
 
 const REPLY_MS = 60_000;
 /** How long the model may stay out of reach before the run fails. */
@@ -101,12 +96,8 @@ class AppServer {
       else reply?.resolve(message.result);
       return;
     }
-    const thread = this.threads.get(message.params?.threadId);
-    if (message.id === undefined) return thread?.notify(message.method, message.params);
-    void (thread?.ask(message.method, message.params) ?? Promise.reject(new Error("No such run."))).then(
-      (result) => this.send({ id: message.id, result }),
-      (error: Error) => this.send({ id: message.id, error: { code: -32_000, message: error.message } }),
-    );
+    if (message.id === undefined) this.threads.get(message.params?.threadId)?.notify(message.method, message.params);
+    else this.send({ id: message.id, error: { code: -32_000, message: "Remy's runner doesn't answer that yet." } });
   }
 }
 
@@ -114,8 +105,8 @@ class AppServer {
 interface Commands { url: string; token: string; end(): Promise<boolean> }
 
 /**
- * OpenAI's Codex, unmodified and signed in as itself. One app-server holds the sign-in and every conversation,
- * because OpenAI allows a sign-in one process at a time. Commands run elsewhere: each run has its own
+ * OpenAI's Codex, unmodified and signed in as itself, for a runner that has a container to itself. One app-server holds
+ * the sign-in and every conversation, because OpenAI allows a sign-in one process at a time. Commands run elsewhere: each run has its own
  * `codex-exec-server`, in the run's process group and as the user `as`.
  */
 export class Codex implements Engine {
@@ -218,24 +209,15 @@ export class Codex implements Engine {
           else if (item.type === "fileChange") run.emit("step", { title: "Edited files", files: item.changes.slice(0, 50).map((change: Json) => change.path) });
         }
       },
-      ask: async (method, params) => {
-        if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
-          const allow = await run.ask({ title: params.reason ?? "Codex wants to leave its sandbox", detail: params.command ?? undefined });
-          // One yes covers one action: never acceptForSession.
-          return { decision: allow ? "accept" : "decline" };
-        }
-        throw new Error("Remy's runner doesn't answer that yet.");
-      },
     });
     const say = (text: string) => [{ type: "text", text }];
     try {
       const starting = server.request("turn/start", {
         threadId, environments: [{ environmentId: spec.runId, cwd: run.cwd }],
         input: say(text),
-        approvalPolicy: spec.access === "read" || this.options.sandbox === "container" ? "never" : "on-request",
-        sandboxPolicy: spec.access === "read" ? { type: "readOnly", networkAccess: false }
-          : this.options.sandbox === "container" ? { type: "externalSandbox", networkAccess: "enabled" }
-          : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true },
+        approvalPolicy: "never",
+        // The container around the runner is the boundary.
+        sandboxPolicy: spec.access === "read" ? { type: "readOnly", networkAccess: false } : { type: "externalSandbox", networkAccess: "enabled" },
       });
       // If it was stopped before Codex answered, the turn is still ended once there is one.
       void starting.then(({ turn }) => {
