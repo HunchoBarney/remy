@@ -3763,13 +3763,17 @@ export class Home extends DurableObject<Env> {
         const { home, timeZone } = await this.coreSeat();
         turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
         const apps = await appsFor(job);
+        const by = rows.coreBy(agent, job.run, this.core().store);
+        turn.acted = (action, app, result, id = crypto.randomUUID()) => { if (app) this.agentDid(id, action, app, result, by); };
         const plans: Plans = {
           calendar: this.calendar, tasks: this.tasks, timeZone,
           cloud: async (calendar) => agent.connections === "all" ? (calendar ? this.cloudReads(home, true, undefined, turn.abort.signal) : this.cloud(home, undefined, turn.abort.signal))
             : apps ? { apps: (await apps.connected()).map(({ slug }) => slug), run: (tool, args) => apps.execute(tool, args, turn.abort.signal) } : { apps: [] },
           changed: (item, what) => {
+            this.did(rows.planned(what, item, this.undos.peek(item.id)), by);
             for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
           },
+          failed: (what, title, unsure) => this.did(rows.notPlanned(what, title, unsure), by),
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
         const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts });
@@ -3804,8 +3808,8 @@ export class Home extends DurableObject<Env> {
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
-        const by = { agent: job.agent.id, name: job.agent.name, thread: job.run.thread, why: job.run.title };
-        const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by) }) ?? apps.run(action, signal));
+        const by = rows.coreBy(job.agent, job.run, this.core().store);
+        const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by), did: (entry) => this.did(entry, by) }) ?? apps.run(action, signal));
         const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);
         if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
         return result;
@@ -3833,7 +3837,8 @@ export class Home extends DurableObject<Env> {
   }
 
   /** An agent's change in one of his apps, done or not, for What Remy did. */
-  private agentDid(id: string, action: AppAction, app: App, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: { agent: string; name: string; thread: string; why: string }): void {
+  private agentDid(id: string, action: AppAction, app: App, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: ReturnType<typeof rows.coreBy>): void {
+    this.ctx.waitUntil(this.didAct(id, action, app, result, by));
     this.agentActivity({ id, at: Date.now(), ...receipt(action, app, result) }, by);
   }
 
@@ -7894,10 +7899,10 @@ export class Home extends DurableObject<Env> {
       },
       changed: (item: ActivityItem, what: "calendar" | "tasks") => {
         noted(item);
-        if (!item.existing) this.did(rows.written({ type: `${what}.create`, id: item.id, [what === "tasks" ? "task" : "event"]: { title: /"([^"]*)"/.exec(item.text)?.[1] } }, item, this.undos.peek(item.id)), by());
+        this.did(rows.planned(what, item, this.undos.peek(item.id)), by());
         this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what]));
       },
-      failed: (what: "calendar" | "tasks", title: unknown, unsure: boolean) => this.did(rows.notWritten({ type: `${what}.create`, id: crypto.randomUUID(), [what === "tasks" ? "task" : "event"]: { title } }, unsure), by()),
+      failed: (what: "calendar" | "tasks", title: unknown, unsure: boolean) => this.did(rows.notPlanned(what, title, unsure), by()),
     };
     const plan = view ? null : await this.plan(attachment.home);
     const waited = () => !background && this.working().filter((other) => !BACKGROUND_TIER.test(other.request)).at(-1) === run;

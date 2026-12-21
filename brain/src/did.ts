@@ -1,6 +1,7 @@
 import type { ActivityItem, App, AppAction } from "./apps.ts";
 import type { Bot, BotRun } from "./bot-contract.ts";
 import { fmt } from "./bulk.ts";
+import type { Agent, Run } from "./core-contract.ts";
 import type { Changed, CoreStore } from "./core/store.ts";
 import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
@@ -311,6 +312,14 @@ export const botRan = (bot: Bot | undefined, run: BotRun, cut?: string): Entry =
   };
 };
 
+const coreWhy = (run: Run, store: Pick<CoreStore, "get">): string => {
+  if (!run.parent) return run.title === store.get("agent", run.agent)?.name ? "It ran on its schedule." : because(run.title);
+  const from = store.get("agent", store.get("run", run.parent)?.agent ?? "")?.name;
+  return from ? `${from} asked for it.` : ASKED;
+};
+/** Whose work a change by an agent on the shared core was, and where. */
+export const coreBy = (agent: Agent, run: Run, store: Pick<CoreStore, "get">) => ({ agent: agent.id, name: agent.id === "remy" ? undefined : agent.name, thread: run.thread, why: coreWhy(run, store) });
+
 /** What a change to the shared record says ended: a run of a bot, or of Remy on a project or an issue. Remy answering in Chat isn't one. */
 export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "all">): Entry[] {
   return changes.flatMap((change) => {
@@ -323,13 +332,11 @@ export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "
     const words = run.issue ? plain(store.get("issue", run.issue)?.title, 100) : asked(run.title);
     const what = words ? `“${words}”` : remy ? "what you asked" : "its run";
     const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
-    const parent = run.parent && store.get("run", run.parent);
-    const from = parent && store.get("agent", parent.agent)?.name;
     return [{
       id: `core:${run.id}`, agent: run.agent, name, state: run.state, thread: run.thread, about: plain(pull?.title) ?? run.issue,
       item: pull ? { kind: "pull_request", title: plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name ? { kind: "agent", id: run.agent, title: name } : undefined,
       text: run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`,
-      why: run.state === "failed" ? "Something went wrong while it was working." : (from ? `${from} asked for it.` : ASKED),
+      why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
     } as Entry];
   });
 }
@@ -367,6 +374,12 @@ export function notWritten(message: Write, unsure: boolean): Entry | undefined {
   return { id: `write:${message.id}`, app: scope.split(":")[0] || undefined, account: accountIn(scope), state, key: writeKey(message),
     text: told(`${verb} ${title ? `“${title}”` : noun}`, state), bare: told(`${verb} ${noun}`, state), item: { kind: area === "tasks" ? "task" : "event", title }, why: "You did this in Remy." };
 }
+
+type Plan = "calendar" | "tasks";
+const adding = (what: Plan, id: string, title: unknown): Write => ({ type: `${what}.create`, id, [what === "tasks" ? "task" : "event"]: { title } });
+/** What Remy or an agent added to his calendar or to-dos; one that was already there added nothing. */
+export const planned = (what: Plan, item: ActivityItem, own?: AppAction): Entry | undefined => item.existing ? undefined : written(adding(what, item.id, /"([^"]*)"/.exec(item.text)?.[1]), item, own);
+export const notPlanned = (what: Plan, title: unknown, unsure: boolean): Entry | undefined => notWritten(adding(what, crypto.randomUUID(), title), unsure);
 
 export class DidLog {
   constructor(private readonly sql: Sql, private readonly options: {

@@ -317,7 +317,7 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
   run({ issue }, "Login loop", "failed", "The checks never passed.");
   run({ agent: bot }, "Sort it", "stopped");
   assert.deepEqual(rows().map(({ agent, name, text, state, why, about }) => [agent === bot ? "bot" : agent, name, text, state, why, about]).sort(), [
-    ["bot", "Coder", "Coder finished “Fix login”", "done", "You asked Remy to.", "Fix the login loop"],
+    ["bot", "Coder", "Coder finished “Fix login”", "done", "You asked: “Fix login”", "Fix the login loop"],
     ["remy", undefined, "Didn't finish “Login loop”", "failed", "Something went wrong while it was working.", issue],
   ].sort());
   assert.deepEqual(rows().find(({ state }) => state === "done")!.item, { kind: "pull_request", title: "Fix the login loop", url: "https://github.com/o/r/pull/7" });

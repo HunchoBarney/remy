@@ -132,6 +132,11 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
 - `status {id, started_at, label?, slot?, state, device, device_id?, step, stuck?}` and `activity` for a run go to the device that asked and to the device it acts on. A step on another device names that device, and so does the run's log ("Opening Chrome on the PC"). `device` is the kind's prefix (`mac`, `pc`, `iphone`, `tv`), and `device_id` is the acting install's SHA-256, as in `devices`.
 - **A remote run is visible.** A call from another device's request carries `from` (the requester's label, such as `"Mac"`). While that run acts, the target shows "Remy is working from <from>". At the run's first step there, every other online device gets `activity {item: {id: "remote:<run>", text: "Remy is working on your PC from your Mac.", stop: "<run>"}}`, and its Stop is `stop {run}`, which sends `cancel` to the target at once.
 - `reply` goes to the requester only.
+- A run's `reply` may carry `marks {context_ms?, first_model_ms?, first_call_ms?}`: whole milliseconds after the brain began the request when its context was ready, its first model call answered, and its first `call` went out. Times only, never content; a part that didn't happen is left out, and a node that doesn't read them ignores them (KAR-506).
+- Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
+- A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run from any device.
+- When a run is stopped by voice or `stop`, every node that said `runs: true` gets `run.stopped {id}` at once, before the run's own `reply`: the node starts none of that run's queued steps. A node that doesn't know the id ignores it. A step already sent to cua-driver may still finish, and the stop's reply says where.
+- A replaced run sends `ended {id}` to the requester and to each device it acted on. A run that finishes, fails or is stopped sends `ended {id}` to each device it acted on, since only the requester gets its `reply`.
 
 ## The record of what was done
 
@@ -148,12 +153,7 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
   - `undo: true` is there only while it can be taken back: with `run`, by `run.review {run, keep: false, activity: id}`, otherwise by `activity.undo {activities: [id]}`. Once it is, the row comes back with `undone: true`.
   - `thread` is the conversation it happened in, for work in the shared core (docs/core-protocol.md).
 
-The home writes a row where it learns how something ended, never where it was only asked for. A row never holds a message's words, a code, an amount or a credential. Removing an account takes the names, titles and links out of its rows, and deleting chat turns takes out the requests they quote.
-- A run's `reply` may carry `marks {context_ms?, first_model_ms?, first_call_ms?}`: whole milliseconds after the brain began the request when its context was ready, its first model call answered, and its first `call` went out. Times only, never content; a part that didn't happen is left out, and a node that doesn't read them ignores them (KAR-506).
-- Colour slots 0–7 are unique across the home, so two devices' cursors never clash. A call to a device that said `runs: true` carries `run`, `label` and `slot`. The tier's run limit is per home.
-- A request from a node without `runs` stops only the runs that node asked for. `stop` with no run stops every run the sender asked for or that acts on it. `stop {run}` stops that run from any device.
-- When a run is stopped by voice or `stop`, every node that said `runs: true` gets `run.stopped {id}` at once, before the run's own `reply`: the node starts none of that run's queued steps. A node that doesn't know the id ignores it. A step already sent to cua-driver may still finish, and the stop's reply says where.
-- A replaced run sends `ended {id}` to the requester and to each device it acted on. A run that finishes, fails or is stopped sends `ended {id}` to each device it acted on, since only the requester gets its `reply`.
+The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. A request is quoted only when it is short, about his own things and has no place for words meant for someone. Removing an account takes the names, titles and links out of its rows, and deleting chat turns takes out the requests they quote.
 
 ## Consent
 
