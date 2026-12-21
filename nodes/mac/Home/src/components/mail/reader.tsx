@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { Archive, CalendarPlus, ChevronDown, ChevronLeft, ChevronUp, CircleDot, CornerUpLeft, Forward, Inbox, ListPlus, Mail, PenLine, ReplyAll, ShieldAlert, Star, Tag, TextQuote, Trash2, UserRoundPlus, X } from "lucide-react"
+import { Archive, CalendarPlus, ChevronDown, ChevronLeft, ChevronUp, CircleDot, CornerUpLeft, ExternalLink, Forward, Inbox, ListPlus, Mail, PenLine, ReplyAll, ShieldAlert, Star, Tag, TextQuote, Trash2, UserRoundPlus, X } from "lucide-react"
 import { AddToDo } from "@/components/add-todo"
 import { InlineError } from "@/components/inline-error"
 import { RemyMark } from "@/components/remy-mark"
@@ -15,6 +15,7 @@ import { labelColor, leaf, mailboxColor, nameOf } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
 import { change, putAway, star, step, unread } from "./actions"
+import { openInGmail } from "./open-link"
 import { Message } from "./message"
 import { useDesk, useMail } from "./use-mail"
 import { Writer } from "./writer"
@@ -169,7 +170,7 @@ function Conversation({ thread, row, ...handOff }: { thread: MailThread; row?: M
   const account = accounts.find((one) => one.key === thread.account)
   const labels = (row?.labels ?? thread.labels).flatMap((id) => account?.labels.find((label) => label.id === id && label.kind === "user") ?? [])
   const last = lastWritten(thread)
-  const many = last && replyPeople(last, true, mine).cc.length > 0
+  const many = last && (last.hidden || replyPeople(last, true, mine).cc.length > 0)
   const close = () => {
     if (composer) desk.close(composer.key)
     if (!messages.length) desk.go(undefined)
@@ -192,14 +193,16 @@ function Conversation({ thread, row, ...handOff }: { thread: MailThread; row?: M
       </div>
       {messages.length > 0 && <Remy key={key} thread={thread} {...handOff} />}
       <div className="mt-2">
+        {thread.older && <button type="button" onClick={() => openInGmail(thread.id, account?.address)} className="mx-3 my-1 flex h-7 items-center gap-1.5 rounded-full bg-foreground/[0.05] px-3 text-small text-muted-foreground outline-none hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-ring/60">{thread.older} older in Gmail<ExternalLink className="size-3" /></button>}
         {messages.map((message) => {
           if (tucked.has(message.id)) return message.id === firstTucked && <button key="tucked" type="button" onClick={() => setAll(true)} className="mx-3 my-1 flex h-7 items-center rounded-full bg-foreground/[0.05] px-3 text-small text-muted-foreground outline-none hover:bg-foreground/[0.08] focus-visible:ring-2 focus-visible:ring-ring/60">{tucked.size} earlier</button>
           return <Message key={message.id} thread={thread} message={message} mine={mine} many={messages.length > 1} open={open.has(message.id)} onToggle={() => flip(message.id)} />
         })}
         {outbox.filter((out) => out.thread === thread.id && out.account === thread.account && out.state !== "sent").map((out) => <Going key={out.key} out={out} />)}
-        {messages.length > 0 && drafts.map((message) => (
-          <button key={message.id} type="button" onClick={() => void resume(message)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
+        {drafts.filter((message) => messages.length > 0 || message.files.length > 0).map((message) => (
+          <button key={message.id} type="button" onClick={() => message.files.length ? openInGmail(thread.id, account?.address) : void resume(message)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
             <span className="grid size-7 shrink-0 place-items-center text-coral"><PenLine className="size-4" /></span><span className="font-medium text-coral">Draft</span><span className="min-w-0 flex-1 truncate text-muted-foreground">{message.snippet}</span>
+            {message.files.length > 0 && <span className="flex shrink-0 items-center gap-1.5 text-small text-muted-foreground">Open in Gmail<ExternalLink className="size-3" /></span>}
           </button>
         ))}
       </div>
