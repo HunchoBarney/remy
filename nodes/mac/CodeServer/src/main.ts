@@ -6,7 +6,7 @@ import { Diagnostics } from "./diagnostics.ts";
 import { LineSplitter } from "./jsonl.ts";
 
 const USAGE =
-  "usage: remy-code-server --base-dir <dir> --allowed-root <path> [--allowed-root <path> ...] [--server-entry <path>] [--idle-exit-seconds <n>]";
+  "usage: remy-code-server --base-dir <dir> --allowed-root <path> [--allowed-root <path> ...] [--server-entry <path>] [--idle-exit-seconds <n>] [--worktrees <dir>] [--user-home <dir>]";
 
 /** Runs the helper on this process's stdio until shutdown, end of input or idle exit. */
 export const main = (argv: readonly string[]) => {
