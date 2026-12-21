@@ -33,7 +33,7 @@ export const checks = {
   "home-budget": {
     ...home, cores: 2,
     needs: { command: "google-chrome", why: "Google Chrome on Linux (it reads /proc)" },
-    steps: [["npm run build"], ["npm run bench:load -- --guard --no-build"]],
+    steps: [["npm run build"], ['CHROME="$(command -v google-chrome)" npm run bench:load -- --guard --no-build']],
   },
   "mac-evals": { inputs: ["nodes/mac/evals/"], cwd: "nodes/mac/evals", node: NODE, cores: 1, steps: [["npm test"]] },
   "jarvis-keys": {
