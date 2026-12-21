@@ -126,12 +126,18 @@ test("sending, changing and drafting need a device that proved its key; reading 
   const { composio, mine, say } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required" });
   mine.add({ id: "a", from: "a@b.example" });
   for (const message of [{ type: "mail.send", compose: letter }, { type: "mail.change", account: work, threads: ["a"], change: "trash" }, { type: "mail.draft.save", compose: letter },
-    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }]) {
+    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.upload", account: work, name: "a.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1 }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }]) {
     assert.deepEqual(await say({ id: "1", ...message }), [{ type: "error", id: "1", error: "device_key_required" }], message.type);
   }
   assert.equal(composio.calls.length, 0);
   assert.equal((await say({ type: "mail.thread", id: "2", account: work, thread: "a" }))[0].type, "mail.thread");
   assert.deepEqual((await say({ type: "mail.outbox", id: "3" }))[0].items, []);
+});
+
+test("Home gets somewhere to put a file through the brain's socket", async (t) => {
+  const { say } = brain(t);
+  const [put] = await say({ type: "mail.upload", id: "1", account: work, name: "a.pdf", mime: "application/pdf", md5: "0".repeat(32), size: 1 });
+  assert.deepEqual([put.type, put.id, put.url], ["mail.upload", "1", "https://files.example.com/put"]);
 });
 
 test("disconnecting the mailbox deletes the words waiting in its outbox and sends nothing", async (t) => {
@@ -142,4 +148,18 @@ test("disconnecting the mailbox deletes the words waiting in its outbox and send
   await settle();
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
   assert.doesNotMatch(JSON.stringify(sql.exec("SELECT * FROM mail_outbox").toArray()), /Noon|priya|Lunch/);
+});
+
+test("Remy's help goes through the home's own model route, and a phone with no proved key can ask for it", async (t) => {
+  const bodies: any[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    bodies.push(await request.json());
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ summary: "Lunch at noon.", points: [], asks: [] }), annotations: [] }] }] });
+  } };
+  const { mine, say } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required", KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture", MODEL: "fixture" });
+  mine.add({ id: "a", from: "Priya <priya@acme.example>", text: "Lunch at noon?" });
+  const [answer] = await say({ type: "mail.help", id: "1", account: work, thread: "a", kind: "summary" });
+  assert.deepEqual([answer.type, answer.summary], ["mail.help", "Lunch at noon."]);
+  assert.deepEqual([bodies.length, bodies[0].store, bodies[0].tools], [1, false, undefined]);
 });

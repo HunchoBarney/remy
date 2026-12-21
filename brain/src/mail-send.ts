@@ -8,7 +8,9 @@ const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
 const TEXT_BYTES = 500_000;
 const FILES_MAX = 100;
-const FILES_MAX_BYTES = 20 * 1024 * 1024;
+export const FILES_MAX_BYTES = 20 * 1024 * 1024;
+const TOO_BIG = "Gmail takes up to 20 MB of files";
+const MIME = /^[\w.+-]+\/[\w.+-]+$/;
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. */
 const SLACK_MS = 2 * 60_000;
 type Raw = Record<string, any>;
@@ -27,11 +29,19 @@ function uploads(value: unknown): MailUpload[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > FILES_MAX) throw new Refusal("Those files can't be sent");
   const files = value.map((file): MailUpload => {
-    if (typeof file?.key !== "string" || !file.key || file.key.length > 1024 || typeof file.name !== "string" || !/^[\w.+-]+\/[\w.+-]+$/.test(file.mime) || !Number.isSafeInteger(file.size) || file.size < 0) throw new Refusal("Those files can't be sent");
+    if (typeof file?.key !== "string" || !file.key || file.key.length > 1024 || typeof file.name !== "string" || !MIME.test(file.mime) || !Number.isSafeInteger(file.size) || file.size < 0) throw new Refusal("Those files can't be sent");
     return { key: file.key, name: file.name.slice(0, 255), mime: file.mime, size: file.size };
   });
-  if (files.reduce((sum, file) => sum + file.size, 0) > FILES_MAX_BYTES) throw new Refusal("Those files are over Gmail's 20 MB limit");
+  if (files.reduce((sum, file) => sum + file.size, 0) > FILES_MAX_BYTES) throw new Refusal(TOO_BIG);
   return files;
+}
+
+/** A file he's about to attach, checked before it has anywhere to go. */
+export function fileOf(value: { name?: unknown; mime?: unknown; md5?: unknown; size?: unknown }) {
+  const { name, mime, md5, size } = value;
+  if (typeof name !== "string" || typeof mime !== "string" || !MIME.test(mime) || typeof md5 !== "string" || !/^[0-9a-f]{32}$/.test(md5) || !Number.isSafeInteger(size) || (size as number) < 0) throw new Refusal("That file can't be attached");
+  if ((size as number) > FILES_MAX_BYTES) throw new Refusal(TOO_BIG);
+  return { name: name.replace(/[\p{Cc}/\\]+/gu, " ").trim().slice(-255) || "file", mime, md5 };
 }
 
 /** What Home sent, checked field by field: a draft may be unfinished, a message on its way out may not. */
@@ -46,15 +56,16 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   const cc = emails(from.cc, "Cc").filter((one) => !to.includes(one));
   const bcc = emails(from.bcc, "Bcc").filter((one) => !to.includes(one) && !cc.includes(one));
   const files = uploads(from.files);
+  if (from.draft_files && (from.draft_files !== true || !from.draft || files.length || from.forward)) throw new Refusal("Those files can't be sent together");
   const subject = from.subject.replace(/[\p{Cc}]+/gu, " ").trim().slice(0, 900);
   if (!draft) {
     if (!to.length) throw new Refusal("Add someone to send it to");
     if (to.length + cc.length + bcc.length > RECIPIENTS_MAX) throw new Refusal(`Send to at most ${RECIPIENTS_MAX} people at once`);
-    if (!from.forward && !files.length && !from.text.trim() && (from.thread || !subject)) throw new Refusal("There's nothing to send yet");
+    if (!from.forward && !files.length && !from.draft_files && !from.text.trim() && (from.thread || !subject)) throw new Refusal("There's nothing to send yet");
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}) };
+    ...(from.thread ? { thread: from.thread } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
@@ -65,6 +76,12 @@ const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
 
 /** The one call that sends it. Returns the conversation it's in, when Gmail says. */
 export async function deliver(run: MailRun, mail: MailCompose, timezone?: string): Promise<string | undefined> {
+  if (mail.draft_files && mail.draft) {
+    // Gmail keeps a draft's files when an update doesn't name any. Until the draft is sent, nothing has gone.
+    await saveDraft(run, mail, true).catch(() => { throw new Refusal("Gmail couldn't save what you changed"); });
+    const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
+    return gmailId(thread) ? thread : undefined;
+  }
   const said = { is_html: false, include_signature: true, ...attachment(mail.files) };
   const sent = await (mail.forward
     ? run("GMAIL_FORWARD_MESSAGE", { message_id: mail.forward, recipients: mail.to, ...(mail.cc ? { cc: mail.cc } : {}), ...(mail.bcc ? { bcc: mail.bcc } : {}), ...(mail.text.trim() ? { additional_text: mail.text } : {}), include_signature: true })
@@ -96,8 +113,8 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number): 
 }
 
 /** Saves what he has so far in Gmail's own Drafts; returns its draft id. */
-export async function saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
-  const said = { ...people(mail), body: mail.text, is_html: false, include_signature: false, ...attachment(mail.files) };
+export async function saveDraft(run: MailRun, mail: MailCompose, signature = false): Promise<string> {
+  const said = { ...people(mail), body: mail.text, is_html: false, include_signature: signature, ...attachment(mail.files) };
   const saved = await (mail.draft
     ? run("GMAIL_UPDATE_DRAFT", { draft_id: mail.draft, ...said, cc: mail.cc ?? [], bcc: mail.bcc ?? [], ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })
     : run("GMAIL_CREATE_EMAIL_DRAFT", { ...said, ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })) as Raw | undefined;

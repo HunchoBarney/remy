@@ -43,7 +43,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     for (const listener of listeners) listener(url)
   }
   const { WebSocketServer, WebSocket } = cloud.require("ws")
-  const makeMac = (name = "mac", options = {}) => new Mac({ dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, code: code && ((settings) => code({ ...settings, onOpen: open })), local: macPlanner(), core, log, ...options })
+  const makeMac = (name = "mac", options = {}) => new Mac({ core, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, code: code && ((settings) => code({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
   const invite = async (name = ME.name) => {
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })
     if (made.status !== 201) throw new Error("no invite: " + made.text)
