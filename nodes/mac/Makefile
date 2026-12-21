@@ -38,12 +38,12 @@ code-server:
 	scripts/build-code-server.sh "$(CODE_SERVER)" "$(VENDOR)"
 
 # One signed app from source: the release binary, LiveKit's WebRTC, Sparkle,
-# Vosk and its model, the pinned cua-driver and Code's helper, signed with the local
+# Vosk and its model, the pinned cua-driver and Code's helper with its pinned Codex, signed with the local
 # identity (or SIGN_IDENTITY) so macOS keeps Remy's permissions across
 # rebuilds. The dSYM stays in build/ to symbolicate crash reports.
 app: build home code-server
 	rm -rf "$(APP)"
-	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle" "$(APP)/Contents/Resources/ThirdParty/Madrid" "$(APP)/Contents/Resources/ThirdParty/SwiftTerm" "$(APP)/Contents/Resources/ThirdParty/T3Code" "$(APP)/Contents/Resources/CodeServer"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle" "$(APP)/Contents/Resources/ThirdParty/Madrid" "$(APP)/Contents/Resources/ThirdParty/SwiftTerm" "$(APP)/Contents/Resources/ThirdParty/T3Code" "$(APP)/Contents/Resources/ThirdParty/Codex" "$(APP)/Contents/Resources/CodeServer"
 	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
 	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/Remy"
 	cp Info.plist "$(APP)/Contents/Info.plist"
@@ -65,6 +65,7 @@ app: build home code-server
 	ditto "$(CODE_SERVER)/remy-code-server" "$(APP)/Contents/Resources/CodeServer/remy-code-server"
 	ditto "$(CODE_SERVER)/remy-code-server-adapter.mjs" "$(APP)/Contents/Resources/CodeServer/remy-code-server-adapter.mjs"
 	ditto "$(CODE_SERVER)/node_modules" "$(APP)/Contents/Resources/CodeServer/node_modules"
+	ditto "$(CODE_SERVER)/codex" "$(APP)/Contents/Resources/CodeServer/codex"
 	ln -s ../Resources/CodeServer/remy-code-server "$(APP)/Contents/MacOS/remy-code-server"
 	cp "$(CODE_SERVER)/licenses/T3CODE-LICENSE" "$(APP)/Contents/Resources/ThirdParty/T3Code/LICENSE"
 	cp "$(CODE_SERVER)/licenses/NODE-LICENSE" "$(APP)/Contents/Resources/ThirdParty/T3Code/NODE-LICENSE"
@@ -72,6 +73,7 @@ app: build home code-server
 	cp ThirdParty/Sparkle/LICENSE ThirdParty/Sparkle/README.md "$(APP)/Contents/Resources/ThirdParty/Sparkle/"
 	cp ThirdParty/Madrid/LICENSE.md "$(APP)/Contents/Resources/ThirdParty/Madrid/"
 	cp ThirdParty/SwiftTerm/LICENSE.md "$(APP)/Contents/Resources/ThirdParty/SwiftTerm/"
+	cp ThirdParty/Codex/LICENSE ThirdParty/Codex/NOTICE ThirdParty/Codex/RIPGREP-LICENSE-MIT ThirdParty/Codex/RIPGREP-UNLICENSE ThirdParty/Codex/PCRE2-LICENCE ThirdParty/Codex/V8-LICENSE ThirdParty/Codex/ICU-LICENSE "$(APP)/Contents/Resources/ThirdParty/Codex/"
 	ThirdParty/Vosk/fetch.sh --verify "$(APP)/Contents/Resources/Vosk"
 	python3 -I ThirdParty/WebRTC/fetch.py --verify-framework "$(APP)/Contents/Frameworks/LiveKitWebRTC.framework"
 	scripts/sign-app.sh "$(APP)"

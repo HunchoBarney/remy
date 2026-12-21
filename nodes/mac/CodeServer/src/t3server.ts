@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import type { Diagnostics } from "./diagnostics.ts";
 
@@ -41,10 +43,25 @@ const command = (serverEntry: string | undefined): { file: string; args: string[
  * inherited one; the managed home comes from REMY_CODEX_HOME or its default. The parent watch
  * (REMY_EXIT_ON_STDIN_CLOSE) is set here for T3 only; the adapter itself never reads it.
  */
-export const t3Environment = (parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+export const t3Environment = (parent: NodeJS.ProcessEnv, codexBin?: string): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = { ...parent, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1", REMY_EXIT_ON_STDIN_CLOSE: "1" };
   delete env.CODEX_HOME;
+  if (codexBin) env.PATH = parent.PATH ? `${codexBin}:${parent.PATH}` : codexBin;
   return env;
+};
+
+/**
+ * The pinned Codex that build-code-server.sh stages beside the shipped helper, as `codex/bin`
+ * next to the real executable (the app links it from Contents/MacOS). T3 finds it on PATH as a
+ * local install, so nothing is downloaded and the person's own Codex is never used.
+ */
+export const bundledCodex = (execPath: string): string | undefined => {
+  try {
+    const bin = join(dirname(realpathSync(execPath)), "codex", "bin");
+    return statSync(join(bin, "codex")).isFile() ? bin : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 /** The T3 server child: loopback only, ephemeral port, one-time bootstrap token on fd 3. */
@@ -95,7 +112,7 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: t3Environment(process.env),
+        env: t3Environment(process.env, bundledCodex(process.execPath)),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );

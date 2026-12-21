@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
-import { isUnknownThread, turnDiffText } from "../src/t3results.ts";
-import { t3Environment } from "../src/t3server.ts";
+import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
+import { bundledCodex, t3Environment } from "../src/t3server.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
   const splitter = new LineSplitter(64);
@@ -95,6 +95,35 @@ test("T3's environment drops an inherited CODEX_HOME and carries the parent watc
   assert.equal(env.PATH, "/usr/bin");
   assert.deepEqual(parent, { PATH: "/usr/bin", HOME: "/fixture/x", CODEX_HOME: "/fixture/x/.codex", REMY_CODEX_HOME: "/fixture/x/managed" });
   assert.equal(t3Environment({ REMY_EXIT_ON_STDIN_CLOSE: "0" }).REMY_EXIT_ON_STDIN_CLOSE, "1");
+});
+
+test("the pinned Codex staged beside the shipped helper goes first on T3's PATH, found through the app's symlink", () => {
+  const root = mkdtempSync(join(tmpdir(), "remy-codex-"));
+  try {
+    const server = join(root, "Resources", "CodeServer");
+    mkdirSync(join(server, "codex", "bin"), { recursive: true });
+    writeFileSync(join(server, "remy-code-server"), "");
+    mkdirSync(join(root, "MacOS"));
+    symlinkSync("../Resources/CodeServer/remy-code-server", join(root, "MacOS", "remy-code-server"));
+    assert.equal(bundledCodex(join(root, "MacOS", "remy-code-server")), undefined, "no codex binary yet");
+    writeFileSync(join(server, "codex", "bin", "codex"), "");
+    const bin = bundledCodex(join(root, "MacOS", "remy-code-server"));
+    assert.equal(bin, join(realpathSync(server), "codex", "bin"));
+    assert.equal(t3Environment({ PATH: "/usr/bin:/bin" }, bin).PATH, `${bin}:/usr/bin:/bin`);
+    assert.equal(t3Environment({}, bin).PATH, bin);
+    assert.equal(bundledCodex(join(root, "missing")), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex that T3 cannot find to run reads unavailable, never signed out", () => {
+  const codex = (installed, status, extra = {}) => [{ instanceId: "codex", enabled: true, installed, auth: { status, ...extra } }];
+  assert.deepEqual(authFrom(codex(false, "unauthenticated")), { state: "unavailable" });
+  assert.deepEqual(authFrom(codex(true, "unauthenticated")), { state: "signedOut" });
+  assert.deepEqual(authFrom(codex(true, "authenticated", { email: "fixture@example.invalid" })), { state: "connected", account: "fixture@example.invalid" });
+  assert.deepEqual(authFrom([{ ...codex(true, "authenticated")[0], enabled: false }]), { state: "unavailable" });
+  assert.deepEqual(authFrom([]), { state: "unavailable" });
 });
 
 test("a turn diff keeps tracked repositories' patches beside the root patch, under their folders", () => {

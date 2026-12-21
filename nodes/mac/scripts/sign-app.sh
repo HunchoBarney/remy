@@ -16,6 +16,7 @@ esac
 CUA_FETCH="$(cd "$(dirname "$0")/../ThirdParty/Cua" && pwd)/fetch.sh"
 CUA_DRIVER="$APP/Contents/Resources/cua-driver"
 CODE_SERVER="$APP/Contents/Resources/CodeServer/remy-code-server"
+CODEX="$APP/Contents/Resources/CodeServer/codex/bin"
 if [ "${REMY_CUA_PEER_CHECK:-0}" = 1 ] && [ "$HARDENED_RUNTIME" != 1 ]; then
     echo "sign-app: the Cua peer-check build requires the hardened runtime" >&2
     exit 1
@@ -155,6 +156,7 @@ entitlements_for() {
         "$EXECUTABLE") base="$ENTITLEMENTS/remy.entitlements" ;;
         */Resources/cua-driver) base="$ENTITLEMENTS/cua-driver.entitlements" ;;
         "$CODE_SERVER") base="$ENTITLEMENTS/code-server.entitlements" ;;
+        "$CODEX/codex"|"$CODEX/codex-code-mode-host") base="$ENTITLEMENTS/codex.entitlements" ;;
     esac
     out="$work/$(printf '%s' "$file" | shasum | cut -c1-16).entitlements"
     if [ "$developer_id" != 1 ]; then
