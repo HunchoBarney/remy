@@ -8,8 +8,8 @@ import { requestedBot } from "./bots-home"
 
 it("distinguishes a dropped answer from cancelled usage and keeps the specialist busy until settlement", () => {
   const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
-  requestedBot.set(client, "writer")
   for (const usage of ["pending", "unknown", "recorded"] as const) {
+    requestedBot.set(client, "writer")
     client.state = { ...client.state, connection: "online", features: ["bots.v1"], bots: {
       tracking: false, revision: 1,
       bots: [{ id: "writer", name: "Writer", avatar: 1, instructions: "Summarize", trigger: "manual", tasks: "off", calendar: "off", paused: false, version: 1 }],

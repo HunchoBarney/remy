@@ -39,4 +39,26 @@ describe("specialist work", () => {
     expect(client.state.bots).toBeUndefined()
     expect(client.state.waitingOn).toBeUndefined()
   })
+  it("drops Home A's late reply when Home B reuses the bot ID, and keeps state across a same-Home reconnect", async () => {
+    const { push, client, sent } = harness()
+    const generation = client.state.homeGeneration
+    const writer = { id: "writer", name: "Writer", avatar: 1, version: 1, paused: false, instructions: "A's private routine", trigger: "manual" as const, tasks: "off" as const, calendar: "off" as const }
+    const fromA = client.bots({ op: "run", bot: "writer", version: 1, request: "A's request" })
+    const aId = sent.at(-1)!.id
+    push({ type: "snapshot.clear" })
+    expect(client.state.homeGeneration).not.toBe(generation)
+    const inB = client.bots()
+    push({ type: "bots", id: sent.at(-1)!.id, revision: 1, tracking: false, bots: [{ ...writer, instructions: "B's routine" }], history: [] })
+    await inB
+    push({ type: "bots", id: aId, revision: 9, tracking: true, bots: [writer], waitingOn: [thread],
+      history: [{ id: "a", bot: "writer", at: 1, state: "done", request: "A's request", result: "A's answer" }] })
+    expect(await fromA).toBeUndefined()
+    expect(JSON.stringify(client.state)).not.toMatch(/A's (private|request|answer)/)
+    expect(client.state.bots?.bots[0].instructions).toBe("B's routine")
+    const reconnected = client.state.homeGeneration
+    push({ type: "connection", state: "offline" })
+    push({ type: "connection", state: "online" })
+    expect(client.state.homeGeneration).toBe(reconnected)
+    expect(client.state.bots?.bots[0].instructions).toBe("B's routine")
+  })
 })

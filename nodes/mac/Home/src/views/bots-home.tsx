@@ -8,7 +8,17 @@ import { useClient, useRemyState } from "@/state"
 const avatars = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 export const botAvatar = (n: number) => avatars[`../assets/bots/${n}.svg`]
 export const active = (run: BotRun) => run.state === "running" || run.state === "waiting"
-export const requestedBot = new WeakMap<ReturnType<typeof useClient>, string>()
+type Client = ReturnType<typeof useClient>
+const requested = new WeakMap<Client, { generation: number; bot: string }>()
+export const requestedBot = {
+  set: (client: Client, bot: string) => requested.set(client, { generation: client.state.homeGeneration, bot }),
+  take: (client: Client) => {
+    const entry = requested.get(client)
+    requested.delete(client)
+    return entry?.generation === client.state.homeGeneration ? entry.bot : undefined
+  },
+}
+const resetWhileOpen = new WeakMap<Client, number>()
 
 export function useBotWork(view?: RefObject<HTMLElement | null>) {
   const client = useClient()
@@ -16,8 +26,18 @@ export function useBotWork(view?: RefObject<HTMLElement | null>) {
   const online = connection === "online" && features.includes("bots.v1")
   const running = bots?.history.some((r) => r.state === "running" || r.usage === "pending")
   const entered = useRef(false)
+  const reopened = useRef<boolean>(undefined)
   useEffect(() => {
-    const entry = !entered.current && view?.current
+    if (!view) return
+    const generation = client.state.homeGeneration
+    return () => { if (client.state.homeGeneration !== generation) resetWhileOpen.set(client, client.state.homeGeneration) }
+  }, [client, view])
+  useEffect(() => {
+    if (reopened.current === undefined && view) {
+      reopened.current = resetWhileOpen.get(client) === client.state.homeGeneration
+      resetWhileOpen.delete(client)
+    }
+    const entry = !entered.current && !reopened.current && view?.current
     entered.current = true
     if (!online) return
     const signedIn = client.state.settings?.account_key ?? !isNative()

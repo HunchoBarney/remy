@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react"
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react"
 import { ArrowLeft, ArrowUp, Check, Code2, History, Mail, Pause, Play, Plus, RotateCw, Search, Settings2, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -140,16 +140,14 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
   const client = useClient()
   const view = useRef<HTMLDivElement>(null)
   const online = useBotWork(view)
-  const { bots, waitingOn, writing, errors, paused, connection, features, settings } = useRemyState()
+  const { bots, waitingOn, writing, errors, paused, connection, features } = useRemyState()
   const [query, setQuery] = useState("")
-  const [id, setId] = useState(() => requestedBot.get(client) ?? "followups")
+  const [id, setId] = useState(() => requestedBot.take(client) ?? "followups")
   const [detail, setDetail] = useState(false)
   const [recent, setRecent] = useState<string>()
   const [editor, setEditor] = useState<Bot | "new">()
   const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>({})
   const update = (next?: Draft) => setDrafts(current => !next && current[id] !== drafts[id] ? current : { ...current, [id]: next })
-  useLayoutEffect(() => { setDrafts({}) }, [client, settings?.account_key, settings?.epoch])
-  useEffect(() => { requestedBot.delete(client) }, [client])
   useEffect(() => {
     if (!bots) {
       setDrafts({})

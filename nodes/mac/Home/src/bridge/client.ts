@@ -152,7 +152,7 @@ let seq = 0
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
 const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join("-")
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
-const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run)\.)/
+const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots)\.)/
 
 const CONNECT_MS = 5_000
 /** How often, at most, the Home on screen is saved for the next open. */
@@ -337,7 +337,6 @@ export class RemyClient {
     this.closeCalendarGrid()
     this.todayRead = undefined
     this.contacts.clear()
-    this.botEpoch++
     this.waitingRevision = -1
     this.cancelReads("load-feed")
     this.set({ bots: undefined, waitingOn: undefined })
@@ -517,15 +516,14 @@ export class RemyClient {
     }, SAVE_MS)
   }
 
-  private botEpoch = 0
   private waitingRevision = -1
 
   async bots(command?: BotCommand) {
     if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
-    const epoch = this.botEpoch
+    const generation = this.state.homeGeneration
     const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
     const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
-    if (!reply || epoch !== this.botEpoch || reply.revision < (this.state.bots?.revision ?? -1)) return
+    if (!reply || generation !== this.state.homeGeneration || reply.revision < (this.state.bots?.revision ?? -1)) return
     const { bots, history, tracking, revision, waitingOn } = reply
     this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
     if (command?.op === "tracking" && tracking) this.refreshFeed()
