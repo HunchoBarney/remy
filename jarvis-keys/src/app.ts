@@ -63,6 +63,8 @@ type Env = {
     installID: string; spentCents: number; liveSlot: { id: string; budget: BudgetScope }; slotHandedOver: boolean;
     responses: { request: Record<string, unknown> & { model: string }; reservedMultiplier: number };
     returnedResponse: { idHash: string; returnedAt: number };
+    /** Settles when a streamed answer has ended and its cost is known. */
+    streamed?: Promise<void>;
   };
 };
 
@@ -248,7 +250,7 @@ export function liveConversation({ instructions, input, voice }: Record<string, 
 function refusedResponsesField(request: Record<string, unknown>): string | undefined {
   const field = Object.keys(request).find((name) => !RESPONSES_FIELDS_ALLOWED.has(name));
   if (field) return `\`${field}\` isn't allowed.`;
-  if (request.stream !== undefined && request.stream !== false) return "`stream` isn't allowed.";
+  if (request.stream !== undefined && typeof request.stream !== "boolean") return "`stream` must be true or false.";
   if (Array.isArray(request.input) && request.input.some((item) => RESPONSES_BLOCKED_INPUT_TYPES.has(item?.type)
     || (typeof item?.id === "string" && item.type === undefined && item.role === undefined))) {
     return "Declare tools in `tools`. Inline tools, compaction and stored item references aren't allowed.";
@@ -285,6 +287,18 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
     return "`service_tier` may be default, auto, fast, priority or ultrafast.";
   }
   return undefined;
+}
+
+/** The whole response, as JSON, from the last event of a streamed one; "" when it was cut off before that. */
+function finalResponse(events: string): string {
+  for (const event of events.split(/\r?\n\r?\n/).reverse()) {
+    const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
+    try {
+      const { type, response } = JSON.parse(data) as { type?: string; response?: unknown };
+      if (response && /^response\.(completed|incomplete|failed)$/.test(type ?? "")) return JSON.stringify(response);
+    } catch {}
+  }
+  return "";
 }
 
 function tokens(value: unknown): number {
@@ -722,9 +736,14 @@ export function createApp(deps: Deps) {
     c.set("installID", result.installID);
     c.set("spentCents", 0);
     if (slot) c.set("liveSlot", { id: slot.id, budget: result.budget });
+    let answered = () => {};
+    const answering = new Promise<void>((resolve) => { answered = resolve; });
     const settled = (async () => {
       try {
         await next();
+        const streamed = c.get("streamed");
+        if (streamed) answered();
+        await streamed;
       } finally {
         const spentCents = c.get("spentCents");
         if (route === "responses" && spentCents > reserveCents) {
@@ -744,7 +763,7 @@ export function createApp(deps: Deps) {
       }
     })();
     deps.waitUntil?.(settled.catch(() => {}));
-    await settled;
+    await Promise.race([settled, answering]);
   };
 
   /**
@@ -933,21 +952,9 @@ export function createApp(deps: Deps) {
     return { reserveCents: Math.max(floor, estimatedCents), comparisonHash: comparisonID === undefined ? undefined : await sha256Hex(comparisonID) };
   };
 
-  app.post("/v1/responses", admitted("responses", prepareResponses), async (c) => {
+  /** Sets what a finished response cost, from its JSON. One that can't be read costs its largest possible output. */
+  const meter = async (c: Context<Env>, text: string): Promise<void> => {
     const { request, reservedMultiplier } = c.get("responses");
-    request.store = false;
-    delete request.user;
-    request.safety_identifier = await sha256Hex(c.get("installID"));
-    request.max_output_tokens = outputTokens(request);
-
-    const reply = await upstream(`${config.openAIBaseURL}/v1/responses`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${config.openAIKey}`, "content-type": "application/json" },
-      body: JSON.stringify(request),
-    });
-    const text = await reply.text();
-    if (reply.status === 400) return c.body(text, 400, { "content-type": "application/json" });
-    if (!reply.ok) return fail(c, upstreamFailure(reply.status));
     let usage: {
       input_tokens?: unknown; output_tokens?: unknown;
       input_tokens_details?: {
@@ -990,6 +997,29 @@ export function createApp(deps: Deps) {
     if (typeof id === "string" && RESPONSE_ID.test(id)) {
       c.set("returnedResponse", { idHash: await sha256Hex(id), returnedAt: now() });
     }
+  };
+
+  app.post("/v1/responses", admitted("responses", prepareResponses), async (c) => {
+    const { request } = c.get("responses");
+    request.store = false;
+    delete request.user;
+    request.safety_identifier = await sha256Hex(c.get("installID"));
+    request.max_output_tokens = outputTokens(request);
+
+    const reply = await upstream(`${config.openAIBaseURL}/v1/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${config.openAIKey}`, "content-type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    if (reply.ok && reply.body && request.stream === true) {
+      const [answer, copy] = reply.body.tee();
+      c.set("streamed", new Response(copy).text().catch(() => "").then((events) => meter(c, finalResponse(events))));
+      return c.body(answer, 200, { "content-type": "text/event-stream" });
+    }
+    const text = await reply.text();
+    if (reply.status === 400) return c.body(text, 400, { "content-type": "application/json" });
+    if (!reply.ok) return fail(c, upstreamFailure(reply.status));
+    await meter(c, text);
     return c.body(text, 200, { "content-type": "application/json" });
   });
 
