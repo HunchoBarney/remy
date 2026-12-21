@@ -4,7 +4,9 @@ import type { RemyClient, RemyState } from "./bridge/client"
 const ClientContext = createContext<RemyClient | null>(null)
 
 export function RemyProvider({ client, children }: { client: RemyClient; children: ReactNode }) {
-  return <ClientContext.Provider value={client}>{children}</ClientContext.Provider>
+  const generation = () => client.state.homeGeneration
+  const home = useSyncExternalStore(client.subscribe, generation, generation)
+  return <ClientContext.Provider key={home} value={client}>{children}</ClientContext.Provider>
 }
 
 export function useClient() {

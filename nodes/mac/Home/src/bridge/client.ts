@@ -16,6 +16,7 @@ const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reas
 ])
 
 export interface RemyState {
+  homeGeneration: number
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
   apps: ConnectedApp[]
   /** This home's devices, pushed whenever one joins or is removed. */
@@ -85,6 +86,7 @@ export interface RemyState {
 }
 
 const initial: RemyState = {
+  homeGeneration: 0,
   loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false, activity: false, tasks: false },
   apps: [],
   devices: null,
@@ -215,7 +217,6 @@ export class RemyClient {
   private saved: unknown[] = []
   private onFreshFeed: ((fresh: boolean) => void)[] = []
   private feedWrites = new Set<string>()
-  private homeGeneration = 0
   private refreshOnSignIn = false
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
@@ -316,7 +317,6 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
-    this.homeGeneration++
     this.refreshOnSignIn = true
     this.key = null
     clearSnapshot()
@@ -334,23 +334,24 @@ export class RemyClient {
     this.macReads = {}
     this.requested.clear()
     this.cancelReads("load-memory", "memory-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
-    for (const [id, finish] of this.writes) if (this.feedWrites.has(id) || id.startsWith("write-home-")) finish()
     for (const [id, target] of this.pending) {
       if (id.startsWith("home-") || this.feedWrites.has(id) || target.startsWith(FEED_DETAIL_PREFIX)) this.pending.delete(id)
     }
-    this.feedWrites.clear()
     this.feedDetailPreviews.clear()
     this.onFreshFeed.splice(0).forEach((run) => run(false))
     this.sending.clear()
     this.sentReplies.clear()
     this.unsureReplies.clear()
     this.set({
+      homeGeneration: this.state.homeGeneration + 1,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], partial: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
     })
+    for (const [id, finish] of this.writes) if (this.feedWrites.has(id) || id.startsWith("write-home-")) finish()
+    this.feedWrites.clear()
   }
 
   start() {
@@ -468,8 +469,8 @@ export class RemyClient {
     }
     if (this.heldForStale(message)) return Promise.resolve(undefined)
     const scoped = message.type.startsWith("memory.") || message.type.startsWith("history.")
-    const id = "write-" + (scoped ? `home-${this.homeGeneration}-` : "") + nextId()
-    const generation = this.homeGeneration
+    const generation = this.state.homeGeneration
+    const id = "write-" + (scoped ? `home-${generation}-` : "") + nextId()
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         if (response?.type === "run" && response.state === "failed" && message.type === "request") {
@@ -481,7 +482,7 @@ export class RemyClient {
         clearTimeout(timer)
         this.writes.delete(id)
         this.requested.delete(id)
-        if ((reply === "feed" || scoped) && generation !== this.homeGeneration) {
+        if ((reply === "feed" || scoped) && generation !== this.state.homeGeneration) {
           this.release(target)
           return resolve(undefined)
         }
@@ -538,10 +539,10 @@ export class RemyClient {
       this.fail(target, "A reply is already being sent.")
       return
     }
-    const generation = this.homeGeneration
+    const generation = this.state.homeGeneration
     for (const reply of replies) this.sending.add(reply.item)
     const result = await this.write({ type: "feed.send", replies }, target, "feed", 60_000 * replies.length + 15_000)
-    if (generation !== this.homeGeneration) return
+    if (generation !== this.state.homeGeneration) return
     for (const reply of replies) this.sending.delete(reply.item)
     if (!result) return
     const sent = new Set(result.sent ?? [])
@@ -577,7 +578,7 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
-    const id = message.id ?? (/^(feed|history|memory)\./.test(message.type) ? `home-${this.homeGeneration}-${nextId()}` : nextId())
+    const id = message.id ?? (/^(feed|history|memory)\./.test(message.type) ? `home-${this.state.homeGeneration}-${nextId()}` : nextId())
     if (this.heldForStale(message)) return id
     if (message.type === "open") target = "open"
     if (target) {
@@ -846,7 +847,7 @@ export class RemyClient {
     }
     const id = "id" in message ? message.id : undefined
     const generation = id?.match(/^(?:write-)?home-(\d+)-/)?.[1]
-    if (generation && Number(generation) !== this.homeGeneration) return
+    if (generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
       this.forgetSaved()
@@ -859,6 +860,15 @@ export class RemyClient {
       if (!target && !this.writes.has(id)) message = { type: "feed", id, sent: message.sent, failed: message.failed }
     }
     if (!this.acceptReplacement(message, id, load, mac)) {
+      if (id && !load && this.requested.has(id) && this.state.connection === "online") {
+        switch (message.type) {
+          case "feed": if (!message.sent && !message.failed) this.refreshFeed(true); break
+          case "tasks": this.refreshTasks(); break
+          case "calendar": this.refreshCalendar(); break
+          case "apps": this.loadApps(); break
+          case "suggestions": this.refreshSuggestions(); break
+        }
+      }
       if (message.type === "feed") message = { type: "feed", id, sent: message.sent, failed: message.failed }
       else {
         if (id && this.pending.delete(id)) {

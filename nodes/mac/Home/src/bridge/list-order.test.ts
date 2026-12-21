@@ -13,7 +13,7 @@ function open() {
   }
   client.start()
   receive({ type: "connection", state: "online" })
-  return { client, read, reconnect, receive }
+  return { client, read, reconnect, receive, sent }
 }
 
 beforeEach(() => vi.useFakeTimers())
@@ -158,6 +158,38 @@ it("keeps a newer task result when an earlier change replies last", () => {
   expect(client.state.tasks?.tasks.map((t) => t.id)).toEqual(["t", "another"])
   vi.advanceTimersByTime(16_000)
   expect(client.state.errors).not.toHaveProperty("task-complete-t")
+})
+
+it("rechecks after a slow completion without replaying either change", () => {
+  const { client, read, receive, sent } = open()
+  const a = { id: "a", title: "Mail", done: true, list: "work" }
+  const b = { ...a, id: "b", title: "File" }
+  const previous = read("tasks.get")
+  client.completeTask("a", true)
+  const slow = read("tasks.complete")
+  client.completeTask("b", true)
+  receive({ type: "tasks", id: read("tasks.complete"), tasks: [{ ...a, done: false }, b], lists: [] })
+  receive({ type: "tasks", id: slow, tasks: [a, b], lists: [] })
+  expect(read("tasks.get")).not.toBe(previous)
+  receive({ type: "tasks", id: read("tasks.get"), tasks: [a, b], lists: [] })
+  expect(client.state.tasks?.tasks).toEqual([a, b])
+  expect(sent.filter((m) => m.type === "tasks.complete")).toHaveLength(2)
+})
+
+it("rechecks a draft that completed after a focus refresh without drafting again", async () => {
+  const { client, read, receive, sent } = open()
+  receive({ type: "feed", items: [question] })
+  const draft = client.write({ type: "feed.draft", items: [question.id], explicit: true }, "draft", "feed")
+  client.refreshFeed()
+  const refresh = read("feed.get")
+  receive({ type: "feed", id: refresh, items: [question] })
+  const items = [{ ...question, draft: "Yes" }]
+  receive({ type: "feed", id: read("feed.draft"), items })
+  await draft
+  expect(read("feed.get")).not.toBe(refresh)
+  receive({ type: "feed", id: read("feed.get"), items })
+  expect(client.state.feed).toEqual(items)
+  expect(sent.filter((m) => m.type === "feed.draft")).toHaveLength(1)
 })
 
 it("does not retire a newer inventory read when a disconnect answers before it", () => {
