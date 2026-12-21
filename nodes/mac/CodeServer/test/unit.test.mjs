@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
+import { AllowedRoots } from "../src/paths.ts";
+import { parseArgs } from "../src/args.ts";
+import { isUnknownThread, turnDiffText } from "../src/t3results.ts";
+import { t3Environment } from "../src/t3server.ts";
+
+test("splits lines across chunks and keeps a trailing partial line", () => {
+  const splitter = new LineSplitter(64);
+  assert.deepEqual(splitter.push(Buffer.from('{"id":1}\n{"id"')), [{ kind: "line", text: '{"id":1}' }]);
+  assert.deepEqual(splitter.push(Buffer.from(':2}\n')), [{ kind: "line", text: '{"id":2}' }]);
+  assert.deepEqual(splitter.push(Buffer.from('{"id":3}')), []);
+  assert.deepEqual(splitter.finish(), [{ kind: "line", text: '{"id":3}' }]);
+});
+
+test("refuses a line over the limit without buffering it and recovers the id", () => {
+  const splitter = new LineSplitter(32);
+  const long = `{"id":7,"method":"turn.start","params":{"prompt":"${"x".repeat(100)}"}}`;
+  assert.deepEqual(splitter.push(Buffer.from(long.slice(0, 50))), []);
+  assert.deepEqual(splitter.push(Buffer.from(long.slice(50) + '\n{"id":8}\n')), [
+    { kind: "tooLong", id: 7 },
+    { kind: "line", text: '{"id":8}' },
+  ]);
+});
+
+test("a line of exactly the limit is accepted", () => {
+  const splitter = new LineSplitter(10);
+  assert.deepEqual(splitter.push(Buffer.from("0123456789\n")), [{ kind: "line", text: "0123456789" }]);
+  assert.deepEqual(splitter.push(Buffer.from("01234567890\n")), [{ kind: "tooLong", id: undefined }]);
+});
+
+test("probes ids only where they are plainly visible", () => {
+  assert.equal(probeId('{"method":"x","id": 42}'), 42);
+  assert.equal(probeId('{"id":"42"}'), undefined);
+  assert.equal(probeId("garbage"), undefined);
+});
+
+test("truncates on a character boundary", () => {
+  assert.equal(truncateUtf8("aé", 2), "a");
+  assert.equal(truncateUtf8("héllo", 100), "héllo");
+});
+
+test("encodeLine keeps small messages verbatim", () => {
+  assert.equal(encodeLine({ event: "turn.delta", params: { text: "hi" } }), '{"event":"turn.delta","params":{"text":"hi"}}\n');
+});
+
+test("encodeLine never writes a line over the limit and marks the cut", () => {
+  const line = encodeLine({ event: "turn.delta", params: { turnId: "t", text: "é".repeat(5000) } }, 1024);
+  assert.ok(Buffer.byteLength(line) - 1 <= 1024);
+  const message = JSON.parse(line);
+  assert.equal(message.params.truncated, true);
+  assert.equal(message.params.turnId, "t");
+  assert.ok(message.params.text.length > 100);
+});
+
+test("allowed roots admit folders inside them and refuse everything else", () => {
+  const root = mkdtempSync(join(tmpdir(), "remy-roots-"));
+  try {
+    const inside = join(root, "copies", "a");
+    const outside = join(root, "elsewhere");
+    mkdirSync(inside, { recursive: true });
+    mkdirSync(outside);
+    symlinkSync(outside, join(root, "copies", "escape"));
+    const roots = new AllowedRoots([join(root, "copies")]);
+    assert.ok(roots.check(inside).endsWith(join("copies", "a")));
+    assert.throws(() => roots.check(outside), { code: "invalid" });
+    assert.throws(() => roots.check(join(root, "copies", "escape")), { code: "invalid" });
+    assert.throws(() => roots.check(join(root, "copies-sibling")), { code: "invalid" });
+    assert.throws(() => roots.check("relative/path"), { code: "invalid" });
+    assert.throws(() => roots.check(join(inside, "missing")), { code: "invalid" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("arguments: base dir and at least one allowed root are required", () => {
+  assert.throws(() => parseArgs(["--allowed-root", "/tmp"]), /--base-dir/);
+  assert.throws(() => parseArgs(["--base-dir", "/tmp"]), /--allowed-root/);
+  const options = parseArgs(["--base-dir", "/b", "--allowed-root", "/r1", "--allowed-root", "/r2", "--idle-exit-seconds", "0"]);
+  assert.deepEqual(options.allowedRoots, ["/r1", "/r2"]);
+  assert.equal(options.idleExitSeconds, 0);
+  assert.equal(parseArgs(["--base-dir", "/b", "--allowed-root", "/r"]).idleExitSeconds, 120);
+});
+
+test("T3's environment drops an inherited CODEX_HOME and carries the parent watch only for T3", () => {
+  const parent = { PATH: "/usr/bin", HOME: "/fixture/x", CODEX_HOME: "/fixture/x/.codex", REMY_CODEX_HOME: "/fixture/x/managed" };
+  const env = t3Environment(parent);
+  assert.equal("CODEX_HOME" in env, false);
+  assert.equal(env.REMY_CODEX_HOME, "/fixture/x/managed");
+  assert.equal(env.REMY_EXIT_ON_STDIN_CLOSE, "1");
+  assert.equal(env.PATH, "/usr/bin");
+  assert.deepEqual(parent, { PATH: "/usr/bin", HOME: "/fixture/x", CODEX_HOME: "/fixture/x/.codex", REMY_CODEX_HOME: "/fixture/x/managed" });
+  assert.equal(t3Environment({ REMY_EXIT_ON_STDIN_CLOSE: "0" }).REMY_EXIT_ON_STDIN_CLOSE, "1");
+});
+
+test("a turn diff keeps tracked repositories' patches beside the root patch, under their folders", () => {
+  const root = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n";
+  const nested = [
+    "diff --git a/lib.c b/lib.c",
+    "--- a/lib.c",
+    "+++ b/lib.c",
+    "@@ -1,2 +1,2 @@",
+    "--- a/not-a-header",
+    "+++ b/not-a-header",
+    "diff --git a/old name.txt b/new name.txt",
+    "similarity index 90%",
+    "rename from old name.txt",
+    "rename to new name.txt",
+    "diff --git a/gone.txt b/gone.txt",
+    "deleted file mode 100644",
+    "--- a/gone.txt",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-bye",
+    "",
+  ].join("\n");
+  const combined = turnDiffText({
+    diff: root,
+    repositories: [{ name: "lib", repositoryPath: "/w/vendor/lib", relativePath: "vendor/lib", diff: nested }],
+  });
+  assert.equal(
+    combined,
+    root +
+      [
+        "diff --git a/vendor/lib/lib.c b/vendor/lib/lib.c",
+        "--- a/vendor/lib/lib.c",
+        "+++ b/vendor/lib/lib.c",
+        "@@ -1,2 +1,2 @@",
+        "--- a/not-a-header",
+        "+++ b/not-a-header",
+        "diff --git a/vendor/lib/old name.txt b/vendor/lib/new name.txt",
+        "similarity index 90%",
+        "rename from vendor/lib/old name.txt",
+        "rename to vendor/lib/new name.txt",
+        "diff --git a/vendor/lib/gone.txt b/vendor/lib/gone.txt",
+        "deleted file mode 100644",
+        "--- a/vendor/lib/gone.txt",
+        "+++ /dev/null",
+        "@@ -1 +0,0 @@",
+        "-bye",
+        "",
+      ].join("\n"),
+  );
+  assert.equal(turnDiffText({ diff: root }), root);
+  assert.equal(turnDiffText({ diff: "", repositories: [] }), "");
+  assert.equal(
+    turnDiffText({ diff: "", repositories: [{ name: "lib", repositoryPath: "/w/lib", relativePath: "lib", diff: "diff --git a/x b/x\n--- a/x\n+++ b/x\n" }] }),
+    "diff --git a/lib/x b/lib/x\n--- a/lib/x\n+++ b/lib/x\n",
+  );
+});
+
+test("only T3's thread-not-found reply counts as an unknown thread for Forget", () => {
+  const threadId = "00000000-0000-4000-8000-000000000000";
+  const notFound = `No orchestration projection exists for thread ${threadId}.`;
+  const reply = (fields) => ({ _tag: "OrchestrationV2DispatchCommandError", commandType: "thread.delete", ...fields });
+  assert.equal(isUnknownThread(reply({ message: notFound, detail: notFound }), threadId), true);
+  assert.equal(isUnknownThread(reply({ message: notFound }), threadId), true);
+  assert.equal(isUnknownThread(reply({ message: "Failed to dispatch orchestration V2 command" }), threadId), false);
+  assert.equal(isUnknownThread(reply({ message: `Failed to read orchestration projection for thread ${threadId}.` }), threadId), false);
+  assert.equal(isUnknownThread(reply({ message: notFound.replace(threadId, "00000000-0000-4000-8000-000000000001") }), threadId), false);
+  assert.equal(isUnknownThread(new Error("socket closed"), threadId), false);
+  assert.equal(isUnknownThread(undefined, threadId), false);
+});

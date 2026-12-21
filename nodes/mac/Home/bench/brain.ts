@@ -41,7 +41,9 @@ const deliver = (message: Inbound) => {
 }
 // bench/load.mjs also opens Notes, which the Mac serves over its own handler, and Bots, which the preview's bot
 // fixtures answer; the open benchmark leaves both out.
-const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean }
+const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean; __benchStill?: boolean }
+// The still scenario: a Home with no running work and nothing waiting on a countdown.
+if (bench.__benchStill) brain.data = { ...brain.data, runs: [], confirms: [] }
 const bridge: Bridge = bench.__benchBots ? withBotFixtures(brain, false) : brain
 bridge.subscribe(deliver)
 
