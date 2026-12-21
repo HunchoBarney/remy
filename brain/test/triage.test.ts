@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { type Case, mailOf, score } from "../evals/triage.ts";
+import { type Case, judgeCases, mailOf, score } from "../evals/triage.ts";
 import { judgeInput, MailJudge, settle } from "../src/mail-judge.ts";
 import { triage } from "../src/triage.ts";
 import { memorySql } from "./sqlite.ts";
@@ -17,6 +17,13 @@ test("the rules settle only what they get right, with Gmail's headers or without
     assert.equal(count.settled_wrongly, 0);
     assert.equal(count.wrongly_asked, 0);
   }
+});
+
+test("the score asks the judge about exactly what the rules leave open, and counts only answers that came back", async () => {
+  let asked = 0;
+  const judged = await judgeCases(cases, async (mails) => { asked += mails.length; assert.ok(mails.length <= 8); return mails.map((_, n) => n ? { matters: true, reply: "no", act: "none", why: "x", due: null } : undefined); });
+  assert.equal(asked, cases.length - score(cases).count.settled_by_rules);
+  assert.equal(Object.keys(judged).length, asked - Math.ceil(asked / 8));
 });
 
 test("a person's mail is never dismissed by rules, and never claimed to need an answer by them either", () => {
