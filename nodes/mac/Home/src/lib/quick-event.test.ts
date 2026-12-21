@@ -1,10 +1,21 @@
-import { describe, expect, it } from "vitest"
-import { parseQuickEvent } from "./quick-event"
+import { describe, expect, it, vi } from "vitest"
+import { parseQuickEvent, repeatedHour } from "./quick-event"
 
 const june = (day: number, hour: number, minute = 0) => new Date(2026, 5, day, hour, minute).getTime()
 const now = june(17, 12)
 
 describe("Calendar quick add", () => {
+  it("recognizes either occurrence of the repeated local hour", () => {
+    vi.stubEnv("TZ", "America/Los_Angeles")
+    try {
+      expect(repeatedHour(Date.parse("2026-11-01T01:15:00-07:00"))).toBe(true)
+      expect(repeatedHour(Date.parse("2026-11-01T01:15:00-08:00"))).toBe(true)
+      expect(repeatedHour(Date.parse("2026-11-01T02:15:00-08:00"))).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it("uses the next local Friday afternoon and the preview's 30-minute default", () => {
     const text = "  Guitar lesson Friday at 3  "
     const event = { title: "Guitar lesson", start: june(19, 15), end: june(19, 15, 30) }
