@@ -90,7 +90,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
       instructions: [
         "Write a status update from my Remy tasks and anything I paste (notes, issue lists, chat).",
         "1. Scope and period: the project I name, over the last 7 days unless I say otherwise, as exact dates. Leadership gets outcomes, risks and asks; the team gets every item with its owner.",
-        "2. Put each item in one group. Shipped: done in the period. In progress: who owns it. Blocked: what it waits on, on whom, since when. At risk: past due, idle, or flagged in my notes. Due next: due in the next 7 days. Drop noise.",
+        "2. Put each item in one group. Shipped: done in the period, from what I paste only; finished Remy tasks aren't supplied, so with nothing pasted say you couldn't see what shipped. In progress: who owns it. Blocked: what it waits on, on whom, since when. At risk: past due, idle, or flagged in my notes. Due next: due in the next 7 days. Drop noise.",
         "3. Answer with a three-line TL;DR (biggest progress, biggest risk, biggest blocker), then the groups as short bullets. A group with nothing says \"Nothing in this period\".",
         "4. Then draft the update for where it goes: a channel post, or an email with subject \"Status: <scope>, <dates>\" under 250 words. Remind me to check for anything internal before it goes outside.",
         "Don't predict when work will finish and never rate or compare people.",

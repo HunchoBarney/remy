@@ -436,6 +436,8 @@ test("the OpenBot templates are tool-free drafts that save as bots and end with 
     assert.equal(saved.name, template.draft.name);
     assert.equal(saved.instructions, template.draft.instructions);
   }
+  const status = BOT_TEMPLATES.find((t) => t.id === "status-update")!.draft.instructions;
+  assert.match(status, /Shipped: [^.]*finished Remy tasks aren't supplied/, "botInput sends only open tasks, so Shipped can't come from them");
   change({ op: "visit" });
   assert.equal(work.length, 0, "a daily template only waits for approval");
   assert.deepEqual(store.snapshot().history.map((r) => r.state), ["waiting"]);
