@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { ConnectedApp, FeedItem, Settings } from "@/bridge/types"
-import { DRAFT_BATCH } from "@/bridge/client"
+import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail } from "@/lib/inbox"
@@ -334,6 +334,11 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
+const ranked = (feed: FeedItem[]) => [...feed].sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+
+/** The items Home's Needs you shows before "Show more". */
+export const topNeeds = (state: RemyState, limit: number) => ranked(inboxItems(state).feed.filter((f) => !theirs(f) && !f.bundle)).slice(0, limit)
+
 export function Approvals() {
   const { confirms } = useRemyState()
   return (
@@ -347,7 +352,7 @@ export function Approvals() {
   )
 }
 
-type NeedsYouProps = { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
+type NeedsYouProps = { title?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
 
 export function NeedsYou(props: NeedsYouProps) {
   const { updates } = useRemyState()
@@ -370,7 +375,7 @@ export function NeedsYou(props: NeedsYouProps) {
   )
 }
 
-function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
+function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
@@ -380,9 +385,9 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
-  const ranked = feed.filter((f) => full || !(stream && theirs(f))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
-  const waiting = ranked.filter(theirs)
-  const forYou = ranked.filter((f) => !theirs(f))
+  const all = ranked(feed.filter((f) => full || !(stream && theirs(f))))
+  const waiting = all.filter(theirs)
+  const forYou = all.filter((f) => !theirs(f))
   const items = tab === "waiting" && waiting.length ? waiting : forYou
   useEffect(() => {
     if (!waiting.length) setTab("you")
@@ -391,10 +396,10 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, more ? main.length : limit)
-  const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
+  const count = all.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = empty && !loaded.apps
-  const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
+  const drafts = all.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
   const current = stale.feed === undefined && stale.apps === undefined
   const candidates = !current ? [] : stream ? main.slice(0, Math.min(2, limit)) : top
@@ -479,7 +484,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
             {main.length > limit && (
               <div className="ml-1.5 flex items-center gap-1">
-                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
+                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => { setMore(!more); onMore?.(!more) }} />
               </div>
             )}
           </div>
