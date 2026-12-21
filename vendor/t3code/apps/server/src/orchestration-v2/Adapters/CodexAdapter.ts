@@ -899,8 +899,8 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
 
 /**
  * Remy runs every turn as approval-required, which Codex sandboxes read-only. A run whose
- * `remySandbox` option is `workspaceWrite` may write its working copy, with no extra roots and no
- * network; approvals stay `untrusted`. Any other mode, or an explicit sandbox, is left alone.
+ * `remySandbox` option is `workspaceWrite` may write its working copy only: no extra roots, no
+ * `/tmp` or `$TMPDIR`, and no network; approvals stay `untrusted`. Any other mode, or an explicit sandbox, is left alone.
  */
 function remyTurnSandboxPolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -914,7 +914,13 @@ function remyTurnSandboxPolicy(
     return sandboxPolicy;
   }
   return getModelSelectionStringOptionValue(modelSelection, "remySandbox") === "workspaceWrite"
-    ? { type: "workspaceWrite", writableRoots: [], networkAccess: false }
+    ? {
+        type: "workspaceWrite",
+        writableRoots: [],
+        networkAccess: false,
+        excludeSlashTmp: true,
+        excludeTmpdirEnvVar: true,
+      }
     : sandboxPolicy;
 }
 

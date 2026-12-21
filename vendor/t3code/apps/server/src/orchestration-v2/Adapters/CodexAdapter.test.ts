@@ -323,6 +323,8 @@ describe("CodexAdapter runtime policy", () => {
         type: "workspaceWrite",
         writableRoots: [],
         networkAccess: false,
+        excludeSlashTmp: true,
+        excludeTmpdirEnvVar: true,
       });
       for (const value of [undefined, "readOnly", "dangerFullAccess", "workspace-write"]) {
         const params = yield* build("approval-required", value);

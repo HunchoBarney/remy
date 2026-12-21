@@ -346,3 +346,34 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
     );
   });
 });
+
+it.layer(NodeServices.layer)("CodexHomeLayout private Remy home", (it) => {
+  const resolveWith = (homePath: string, environment: NodeJS.ProcessEnv) =>
+    resolveCodexHomeLayout(decodeCodexSettings({ homePath })).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, "/home/person"),
+      Effect.provideService(HostProcess.Environment, environment),
+    );
+
+  it.effect("never resolves to the person's own ~/.codex", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const privateHome = path.resolve("/home/person/.remy-code/codex");
+      for (const homePath of [
+        "",
+        "  ",
+        "~/.codex",
+        "/home/person/.codex",
+        "/home/person/.codex/",
+      ]) {
+        const layout = yield* resolveWith(homePath, {});
+        expect(layout.sharedHomePath).toBe(privateHome);
+      }
+      const named = yield* resolveWith("~/.codex", { REMY_CODEX_HOME: "/remy/accounts/a" });
+      expect(named.sharedHomePath).toBe(path.resolve("/remy/accounts/a"));
+      const unset = yield* resolveWith("", { REMY_CODEX_HOME: "  " });
+      expect(unset.sharedHomePath).toBe(privateHome);
+      const explicit = yield* resolveWith("/remy/other", {});
+      expect(explicit.sharedHomePath).toBe(path.resolve("/remy/other"));
+    }),
+  );
+});

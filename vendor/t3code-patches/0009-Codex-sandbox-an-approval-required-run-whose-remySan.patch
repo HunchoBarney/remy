@@ -1,16 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Remy vendor <vendor@invalid>
 Date: Mon, 21 Dec 2026 08:22:39 +0000
-Subject: [PATCH 09/10] Codex sandbox: an approval-required run whose
+Subject: [PATCH 09/12] Codex sandbox: an approval-required run whose
  remySandbox option is workspaceWrite may write its working copy, with no
  extra roots or network
 
 
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-index 252a89f..29fd397 100644
+index 252a89f..6678cc0 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-@@ -296,6 +296,48 @@ describe("CodexAdapter runtime policy", () => {
+@@ -296,6 +296,50 @@ describe("CodexAdapter runtime policy", () => {
      }),
    );
  
@@ -41,6 +41,8 @@ index 252a89f..29fd397 100644
 +        type: "workspaceWrite",
 +        writableRoots: [],
 +        networkAccess: false,
++        excludeSlashTmp: true,
++        excludeTmpdirEnvVar: true,
 +      });
 +      for (const value of [undefined, "readOnly", "dangerFullAccess", "workspace-write"]) {
 +        const params = yield* build("approval-required", value);
@@ -60,17 +62,17 @@ index 252a89f..29fd397 100644
      Effect.gen(function* () {
        const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-index 8251676..97029b8 100644
+index 8251676..27a392c 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-@@ -897,6 +897,27 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
+@@ -897,6 +897,33 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
    };
  });
  
 +/**
 + * Remy runs every turn as approval-required, which Codex sandboxes read-only. A run whose
-+ * `remySandbox` option is `workspaceWrite` may write its working copy, with no extra roots and no
-+ * network; approvals stay `untrusted`. Any other mode, or an explicit sandbox, is left alone.
++ * `remySandbox` option is `workspaceWrite` may write its working copy only: no extra roots, no
++ * `/tmp` or `$TMPDIR`, and no network; approvals stay `untrusted`. Any other mode, or an explicit sandbox, is left alone.
 + */
 +function remyTurnSandboxPolicy(
 +  runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -84,14 +86,20 @@ index 8251676..97029b8 100644
 +    return sandboxPolicy;
 +  }
 +  return getModelSelectionStringOptionValue(modelSelection, "remySandbox") === "workspaceWrite"
-+    ? { type: "workspaceWrite", writableRoots: [], networkAccess: false }
++    ? {
++        type: "workspaceWrite",
++        writableRoots: [],
++        networkAccess: false,
++        excludeSlashTmp: true,
++        excludeTmpdirEnvVar: true,
++      }
 +    : sandboxPolicy;
 +}
 +
  /**
   * A run's permissions as `thread/resume` takes them. Codex continues an active goal on load with
   * the thread's last permissions, before the run's turn can set them. A load takes a sandbox mode
-@@ -985,8 +1006,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
+@@ -985,8 +1012,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
      /** The user's `model_reasoning_summary` from the Codex config, when set. */
      readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
    }) {

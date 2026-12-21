@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 08:39:58 +0000
+Subject: [PATCH 11/12] Tests: the helper always runs under Remy's built-in
+ policy and reads no policy file
+
+
+diff --git a/apps/server/src/policy/ManagedPolicy.test.ts b/apps/server/src/policy/ManagedPolicy.test.ts
+index 5b909f7..3e6b68b 100644
+--- a/apps/server/src/policy/ManagedPolicy.test.ts
++++ b/apps/server/src/policy/ManagedPolicy.test.ts
+@@ -22,6 +22,7 @@ import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
+ import * as ManagedPolicy from "./ManagedPolicy.ts";
+ import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
+ import { listManageableSettings } from "./managedSettings.ts";
++import { REMY_POLICY } from "./remyPolicy.ts";
+ 
+ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
+   const loadFrom = (contents: string | undefined) =>
+@@ -608,3 +609,23 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
+       }),
+   );
+ });
++
++it.layer(NodeServices.layer)("ManagedPolicy.layer", (it) => {
++  it.effect("always runs under Remy's built-in policy and reads no policy file", () =>
++    Effect.gen(function* () {
++      const policy = yield* ManagedPolicy.ManagedPolicy;
++      assert.strictEqual(policy.path, "remy:built-in");
++      assert.deepEqual(policy.document, REMY_POLICY);
++      const limits = policy.summary?.limits;
++      assert.strictEqual(limits?.maxRuntimeMode, "approval-required");
++      assert.deepEqual(limits?.clients, ["desktop"]);
++      assert.strictEqual(limits?.connect, false);
++      assert.deepEqual(limits?.providers?.allowedDrivers, [ProviderDriverKind.make("codex")]);
++      assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
++      assert.isDefined(
++        disallowedDriverReason(policy.summary, ProviderDriverKind.make("claudeAgent")),
++      );
++      assert.include(policy.summary?.lockedSettings ?? [], "defaultRuntimeMode");
++    }).pipe(Effect.provide(ManagedPolicy.layer)),
++  );
++});

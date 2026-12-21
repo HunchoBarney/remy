@@ -22,6 +22,7 @@ import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ManagedPolicy from "./ManagedPolicy.ts";
 import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
 import { listManageableSettings } from "./managedSettings.ts";
+import { REMY_POLICY } from "./remyPolicy.ts";
 
 it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
   const loadFrom = (contents: string | undefined) =>
@@ -606,5 +607,25 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
           "Cover every limits.providers.instances field in apps/server/src/policy/fixtures/current.json.",
         );
       }),
+  );
+});
+
+it.layer(NodeServices.layer)("ManagedPolicy.layer", (it) => {
+  it.effect("always runs under Remy's built-in policy and reads no policy file", () =>
+    Effect.gen(function* () {
+      const policy = yield* ManagedPolicy.ManagedPolicy;
+      assert.strictEqual(policy.path, "remy:built-in");
+      assert.deepEqual(policy.document, REMY_POLICY);
+      const limits = policy.summary?.limits;
+      assert.strictEqual(limits?.maxRuntimeMode, "approval-required");
+      assert.deepEqual(limits?.clients, ["desktop"]);
+      assert.strictEqual(limits?.connect, false);
+      assert.deepEqual(limits?.providers?.allowedDrivers, [ProviderDriverKind.make("codex")]);
+      assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
+      assert.isDefined(
+        disallowedDriverReason(policy.summary, ProviderDriverKind.make("claudeAgent")),
+      );
+      assert.include(policy.summary?.lockedSettings ?? [], "defaultRuntimeMode");
+    }).pipe(Effect.provide(ManagedPolicy.layer)),
   );
 });
