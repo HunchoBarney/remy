@@ -643,10 +643,13 @@ export class RemyClient {
     const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${request}` : request)
     if (this.heldForStale(message)) return id
     if (message.type === "apps.connect") {
-      if (this.state.connection !== "online") return id
+      target ??= "connect-" + message.slug
+      if (this.state.connection !== "online") {
+        this.fail(target, "Can't reach Remy's servers. It retries on its own; try again once it's back.")
+        return id
+      }
       this.cancelSignIns(message.slug)
       this.appSignIns.set(id, message.slug)
-      target ??= "connect-" + message.slug
     }
     if (message.type === "open") target = "open"
     if (target) {

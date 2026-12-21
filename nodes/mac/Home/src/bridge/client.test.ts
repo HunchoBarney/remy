@@ -116,6 +116,22 @@ describe("RemyClient", () => {
     expect(outbound.filter((m) => m.type === "open").map((m) => m.target)).toEqual([other, current].map((id) => "https://example.com/" + id))
   })
 
+  it.each(["offline", "connecting"] as const)("says why an app sign-in pressed while %s didn't go out", (state) => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "connection", state })
+    const sent = outbound.length
+    client.send({ type: "apps.connect", slug: "slack" }, "settings")
+    client.connectApp("gmail")
+    expect(outbound.slice(sent).filter((m) => m.type === "apps.connect")).toEqual([])
+    expect(client.state.errors.settings).toMatch(/Can't reach Remy's servers/)
+    expect(client.state.errors["connect-gmail"]).toMatch(/Can't reach Remy's servers/)
+    push({ type: "connection", state: "online" })
+    client.connectApp("gmail")
+    expect(outbound.filter((m) => m.type === "apps.connect").map((m) => "slug" in m && m.slug)).toEqual(["gmail"])
+    expect(client.state.errors["connect-gmail"]).toBeUndefined()
+  })
+
   it("sends only the chosen mail action and blocks a second choice until the matching response", async () => {
     const { client, push, outbound } = harness()
     const suggestion = { id: "invite", kind: "offer", title: "Open house", at: 1, mail_actions: [{ kind: "rsvp", label: "RSVP" }, { kind: "calendar", label: "Add to Calendar" }] }
