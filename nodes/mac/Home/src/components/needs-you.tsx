@@ -76,7 +76,7 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       {(main || asksForAToDo(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
-          {main && <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
+          {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
         </RowActions>
       )}
     </PressRow>
@@ -89,7 +89,7 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
   return (
     <Collapsible>
       <CollapsibleTrigger asChild>
-        <button className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button data-live className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="flex shrink-0 gap-1">{apps.slice(0, 3).map((a) => <AppLogo key={a} src={byApp.get(a)?.logo ?? logoOf(a)} name={a} className="size-4 rounded-[4px]" />)}</span>
           <span className="min-w-0 flex-1 truncate text-body text-muted-foreground"><span className="font-medium text-foreground tabular">{items.length} updates</span> · {apps.map((a) => byApp.get(a)?.name ?? appName(a).replace(/^./, (c) => c.toUpperCase())).join(", ")}</span>
           <ChevronRight className="size-3.5 shrink-0 text-faint transition-transform duration-200 group-data-[state=open]/b:rotate-90" />
@@ -129,6 +129,7 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
           {main && (
             <Button
+              data-live={main.action !== "rsvp" || undefined}
               size="xs"
               variant="secondary"
               className="rounded-full px-2.5"
@@ -153,7 +154,7 @@ const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() +
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const client = useClient()
-  const { errors, writing, replyEdits } = useRemyState()
+  const { errors, writing, replyEdits, stale } = useRemyState()
   const to = item.from?.name ?? name
   const target = `feed-${item.id}`
   const drafting = item.draft === undefined && askedFor(client).has(item.id) && writing["auto-drafts"]
@@ -179,20 +180,20 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           </div>
         )
       ) : (
-        <button onClick={editAt} aria-label={`Edit the draft to ${to}: ${draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button data-live onClick={editAt} aria-label={`Edit the draft to ${to}: ${draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="line-clamp-2">{draft}</span>
         </button>
       )}
       <div className="mt-auto flex w-full justify-end pt-2">
         <RowActions>
           {asksForAToDo(item) && <AddToDo item={item} look="short" />}
-          <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" disabled={writing[target]} onClick={later}>Not now</Button>
+          <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground aria-disabled:opacity-50" disabled={writing[target]} aria-disabled={stale.feed !== undefined} onClick={later}>Not now</Button>
           {(draft === undefined && !drafting) || item.maybe_sent ? (
-            <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
+            <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
           ) : (
             <>
-              <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
-              <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
+              <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
+              <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={stale.feed !== undefined || drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
             </>
           )}
         </RowActions>
@@ -236,7 +237,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         {(main || asksForAToDo(item)) && (
           <RowActions className="ml-auto">
             {asksForAToDo(item) && <AddToDo item={item} />}
-            {main && <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
+            {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
           </RowActions>
         )}
       </div>
@@ -356,7 +357,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     unasked.forEach((id) => asked.add(id))
     void client.write({ type: "feed.draft", items: unasked }, "auto-drafts", "feed")
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, connection, writing["auto-drafts"], unasked.join()])
+  }, [client, connection, stale.feed, writing["auto-drafts"], unasked.join()])
   const draftAll = () => {
     if (!current || review || !drafts.length) return
     const batch = drafts.slice(0, DRAFT_BATCH)
@@ -379,14 +380,14 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
       title={title}
       action={
         <span className="flex flex-wrap items-center gap-2 text-small text-muted-foreground">
-          {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
+          {tab === "you" && drafts.length > 1 && <Button disabled={!current} size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
           {loaded.feed && waiting.length > 0 ? (
-            <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
+            <ToggleGroup data-live type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
               <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
               <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
           ) : !stream && loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
-          {onSeeAll && <Button size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
+          {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
       }
     >
@@ -435,12 +436,12 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
             {main.length > limit && (
               <div className="ml-1.5 flex items-center gap-1">
-                <ShowMore hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
+                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
               </div>
             )}
           </div>
         )}
-        {!stream && connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
+        {!stream && connection !== "offline" && stale.feed === undefined && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
         {connection !== "offline" && checkingApps && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
         {full && partial.length > 0 && (
           <div className="space-y-1 pt-1">

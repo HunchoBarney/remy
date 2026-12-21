@@ -140,6 +140,8 @@
   .day-next { order: 2; margin-top: 6px; }
   .day-grid { order: 3; flex: none; height: 339px; }
   .day-todos { order: 5; max-height: none; overflow: visible; }
+  .day-column > [data-stale-line="calendar"] { order: 2; }
+  .day-column > [data-stale-line="tasks"] { order: 5; }
   .day-decisions { order: 4; }
   .day-decisions [data-item] p:not(:first-child) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; white-space: normal; }
 }

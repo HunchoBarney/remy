@@ -14,7 +14,6 @@ import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
 
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
-const homeParts = ["feed", "apps", "suggestions", "tasks", "calendar"] as const
 
 function Checks() {
   const client = useClient()
@@ -29,6 +28,7 @@ function Checks() {
   return checks.map(({ key, name, retry }) => {
     if (!errors[`load-${key}`] && !(key === "feed" && partial.length)) return null
     const at = stale[key]
+    if (at !== undefined && !(key === "feed" && partial.length)) return null
     return (
       <div key={key} role="status" className="flex items-center justify-between gap-2 px-3 text-small">
         <span className="min-w-0 wrap-anywhere">Couldn’t check {name}{at !== undefined && <span className="text-muted-foreground"> · Last updated {ago(at)}</span>}</span>
@@ -76,10 +76,10 @@ export function HomeStream({ go, needsConnect, limit }: { go: Navigate; needsCon
       <div className="day-decisions">
         <Checks />
         <ScanStatus />
-        <Fresh parts={["feed", "apps"]}>
-          <NeedsYou stream decisions={slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} />
-          {needsConnect && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
-        </Fresh>
+        <StaleLine parts={["apps"]} />
+        <StaleLine parts={["feed"]} />
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
+        {needsConnect && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || CodeHome || BotWork) && (
           <Section title="Working on" className="day-optional" action={live.length > 1
             ? <Button size="xs" variant="ghost" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>{CodeHome || BotWork ? "Stop Remy runs" : "Stop all"}</Button>
@@ -92,10 +92,10 @@ export function HomeStream({ go, needsConnect, limit }: { go: Navigate; needsCon
             </div>
           </Section>
         )}
+        <StaleLine parts={["suggestions"]} />
         <Fresh parts={["suggestions"]}><Proactive ready={ready} limit={1} onChat={() => go("chat")} /></Fresh>
-        <Fresh parts={["feed", "apps"]}><WaitingOn go={go} /></Fresh>
+        <Fresh parts={["feed"]}><WaitingOn go={go} /></Fresh>
       </div>
-      <StaleLine parts={homeParts} />
     </>
   )
 }

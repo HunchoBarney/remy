@@ -15,7 +15,7 @@ import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
 import { useMediaQuery } from "@/hooks/use-media-query"
-import { Fresh } from "@/components/stale"
+import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf } from "@/lib/format"
@@ -125,7 +125,7 @@ function useDay() {
   const hidden = new Set(calendar?.calendars.filter((c) => !c.shown).map((c) => c.id))
   const visible = agenda.filter((item) => !item.calendar || !hidden.has(item.calendar))
   const connected = apps.some((a) => a.status === "connected")
-  const needsConnect = connection !== "offline" && loaded.apps && !connected && confirms.length === 0 && feed.length === 0
+  const needsConnect = connection !== "offline" && loaded.apps && stale.apps === undefined && !connected && confirms.length === 0 && feed.length === 0
   const ready = connection === "online" && stale.calendar === undefined && calendar && !calendar.loading && !errors["load-calendar"] && calendar.from <= next.now && calendar.to >= next.now
   const { minutes, departure, until } = dayWindow(ready ? next.left : [], travel, next.now)
   return { agenda: visible, needsConnect, next, minutes, departure, until }
@@ -198,11 +198,11 @@ export function DayTimeline() {
               return (
                 <Popover key={block.id} open={more === block.id} onOpenChange={(open) => setMore(open ? block.id : null)}>
                   <PopoverTrigger asChild>
-                    <button aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ top, height: Math.max(22, y(block.end) - top - 2), ...col(block.column, block.columns) }}>
+                    <button data-live aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ top, height: Math.max(22, y(block.end) - top - 2), ...col(block.column, block.columns) }}>
                       +{block.events.length}
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" side="right" aria-label="More meetings" className="max-h-(--radix-popover-content-available-height) w-64 gap-0 overflow-y-auto p-1.5 motion-reduce:animate-none">
+                  <PopoverContent data-live align="start" side="right" aria-label="More meetings" className="max-h-(--radix-popover-content-available-height) w-64 gap-0 overflow-y-auto p-1.5 motion-reduce:animate-none">
                     {block.events.map((e) => (
                       <PressRow key={e.id} label={`${e.title} at ${timeOf(e.start)}`} onPress={() => { setMore(null); openDetail({ kind: "event", id: e.id }) }} className="items-center gap-2 px-2 py-1.5">
                         <span className="size-2 shrink-0 rounded-full" style={{ background: colors.get(e.calendar) ?? "#507EEC" }} />
@@ -262,6 +262,7 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
         </div>
       </header>
       <aside className="day-column">
+        <StaleLine parts={["calendar"]} />
         <Fresh parts={["calendar"]}>
           <div className="day-next">
             <NextEvent next={next} />
@@ -282,6 +283,7 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
           </div>
           <DayTimeline />
         </Fresh>
+        <StaleLine parts={["tasks"]} />
         <Fresh parts={["tasks"]}><ToDo go={go} /></Fresh>
       </aside>
       <div className="day-work @container/home">

@@ -245,7 +245,7 @@ export function Proactive({ limit = 3, cards, onChat, ready }: { limit?: number;
           ))}
         </AnimatePresence>
       </ul>
-      <ShowMore allowWhileStale={!cards} className="mt-1 ml-1.5" hidden={sourced.length - limit} open={all} onToggle={() => setAll(!all)} />
+      <ShowMore allowWhileStale className="mt-1 ml-1.5" hidden={sourced.length - limit} open={all} onToggle={() => setAll(!all)} />
     </Section>
   )
 }
