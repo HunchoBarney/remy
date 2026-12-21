@@ -469,6 +469,16 @@ export class RemyClient {
     this.send({ type: "apps.connect", slug }, "connect-" + slug)
   }
 
+  private attemptFor(id: string) {
+    return Object.entries(this.state.connectingApps).find(([, attempt]) => attempt.id === id)?.[0]
+  }
+
+  /** A sign-in whose request failed or timed out before its URL arrived is over. */
+  private retireAttempt(id: string) {
+    const slug = this.attemptFor(id)
+    if (slug) this.attempt(slug)
+  }
+
   /** Retires sign-ins still waiting for their URL, so a late one can't open over a later attempt. */
   private cancelSignIns(slug?: string) {
     for (const [app, attempt] of Object.entries(this.state.connectingApps)) {
@@ -899,7 +909,7 @@ export class RemyClient {
           this.release(target)
           if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
           if (message.type === "apps.remove") return this.removeFailed(id, undefined, true)
-          if (target.startsWith("connect-")) this.attempt(target.slice(8))
+          this.retireAttempt(id)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
           const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
@@ -1262,10 +1272,14 @@ export class RemyClient {
       return
     }
     if (message.type === "apps" && Array.isArray(message.apps)) {
-      for (const app of message.apps) if (app.status === "connected" && this.state.connectingApps[app.slug]?.startedEmpty) this.cancelSignIns(app.slug)
+      for (const app of message.apps) if (app.status === "connected" && !app.accounts) this.cancelSignIns(app.slug)
       const linked = message.apps.some((app) => app.slug === "gmail" && app.status === "connected")
       if (!id && !linked) {
-        if (![...this.pending.values()].includes("load-apps")) this.loadApps()
+        if (message.apps.some(a => this.state.connectingApps[a.slug] && added(a, this.state.apps.find(prev => prev.slug === a.slug)) !== undefined)) {
+          const present = new Set(message.apps.map(a => a.slug))
+          this.inventory({ ...message, apps: [...this.state.apps.filter(a => !present.has(a.slug)), ...message.apps] })
+          this.loadApps()
+        } else if (![...this.pending.values()].includes("load-apps")) this.loadApps()
         return
       }
     }
@@ -1292,7 +1306,7 @@ export class RemyClient {
       }
     }
     this.apply(message)
-    if (message.type === "error" && target?.startsWith("connect-")) this.attempt(target.slice(8))
+    if (message.type === "error" && id) this.retireAttempt(id)
     this.markFresh(message)
     if (refresh) this.refreshCalendar()
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
@@ -1607,10 +1621,9 @@ export class RemyClient {
         if (message.id !== this.linking) return
         return this.set({ deviceCode: message.code && message.url?.startsWith("https://") ? { code: message.code, url: message.url, expires_at: message.expires_at ?? Date.now() + 600_000 } : { error: message.error ?? "unavailable" } })
       case "apps.connect": {
-        const target = this.pending.get(message.id)
         this.pending.delete(message.id)
-        const slug = target?.slice(8)
-        if (!slug || s.connectingApps[slug]?.id !== message.id || s.connection !== "online") return
+        const slug = this.attemptFor(message.id)
+        if (!slug || s.connection !== "online") return
         if (!message.url?.startsWith("https://") || message.error) {
           this.attempt(slug)
           return this.set({ link: { name: message.name, error: message.error ?? "unavailable", at: Date.now() } })
