@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   push:
     branches: [main]
   workflow_dispatch:
@@ -13,7 +14,8 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
-  cancel-in-progress: true
+  # A newer push, or closing the pull request, stops the run before it. A run on main finishes, and only the newest waits.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -24,7 +26,7 @@ env:
 jobs:
   changes:
     name: changes
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -248,11 +250,12 @@ jobs:
       - name: Vitest
         run: corepack pnpm test
 
+  # A draft waits for this until it is marked ready: GitHub has few Macs to give.
   swift:
     name: swift
     needs: changes
     if: >-
-      !cancelled() && (
+      !cancelled() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && (
         (github.event_name == 'workflow_dispatch' && !inputs.source-pins) ||
         (needs.changes.result == 'success' && needs.changes.outputs.swift == 'true')
       )

@@ -1,7 +1,11 @@
 name: code-server
 
+# Pull requests build and test the helper on Linux only: GitHub has few Macs to give, and two of these jobs per push
+# kept the Mac app's own tests waiting. Main runs both. If a change is about macOS itself (the build script, signing,
+# the bundled Codex), run this workflow by hand on its branch, which includes the Mac.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'vendor/**'
       - 'nodes/mac/CodeServer/**'
@@ -18,7 +22,8 @@ on:
 
 concurrency:
   group: code-server-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push, or closing the pull request, stops the run before it. A run on main finishes, and only the newest waits.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -31,7 +36,7 @@ env:
 jobs:
   vendor-check:
     name: vendor-check
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -46,11 +51,11 @@ jobs:
 
   helper:
     name: helper (${{ matrix.os }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -130,11 +135,11 @@ jobs:
 
   adapter:
     name: adapter (${{ matrix.os }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
