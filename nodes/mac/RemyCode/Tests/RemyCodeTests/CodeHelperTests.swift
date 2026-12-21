@@ -32,6 +32,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     /// auth.disconnect goes unanswered until `answerDisconnect()`.
     var holdDisconnect = false
     private var heldDisconnect: Int?
+    /// auth.connect goes unanswered until `answerConnect()`.
+    var holdConnect = false
+    private var heldConnect: Int?
     private var exitedFlag = false
     private(set) var terminations = 0
 
@@ -67,7 +70,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         case "thread.forget":
             if holdForget { return lock.withLock { heldForget = id } }
             reply(id, ["forgotten": true])
-        case "auth.connect": reply(id, ["url": signInURL])
+        case "auth.connect":
+            if holdConnect { return lock.withLock { heldConnect = id } }
+            reply(id, ["url": signInURL])
         case "auth.disconnect":
             if holdDisconnect { return lock.withLock { heldDisconnect = id } }
             event("auth", ["state": "signedOut"])
@@ -77,6 +82,11 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             if shutdownConfirms, exitsAfterShutdown { lock.withLock { exitedFlag = true } }
         default: error(id, "unsupported")
         }
+    }
+
+    func answerConnect() {
+        guard let id = lock.withLock({ heldConnect }) else { return }
+        reply(id, ["url": signInURL])
     }
 
     func answerDisconnect() {
@@ -830,27 +840,31 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await sessions.snapshot.codex == .unavailable)
 }
 
-@Test func aSecondConnectWhileSignInIsPendingReopensTheSamePageWithoutANewFlow() async throws {
+@Test func twoConnectsNeverOverlapAndALaterOneAsksTheHelperAgain() async throws {
     let trial = try Trial()
     defer { try? FileManager.default.removeItem(at: trial.directory) }
     let fake = FakeHelper()
     fake.auth = ["state": "signedOut"]
+    fake.holdConnect = true
     let helper = CodeHelper(channel: fake)
     let hello = try await helper.start()
     let opened = Opened()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
                                     pick: { trial.project }, confirm: { _ in true }, open: { await opened.add($0) })
-    try await perform(sessions, ["type": "connect"])
+    let revision = await sessions.snapshot.revision
+    let first = Task { try await sessions.perform(request(["type": "connect"], revision: revision)) }
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("auth.connect").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "connect"], revision: revision))
+    }
+    #expect(fake.calls("auth.connect").count == 1, "no second sign-in starts while one is on its way")
+    fake.answerConnect()
+    _ = try await first.value
+    fake.holdConnect = false
     fake.signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy&state=second"
     try await perform(sessions, ["type": "connect"])
-    #expect(fake.calls("auth.connect").count == 1, "one sign-in flow at a time")
-    #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy"])
-    fake.event("auth", ["state": "connected", "account": "ChatGPT Plus"])
-    _ = try await until(sessions) { $0.codex == .ready }
-    try await perform(sessions, ["type": "disconnect"])
-    _ = try await until(sessions) { $0.codex == .signedOut }
-    try await perform(sessions, ["type": "connect"])
-    #expect(fake.calls("auth.connect").count == 2, "a finished sign-in leaves nothing pending")
-    #expect(await opened.urls.last?.query == "client_id=remy&state=second")
+    #expect(fake.calls("auth.connect").count == 2, "the helper decides: it joins a live flow or starts a fresh one")
+    #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy&state=second"])
     #expect(await sessions.close())
 }
