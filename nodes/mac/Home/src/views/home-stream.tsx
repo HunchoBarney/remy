@@ -20,10 +20,10 @@ function Checks() {
   const { apps, errors, partial, connection, stale } = useRemyState()
   if (connection !== "online") return null
   const checks = [
-    { key: "calendar", name: "Calendar", retry: () => client.refreshCalendar() },
+    { key: "calendar", name: "Calendar", retry: () => client.refreshCalendar(true) },
     { key: "tasks", name: "Tasks", retry: () => client.refreshTasks() },
     { key: "apps", name: "Connected apps", retry: () => client.loadApps() },
-    { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed() },
+    { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed(false, true) },
   ] as const
   return checks.map(({ key, name, retry }) => {
     if (!errors[`load-${key}`] && !(key === "feed" && partial.length)) return null

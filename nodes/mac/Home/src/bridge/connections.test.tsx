@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppBrowser } from "@/components/app-browser"
 import { NeedsYou } from "@/components/needs-you"
 import { StatusLine } from "@/components/status-line"
+import { HomeStream } from "@/views/home-stream"
 import { RemyClient } from "./client"
 import type { Inbound, Outbound } from "./types"
 
@@ -345,12 +346,15 @@ describe("verified removal", () => {
     expect(client.state.calendarGrid?.calendars.map(c => c.id)).toEqual(["home-cal"])
   })
 
-  it("keeps a missed read visible in the Home stream when nothing else needs you", () => {
-    const { push, last, list } = harness(<NeedsYou stream />)
-    list([{ ...gmail, accounts: [personal] }])
-    push({ type: "feed", id: last("feed.get").id, items: [], checks: [{ slug: "gmail", key: personal.key, checked_at: Date.now(), status: "failed" }] })
-    expect(document.body.textContent).toContain("Couldn't check")
-    expect([...document.querySelectorAll("button")].some(b => b.textContent === "Retry")).toBe(true)
+  it("retries a missed Home stream read past incomplete cache", () => {
+    const { push, last, list, sent } = harness(<HomeStream go={() => {}} needsConnect={false} limit={5} />)
+    list([{ ...gmail, accounts: [personal] }, calendar])
+    push({ type: "error", id: last("calendar.get").id, error: "Timed out" })
+    push({ type: "feed", id: last("feed.get").id, items: [], partial: ["gmail"] })
+    act(() => (document.querySelector('button[aria-label="Retry calendar"]') as HTMLButtonElement).click())
+    act(() => (document.querySelector('button[aria-label="Retry feed"]') as HTMLButtonElement).click())
+    expect(last("calendar.get")).toMatchObject({ retry: true })
+    expect(sent.filter(m => m.type === "feed.get").at(-1)).toMatchObject({ retry: true })
   })
 
   it("drops an in-flight Remove from the previous Home when a new Home lists the same key", () => {

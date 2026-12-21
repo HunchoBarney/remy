@@ -393,7 +393,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     return () => window.removeEventListener("remy:draft-all", open)
   })
   const enter = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: spring, className: "overflow-hidden" } as const
-  if (stream && empty && !incomplete.size && (loaded.feed || connection === "offline" || errors["load-feed"])) {
+  if (stream && empty && (loaded.feed || connection === "offline" || errors["load-feed"])) {
     return decisions ? <Section title={title} className="day-optional"><div data-live className="day-slot">{decisions}</div></Section> : null
   }
   return (
@@ -457,7 +457,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
           </div>
         )}
         {connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
-        {connection !== "offline" && incomplete.size > 0 && (
+        {!stream && connection !== "offline" && incomplete.size > 0 && (
           <div role="status" className="space-y-1 pt-1">
             {[...incomplete].map(([id, read]) => (
               <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
