@@ -931,7 +931,7 @@ export class Feed {
   }
 
   async scanMail(sources: readonly MailSource[], deadline?: AbortSignal, recentOnly = false,
-    authorization?: { cancel: AbortSignal; current: () => Promise<boolean> }): Promise<boolean> {
+    authorization?: { cancel: AbortSignal; current: () => Promise<boolean>; progress?: (mailbox: string, read: number) => void }): Promise<boolean> {
     const current = this.current();
     const partial = await Promise.all(sources.map((account) => {
       if (account.allowed?.() === false) return true;
@@ -944,7 +944,7 @@ export class Feed {
       if (!recentOnly && cached && !cached.value.recentOnly && now - cached.at < HOME_MAIL_REFRESH_MS) {
         return Promise.resolve(incompleteRead(cached.value));
       }
-      const reading = scanHomeMail(account.run, now, { deadline, recentOnly, cancel: authorization?.cancel }).then(async (scan) => {
+      const reading = scanHomeMail(account.run, now, { deadline, recentOnly, cancel: authorization?.cancel, progress: (read) => authorization?.progress?.(account.key, read) }).then(async (scan) => {
         if (authorization && (authorization.cancel.aborted || !await authorization.current() || authorization.cancel.aborted)) return true;
         if (!current(`gmail:${account.key}:`) || account.allowed?.() === false) return true;
         const { messages, pages, requests, read, partial, ms } = scan;
