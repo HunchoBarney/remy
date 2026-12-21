@@ -39,7 +39,7 @@ export async function scanHomeMail(run: ScanRead, now: number,
   let requests = 0;
   let recentCount = 0;
   let olderCount = 0;
-  const read = async (query: string, maxPages: number, progress?: (read: number) => void) => {
+  const read = async (query: string, maxPages: number, progress?: (read: number) => void, more: () => boolean = () => true) => {
     const seen = new Set<string>();
     let invalid = false;
     const found = await scanAll(async (tool, args, signal) => {
@@ -56,7 +56,7 @@ export async function scanHomeMail(run: ScanRead, now: number,
       items: rows,
       next: (page) => {
         const next = cursor(page);
-        if (next && seen.has(next)) { invalid = true; return undefined; }
+        if (next && (!more() || seen.has(next))) { invalid = true; return undefined; }
         if (next) seen.add(next);
         return next;
       },
@@ -72,12 +72,13 @@ export async function scanHomeMail(run: ScanRead, now: number,
     const first = await read(window(from, until), 1, progress);
     if (first.stopped !== "limit") return first;
     const size = (until - from) / STRETCHES;
+    let pages = 0;
     const counts = Array<number>(STRETCHES).fill(0);
     const stretches = await Promise.all(counts.map((_, n) => read(window(from + Math.floor(n * size), n === STRETCHES - 1 ? until : from + Math.floor((n + 1) * size) + 1),
-      RECENT_PAGES / STRETCHES, (count) => {
+      RECENT_PAGES, (count) => {
         counts[n] = count;
         progress(Math.max(first.scanned, counts.reduce((sum, one) => sum + one, 0)));
-      })));
+      }, () => ++pages <= RECENT_PAGES - STRETCHES)));
     const items = [...new Map([first, ...stretches].flatMap((one) => one.items).map((row) => [id(row), row])).values()];
     return { ...first, items, scanned: items.length, pages: stretches.reduce((sum, { pages }) => sum + pages, first.pages), partial: stretches.some(({ partial }) => partial) };
   };

@@ -112,6 +112,13 @@ test("a busy mailbox's first scan reads the whole window in stretches at once, m
   assert.equal(counts[0], 50);
   assert.ok(counts.at(-1)! >= 430);
   assert.deepEqual(counts, counts.toSorted((a, b) => a - b));
+  const today = all.map((row, n) => ({ ...row, messageTimestamp: new Date(NOW - n * 120_000).toISOString() }));
+  const uneven = await scanHomeMail(run(today), NOW, { recentOnly: true });
+  assert.deepEqual([uneven.read, uneven.partial], [430, false]);
+  requests = 0;
+  const huge = await scanHomeMail(run(Array.from({ length: 4_000 }, (_, n) => message("h" + n, "Note", n * 14 / 4_000, "lee@example.test"))), NOW, { recentOnly: true });
+  assert.equal(huge.partial, true);
+  assert.ok(huge.read >= 1_900 && requests <= 41, `${huge.read} read in ${requests} requests`);
   requests = 0;
   const quiet = await scanHomeMail(run(all.slice(0, 20)), NOW, { recentOnly: true });
   assert.deepEqual([quiet.read, quiet.partial, requests], [20, false, 1]);
