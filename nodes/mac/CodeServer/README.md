@@ -27,7 +27,7 @@ npm run typecheck   # tsc against the vendored contracts
 npm run build       # dist/remy-code-server-adapter.mjs, one ESM file
 npm test            # node --test: unit tests and the end-to-end suite
 node test/measure-idle.mjs 30   # idle RSS and CPU of the whole process tree
-node test/smoke-helper.mjs <staged-helper>/remy-code-server   # the bundle through the helper's --remy-adapter entry
+node test/smoke-helper.mjs <staged-helper>/remy-code-server   # the staged helper, spawned as Swift spawns it
 ```
 
 CI (`.github/workflows/code-server.yml`) runs the `adapter` job on ubuntu-24.04 and macos-26: the vendor install, `vp pack`, then `npm ci`, `npm run typecheck`, `npm run build` and `npm test` here. The `helper` job stages this bundle beside the executable with `--adapter` and runs `test/smoke-helper.mjs` against it.
@@ -42,14 +42,14 @@ Swift spawns the shipped helper once per signed-in account:
 remy-code-server --base-dir <dir> --allowed-root <path> [--allowed-root <path> ...]
 ```
 
-Inside the helper, `remy-code-server --remy-adapter <args>` imports `remy-code-server-adapter.mjs` from the same folder. The adapter reads its arguments after `--remy-adapter` and starts T3 as `process.execPath` with T3's own arguments. Run directly, it takes the same arguments:
+The shipped executable runs the adapter: with patch 0015, `remy-code-server <args>` imports `remy-code-server-adapter.mjs` from the folder of the real executable (symlinks resolved), and the adapter reads its arguments after the internal `--remy-adapter` marker. It starts T3 as the same executable, `process.execPath --remy-t3` followed by T3's own arguments; without `--remy-t3` the executable never serves T3. In the Mac app the folder is `Contents/Resources/CodeServer`, and `Contents/MacOS/remy-code-server` is a symlink to it, so `Bundle.main.url(forAuxiliaryExecutable:)` finds it. Run directly, the adapter takes the same arguments:
 
 ```
 node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
   [--server-entry <path>] [--idle-exit-seconds <n>]
 ```
 
-- `--server-entry`: how to start T3. A `.mjs` or `.js` file runs with this Node (in development, `vendor/t3code/apps/server/dist/bin.mjs`). Anything else is run as an executable. The default is `process.execPath`, which is the T3 executable inside the shipped helper.
+- `--server-entry`: how to start T3. A `.mjs` or `.js` file runs with this Node (in development, `vendor/t3code/apps/server/dist/bin.mjs`). Anything else is run as a helper executable, with `--remy-t3`. The default is `process.execPath --remy-t3`, the helper's own executable.
 - `--idle-exit-seconds`: defaults to 120. 0 turns idle exit off.
 
 T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. Its stdin is a pipe that the adapter holds open and never writes, and its environment has `REMY_EXIT_ON_STDIN_CLOSE=1`. With U2's patch, T3 exits on that end of input, so a SIGKILLed adapter takes T3 down with it. The adapter sets that variable only on T3's environment and never reads or needs it itself. T3's environment also drops any inherited `CODEX_HOME`, because T3's agent-session scanner would follow it; the managed Codex home comes from `REMY_CODEX_HOME` or its default. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
@@ -114,4 +114,4 @@ Almost all idle CPU is T3's own (up to 3.4%); the adapter uses 0–0.6%. `hello`
 ## From U2 (vendor)
 
 - **Sandbox per turn.** Patch 0009 reads `remySandbox` under `approval-required` only: `workspaceWrite` becomes `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` and anything else read-only, with `approvalPolicy:"untrusted"` either way. The end-to-end test checks the frames the fake Codex received.
-- **Parent watch.** Patch 0010 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`, and adds the hidden `--remy-adapter` entry that loads `remy-code-server-adapter.mjs` from beside the executable.
+- **Parent watch.** Patch 0010 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`, and adds the `--remy-adapter` entry that loads `remy-code-server-adapter.mjs` from beside the executable. Patch 0015 makes that entry the default for the single executable and puts T3 behind `--remy-t3`.

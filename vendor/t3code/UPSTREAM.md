@@ -80,3 +80,4 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0012-Tests-Codex-never-resolves-to-the-person-s-own-.code.patch`
 - `0013-Codex-permissions-refuse-every-turn-time-permission-.patch`
 - `0014-Sign-in-URL-no-login_hint-or-id_token_hint-so-no-ide.patch`
+- `0015-Entry-the-shipped-helper-runs-the-adapter-by-default.patch`

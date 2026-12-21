@@ -48,7 +48,7 @@ const run = async (how) => {
   const port = await freePort();
   const baseDir = mkdtempSync(join(tmpdir(), "code-server-parent-"));
   const args = [
-    ...(command === process.execPath ? [entry] : []),
+    ...(command === process.execPath ? [entry] : ["--remy-t3"]),
     "--mode", "desktop", "--host", "127.0.0.1", "--port", String(port),
     "--no-browser", "--base-dir", baseDir, "--bootstrap-fd", "3",
   ];

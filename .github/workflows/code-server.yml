@@ -5,12 +5,14 @@ on:
     paths:
       - 'vendor/**'
       - 'nodes/mac/CodeServer/**'
+      - 'nodes/mac/scripts/build-code-server.sh'
       - '.github/workflows/code-server.yml'
   push:
     branches: [main]
     paths:
       - 'vendor/**'
       - 'nodes/mac/CodeServer/**'
+      - 'nodes/mac/scripts/build-code-server.sh'
       - '.github/workflows/code-server.yml'
   workflow_dispatch:
 
@@ -62,31 +64,36 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Install the server's workspace closure
+      - name: Build the helper as make app does (pinned Node, bundle check, hello and shutdown)
+        working-directory: nodes/mac
         run: |
           echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
-          npx --yes "pnpm@$PNPM_VERSION" install --frozen-lockfile --ignore-scripts \
-            --store-dir "$RUNNER_TEMP/pnpm-store" --filter 't3...' --filter '@t3tools/scripts'
-      - name: Build the adapter bundle
-        working-directory: nodes/mac/CodeServer
+          export npm_config_store_dir="$RUNNER_TEMP/pnpm-store"
+          scripts/build-code-server.sh "$RUNNER_TEMP/helper" "$RUNNER_TEMP/vendor"
+      - name: Swift's arguments run the adapter; T3 runs only behind --remy-t3
         run: |
-          npm ci
-          npm run build
-      - name: Build the helper
-        run: node ../scripts/stage-code-server.mjs --out "$RUNNER_TEMP/helper" --adapter ../../nodes/mac/CodeServer/dist/remy-code-server-adapter.mjs
-      - name: The helper carries none of the code the patch series removes
-        run: node ../scripts/check-helper-bundle.mjs "$RUNNER_TEMP/helper"
-      - name: The hidden adapter entry runs the adapter beside the executable
-        run: |
+          helper="$RUNNER_TEMP/helper/remy-code-server"
           adapter="$RUNNER_TEMP/helper/remy-code-server-adapter.mjs"
           mv "$adapter" "$adapter.real"
           printf 'console.log(["adapter-loaded", ...process.argv.slice(2)].join(" "));\n' > "$adapter"
-          out="$("$RUNNER_TEMP/helper/remy-code-server" --remy-adapter probe)"
+          out="$("$helper" --base-dir probe)"
+          explicit="$("$helper" --remy-adapter probe)"
+          if "$helper" --remy-t3 --help > "$RUNNER_TEMP/t3-help.txt" 2>&1; then t3=ok; else t3=failed; fi
+          rm "$adapter"
+          if "$helper" --base-dir probe > /dev/null 2>&1; then missing=ran; else missing=refused; fi
           mv "$adapter.real" "$adapter"
-          echo "$out"
-          test "$out" = "adapter-loaded --remy-adapter probe"
-      - name: The shipped adapter answers hello and shutdown through the helper
-        run: node ../../nodes/mac/CodeServer/test/smoke-helper.mjs "$RUNNER_TEMP/helper/remy-code-server"
+          printf '%s\n' "$out" "$explicit" "$t3" "$missing"
+          test "$out" = "adapter-loaded --remy-adapter --base-dir probe"
+          test "$explicit" = "adapter-loaded --remy-adapter probe"
+          test "$t3" = ok && ! grep -q adapter-loaded "$RUNNER_TEMP/t3-help.txt"
+          test "$missing" = refused
+      - name: Through the app's Contents/MacOS symlink, the helper finds its adapter
+        run: |
+          app="$RUNNER_TEMP/Probe.app/Contents"
+          mkdir -p "$app/MacOS" "$app/Resources"
+          cp -R "$RUNNER_TEMP/helper" "$app/Resources/CodeServer"
+          ln -s ../Resources/CodeServer/remy-code-server "$app/MacOS/remy-code-server"
+          node ../../nodes/mac/CodeServer/test/smoke-helper.mjs "$app/MacOS/remy-code-server"
       - name: The helper exits with the parent that holds its stdin
         run: node ../scripts/smoke-parent-exit.mjs "$RUNNER_TEMP/helper/remy-code-server"
       - name: Smoke test /ws and measure idle use

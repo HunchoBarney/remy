@@ -3,6 +3,7 @@
 APP = build/Remy.app
 RELEASE_APP = build/release/Remy.app
 VENDOR = build/vendor
+CODE_SERVER = $(VENDOR)/code-server
 VERSION := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 BUILD := $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist)
 DMG = build/Remy-$(VERSION).dmg
@@ -16,7 +17,7 @@ INSTALL_APP = $(HOME)/remy-local/Remy.app
 HARDENED_RUNTIME ?= 0
 export HARDENED_RUNTIME
 
-.PHONY: vendor build home app check-release-version dmg release publish-update install run clean
+.PHONY: vendor build home code-server app check-release-version dmg release publish-update install run clean
 
 vendor:
 	python3 -I ThirdParty/WebRTC/fetch.py "$(VENDOR)/WebRTC"
@@ -30,13 +31,19 @@ build: vendor
 home:
 	cd Home && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build
 
+# Code's helper (CodeServer/README.md): the vendored T3 Code server as one Node
+# executable, Remy's adapter beside it and its runtime node_modules. Cached on
+# its inputs, so an unchanged tree skips the build.
+code-server:
+	scripts/build-code-server.sh "$(CODE_SERVER)" "$(VENDOR)"
+
 # One signed app from source: the release binary, LiveKit's WebRTC, Sparkle,
-# Vosk and its model, and the pinned cua-driver, signed with the local
+# Vosk and its model, the pinned cua-driver and Code's helper, signed with the local
 # identity (or SIGN_IDENTITY) so macOS keeps Remy's permissions across
 # rebuilds. The dSYM stays in build/ to symbolicate crash reports.
-app: build home
+app: build home code-server
 	rm -rf "$(APP)"
-	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle" "$(APP)/Contents/Resources/ThirdParty/Madrid" "$(APP)/Contents/Resources/ThirdParty/SwiftTerm"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Frameworks" "$(APP)/Contents/Resources/Vosk" "$(APP)/Contents/Resources/ThirdParty/CuaDriver" "$(APP)/Contents/Resources/ThirdParty/Sparkle" "$(APP)/Contents/Resources/ThirdParty/Madrid" "$(APP)/Contents/Resources/ThirdParty/SwiftTerm" "$(APP)/Contents/Resources/ThirdParty/T3Code" "$(APP)/Contents/Resources/CodeServer"
 	cp .build/release/Remy "$(APP)/Contents/MacOS/Remy"
 	install_name_tool -add_rpath @executable_path/../Frameworks "$(APP)/Contents/MacOS/Remy"
 	cp Info.plist "$(APP)/Contents/Info.plist"
@@ -55,6 +62,12 @@ app: build home
 	ditto .build/release/PermissionFlow_PermissionFlow.bundle "$(APP)/Contents/Resources/PermissionFlow_PermissionFlow.bundle"
 	cp "$(VENDOR)/cua-driver" "$(APP)/Contents/Resources/cua-driver"
 	cp scripts/remove-remy.sh "$(APP)/Contents/Resources/remove-remy.sh"
+	ditto "$(CODE_SERVER)/remy-code-server" "$(APP)/Contents/Resources/CodeServer/remy-code-server"
+	ditto "$(CODE_SERVER)/remy-code-server-adapter.mjs" "$(APP)/Contents/Resources/CodeServer/remy-code-server-adapter.mjs"
+	ditto "$(CODE_SERVER)/node_modules" "$(APP)/Contents/Resources/CodeServer/node_modules"
+	ln -s ../Resources/CodeServer/remy-code-server "$(APP)/Contents/MacOS/remy-code-server"
+	cp "$(CODE_SERVER)/licenses/T3CODE-LICENSE" "$(APP)/Contents/Resources/ThirdParty/T3Code/LICENSE"
+	cp "$(CODE_SERVER)/licenses/NODE-LICENSE" "$(APP)/Contents/Resources/ThirdParty/T3Code/NODE-LICENSE"
 	cp ThirdParty/Cua/LICENSE.md ThirdParty/Cua/THIRD_PARTY_NOTICES.md "$(APP)/Contents/Resources/ThirdParty/CuaDriver/"
 	cp ThirdParty/Sparkle/LICENSE ThirdParty/Sparkle/README.md "$(APP)/Contents/Resources/ThirdParty/Sparkle/"
 	cp ThirdParty/Madrid/LICENSE.md "$(APP)/Contents/Resources/ThirdParty/Madrid/"
