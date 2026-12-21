@@ -357,6 +357,17 @@ describe("verified removal", () => {
     expect(sent.filter(m => m.type === "feed.get").at(-1)).toMatchObject({ retry: true })
   })
 
+  it.each([["partial", "Check incomplete"], ["failed", "Couldn’t check"]])("shows a %s Calendar check in the Home stream and retries it", (status, copy) => {
+    const { push, last, list } = harness(<HomeStream go={() => {}} needsConnect={false} limit={5} />)
+    list([{ ...calendar, accounts: [personal] }])
+    push({ type: "feed", id: last("feed.get").id, items: [] })
+    const { id, from, to } = last("calendar.get") as { id: string; from: number; to: number }
+    push({ type: "calendar", id, from, to, calendars: [], events: [], checks: [{ slug: "googlecalendar", key: personal.key, checked_at: Date.now(), status }] })
+    expect(document.body.textContent).toContain(`Google Calendar · Personal · ${copy}`)
+    act(() => (document.querySelector('button[aria-label="Retry calendar"]') as HTMLButtonElement).click())
+    expect(last("calendar.get")).toMatchObject({ retry: true })
+  })
+
   it("drops an in-flight Remove from the previous Home when a new Home lists the same key", () => {
     const { client, push, list, last } = harness()
     list([both])
