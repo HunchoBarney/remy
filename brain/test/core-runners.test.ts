@@ -276,6 +276,23 @@ test("a thread that moved to another device keeps that device's workspace, and t
   assert.deepEqual([it.core.store.get("run", stray), it.mac.runs.get(stray)!.active], [undefined, false]);
 });
 
+test("a run comes with its repository's setup and checks, and deleting its thread tells the device to clear its copy, even later", () => {
+  const it = online();
+  const repos = [{ repo: "HunchoBarney/remy", setup: "pnpm install", checks: [{ name: "types", command: "pnpm typecheck" }] }];
+  const project = it.change({ op: "project.create", project: { name: "Remy", repos } }).made!;
+  const { thread, run } = start(it, "Fix it", { project });
+  assert.deepEqual(it.mac.started[0].project!.repos, repos);
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  it.drop();
+  it.change({ op: "thread.delete", thread });
+  it.connect();
+  it.run();
+  const closed = it.mac.told.at(-1)!;
+  assert.deepEqual({ ...closed, command: "" }, { command: "", run, op: "close", thread, workspace: { runner: MAC, id: "w1" } });
+  assert.equal(it.core.store.orders(MAC).length, 0);
+});
+
 test("the Mac may start child runs under its own work only, never deeper or wider than allowed", () => {
   const it = online(new RunnerStandIn("Studio Mac", 9));
   const { thread, run } = start(it, "Lead", { read_only: true });
