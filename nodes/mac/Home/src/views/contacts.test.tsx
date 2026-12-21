@@ -76,7 +76,8 @@ it("asks only on demand, opens a command result in Contacts and never sends its 
   expect(container.querySelector("h2")?.textContent).toBe("José Paredes")
   expect(container.textContent).toContain(work.title)
   render("李")
-  expect(container.textContent).not.toContain("Ask Remy instead")
+  const listed = container.querySelector("[cmdk-list]")!.textContent!
+  expect(listed.indexOf("李")).toBeLessThan(listed.indexOf("Ask Remy instead"))
   act(() => container.querySelector<HTMLElement>("[cmdk-item]")!.click())
   expect(opened).toHaveBeenCalledTimes(1)
   expect(container.querySelector("h2")?.textContent).toBe("李")

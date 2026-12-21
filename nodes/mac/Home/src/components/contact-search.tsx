@@ -17,7 +17,7 @@ export function ContactSearch({ query, openContacts, fallback }: { query: string
   if (!query.trim()) return null
   const matches = findContacts(people, query).slice(0, 6)
   if (!openContacts || !matches.length) return fallback ?? null
-  return (
+  return (<>
     <CommandGroup heading="Contacts">
       {matches.map((person, index) => (
         <CommandItem key={person.id} value={`contact ${index} ${query}`} onSelect={() => { contacts.select(person.id); openContacts() }}>
@@ -27,5 +27,6 @@ export function ContactSearch({ query, openContacts, fallback }: { query: string
         </CommandItem>
       ))}
     </CommandGroup>
-  )
+    {fallback}
+  </>)
 }

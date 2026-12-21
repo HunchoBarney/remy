@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react"
 import { Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { PressRow, RowActions } from "@/components/press-row"
 import { isNative } from "@/bridge/native"
 import type { BotRun } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
@@ -63,15 +64,18 @@ export function BotWork({ openBots }: { openBots: () => void }) {
     {runs.map((run) => {
       const bot = bots?.bots.find((b) => b.id === run.bot)
       if (!bot) return null
-      return <div key={run.id} className="flex items-center gap-2 py-1.5">
-        <img src={botAvatar(bot.avatar)} className="size-7" alt="" />
-        <button className="min-w-0 flex-1 text-left text-body" onClick={() => { requestedBot.set(client, bot.id); openBots() }}>
-          <span className="block truncate font-medium">{bot.name} · {run.state === "waiting" ? "Review access" : "Working"}</span>
-          <span className="block truncate text-small text-muted-foreground">{run.request}</span>
-        </button>
-        <Button variant="ghost" size="xs" disabled={!online || writing[`bot-stop-${run.id}`]} onClick={() => client.bots({ op: "stop", run: run.id })}><Square className="size-2.5 fill-current" /> Stop</Button>
-        {errors[`bot-stop-${run.id}`] && <p role="alert">{errors[`bot-stop-${run.id}`]}</p>}
-      </div>
+      const stopping = writing[`bot-stop-${run.id}`]
+      return <PressRow key={run.id} label={`${bot.name}: ${run.request}`} className="items-center" onPress={() => { requestedBot.set(client, bot.id); openBots() }}>
+        <img src={botAvatar(bot.avatar)} className="size-6 shrink-0" alt="" />
+        <div className="min-w-0 flex-1 text-body">
+          <p className="truncate font-medium">{bot.name} · {run.state === "waiting" ? "Review access" : "Working"}</p>
+          <p className="truncate text-small text-muted-foreground">{run.request}</p>
+          {errors[`bot-stop-${run.id}`] && <p role="alert" className="text-small text-destructive">{errors[`bot-stop-${run.id}`]}</p>}
+        </div>
+        <RowActions>
+          <Button variant="ghost" size="xs" aria-label={`Stop ${bot.name}`} disabled={!online || stopping} onClick={() => client.bots({ op: "stop", run: run.id })}><Square className="size-2.5 fill-current" /> Stop</Button>
+        </RowActions>
+      </PressRow>
     })}
     {errors["bots-change"] && <p role="alert" className="text-small text-destructive">{errors["bots-change"]}</p>}
   </>
