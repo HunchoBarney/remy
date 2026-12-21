@@ -488,7 +488,9 @@ export class MockBrain implements Bridge {
   private cardEvent(id: string, fields: NewEvent, recheck = false) {
     const d = this.data
     const mac = fields.calendar.startsWith("mac:")
-    const same = d.events.find((e) => e.calendar === fields.calendar && e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
+    const ref = fields.notes?.match(/Remy ref [0-9a-f]{6}/)?.[0]
+    const same = d.events.find((e) => e.calendar === fields.calendar && e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end
+      && (!ref || e.notes?.includes(ref)))
     const receipt = recheck ? { request: id } : {}
     if (same) return this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
     const event: CalEvent = { ...fields, id: `${mac ? "mac:" : ""}ev-${clock()}-${Math.random().toString(36).slice(2, 6)}` }
@@ -687,7 +689,11 @@ export class MockBrain implements Bridge {
         calendars: this.data.calendars.filter(c => c.source === "mac"), events: [] }
     }
     if (mailScene) {
-      this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
+      this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [],
+        settings: mailScene === "inbox" ? { ...this.data.settings, epoch: "demo-inbox", account_key: "demo-inbox" } : this.data.settings,
+        feed: mailScene === "inbox" ? [{ id: "gmail:review-trip", kind: "reply", app: "gmail", at: clock(), title: "Flight itinerary",
+          snippet: "Check the departure details in your itinerary.", from: { name: "Trip desk" }, reply_expected: null }] : [],
+        suggestions: mockMailOffers(mailScene, clock()) }
     }
     this.scanScene = scanScene
     this.scan = undefined

@@ -12,13 +12,14 @@ import { AppLogo } from "./app-logo"
 import { appName } from "./evidence"
 import { clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
+import { inboxItems } from "@/lib/inbox"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { suggestionKinds } from "./details"
 import { PressRow, RowActions } from "./press-row"
-import { TypedCardView } from "./typed-card"
+import { TicketDate, TypedCardView } from "./typed-card"
 
 /** What the offer came from, as one line: the newest message the brain cites as its source, then where and when. */
 function originOf(s: Suggestion) {
@@ -123,6 +124,7 @@ function Feedback({ s }: { s: Suggestion }) {
 function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   const accept = useAccept(s)
   if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
+  if (s.ticket_needs_date) return <TicketDate s={s} feedback={<Feedback s={s} />} />
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
@@ -158,6 +160,7 @@ function Card({ s, onChat }: { s: Suggestion; onChat: () => void }) {
 function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
   const accept = useAccept(s)
   if (s.card) return <TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} />
+  if (s.ticket_needs_date) return <TicketDate s={s} feedback={<Feedback s={s} />} />
   const k = suggestionKinds[s.kind]
   const mail = s.mail_actions !== undefined
   const face = s.source?.find((m) => !m.from.you) ?? s.source?.[0]
@@ -228,9 +231,8 @@ export function ScanStatus() {
 
 /** What Remy noticed or offers; each row or card opens its evidence. Every offer is reachable: the header counts them and Show more opens the rest. */
 export function Proactive({ limit = 3, cards, onChat, ready }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode }) {
-  const { suggestions, proactive } = useRemyState()
+  const { suggestions: sourced } = inboxItems(useRemyState())
   const [all, setAll] = useState(false)
-  const sourced = proactive && !proactive.on ? [] : suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || originOf(s))
   if (!sourced.length && !ready) return null
   const shown = all ? sourced : sourced.slice(0, limit)
   return (
@@ -243,7 +245,7 @@ export function Proactive({ limit = 3, cards, onChat, ready }: { limit?: number;
       <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
-            <motion.li key={s.id} className={cn(s.card && "@[480px]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "@[480px]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
               <Card s={s} onChat={onChat} />
             </motion.li>
           ) : (

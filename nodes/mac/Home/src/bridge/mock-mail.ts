@@ -72,12 +72,18 @@ const fallback = {
   ],
 }
 
-export const mailScenes = [["cards", "Typed cards"], ["all", "All mail"], ...Object.entries(fixtures).map(([id, { name }]) => [id, name]), ["info", "Informational"], ["travel-fallback", fallback.name]]
+export const mailScenes = [["cards", "Typed cards"], ["inbox", "Full Inbox"], ["all", "All mail"], ...Object.entries(fixtures).map(([id, { name }]) => [id, name]), ["info", "Informational"], ["travel-fallback", fallback.name]]
 
 export const mockMailUpdates = (scene: string) => scene === "info" || scene === "all" ? ["The west entrance closes Thursday for painting; use the east entrance."] : []
 
 export function mockMailOffers(scene: string, at: number): Suggestion[] {
   if (scene === "cards") return mockCardOffers(at)
+  if (scene === "inbox") return [
+    { id: "mail-preview-open-ticket", kind: "offer", at, title: "Symphony tickets", detail: "River Hall · What date are you going?",
+      ticket_needs_date: true, mail_actions: [], rule: { id: "gmail.event", label: "Tickets and events" },
+      source: [{ from: { name: "Box Office" }, app: "gmail", at, text: "Ticket order confirmed. Venue: River Hall. Choose your visit date." }] },
+    ...mockMailOffers("invite", at), ...mockMailOffers("delivery", at), ...mockCardOffers(at), ...mockMailOffers("meeting", at),
+  ]
   const entries = scene === "travel-fallback"
     ? [["travel-fallback", fallback] as const]
     : Object.entries(fixtures).filter(([id]) => scene === "all" || id === scene)

@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Home } from "@/views/home"
 import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
+import { inboxItems } from "@/lib/inbox"
 import { Chat } from "@/views/chat"
 import { Activity } from "@/views/activity"
 import { type SettingsSection, SettingsView } from "@/views/settings"
@@ -140,9 +141,12 @@ function useMotions(reduce: boolean) {
 
 function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (view: View) => void; openApps: () => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
-  const { feed, confirms, stale } = useRemyState()
+  const state = useRemyState()
+  const { confirms, stale } = state
   const m = useMotions(Boolean(useReducedMotionConfig()))
-  const decisions = confirms.length + (stale.feed === undefined ? feed.filter(f => !f.bundle && f.kind !== "waiting" && f.kind !== "promised" && f.kind !== "due" && f.reply_expected !== false).length : 0)
+  const inbox = inboxItems(state)
+  const decisions = confirms.length + inbox.suggestions.filter((s) => s.kind !== "brief").length
+    + (stale.feed === undefined ? inbox.feed.filter(f => !f.bundle && f.kind !== "waiting" && f.kind !== "promised" && f.kind !== "due" && f.reply_expected !== false).length : 0)
   const label = { initial: false as const, animate: { opacity: collapsed ? 0 : 1 }, transition: collapsed ? m.hide : m.show }
   return (
     <motion.aside
