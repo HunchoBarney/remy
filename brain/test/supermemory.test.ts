@@ -91,6 +91,49 @@ test("note excerpts stay out of Supermemory across sync, edits, duplicate saves 
   assert.doesNotMatch(JSON.stringify(calls), /selected/i);
 });
 
+test("conversation learning skips quotes of marked facts but still learns unrelated replies", async () => {
+  const { calls, local, memory, settle, tick } = fake();
+  await local.remember("Blue tiles on Fridays.", "note", [], { fromNote: true });
+  await local.remember("東京駅", "note", [], { fromNote: true });
+  await local.remember("🪴", "note", [], { fromNote: true });
+  await local.remember("Green tiles on Mondays.", "note");
+  const store = memory();
+  assert.match(await store.context("tiles"), /Blue tiles on Fridays/);
+  const replies = [
+    "user: which tiles?\nassistant: You saved “Blue tiles on Fridays.”",
+    "user: remind me\nassistant: BLUE  tiles\non Fridays!",
+    "user: remind me\nassistant: `Blue tiles on Fridays.`",
+    "user: which station?\nassistant: 東京駅",
+    "user: what icon?\nassistant: 🪴",
+    "user: Blue tiles on Fridays.\nassistant: Yes.",
+  ];
+  for (const exchange of replies) {
+    tick(1);
+    assert.equal(store.learn(exchange, "UTC"), undefined);
+  }
+  const ordinary = "user: which tiles on Mondays?\nassistant: Green tiles on Mondays.";
+  tick(1);
+  assert.ok(store.learn(ordinary, "UTC"));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.body?.metadata?.source === "conversation").map((c) => c.body.content), [ordinary]);
+  assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => row.text), [ordinary]);
+});
+
+test("learning checks edited note provenance after reopening, not just matching words or role labels", async () => {
+  const { calls, local, memory, settle } = fake();
+  const old = await local.remember("Old selection", "note", [], { fromNote: true });
+  const edited = await memory().remember("Café on Alder", "note", [old.id]);
+  await local.remember("assistant", "note", [], { fromNote: true });
+  await local.remember("art", "note", [], { fromNote: true });
+  const store = memory();
+  assert.equal(store.learn("user: where?\nassistant: Cafe\u0301 on Alder", "UTC"), undefined);
+  assert.equal(store.learn("user: save that\nassistant: Saved.", "UTC", [edited.id]), undefined);
+  const ordinary = "user: start a timer\nassistant: Started.";
+  assert.ok(store.learn(ordinary, "UTC"));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => c.body.content), [ordinary]);
+});
+
 test("the opted-in passport country stays in local travel memory, not Supermemory or general agent context", async () => {
   const { calls, local, memory, settle } = fake();
   const passport = await local.remember("Passport country for travel: CA", "person");

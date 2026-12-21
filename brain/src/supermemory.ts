@@ -37,6 +37,8 @@ const LISTED_KEPT = 1000;
 interface Entry { id: string; memory?: string }
 interface Learned extends Entry { createdAt?: string; updatedAt?: string; system?: { createdAt?: string; updatedAt?: string } }
 
+const quoteWords = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+
 export class SupermemoryMemory implements Memory {
   private profile?: { at: number; text: string };
   /** Facts being sent right now, so a request in the meantime doesn't send them twice. */
@@ -266,6 +268,16 @@ export class SupermemoryMemory implements Memory {
 
   learn(exchange: string, timeZone: string, facts: number[] = []): string | undefined {
     if (SECRETS.test(exchange)) return undefined;
+    const excerpts = this.local.sql.exec("SELECT id, text FROM facts WHERE from_note = 1").toArray();
+    if (excerpts.length) {
+      const content = exchange.replace(/^user: /, "").replace("\nassistant: ", "\n");
+      const words = ` ${quoteWords(content)} `;
+      for (const excerpt of excerpts) {
+        if (facts.includes(Number(excerpt.id))) return undefined;
+        const quote = quoteWords(String(excerpt.text));
+        if (quote ? words.includes(` ${quote} `) : content.includes(String(excerpt.text))) return undefined;
+      }
+    }
     const at = this.now();
     const day = localDay(at, timeZone);
     const id = `chat-${day}-${at}`;
