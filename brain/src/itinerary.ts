@@ -23,6 +23,8 @@ export interface Segment {
   country?: string;
   place?: string;
   flight?: string;
+  check_in_hours?: number;
+  return_zone?: string;
   company?: string;
   /** For an appointment, the provider named by "appointment with …" or "appointment at …", when the email names one. */
   provider?: string;
@@ -105,6 +107,7 @@ export function zonedInstant(y: number, m: number, d: number, h: number, min: nu
 
 interface Found<T> { at: number; end: number; value: T; text: string }
 interface Day { y: number; m: number; d: number }
+const dayStamp = (day: Day) => Date.UTC(day.y, day.m - 1, day.d);
 
 /** Every printed date, with the year filled from the email's own date when the text leaves it out; a wrong printed weekday drops it. */
 export function datesIn(text: string, sentAt: number): Found<Day>[] {
@@ -170,14 +173,81 @@ function confirmation(text: string): string | undefined {
   return code && /^[A-Z0-9]+$/.test(code) && (/\d/.test(code) || /^[A-Z]{6}$/.test(code)) ? code : undefined;
 }
 
+const ADMIN = "reserv|book|order|purchas|issu|transact|pay|receipt|creat|print|invoic|ticket|modif|chang|updat|cancel|generat|sent";
+/** When something about the booking happened, not the trip: "Order date", "Purchased on", "Date of issue", "Ticketed". */
+const STAMP = new RegExp(`\\b(?:${ADMIN})\\w*\\s+(?:date|time|timestamp|on|at|made|placed)\\b|\\bdate (?:and time )?of (?:${ADMIN})|^(?:reserved|booked|ordered|purchased|issued|paid|sent|created|printed|ticketed|invoiced|modified|changed|updated|cancell?ed|generated)$`, "i");
+const LEG = /\b(?:depart|arriv|outbound|return|inbound|leav)/i;
+const NOT_LEG = /\b(?:check[- ]?in|boarding|gate|expir|valid|until|deadline|due|refund|hold|after|before)\b/i;
+const CELL = "\u2003";
+const ARRIVAL = /\b(?:arriv|land)/i;
+
+/** An arrival label on the value's own line or cell, or a bare one ("Arrival:") on the line above; "Arrive: New York" above a date names a place, not that date. */
+function arrivalLabel(text: string, at: number): boolean {
+  const label = labelBefore(text, at);
+  if (!label || !ARRIVAL.test(label)) return false;
+  const onLine = text.slice(text.lastIndexOf("\n", at - 1) + 1, at).trim() !== "";
+  return onLine || /^(?:arriv\w*|land\w*)(?: (?:date|time|date and time))?$/i.test(label);
+}
+
+/** Whether the line at `at` sits in a forwarded mail's own header block: the run of non-blank lines around it holds a Forwarded/Original Message marker, or From: with Subject: or Sent:. */
+function inHeaderBlock(text: string, at: number): boolean {
+  const lines = text.split("\n");
+  let row = text.slice(0, at).split("\n").length - 1;
+  let first = row, last = row;
+  while (first > 0 && lines[first - 1].trim()) first--;
+  while (last + 1 < lines.length && lines[last + 1].trim()) last++;
+  const block = lines.slice(first, last + 1);
+  return block.some((line) => /forwarded message|original message/i.test(line))
+    || block.some((line) => /^\s*From:/i.test(line)) && block.some((line) => /^\s*(?:Subject|Sent):/i.test(line));
+}
+
+/** The words a date or clock is printed under: its own cell or line, else the cell before it, else the line above. Text with digits is a value, not a label. */
+function labelBefore(text: string, at: number): string | undefined {
+  const start = text.lastIndexOf("\n", at - 1) + 1;
+  const cells = (from: number, to: number) => text.slice(from, to).split(/[·|;\t\u2003]|\.\s|\s{2,}/).map((cell) => cell.trim());
+  const words = (cell: string) => cell.split(/\s+/).reduce((tail, word) => /\d/.test(word) ? "" : tail ? tail + " " + word : word, "").replace(/[:\-–]\s*$/, "").trim();
+  const line = cells(start, at);
+  let label = words(line.at(-1)!);
+  if (!line.at(-1)) {
+    const column = line.length - 1;
+    const above = start ? cells(text.lastIndexOf("\n", start - 2) + 1, start - 1) : [];
+    const away = (cell: string) => { const tail = words(cell); return !/\d/.test(cell) || STAMP.test(tail) ? tail : ""; };
+    const before = column ? away(line.at(-2)!) : "";
+    const heading = (cell: string) => {
+      const tail = away(cell);
+      return /:\s*$/.test(cell) || STAMP.test(tail) || /^(?:(?:arriv|land|depart|leav|check[- ]?in|boarding|gate)\w*|date|day|time)(?: (?:date|time|opens|closes))?$/i.test(tail) ? tail : "";
+    };
+    label = before || (above.length > 1 ? away(above[column] ?? "") : column ? "" : heading(above[0] ?? ""));
+  }
+  return label && label.length <= 40 ? label : undefined;
+}
+
+/** A leg's date or clock is what is printed unlabeled or under the leg's own words; a booking timestamp, check-in or boarding time, or a forwarded Date header is not. */
+const legEvidence = (text: string, at: number) => {
+  const label = labelBefore(text, at);
+  if (!label) return true;
+  if (STAMP.test(label) || /^(?:original|previous|former|old|was)\b/i.test(label)) return false;
+  if (LEG.test(label)) return true;
+  if (/^date$/i.test(label) && inHeaderBlock(text, at)) return false;
+  return !NOT_LEG.test(label);
+};
+
 function flights(text: string, source: string, sentAt: number): Segment[] {
-  const dates = datesIn(text, sentAt);
-  const times = timesIn(text);
+  const printed = datesIn(text, sentAt);
+  const purchases = printed.filter((day) => !legEvidence(text, day.at));
+  const dates = printed.filter((day) => !purchases.includes(day));
+  const after = (day: Found<Day>, time: Found<number>) => time.at >= day.end && time.at - day.end < 40
+    && /^(?:[\s,]*(?:at\s*)?|[\s,.;]*time\s*:?\s*)$/i.test(text.slice(day.end, time.at));
+  const clocks = timesIn(text);
+  const range = (from: Found<number>, to: Found<number>) => from.end <= to.at && /^\s*(?:-|–|—|→|to)\s*$/i.test(text.slice(from.end, to.at));
+  const evidence = clocks.filter((time) => legEvidence(text, time.at) && !purchases.some((day) => after(day, time)));
+  const times = evidence.filter((time) => !clocks.some((one) => !evidence.includes(one) && range(one, time)));
+  const rejected = clocks.filter((time) => !times.includes(time));
   const anchors: { at: number; end: number; from: string; to: string }[] = [];
   const pairs = [
     /\b([A-Z]{3})\s*(?:→|->|✈|›|>|–|—|-|to)\s*([A-Z]{3})\b/g,
     /\(([A-Z]{3})\)[^()]{0,80}?(?:→|->|–|—|-|\bto\b)[^()]{0,80}?\(([A-Z]{3})\)/g,
-    /\bdepart(?:s|ing|ure)?\b\s*:?[^()\n]{0,60}?\(?\b([A-Z]{3})\b\)?[\s\S]{0,160}?\barriv(?:e|es|al|ing)\b\s*:?[^()\n]{0,60}?\(?\b([A-Z]{3})\b\)?/g,
+    /\b[Dd]epart(?:s|ing|ure)?\b\s*:?[^()\n]{0,60}?\(?\b([A-Z]{3})\b\)?[\s\S]{0,160}?\b[Aa]rriv(?:e|es|al|ing)\b\s*:?[^()\n]{0,60}?\(?\b([A-Z]{3})\b\)?/g,
   ];
   for (const pattern of pairs) {
     for (const match of text.matchAll(pattern)) {
@@ -189,30 +259,55 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
     }
   }
   anchors.sort((a, b) => a.at - b.at);
+  const startsLeg = (day: Found<Day>) => anchors.some((one) => one.at >= day.end && /^(?:,?\s*\d{4})?[\s,:;]*(?:[A-Z0-9]{2}\s?\d{1,4}\s+)?$/.test(text.slice(day.end, one.at)));
+  const landing = new Set(dates.filter((day) => arrivalLabel(text, day.at)
+    || (!startsLeg(day) && times.some((time) => time.end <= day.at && !time.text.endsWith(".") && /^[ ,]*(?:on )?$/i.test(text.slice(time.end, day.at)) && arrivalLabel(text, time.at)))));
+  const arrives = (time: Found<number>) => arrivalLabel(text, time.at) || [...landing].some((day) => after(day, time));
+  const numbers = [...text.matchAll(FLIGHT_NO)].filter((one) => !times.some((time) => one.index! >= time.at && one.index! < time.end));
   const claim = anchors.map((anchor, n) => {
-    const floor = Math.max(n ? anchors[n - 1].end : 0, anchor.at - 200);
-    return dates.filter((one) => one.at >= floor && one.end <= anchor.at).at(0)?.at ?? anchor.at;
+    const previous = n ? anchors[n - 1].end : 0;
+    const clocks = times.filter((one) => one.at >= previous && one.end <= anchor.at);
+    const last = clocks.at(-1);
+    const beforeRoute = last && /^\s*$/.test(text.slice(last.end, anchor.at))
+      && dates.some((one) => one.at >= previous && one.end <= last.at && /^[\s,]*(?:at\s*)?$/i.test(text.slice(one.end, last.at)));
+    const priorClock = n ? clocks.at(beforeRoute ? -2 : -1) : undefined;
+    const floor = Math.max(priorClock?.end ?? previous, anchor.at - 200);
+    const number = numbers.filter((one) => one.index! >= floor && one.index! < anchor.at).at(-1);
+    const departure = times.find((one) => one.at >= anchor.at);
+    if (!beforeRoute && departure && dates.some((one) => one.at >= anchor.at && one.end <= departure.at)) return number?.index ?? anchor.at;
+    const date = dates.filter((one) => one.at >= floor && one.end <= anchor.at).at(-1);
+    return Math.min(number?.index ?? anchor.at, date?.at ?? anchor.at);
   });
+  const leads = new Set([...text.matchAll(/\bcheck[- ]?in opens ([1-9]\d?) hours? before departure\b/gi)].map((one) => Number(one[1])));
+  const hours = leads.size === 1 ? [...leads][0] : undefined;
   const segments: Segment[] = [];
   for (const [n, anchor] of anchors.entries()) {
     const lo = claim[n];
     const hi = Math.min(n + 1 < anchors.length ? claim[n + 1] : text.length, anchor.end + 220);
     const window = text.slice(lo, hi);
     if (STALE.test(text.slice(Math.max(0, lo - 60), anchor.at))) continue;
-    const date = dates.find((one) => one.at >= lo && one.end <= hi);
-    if (!date) continue;
     const clock = times.filter((one) => one.at >= lo && one.end <= hi).sort((a, b) => a.at - b.at);
-    if (!clock.length) continue;
+    const leaves = clock.findIndex((one) => /\b(?:depart|leav)/i.test(labelBefore(text, one.at) ?? ""));
+    const pair = clock.length > 1 && /^\s*(?:-|–|—|→|to)\s*$/i.test(text.slice(clock[0].end, clock[1].at));
+    if (leaves > 0) clock.splice(0, leaves);
+    else if (leaves < 0 && clock.length > 2) {
+      if (!pair) continue;
+      clock.splice(2);
+    }
+    if (!clock.length || arrives(clock[0])) continue;
+    const near = dates.filter((one) => one.at >= lo && one.end <= hi && !landing.has(one));
+    const date = near.filter((one) => one.end <= clock[0].at).at(-1) ?? near.find((one) => one.at >= clock[0].end);
+    if (!date || leaves < 0 && !pair && rejected.some((one) => one.at >= Math.max(lo, date.end) && one.end <= clock[0].at)) continue;
     const fromZone = AIRPORTS[anchor.from][0];
     const [toZone, toCity, toCountry] = AIRPORTS[anchor.to];
     const start = instant(date.value, clock[0].value, fromZone);
     let end = clock[1] ? instant(date.value, clock[1].value, toZone) : NaN;
     const plus = /\+\s?([12])\b/.exec(text.slice(clock[1]?.end ?? hi, (clock[1]?.end ?? hi) + 6));
-    if (Number.isFinite(end) && plus) end += Number(plus[1]) * DAY;
-    if (Number.isFinite(end) && end <= start) end += DAY;
+    if (clock[1] && (plus || end <= start)) {
+      end = instant({ ...date.value, d: date.value.d + Number(plus?.[1] ?? 1) }, clock[1].value, toZone);
+    }
     const endKnown = Number.isFinite(end) && end - start <= 20 * 3_600_000;
-    FLIGHT_NO.lastIndex = 0;
-    const number = [...window.matchAll(FLIGHT_NO)].sort((a, b) => Math.abs(lo + a.index! - anchor.at) - Math.abs(lo + b.index! - anchor.at))[0];
+    const number = numbers.filter((one) => one.index! >= lo && one.index! < hi).sort((a, b) => Math.abs(a.index! - anchor.at) - Math.abs(b.index! - anchor.at))[0];
     if (!number && !/\bflight\b/i.test(window)) continue;
     const flight = number ? `${number[1]} ${number[2]}` : undefined;
     if (segments.some((one) => one.from === anchor.from && one.to === anchor.to && one.start === start)) continue;
@@ -220,7 +315,8 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
       kind: "flight", source, title: `Flight ${flight ? flight + " " : ""}${anchor.from} → ${anchor.to}`,
       start, end: endKnown ? end : start + 3_600_000, zone: fromZone, from: anchor.from, to: anchor.to, city: toCity, country: toCountry,
       ...(flight ? { flight, company: AIRLINES[number![1]] } : {}), end_known: endKnown,
-      quote: quote(text, Math.min(date.at, anchor.at, clock[0].at), Math.max(anchor.end, clock[Math.min(1, clock.length - 1)].end, date.end)),
+      ...(hours ? { check_in_hours: hours } : {}),
+      quote: quote(text, lo, Math.max(anchor.end, clock[Math.min(1, clock.length - 1)].end, date.end)),
     });
   }
   return segments;
@@ -276,48 +372,97 @@ function car(text: string, subject: string, source: string, sentAt: number, zone
   if (!/\b(?:rental|rent a car|your (?:car|vehicle)|vehicle)\b/i.test(all) && !company) return;
   const dates = datesIn(text, sentAt);
   const times = timesIn(text);
-  const pick = labelled(text, "pick[- ]?up", dates, times);
-  if (!pick || pick.minutes === undefined) return;
-  const drop = labelled(text, "drop[- ]?off|return", dates, times);
+  const rentalTime = (words: string) => {
+    const clockLabel = new RegExp(`^[\\s,.;-]*(?:(?:at|time|from|by|(?:${words}) time)\\s*:?\\s*)?$`, "i");
+    for (const match of text.matchAll(label(`(?:${words})\\b(?!\\s+location)`))) {
+      const after = match.index! + match[0].length;
+      const day = dates.find((one) => one.at >= after && one.at <= after + 24 && /^(?:date and time|date|on)?[\s:,-]*$/i.test(text.slice(after, one.at)));
+      if (!day) continue;
+      const time = times.find((one) => one.at >= day.end && one.at - day.end <= 32
+        && clockLabel.test(text.slice(day.end, one.at)));
+      if (time) return { day, minutes: time.value, at: match.index!, clockEnd: time.end };
+    }
+  };
+  const pick = rentalTime("pick[- ]?up");
+  if (!pick) return;
+  const drop = rentalTime("drop[- ]?off|return");
   const where = /\bpick[- ]?up (?:location|at|from)\s*:?\s*([^.;\n]{3,80}?)(?=\s+(?:drop|return|pick)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim();
   const returnPlace = /\b(?:drop[- ]?off|return) location\b\s*:?\s*([^.;\n]*?)(?=\s+(?:drop|return|pick)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim()
     ?? /\b(?:drop[- ]?off|return) (?:at|to)\s+(?!\d{1,2}[:.])([^.;\n]+)/i.exec(text)?.[1]?.trim();
   const from = rentalAirport(where);
   const to = returnPlace === undefined && !/\bone[- ]way\b/i.test(all) ? from : rentalAirport(returnPlace);
-  const local = from ? AIRPORTS[from][0] : zone;
+  const local = from ? AIRPORTS[from][0] : statedZone(text, pick.clockEnd) ?? zone;
+  const returnZone = to ? AIRPORTS[to][0] : statedZone(text, drop?.clockEnd) ?? local;
   const start = instant(pick.day.value, pick.minutes, local);
-  const end = drop && drop.minutes !== undefined ? instant(drop.day.value, drop.minutes, to ? AIRPORTS[to][0] : local) : NaN;
+  const end = drop ? instant(drop.day.value, drop.minutes, returnZone) : NaN;
   const known = Number.isFinite(end) && end > start && end - start <= 60 * DAY;
   return {
     kind: "car", source, title: `${company ?? "Rental car"} pick-up`, start, end: known ? end : start + 1_800_000, zone: local,
-    ...(company ? { company } : {}), ...(where ? { place: where } : {}), from, to, end_known: known, quote: quote(text, pick.at, (drop?.day.end ?? pick.day.end) + 12),
+    ...(company ? { company } : {}), ...(where ? { place: where } : {}), from, to, end_known: known, return_zone: returnZone,
+    quote: quote(text, pick.at, (drop?.day.end ?? pick.day.end) + 12),
   };
 }
 
-function tickets(text: string, subject: string, source: string, sentAt: number, zone: string, home: string): Segment | undefined {
+function ticketDetails(text: string, subject: string) {
   const all = subject + " " + text;
   if (!/\b(?:tickets?|admission|park pass|your order|order confirmed)\b/i.test(all) || /\b(?:boarding pass|flight)\b/i.test(subject)) return;
-  const dates = datesIn(text, sentAt);
-  if (!dates.length) return;
-  const times = timesIn(text);
+  if (/\b(?:unconfirmed|not (?:yet )?confirmed|pending confirmation)\b/i.test(all)) return;
+  if (/\b(?:support|help\s?desk|service|incident|trouble) tickets?\b/i.test(all)) return;
+  const desk = /\b(?:agent|technician|request|repair|assigned|status|priority|support|help\s?desk|case|incident|resolved?)\b/i.test(all);
+  const named = !desk && /\b(?:[Tt]ickets|[Pp]asses|[Aa]dmission) (?:for|to)\s+(?:the\s+)?[A-Z]/.test(subject);
+  if (!named && !/\b(?:admission|park (?:pass|tickets?)|venue|showtime|box office|mobile entry|doors open|(?:event|show|performance|visit) date|(?:event|show|performance)\s*:|order confirmed for [^.;\n]{1,80} at )/i.test(all)) return;
   const title = trimName(new RegExp(`\\b(?:[Tt]ickets?|[Pp]asses|[Aa]dmission) (?:for|to)\\s+(?:the\\s+)?${NAME}`).exec(subject)?.[1]
     ?? new RegExp(`\\b[Yy]our\\s+${NAME}\\s+(?:[Tt]ickets?|[Aa]dmission|[Pp]asses?)`).exec(subject)?.[1]
     ?? new RegExp(`\\b(?:Event|Show|Performance)\\s*:\\s*${NAME}`).exec(text)?.[1]);
-  if (!title || /^(?:Your|The|Order|My)$/.test(title)) return;
-  const valid = labelled(text, "valid(?: from| on)?|visit(?: date)?|date|when|starts?", dates, times) ?? { day: dates[0], at: dates[0].at, minutes: undefined, clockEnd: undefined };
-  const last = dates.find((one) => one.at > valid.day.end && one.at - valid.day.end <= 12 && /^\s*(?:–|—|-|to|through|until)\s*$/i.test(text.slice(valid.day.end, one.at)));
   const venue = /\b(?:venue|location|where|park)\s*:\s*([^.;\n]{3,80}?)(?=\s+(?:date|time|when|valid|admission|tickets?|doors)\b|[.;\n]|$)/i.exec(text)?.[1]?.trim();
-  if (valid.minutes !== undefined && !last) {
-    const local = statedZone(text, valid.clockEnd) ?? zone;
-    const start = instant(valid.day.value, valid.minutes, local);
-    return { kind: "event", source, title, start, end: start + 2 * 3_600_000, zone: local, ...(venue ? { place: venue } : {}),
-      end_known: false, quote: quote(text, valid.at, valid.day.end + 12) };
+  if (title && !/^(?:Your|The|Order|My)$/.test(title)) return { title, ...(venue ? { place: venue } : {}) };
+  if (!/\b(?:your (?:mobile )?tickets?|got the tickets|ticket confirmation)\b/i.test(subject)) return;
+  const order = /\border confirmed for ([^.;\n]{1,80}?) at ([^.;\n]{1,80})$/i.exec(subject);
+  return order ? { title: order[1], place: venue ?? order[2] } : { title: "Tickets", ...(venue ? { place: venue } : {}) };
+}
+
+function ticketDate(text: string, sentAt: number) {
+  if (/\b(?:open[- ]dated?|undated|date\s*:?\s*(?:TBD|TBA|to be (?:announced|confirmed|determined)))\b/i.test(text)) return;
+  const dates = datesIn(text, sentAt);
+  const label = /(?:\b(?:event|show|performance|visit|admission)(?: date| starts?)?|\bvalid(?: from| on)?|\bwhen|(?:^|[.;\n])\s*(?:date|starts?))\s*(?:[:–-]|on\b)?\s*$/i;
+  const labelled = dates.filter((day) => label.test(text.slice(0, day.at)));
+  const standalone = dates.length === 1 && /(?:^|[.;])\s*$/.test(text.slice(0, dates[0].at));
+  const day = labelled.length === 1 ? labelled[0] : standalone ? dates[0] : undefined;
+  if (!day || /^\s*or\b/i.test(text.slice(day.end)) || /\b(?:choose|select|pick) (?:a |your )?(?:visit )?date\b/i.test(text)) return;
+  const last = dates.find((one) => one.at >= day.end && one.at - day.end <= 12 && /^\s*(?:–|—|-|to|through|until)\s*$/i.test(text.slice(day.end, one.at)));
+  if (last) {
+    const span = dayStamp(last.value) - dayStamp(day.value);
+    if (span < 0 || span >= 21 * DAY) return;
   }
-  const start = allDay(valid.day.value, home);
-  const end = allDay((last ?? valid.day).value, home) + DAY;
-  if (end - start > 21 * DAY) return;
-  return { kind: "event", source, title, start, end, all_day: true, zone: home, ...(venue ? { place: venue } : {}),
-    end_known: true, quote: quote(text, valid.at, (last ?? valid.day).end) };
+  const time = timesIn(text).find((one) => one.at >= day.end && one.at <= day.end + 40
+    && /^[\s,.;-]*(?:(?:at|time|starts?|showtime)\s*:?\s*)?$/i.test(text.slice(day.end, one.at)));
+  return { day, last, time };
+}
+
+export function undatedTicket(mail: ReadableMail): { title: string; place?: string } | undefined {
+  const text = plain(mail.body ?? mail.text);
+  if (CANCELLED.test(mail.subject + " " + text.slice(0, 400)) || !BOOKED.test(mail.subject + " " + text)) return;
+  const details = ticketDetails(text, mail.subject);
+  if (details && !ticketDate(text, mail.at)) return details;
+}
+
+function tickets(text: string, subject: string, source: string, sentAt: number, home: string): Segment | undefined {
+  const details = ticketDetails(text, subject);
+  if (!details) return;
+  const valid = ticketDate(text, sentAt);
+  if (!valid) return;
+  const { day, last, time } = valid;
+  if (time && !last) {
+    const local = statedZone(text, time.end) ?? home;
+    const start = instant(day.value, time.value, local);
+    return { kind: "event", source, ...details, start, end: start + 2 * 3_600_000, zone: local,
+      end_known: false, quote: quote(text, day.at, time.end + 4) };
+  }
+  const start = allDay(day.value, home);
+  const through = (last ?? day).value;
+  const end = allDay({ ...through, d: through.d + 1 }, home);
+  return { kind: "event", source, ...details, start, end, all_day: true, zone: home,
+    end_known: true, quote: quote(text, day.at, (last ?? day).end) };
 }
 
 /** A subject line without its booking or account references, so a calendar title that others may see carries none. */
@@ -361,11 +506,18 @@ export function readDue(mail: ReadableMail & { from?: string }, home: string): D
   const all = mail.subject + " " + text;
   const renewal = /\b(?:renews?|renewal|auto-?renew\w*|(?:free )?trial (?:ends?|ending|expires?)|subscription (?:will )?(?:renew|end))\b/i.test(all);
   if (!renewal && !/\b(?:bill|statement|invoice|amount due|payment (?:is )?due|balance due|minimum payment)\b/i.test(all)) return;
-  if (/\b(?:payment (?:received|processed|successful)|thank you for your payment|paid in full|receipt for your payment)\b/i.test(all)) return;
+  if (/\b(?:payment (?:received|processed|successful)|thank you for your payment|paid in full|already paid|receipt for your payment)\b/i.test(all)) return;
   const dates = datesIn(text, mail.at);
-  const labelWords = renewal ? "renews?(?: on)?|renewal(?: date)?|trial ends?|ends?|expires?|will be charged on|due(?: date)?|by" : "due(?: date)?|due by|due on|payment date|pay by|by";
-  const found = labelled(text, labelWords, dates, []);
-  if (!found) return;
+  const payment = /\b(?:due(?: date)?|payment date|pay by)\s*:?\s*(?:(?:(?:CA|US)?[$€£]\s?[\d,.]+|[\d,.]+ (?:USD|CAD|EUR|GBP))\s+by\s+|(?:by|on|is)\s+)?$/i;
+  const renew = /\b(?:renews?|renewal(?: date)?|trial ends?|ends?|expires?|will be charged)\s*:?\s*(?:(?:on|by|is)\s+)?$/i;
+  const deadlines = dates.flatMap((day) => {
+    const before = text.slice(0, day.at);
+    const match = (renewal && renew.exec(before)) || payment.exec(before);
+    return match ? [{ day, at: match.index }] : [];
+  });
+  const found = deadlines[0];
+  if (!found || /^\s*(?:or|through|until)\b/i.test(text.slice(found.day.end))
+    || deadlines.some(({ day }) => dayStamp(day.value) !== dayStamp(found.day.value))) return;
   const due = zonedInstant(found.day.value.y, found.day.value.m, found.day.value.d, 9, 0, home);
   const near = text.slice(Math.max(0, found.at - 120), found.day.end + 60);
   const amount = /(?:[$€£]|CA\$|US\$)\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?(?![\d,.]?\d)|\b(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\s?(?:USD|CAD|EUR|GBP)\b/.exec(near)?.[0];
@@ -391,12 +543,12 @@ export function readItinerary(mail: ReadableMail, home: string): Segment[] {
   const head = mail.subject + " " + text.slice(0, 400);
   if (CANCELLED.test(head) || !BOOKED.test(mail.subject + " " + text)) return [];
   const code = confirmation(text) ?? confirmation(mail.subject);
-  const air = flights(/<\/t[dh]\b/i.test(body) ? plain(body, " ") : text, mail.id, mail.at);
+  const air = flights(/<\/t[dh]\b/i.test(body) ? plain(body, CELL) : text, mail.id, mail.at);
   const there = air[0] ? AIRPORTS[air[0].to!][0] : home;
   const found: Segment[] = [...air, ...[hotel(text, mail.subject, mail.id, mail.at, home), car(text, mail.subject, mail.id, mail.at, there)]
     .filter((one): one is Segment => Boolean(one))];
   if (!found.length) {
-    const event = appointment(text, mail.subject, mail.id, mail.at, home) ?? tickets(text, mail.subject, mail.id, mail.at, home, home);
+    const event = appointment(text, mail.subject, mail.id, mail.at, home) ?? tickets(text, mail.subject, mail.id, mail.at, home);
     if (event) found.push(event);
   }
   return found.map((one) => code ? { ...one, confirmation: code } : one);

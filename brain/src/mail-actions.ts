@@ -10,7 +10,7 @@ import { untrusted } from "./untrusted.ts";
 import { mailHint } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, MAIL_WINDOW_DAYS } from "./mail-scan.ts";
 import { localMailEvidence } from "./mail-local.ts";
-import { readDue, readItinerary } from "./itinerary.ts";
+import { readDue, readItinerary, undatedTicket } from "./itinerary.ts";
 import { appointmentCard, type CardType, dueCard, groupTrips, tripCard, type TypedCard } from "./cards.ts";
 
 export const MAIL_RULE = { id: "gmail.next", label: "Next steps from email" };
@@ -322,6 +322,18 @@ export class MailActions {
     const cards = policy ? this.cards(items, now, policy.timeZone) : { found: [], covered: new Set<string>() };
     return [...cards.found, ...items.flatMap((item): Candidate[] => {
       if (cards.covered.has(item.id)) return [];
+      const ticket = policy && item.kind === "event" && item.at + MAIL_WINDOW_DAYS * DAY > now && undatedTicket(item);
+      if (ticket) {
+        const app = item.app ?? "gmail";
+        const url = mailUrl(item);
+        const detail = [ticket.place, "What date are you going?"].filter(Boolean).join(" · ");
+        return [{ app, item: item.id, suggestion: {
+          id: `${MAIL_RULE.id}:${item.id}`, kind: "offer", rule: MAIL_RULES.event, title: ticket.title, detail, why: detail,
+          at: item.at, expires_at: item.at + MAIL_WINDOW_DAYS * DAY, mail_local: true, mail_actions: [], ticket_needs_date: true,
+          source: [{ from: { name: item.from.name, email: item.from.handle }, at: item.at, text: item.text || item.subject,
+            app, ...(url ? { url } : {}) }],
+        } }];
+      }
       const local = policy && localMailEvidence(item, now, policy.timeZone);
       const cached = policy?.localOnly ? undefined : this.get(item.id, item.at, item.canReply);
       const found: Verdict | undefined = local ?? (policy && cached ? (cached.intent === "travel" ? undefined : {

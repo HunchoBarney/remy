@@ -1,5 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
+import { ContactDirectory } from "./contacts"
 import { toast } from "sonner"
 import type { SourceCheck } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -32,6 +34,8 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  bots?: BotSnapshot
+  waitingOn?: WaitingOn[]
   updates: string[]
   unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
@@ -159,8 +163,10 @@ let seq = 0
 /** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
 const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join("-")
+type AppList = Extract<Inbound, { type: "apps"; apps: ConnectedApp[] }>
+const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList => Array.isArray(message.apps)
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
-const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run)\.)/
+const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots)\.)/
 
 const CONNECT_MS = 5_000
 /** How often, at most, the Home on screen is saved for the next open. */
@@ -194,6 +200,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 }
 
 export class RemyClient {
+  readonly contacts = new ContactDirectory((message) => this.send(message))
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -201,6 +208,8 @@ export class RemyClient {
   private retiredRuns = new Set<string>()
   private removals = new Map<string, Removal>()
   private removed = new Set<string>()
+  /** Each mailbox's opaque scope by its connection key, from feed rows, so a removal receipt can retire just that mailbox. */
+  private mailboxes = new Map<string, { slug: string; mailKey: string }>()
   private inventoryScope = crypto.getRandomValues(new Uint32Array(4)).join("-")
   private connectTimer?: ReturnType<typeof setTimeout>
   private refreshAttempt = 0
@@ -362,6 +371,11 @@ export class RemyClient {
     this.closeCalendarGrid()
     this.todayRead = undefined
     this.resetConnections()
+    this.contacts.clear()
+    this.mailboxes.clear()
+    this.waitingRevision = -1
+    this.cancelReads("load-feed")
+    this.set({ bots: undefined, waitingOn: undefined })
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -445,7 +459,8 @@ export class RemyClient {
   refreshFeed(replace = false, retry = false) {
     if (replace) this.cancelReads("load-feed")
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
-    this.send({ type: "feed.get", id: "feed-load-" + nextId(), ...(retry ? { retry: true } : {}) }, "load-feed")
+    this.contacts.beginFeed()
+    this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, ...(retry ? { retry: true } : {}) }, "load-feed")
   }
 
   refreshSuggestions() {
@@ -578,9 +593,10 @@ export class RemyClient {
     }
   }
 
-  private inventory({ apps }: Extract<Inbound, { type: "apps" }>) {
+  private inventory({ apps }: AppList) {
     const before = this.state
     apps = retainedApps(apps, this.removed)
+    this.retireMail(before.apps, apps)
     let refresh = false
     for (const app of apps) {
       const attempt = before.connectingApps[app.slug]
@@ -626,7 +642,7 @@ export class RemyClient {
     if (this.state.connection === "online") this.loadApps()
   }
 
-  private verifyRemoval(message: Extract<Inbound, { type: "apps" }>) {
+  private verifyRemoval(message: AppList) {
     const { id, removed, removals, apps } = message
     const request = id ? this.removals.get(id) : undefined
     if (id?.startsWith("apps-load-") && !id.startsWith(`apps-load-${this.inventoryScope}-`)) return false
@@ -644,6 +660,7 @@ export class RemyClient {
     }
     const confirmed = receipts.filter(r => !this.removed.has(r.key))
     if (confirmed.length) {
+      this.noteMailboxes(this.state.feed)
       for (const receipt of confirmed) {
         for (const [pending, removal] of this.removals) {
           if (receipt.key !== removal.key || receipt.slug !== removal.slug) continue
@@ -653,6 +670,11 @@ export class RemyClient {
           this.pending.delete(pending)
         }
         this.clearError(`remove-${receipt.key}`)
+        if (receipt.slug === "gmail" || receipt.slug === "outlook") {
+          const keep = [...this.mailboxes].flatMap(([key, box]) => box.slug === receipt.slug && !this.removed.has(key) &&
+            apps!.some(app => app.slug === box.slug && app.accounts?.some(account => account.key === key)) ? [box.mailKey] : [])
+          this.retireMail(this.state.apps, undefined, this.mailboxes.get(receipt.key) ?? { slug: receipt.slug, keep })
+        }
         this.purge(receipt)
       }
       this.set({ apps: retainedApps(this.state.apps, this.removed), removing: this.state.removing.filter(key => !this.removed.has(key)) })
@@ -755,6 +777,7 @@ export class RemyClient {
   dispose() {
     this.cancelSignIns()
     clearTimeout(this.connectTimer)
+    this.contacts.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -771,6 +794,61 @@ export class RemyClient {
       this.saveTimer = undefined
       this.save()
     }, SAVE_MS)
+  }
+
+  private waitingRevision = -1
+
+  async bots(command?: BotCommand) {
+    if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
+    const generation = this.state.homeGeneration
+    const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
+    const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
+    if (!reply || generation !== this.state.homeGeneration || reply.revision < (this.state.bots?.revision ?? -1)) return
+    const { bots, history, tracking, revision, waitingOn } = reply
+    this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
+    if (command?.op === "tracking" && tracking) this.refreshFeed()
+    return reply
+  }
+
+  private waiting(waitingOn?: WaitingOn[], revision?: number) {
+    if (!waitingOn || revision === undefined || revision < this.waitingRevision) return {}
+    this.waitingRevision = revision
+    return { waitingOn: waitingOn.filter(row => !row.item || this.contacts.mailVisible(row.item)) }
+  }
+
+  private noteMailboxes(items: FeedItem[]) {
+    for (const item of items) {
+      const scope = item.connection_key ? /^(gmail|outlook):([a-f0-9]{64}):/.exec(item.id) : null
+      if (scope) this.mailboxes.set(item.connection_key!, { slug: scope[1], mailKey: scope[2] })
+    }
+  }
+
+  /** Drops mail from a mailbox that left: an app gone from `next`, or the one `removed` names (a receipt that can't name it keeps the app listed and the mailboxes in `keep`). */
+  private retireMail(previous: ConnectedApp[], next?: ConnectedApp[], removed?: { slug: string; mailKey?: string; keep?: string[] }) {
+    const s = this.state
+    if (!next && !removed) return
+    const unlinked = !next && removed && !removed.mailKey && !removed.keep
+    if (unlinked) this.cancelReads("load-apps")
+    this.contacts.inventory(previous, next, removed)
+    const visible = (id: string) => this.contacts.mailVisible(id)
+    for (const [id, item] of this.feedDetailPreviews) {
+      if (visible(item.id)) continue
+      this.pending.delete(id)
+      this.feedDetailPreviews.delete(id)
+    }
+    const feed = s.feed.filter(item => visible(item.id))
+    const suggestions = s.suggestions.filter(item => visible(item.id))
+    this.set({
+      ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
+      feed, suggestions,
+      waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
+      replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
+      unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
+    })
+    if (removed || feed.length !== s.feed.length || suggestions.length !== s.suggestions.length) {
+      clearSnapshot()
+      this.save()
+    }
   }
 
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
@@ -1292,6 +1370,10 @@ export class RemyClient {
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
       this.forgetSaved()
     }
+    if (message.type === "apps" && !listed(message)) {
+      if (message.removed) this.retireMail(this.state.apps, undefined, message.removed)
+      return
+    }
     if (message.type === "apps" && !this.verifyRemoval(message)) return
     const load = id?.match(/^(apps|feed|tasks|calendar|suggestions)-load-/)?.[1]
     const mac = wholeMacPart(message, this.state.calendar)
@@ -1428,6 +1510,9 @@ export class RemyClient {
       }
       case "snapshot.clear":
         return
+      case "contacts.mac":
+      case "contacts.revoked":
+        return this.contacts.receive(message)
       case "voice":
         if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
@@ -1540,11 +1625,11 @@ export class RemyClient {
           loading: !confirmed && (s.calendar?.loading ?? true) } })
       }
       case "suggestion":
-        if (!message.suggestion) return
+        if (!message.suggestion || !this.contacts.mailVisible(message.suggestion.id)) return
         return this.set({ suggestions: [...s.suggestions.filter((x) => x.id !== message.suggestion.id), message.suggestion], suggestionsUsed: s.suggestionsUsed + (message.suggestion.kind === "brief" || s.suggestions.some((x) => x.id === message.suggestion.id) ? 0 : 1) })
       case "suggestions":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ suggestions: list(message.suggestions, s.suggestions), suggestionsUsed: message.used ?? 0 })
+        return this.set({ suggestions: list(message.suggestions, s.suggestions).filter(row => this.contacts.mailVisible(row.id)), suggestionsUsed: message.used ?? 0 })
       case "features": {
         const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
@@ -1675,7 +1760,7 @@ export class RemyClient {
             && ![...this.pending].some(([id, target]) => target === "load-apps" && !this.priorUpdateRequests.has(id))) this.loadApps()
         }
         if (this.updatesBlocked) this.set({ updates: [] })
-        if (Array.isArray(message.apps)) this.inventory(message)
+        if (listed(message)) this.inventory(message)
         if (recovering && !this.updatesBlocked && s.connection === "online") this.refreshFeed(true)
         if (s.scan) this.scanStatus()
         return
@@ -1708,6 +1793,9 @@ export class RemyClient {
         return this.set({ link: { name: message.name, url: message.url, at: Date.now() } })
       }
       case "feed": {
+        const requested = message.id && this.pending.get(message.id) === "load-feed"
+        if (Array.isArray(message.items)) this.noteMailboxes(message.items)
+        if (requested && Array.isArray(message.items)) this.contacts.update(message.contacts)
         if (message.updates_reset) {
           this.holdMailUpdates()
           return this.set({ updates: [] })
@@ -1733,7 +1821,7 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
-        const feed = this.feedWithReceipts(list(message.items, s.feed))
+        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {
           for (const { id, at } of feed) {
@@ -1745,6 +1833,7 @@ export class RemyClient {
         return this.set({
           feed,
           updates,
+          ...(requested ? this.waiting(message.waitingOn, message.botRevision) : {}),
           unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),

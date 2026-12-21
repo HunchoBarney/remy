@@ -40,6 +40,7 @@ final class AppBridgeTests: XCTestCase {
             XCTAssertEqual((hello["tools"] as? [Any])?.count, 0)
             let capabilities = try XCTUnwrap(hello["capabilities"] as? [String])
             XCTAssertTrue(capabilities.contains(BrainLink.receiptsCapability))
+            XCTAssertTrue(capabilities.contains("bots.v1"))
             XCTAssertTrue(Set(capabilities).isDisjoint(with: BrainLink.localSpeechCapabilities + [BrainLink.windowLayoutCapability, BrainLink.typingVerifyCapability, BrainLink.offerAlertsCapability, SpokenConfirmations.capability]))
             brain.handle(.object(["type": .string("ready")]))
             brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))

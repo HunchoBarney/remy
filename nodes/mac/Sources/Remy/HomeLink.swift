@@ -2,6 +2,7 @@ import AppKit
 import CoreFoundation
 import CryptoKit
 import EventKit
+import WebKit
 
 /// What the Home window says and hears. Brain messages pass through
 /// BrainLink unchanged, on its one socket; the Mac answers its own (agenda,
@@ -13,6 +14,7 @@ final class HomeLink {
 
     /// Home's requests the brain answers. Anything else stays on the Mac.
     private static let toBrain: Set<String> = [
+        "bots.get", "bots.change",
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
@@ -106,6 +108,7 @@ final class HomeLink {
     private var eventKitObserver: NSObjectProtocol?
     private var eventKitAccess: (Bool, Bool)?
     private var eventKitRevision = 0
+    private var showingContacts = false
     /// Home's Working on: each request's run from the moment it's asked, with
     /// the brain's step, stage and changes and the Mac's latest screenshot of
     /// what Remy is driving. The newest 12 are kept for a window that opens later.
@@ -440,6 +443,9 @@ final class HomeLink {
             return
         }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
+            if paused, type == "bots.change", (message["command"] as? [String: Any])?["op"] as? String != "stop" {
+                return window.send(["type": "error", "id": id, "error": "Remy is paused."])
+            }
             let mailOffer = type == "suggestion.act" && message["action"] as? String == "accept"
                 && message["mail_action"] is String && !id.isEmpty
             if mailOffer { typed[id] = .mailOffer }
@@ -464,7 +470,29 @@ final class HomeLink {
         switch type {
         case "apps.disconnect":
             window.send(["type": "error", "id": id, "error": "Choose one account in Settings to remove."])
+        case "contacts.mac":
+            guard !id.isEmpty, let page = window.webView, held?() != true else {
+                window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
+                return
+            }
+            let session = homeSession
+            let requestAccess = message["requestAccess"] as? Bool == true
+            Task { [weak page] in
+                let result = await HomeContacts.read(requestAccess: requestAccess)
+                guard let page, page === window.webView, session == homeSession, held?() != true else { return }
+                showingContacts = false
+                switch result {
+                case .ready(let entries) where HomeContacts.allowed:
+                    showingContacts = true
+                    window.send(["type": "contacts.mac", "id": id, "status": "ready", "entries": entries.map(\.fields)])
+                case .ready, .denied:
+                    window.send(["type": "contacts.mac", "id": id, "status": "denied"])
+                case .unavailable:
+                    window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
+                }
+            }
         case "hello":
+            showingContacts = false
             hello()
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
@@ -680,6 +708,7 @@ final class HomeLink {
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
+        showingContacts = false
         forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
@@ -783,6 +812,10 @@ final class HomeLink {
     func refreshPermissions() {
         permissionsChanged?()
         guard window.webView != nil else { return }
+        if showingContacts && !HomeContacts.allowed {
+            showingContacts = false
+            window.send(["type": "contacts.revoked"])
+        }
         settingsChanged()
         let access = (eventKit.calendarAllowed, eventKit.remindersAllowed)
         if let eventKitAccess, eventKitAccess == access { return }

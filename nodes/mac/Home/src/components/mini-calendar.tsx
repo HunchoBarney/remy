@@ -6,6 +6,7 @@ import { ChevronDownIcon, ChevronUpIcon, Undo2Icon } from "lucide-react";
 import {
   DayPicker,
   getDefaultClassNames,
+  type CustomComponents,
   type DayButton,
 } from "react-day-picker";
 
@@ -134,192 +135,201 @@ export function MiniCalendar({
   const defaultClassNames = getDefaultClassNames();
 
   return (
-    <DayPicker
-      mode="single"
-      month={displayedMonth}
-      onMonthChange={setDisplayedMonth}
-      selected={today ?? undefined}
-      today={today ?? UNKNOWN_TODAY}
-      onSelect={(date) => {
-        if (date) {
-          onDateSelect?.(date);
-        }
-      }}
-      weekStartsOn={weekStartsOn}
-      showOutsideDays
-      showWeekNumber={showWeekNumber}
-      fixedWeeks
-      captionLayout="label"
-      modifiers={modifiers}
-      modifiersClassNames={modifiersClassNames}
-      className={cn(
-        "group/calendar bg-transparent px-2 py-1 [--cell-size:--spacing(6)]",
-        className,
-      )}
-      formatters={{
-        formatWeekNumber: (weekNumber) => String(weekNumber),
-      }}
-      classNames={{
-        root: cn("w-full relative", defaultClassNames.root),
-        months: cn("flex gap-2 flex-col", defaultClassNames.months),
-        month: cn("flex flex-col w-full gap-0", defaultClassNames.month),
-        nav: cn(
-          "flex w-full items-center justify-end gap-0",
-          defaultClassNames.nav,
-        ),
-        month_caption: cn("hidden", defaultClassNames.month_caption),
-        weekdays: cn("flex", defaultClassNames.weekdays),
-        weekday: cn(
-          "text-muted-foreground rounded-sm flex-1 font-normal text-xxs select-none",
-          defaultClassNames.weekday,
-        ),
-        week: cn(
-          "flex w-full items-center relative group/week mb-0.5",
-          defaultClassNames.week,
-        ),
-        week_number_header: cn(
-          "select-none w-5",
-          defaultClassNames.week_number_header,
-        ),
-        week_number: cn(
-          "text-xxs select-none text-muted-foreground w-5",
-          defaultClassNames.week_number,
-        ),
-        day: cn(
-          "relative flex items-center justify-center w-full h-7 p-0 text-center [&:last-child[data-selected=true]_button]:before:rounded-r-md group/day select-none",
-          // The visible days share one band, rounded at its ends
-          "[&.in-view-day]:bg-calendar-current-week",
-          "[&.in-view-day:not(.in-view-day+.in-view-day)]:rounded-l-md",
-          "[&.in-view-day:not(:has(+.in-view-day))]:rounded-r-md",
-          // The first day column comes after the week number
-          "[&:nth-child(2)[data-selected=true]_button]:before:rounded-l-md",
-          defaultClassNames.day,
-        ),
-        today: cn("rounded-sm", defaultClassNames.today),
-        outside: cn(
-          "text-muted-foreground/40 aria-selected:text-muted-foreground",
-          defaultClassNames.outside,
-        ),
-        disabled: cn(
-          "text-muted-foreground opacity-50",
-          defaultClassNames.disabled,
-        ),
-        hidden: cn("invisible", defaultClassNames.hidden),
-      }}
-      components={{
-        Root: ({ className, rootRef, ...props }) => {
-          return (
-            <div
-              data-slot="mini-calendar"
-              ref={rootRef}
-              className={cn(className)}
-              {...props}
-            />
-          );
-        },
-        Nav: ({
+    <MiniCalendarNavContext.Provider value={{ monthLabel, goBackToToday }}>
+      <DayPicker
+        mode="single"
+        month={displayedMonth}
+        onMonthChange={setDisplayedMonth}
+        selected={today ?? undefined}
+        today={today ?? UNKNOWN_TODAY}
+        onSelect={(date) => {
+          if (date) {
+            onDateSelect?.(date);
+          }
+        }}
+        weekStartsOn={weekStartsOn}
+        showOutsideDays
+        showWeekNumber={showWeekNumber}
+        fixedWeeks
+        captionLayout="label"
+        modifiers={modifiers}
+        modifiersClassNames={modifiersClassNames}
+        className={cn(
+          "group/calendar bg-transparent px-2 py-1 [--cell-size:--spacing(6)]",
           className,
-          onPreviousClick,
-          onNextClick,
-          // eslint-disable-next-line @typescript-eslint/no-unused-vars
-          previousMonth,
-          // eslint-disable-next-line @typescript-eslint/no-unused-vars
-          nextMonth,
-          ...navProps
-        }) => {
-          return (
-            <nav
-              className={cn("flex w-full items-center", className)}
-              {...navProps}
-            >
-              {/* Week number space - same as week_number_header */}
-              <div className="w-5" />
-
-              {/* Month label - spans 4 columns worth (Su-We) */}
-              {monthLabel && (
-                <span className="text-foreground flex-[4] text-sm font-medium">
-                  {monthLabel}
-                </span>
-              )}
-              {!monthLabel && <span className="flex-[4]" />}
-
-              {/* Th column - Undo button or empty space */}
-              {monthLabel ? (
-                <div className="flex-1 flex justify-center">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        className={NAV_BUTTON_CLASS}
-                        aria-label="Go back to today"
-                        onClick={goBackToToday}
-                      >
-                        <Undo2Icon className="size-4" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">
-                      Go back to today
-                    </TooltipContent>
-                  </Tooltip>
-                </div>
-              ) : (
-                <span className="flex-1" />
-              )}
-
-              {/* Fr column - Up chevron */}
-              <div className="flex-1 flex justify-center">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      className={NAV_BUTTON_CLASS}
-                      aria-label="Go to previous month"
-                      onClick={onPreviousClick}
-                    >
-                      <ChevronUpIcon className="size-4" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Go to previous month
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-
-              {/* Sa column - Down chevron */}
-              <div className="flex-1 flex justify-center">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      className={NAV_BUTTON_CLASS}
-                      aria-label="Go to next month"
-                      onClick={onNextClick}
-                    >
-                      <ChevronDownIcon className="size-4" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Go to next month
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            </nav>
-          );
-        },
-        DayButton: MiniCalendarDayButton,
-        WeekNumber: ({ children, ...props }) => {
-          return (
-            <td {...props}>
-              <div className="flex h-(--cell-size) w-5 items-center justify-center text-center text-xxs">
-                {children}
-              </div>
-            </td>
-          );
-        },
-      }}
-    />
+        )}
+        formatters={{
+          formatWeekNumber: (weekNumber) => String(weekNumber),
+        }}
+        classNames={{
+          root: cn("w-full relative", defaultClassNames.root),
+          months: cn("flex gap-2 flex-col", defaultClassNames.months),
+          month: cn("flex flex-col w-full gap-0", defaultClassNames.month),
+          nav: cn(
+            "flex w-full items-center justify-end gap-0",
+            defaultClassNames.nav,
+          ),
+          month_caption: cn("hidden", defaultClassNames.month_caption),
+          weekdays: cn("flex", defaultClassNames.weekdays),
+          weekday: cn(
+            "text-muted-foreground rounded-sm flex-1 font-normal text-xxs select-none",
+            defaultClassNames.weekday,
+          ),
+          week: cn(
+            "flex w-full items-center relative group/week mb-0.5",
+            defaultClassNames.week,
+          ),
+          week_number_header: cn(
+            "select-none w-5",
+            defaultClassNames.week_number_header,
+          ),
+          week_number: cn(
+            "text-xxs select-none text-muted-foreground w-5",
+            defaultClassNames.week_number,
+          ),
+          day: cn(
+            "relative flex items-center justify-center w-full h-7 p-0 text-center [&:last-child[data-selected=true]_button]:before:rounded-r-md group/day select-none",
+            // The visible days share one band, rounded at its ends
+            "[&.in-view-day]:bg-calendar-current-week",
+            "[&.in-view-day:not(.in-view-day+.in-view-day)]:rounded-l-md",
+            "[&.in-view-day:not(:has(+.in-view-day))]:rounded-r-md",
+            // The first day column comes after the week number
+            "[&:nth-child(2)[data-selected=true]_button]:before:rounded-l-md",
+            defaultClassNames.day,
+          ),
+          today: cn("rounded-sm", defaultClassNames.today),
+          outside: cn(
+            "text-muted-foreground/40 aria-selected:text-muted-foreground",
+            defaultClassNames.outside,
+          ),
+          disabled: cn(
+            "text-muted-foreground opacity-50",
+            defaultClassNames.disabled,
+          ),
+          hidden: cn("invisible", defaultClassNames.hidden),
+        }}
+        components={MINI_CALENDAR_COMPONENTS}
+      />
+    </MiniCalendarNavContext.Provider>
   );
 }
+
+/** What the month navigation shows besides the chevrons: the browsed month and the way back to today */
+const MiniCalendarNavContext = React.createContext<{
+  monthLabel?: string;
+  goBackToToday: () => void;
+}>({ goBackToToday: () => {} });
+
+/**
+ * The mini calendar's parts, defined once: DayPicker remounts any part whose
+ * component changes, so parts made inline each render would replace the nav
+ * buttons and days under the pointer on every click.
+ */
+const MINI_CALENDAR_COMPONENTS: Partial<CustomComponents> = {
+  Root: ({ className, rootRef, ...props }) => {
+    return (
+      <div
+        data-slot="mini-calendar"
+        ref={rootRef}
+        className={cn(className)}
+        {...props}
+      />
+    );
+  },
+  Nav: ({
+    className,
+    onPreviousClick,
+    onNextClick,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    previousMonth,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    nextMonth,
+    ...navProps
+  }) => {
+    const { monthLabel, goBackToToday } = React.useContext(
+      MiniCalendarNavContext,
+    );
+    return (
+      <nav className={cn("flex w-full items-center", className)} {...navProps}>
+        {/* Week number space - same as week_number_header */}
+        <div className="w-5" />
+
+        {/* Month label - spans 4 columns worth (Su-We) */}
+        {monthLabel && (
+          <span className="text-foreground flex-[4] text-sm font-medium">
+            {monthLabel}
+          </span>
+        )}
+        {!monthLabel && <span className="flex-[4]" />}
+
+        {/* Th column - Undo button or empty space */}
+        {monthLabel ? (
+          <div className="flex-1 flex justify-center">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className={NAV_BUTTON_CLASS}
+                  aria-label="Go back to today"
+                  onClick={goBackToToday}
+                >
+                  <Undo2Icon className="size-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Go back to today</TooltipContent>
+            </Tooltip>
+          </div>
+        ) : (
+          <span className="flex-1" />
+        )}
+
+        {/* Fr column - Up chevron */}
+        <div className="flex-1 flex justify-center">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={NAV_BUTTON_CLASS}
+                aria-label="Go to previous month"
+                onClick={onPreviousClick}
+              >
+                <ChevronUpIcon className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Go to previous month</TooltipContent>
+          </Tooltip>
+        </div>
+
+        {/* Sa column - Down chevron */}
+        <div className="flex-1 flex justify-center">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className={NAV_BUTTON_CLASS}
+                aria-label="Go to next month"
+                onClick={onNextClick}
+              >
+                <ChevronDownIcon className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Go to next month</TooltipContent>
+          </Tooltip>
+        </div>
+      </nav>
+    );
+  },
+  DayButton: MiniCalendarDayButton,
+  WeekNumber: ({ children, ...props }) => {
+    return (
+      <td {...props}>
+        <div className="flex h-(--cell-size) w-5 items-center justify-center text-center text-xxs">
+          {children}
+        </div>
+      </td>
+    );
+  },
+};
 
 /**
  * A day of the mini calendar. The button fills its cell, so the pointer never

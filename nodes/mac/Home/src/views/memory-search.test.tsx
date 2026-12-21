@@ -316,6 +316,30 @@ describe("⌘K search", () => {
     expect(el.querySelector("main")?.textContent).toContain("Checkout #0")
   })
 
+  it("gives keyboard focus to the fact it opens, and keeps it once the palette has closed", async () => {
+    const { el, push } = mount(<Shell native={false} />)
+    const facts = Array.from({ length: 3 }, (_, i) => ({ ...note, id: String(i), text: `Checkout #${i}` }))
+    push({ type: "memory", facts, learning: true })
+    const result = palette("checkout").find((item) => item.textContent === "Checkout #1")!
+    await act(async () => result.click())
+    await act(async () => { await vi.dynamicImportSettled() })
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector("[cmdk-input]")).toBeNull()
+    expect(document.activeElement).toBe(el.querySelector('[data-fact="1"]'))
+  })
+
+  it("caps each result group and says how many more match", () => {
+    const { push } = mount(<Shell native={false} />)
+    push({ type: "memory", facts: Array.from({ length: 9 }, (_, i) => ({ ...note, id: String(i), text: `Checkout #${i}` })), learning: true })
+    for (let i = 0; i < 8; i++) push({ type: "turn", turn: { id: `t${i}`, conversation: `c${i}`, who: "you", text: `Checkout chat ${i}`, at: i } })
+    push({ type: "feed", items: Array.from({ length: 7 }, (_, i) => ({ id: `i${i}`, title: `Checkout thread ${i}`, app: "slack", kind: "mention" as const, at: i })) })
+    palette("checkout")
+    const groups = [...document.querySelectorAll<HTMLElement>("[cmdk-group]")].filter((group) => group.querySelector("[cmdk-item]"))
+      .map((group) => [group.querySelector("[cmdk-group-heading]")?.textContent, group.querySelectorAll("[cmdk-item]").length])
+    expect(groups.slice(0, 3)).toEqual([["Memory · 6 of 9", 6], ["Chat · 6 of 8", 6], ["Inbox · 6 of 7", 6]])
+    expect(document.body.textContent).toContain("Checkout chat 7")
+  })
+
   it("opens a thread by its message text without sending anything", () => {
     const { el, push, sent } = mount(<Shell native={false} />)
     push({ type: "feed", items: [{ id: "i", title: "Review", app: "slack", kind: "mention", at: 4, thread: [
@@ -326,6 +350,24 @@ describe("⌘K search", () => {
     act(() => item.click())
     expect(el.querySelector('[role="dialog"]')?.textContent).toContain("Check the order")
     expect(sent.some((m) => m.type === "request" || m.type === "feed.send")).toBe(false)
+  })
+
+  it("lists contact matches before Memory, Chat and Inbox, keeps Ask last and selects no contact for a reset Home", () => {
+    const { el, push, sent, client, receive } = mount(<Shell native={false} />)
+    push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+    push({ type: "feed", id: sent.find((m) => m.type === "feed.get")!.id, contacts: [{ app: "gmail", id: "1", name: "Checkout Desk", handle: "desk@example.com", title: "Order", at: 1 }], items: [{ id: "i", title: "Checkout review", app: "slack", kind: "mention", at: 4 }] })
+    push({ type: "turn", turn: { id: "t", conversation: "c", who: "you", text: "Checkout timeline", at: 3 } })
+    const groups = () => [...document.querySelectorAll<HTMLElement>("[cmdk-group]")].filter((group) => group.querySelector("[cmdk-item]")).map((group) => group.querySelector("[cmdk-group-heading]")?.textContent)
+    palette("checkout")
+    expect(groups()).toEqual(["Contacts", "Memory", "Chat", "Inbox", "Ask"])
+    const input = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    type(input, "desk")
+    expect(groups()).toEqual(["Contacts", "Ask"])
+    const contact = document.querySelector<HTMLElement>("[cmdk-item]")!
+    expect(contact.textContent).toContain("Checkout Desk")
+    act(() => { receive({ type: "snapshot.clear" }); contact.click() })
+    expect(client.contacts.snapshot().focus).toBeUndefined()
+    expect(el.querySelector("[data-shell]")?.getAttribute("data-shell")).toBe("home")
   })
 
   it("clears a dismissed search and only asks on an intentional selection", () => {
