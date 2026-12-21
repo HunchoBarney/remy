@@ -221,3 +221,16 @@ it("says Code isn't connected on this Mac until a host answers, instead of Offli
     await act(async () => root.unmount())
   }
 })
+
+it("refreshes as soon as the Mac attaches Code to an open page", async () => {
+  const { codeClient } = await modules["./code.ts"]() as typeof import("./code")
+  const postMessage = vi.fn().mockResolvedValue(state(4))
+  Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage } } } })
+  try {
+    window.dispatchEvent(new Event("remy:code-ready"))
+    await vi.waitFor(() => expect(codeClient.getSnapshot().revision).toBe(4))
+    expect(postMessage.mock.calls.map(([request]) => request.command)).toEqual([{ type: "refresh" }])
+  } finally {
+    Reflect.deleteProperty(window, "webkit")
+  }
+})

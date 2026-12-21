@@ -385,3 +385,39 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
         try await sessions.perform(request(["type": "refresh"], revision: 0))
     }
 }
+
+private actor HeldRunner: CodexRunning {
+    let channel = AsyncStream<CodexEvent>.makeStream()
+    var confirms: [Bool]
+    init(confirms: [Bool]) { self.confirms = confirms }
+
+    func start(_ request: CodexRequest) -> AsyncStream<CodexEvent> {
+        channel.continuation.yield(.thread("held"))
+        return channel.stream
+    }
+
+    func answer(id: String, allow: Bool) -> Bool { true }
+
+    func stop() -> Bool {
+        let confirmed = confirms.isEmpty || confirms.removeFirst()
+        if confirmed { channel.continuation.finish() }
+        return confirmed
+    }
+}
+
+@Test func unconfirmedCloseLeavesStopRetryable() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = HeldRunner(confirms: [false])
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner })
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Held"], revision: picked.revision))
+    let running = try await waitFor(.running, in: sessions)
+    let task = try #require(running.threads.first)
+    #expect(await !sessions.close())
+    let retried = try await sessions.perform(request(["type": "stop", "threadId": task.id], revision: 0, turnId: task.turnId))
+    #expect(retried.threads.first?.status == .interrupted)
+    #expect(await sessions.close())
+}

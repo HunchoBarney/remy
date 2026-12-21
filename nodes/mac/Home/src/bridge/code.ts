@@ -151,4 +151,5 @@ export class LocalCode implements CodeClient {
 export const codeClient = new LocalCode()
 if (typeof window !== "undefined") {
   window.addEventListener("remy:code", event => codeClient.receive((event as CustomEvent<CodeSnapshot>).detail))
+  window.addEventListener("remy:code-ready", () => void codeClient.send({ type: "refresh" }).catch(() => {}))
 }

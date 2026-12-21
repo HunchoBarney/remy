@@ -122,6 +122,7 @@ final class HomeLink {
         window.onMessage = { [weak self] message in self?.receive(message) }
         window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
         window.notes.identity = { [weak self] in self?.notesIdentity() }
+        window.codeAccount = { [weak self] in self?.codeAccount() }
     }
 
     // MARK: the saved Home
@@ -180,6 +181,16 @@ final class HomeLink {
         if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
         _ = savedHomeKey()
         defaults.set(account, forKey: Self.savedHomeAccountName)
+        window.codeAccountChanged()
+    }
+
+    /// Code's history follows the Remy account, not one sign-in: signing back
+    /// in to the same account finds it again, and another account never does.
+    func codeAccount() -> UUID? {
+        guard let account = notesIdentity()?.account else { return nil }
+        let digest = Array(SHA256.hash(data: Data(("remy-code-" + account).utf8)))
+        return UUID(uuid: (digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+                           digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]))
     }
 
     func notesIdentity() -> NotesBridge.Identity? {
