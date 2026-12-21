@@ -29,6 +29,8 @@ final class BrainLink {
     /// offer into a notification (OfferAlerts). See docs/node-protocol.md.
     static let localSpeechCapabilities = ["speech.local", "speech.items.v1"]
     static let offerAlertsCapability = "offers.alert"
+    /// Shared threads, runs, issues and agents for the Home window; the brain offers them only when its `CORE` is on.
+    static let coreCapability = "core.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -619,6 +621,17 @@ final class BrainLink {
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 
+    /// Whether a change to the shared core (docs/core-protocol.md) sets an agent going. Stop, a no and edits never do.
+    static func startsCoreWork(_ message: [String: Any]) -> Bool {
+        guard message["type"] as? String == "core.change", let command = message["command"] as? [String: Any] else { return false }
+        switch command["op"] as? String {
+        case "thread.create": return command["text"] != nil
+        case "thread.send": return true
+        case "request.answer": return command["yes"] as? Bool != false
+        default: return false
+        }
+    }
+
     /// A Home window request for the brain, on this same socket. A run Home names goes by the brain's id for it.
     func forward(_ message: [String: Any], failed: @escaping () -> Void) {
         if !canStartWork {
@@ -627,6 +640,7 @@ final class BrainLink {
             case "feed.act" where !["done", "snooze", "mute"].contains(message["action"] as? String ?? ""): return failed()
             case "suggestion.act" where message["action"] as? String == "accept": return failed()
             case "confirm.answer" where message["yes"] as? Bool != false: return failed()
+            case "core.change" where Self.startsCoreWork(message): return failed()
             default: break
             }
         }
@@ -651,9 +665,9 @@ final class BrainLink {
             frame["tv_paired"] = tv.host != nil || tv.service != nil
             frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + ["bots.v1", Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+                + ["bots.v1", Self.coreCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
         }
         return frame

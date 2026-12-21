@@ -1606,7 +1606,7 @@ export class Home extends DurableObject<Env> {
     owner: ConnectOwner): MailScanFrame {
     const unchanged = this.feed.current();
     let foundIds = new Set<string>();
-    const scan = this.mailConnectScan.start(source, connectedAt, async (deadline, stop) => {
+    const scan = this.mailConnectScan.start(source, connectedAt, async (deadline, stop, progress) => {
       const ws = await this.verifyConnectSocket(home, owner);
       if (!ws || !await this.ownsConnectScan(source, owner) || deadline.aborted) {
         return { read: 0, found: 0, incomplete: true };
@@ -1626,8 +1626,13 @@ export class Home extends DurableObject<Env> {
         .slice(0, CONNECT_SCAN_GMAIL_ACCOUNTS);
       const scanMail = this.mailEnabled();
       const gmail = scanMail ? mailboxes : [];
+      const counts = new Map<string, number>();
+      const read = (mailbox: string, count: number) => {
+        counts.set(mailbox, count);
+        if (source === "gmail") progress([...counts.values()].reduce((sum, one) => sum + one, 0));
+      };
       const [mailIncomplete, calendar] = await Promise.all([
-        this.feed.scanMail(gmail, AbortSignal.any([deadline, AbortSignal.timeout(MAIL_SCAN_MS)]), true, { cancel, current }),
+        this.feed.scanMail(gmail, AbortSignal.any([deadline, AbortSignal.timeout(MAIL_SCAN_MS)]), true, { cancel, current, progress: read }),
         reads.google ? readConnectedCalendar(reads.google.run, now, timeZone, signal) : undefined,
       ]);
       signal.throwIfAborted();
