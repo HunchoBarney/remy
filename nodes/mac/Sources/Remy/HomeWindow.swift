@@ -249,28 +249,43 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// Serves Code for the current account on this page, after the previous
     /// account's sessions confirm they stopped. Signed out, Code stays off.
     private func connectCode(_ webView: WKWebView) async {
-        guard surface != nil, self.webView === webView else { return }
+        guard surface != nil, self.webView === webView, !codeHost.sealed else { return }
         if let account = codeAccount() {
             if codeHost.serves(account, on: webView) { return }
-            if (try? codeHost.attach(to: webView, account: account)) != nil { return }
+            if (try? codeHost.attach(to: webView, account: account)) != nil { return reloadForCode(webView) }
         }
         guard await codeHost.shutdown(), self.webView === webView, let account = codeAccount() else { return }
-        try? codeHost.attach(to: webView, account: account)
+        if (try? codeHost.attach(to: webView, account: account)) != nil { reloadForCode(webView) }
     }
 
-    /// A Stop that wasn't confirmed keeps its sessions: the open page gets them
-    /// back, so the task can be stopped again.
-    private func reattachCode() {
-        guard surface != nil, let webView, let account = codeAccount() else { return }
-        try? codeHost.attach(to: webView, account: account)
+    /// A document that was served another account reloads before Code answers it.
+    private func reloadForCode(_ webView: WKWebView) {
+        if codeHost.needsNewDocument { webView.reload() }
     }
 
-    private func codeStopRefused() {
-        guard let window else { return }
+    /// Asks whether to try a refused Stop again. It needs no Code page, so a
+    /// task kept for an account that's no longer signed in can still be stopped.
+    /// Tests replace it.
+    var retryStop: (@MainActor () async -> Bool)?
+
+    private func askToRetryStop() async -> Bool {
         let alert = NSAlert()
         alert.messageText = "Code couldn’t confirm its task stopped."
-        alert.informativeText = "Stop the task in Code, then try again."
-        alert.beginSheetModal(for: window)
+        alert.informativeText = "Remy keeps the task until it confirms it stopped. Try stopping it again, or cancel and keep Remy as it is."
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Cancel")
+        if let window, window.isVisible { return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn }
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Stops every Code session, offering Try Again until it's confirmed or declined.
+    private func stopCodeForExit() async -> Bool {
+        while true {
+            if await codeHost.shutdown() { return true }
+            let again = if let retryStop { await retryStop() } else { await askToRetryStop() }
+            guard again else { return false }
+        }
     }
 
     #if DEBUG
@@ -328,46 +343,83 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         requestQuit { app.reply(toApplicationShouldTerminate: $0) }
     }
 
-    /// Notes saves or is let go first; then any Code work must confirm it
-    /// stopped. Later answers through reply.
+    /// Quit: Code is sealed at once and must confirm every Stop, then Notes
+    /// saves or is let go. Later answers through reply.
     func requestQuit(_ reply: @escaping @MainActor (Bool) -> Void) -> NSApplication.TerminateReply {
-        guard let window, let webView, pageReady else {
-            guard let stop = stopCode() else { return .terminateNow }
-            HomeClose.quit(after: true, stopping: stop, reply: reply)
-            return .terminateLater
-        }
-        let accepted = requestClose(window, webView) { [self] allowed in
-            HomeClose.quit(after: allowed, stopping: stopCode(), reply: reply)
-        }
-        return accepted ? .terminateLater : .terminateCancel
+        guard !leaving else { return .terminateCancel }
+        guard codeHost.installed || (window != nil && webView != nil && pageReady) else { return .terminateNow }
+        leave(closingNotes: { [self] finish in
+            guard let window, let webView, pageReady else { return finish(true) }
+            if !requestClose(window, webView, quit: finish) { finish(false) }
+        }, then: reply)
+        return .terminateLater
     }
 
-    private func stopCode() -> (@MainActor () async -> Bool)? {
-        guard codeHost.installed else { return nil }
-        return { [weak self] in
-            guard let self else { return false }
-            if await codeHost.shutdown() { return true }
-            reattachCode()
-            codeStopRefused()
-            return false
-        }
-    }
-
-    /// Removal starts only after Notes is saved or let go and Code confirms
-    /// every Stop; otherwise nothing is removed.
+    /// Removal starts only after Code confirms every Stop and Notes is saved
+    /// or let go, and only once; otherwise nothing is removed.
     func closeBeforeRemoval(_ remove: @escaping @MainActor () -> Void) {
-        guard closing.pending == nil else { return }
-        guard let window, let webView, pageReady else {
-            return HomeClose.quit(after: true, stopping: stopCode()) { if $0 { remove() } }
-        }
-        requestClose(window, webView) { [self] allowed in
-            HomeClose.quit(after: allowed, stopping: stopCode()) { stopped in
-                guard stopped else { return }
-                window.close()
-                remove()
+        guard !leaving, closing.pending == nil else { return }
+        leave(closingNotes: { [self] finish in
+            guard let window, let webView, pageReady else { return finish(true) }
+            requestClose(window, webView) { allowed in
+                if allowed { window.close() }
+                finish(allowed)
+            }
+        }, then: { [self] go in
+            guard go else { return }
+            leaving = false
+            remove()
+            codeHost.unseal()
+        })
+    }
+
+    /// Sign-out goes ahead only once Code confirms every Stop; Code stays
+    /// sealed until signOutFinished.
+    func stopCodeForSignOut() async -> Bool {
+        guard !leaving else { return false }
+        leaving = true
+        codeHost.seal()
+        if await stopCodeForExit() { return true }
+        resumeCode()
+        return false
+    }
+
+    func signOutFinished() {
+        guard leaving else { return }
+        resumeCode()
+    }
+
+    /// Set from the moment quit, removal or sign-out starts until it finishes or is cancelled.
+    private(set) var leaving = false
+
+    private func leave(closingNotes: @escaping @MainActor (@escaping @MainActor (Bool) -> Void) -> Void,
+                       then done: @escaping @MainActor (Bool) -> Void) {
+        leaving = true
+        codeHost.seal()
+        Task { [weak self] in
+            guard let self else { return done(false) }
+            guard await stopCodeForExit() else {
+                resumeCode()
+                return done(false)
+            }
+            closingNotes { [weak self] allowed in
+                if !allowed { self?.resumeCode() }
+                done(allowed)
             }
         }
     }
+
+    /// Quit, removal or sign-out didn't happen: Code reconnects for whoever is signed in.
+    private func resumeCode() {
+        leaving = false
+        codeHost.unseal()
+        codeAccountChanged()
+    }
+
+    #if DEBUG
+    /// The harness keeps running after a quit it answered yes to.
+    func resumeAfterQuitCheck() { resumeCode() }
+    #endif
 
     @discardableResult
     private func requestClose(_ sender: NSWindow, _ webView: WKWebView, quit: ((Bool) -> Void)? = nil) -> Bool {
@@ -435,6 +487,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         onMessage?(body)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        codeHost.documentChanged(webView)
+    }
+
     /// The page never navigates away: a web link opens in the browser.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         if surface != nil, action.request.url?.scheme == Self.scheme {
@@ -474,13 +530,6 @@ final class HomeClose {
             finish(allowed, close: close)
         }
         return true
-    }
-
-    /// Quit goes ahead only once Notes allows it and any Code work has confirmed it stopped.
-    static func quit(after allowed: Bool, stopping stop: (@MainActor () async -> Bool)?,
-                     reply: @escaping @MainActor (Bool) -> Void) {
-        guard allowed, let stop else { return reply(allowed) }
-        Task { @MainActor in reply(await stop()) }
     }
 
     func cancel() {

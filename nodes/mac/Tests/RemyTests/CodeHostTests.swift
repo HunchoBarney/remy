@@ -42,6 +42,7 @@ final class CodeHostTests: XCTestCase {
         let window = HomeWindow(appOnly: true)
         let host = window.codeHost
         host.directory = { directory }
+        window.retryStop = { false }
         let tally = Tally()
         host.close = { sessions in
             guard tally.refusals == 0 else {
@@ -77,9 +78,171 @@ final class CodeHostTests: XCTestCase {
         let stopped = await host.shutdown()
         XCTAssertTrue(stopped)
     }
+
+    @MainActor private func stops(_ host: CodeHost) async {
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped)
+    }
+
+    @MainActor private func staged(_ refusals: Int) throws -> (HomeWindow, Tally, URL) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHostTests-\(UUID().uuidString)")
+        let window = HomeWindow(appOnly: true)
+        let tally = Tally()
+        tally.refusals = refusals
+        window.codeHost.directory = { directory }
+        window.codeHost.close = { sessions in
+            tally.closes += 1
+            try? await Task.sleep(for: .milliseconds(tally.delay))
+            guard tally.refusals == 0 else {
+                tally.refusals -= 1
+                return false
+            }
+            return await sessions.close()
+        }
+        window.retryStop = {
+            tally.retries += 1
+            return tally.retry
+        }
+        return (window, tally, directory)
+    }
+
+    @MainActor func testQuitSealsCodeUntilItHappens() async throws {
+        let (window, tally, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        let page = WKWebView()
+        let owner = UUID()
+        try host.attach(to: page, account: owner)
+        var answers: [Bool] = []
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateLater)
+        XCTAssertThrowsError(try host.attach(to: WKWebView(), account: owner), "nothing reconnects once quit starts")
+        for _ in 0..<100 where answers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(answers, [true])
+        XCTAssertFalse(host.installed)
+        XCTAssertTrue(host.sealed)
+        XCTAssertThrowsError(try host.attach(to: page, account: owner), "nothing reconnects between Stop and quit")
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateCancel)
+        window.closeBeforeRemoval { tally.removed += 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(tally.removed, 0)
+        window.resumeAfterQuitCheck()
+        XCTAssertFalse(host.sealed)
+        try host.attach(to: page, account: owner)
+        _ = await host.shutdown()
+    }
+
+    @MainActor func testARefusedStopCanBeTriedAgainWithNoCodePage() async throws {
+        let (window, tally, directory) = try staged(2)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        try host.attach(to: WKWebView(), account: UUID())
+        tally.retry = true
+        var answers: [Bool] = []
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateLater)
+        for _ in 0..<100 where answers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(answers, [true])
+        XCTAssertEqual(tally.closes, 3)
+        XCTAssertEqual(tally.retries, 2)
+        XCTAssertFalse(host.installed)
+    }
+
+    @MainActor func testDecliningTryAgainKeepsTheTaskForItsAccountOnlyAndAnswersRefreshAndStop() async throws {
+        let (window, tally, directory) = try staged(1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        let owner = UUID()
+        try host.attach(to: WKWebView(), account: owner)
+        var answers: [Bool] = []
+        XCTAssertEqual(window.requestQuit { answers.append($0) }, .terminateLater)
+        for _ in 0..<100 where answers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(answers, [false])
+        XCTAssertEqual(tally.retries, 1)
+        XCTAssertTrue(host.installed)
+        XCTAssertTrue(host.kept)
+        XCTAssertFalse(host.sealed)
+        XCTAssertFalse(window.leaving)
+        XCTAssertThrowsError(try host.attach(to: WKWebView(), account: UUID()))
+        try host.attach(to: WKWebView(), account: owner)
+        XCTAssertTrue(CodeHost.allowedWhileKept(.refresh))
+        XCTAssertTrue(CodeHost.allowedWhileKept(.stop(threadId: "t")))
+        XCTAssertFalse(CodeHost.allowedWhileKept(.chooseFolder))
+        XCTAssertFalse(CodeHost.allowedWhileKept(.mode(folderId: "f", mode: .ask)))
+        XCTAssertFalse(CodeHost.allowedWhileKept(.send(folderId: "f", threadId: nil, text: "x", context: nil)))
+        XCTAssertFalse(CodeHost.allowedWhileKept(.answer(threadId: "t", approvalId: "a", allow: true)))
+        XCTAssertFalse(CodeHost.allowedWhileKept(.review(threadId: "t")))
+        XCTAssertFalse(CodeHost.allowedWhileKept(.forget(threadId: "t")))
+        await stops(host)
+    }
+
+    @MainActor func testRemovalStartsOnceAndOnlyAfterStop() async throws {
+        let (window, tally, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        tally.delay = 150
+        try window.codeHost.attach(to: WKWebView(), account: UUID())
+        window.closeBeforeRemoval { tally.removed += 1 }
+        window.closeBeforeRemoval { tally.removed += 1 }
+        XCTAssertEqual(window.requestQuit { _ in }, .terminateCancel, "quit waits for the removal already under way")
+        XCTAssertEqual(tally.removed, 0)
+        for _ in 0..<100 where tally.removed == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(tally.removed, 1)
+        XCTAssertEqual(tally.closes, 1)
+        XCTAssertFalse(window.leaving)
+    }
+
+    @MainActor func testSignOutWaitsForStopAndKeepsCodeSealedUntilItFinishes() async throws {
+        let (window, tally, directory) = try staged(1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        let owner = UUID()
+        try host.attach(to: WKWebView(), account: owner)
+        let refused = await window.stopCodeForSignOut()
+        XCTAssertFalse(refused)
+        XCTAssertTrue(host.installed)
+        XCTAssertFalse(host.sealed)
+        XCTAssertEqual(tally.retries, 1)
+        let stopped = await window.stopCodeForSignOut()
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(host.installed)
+        XCTAssertThrowsError(try host.attach(to: WKWebView(), account: owner))
+        window.signOutFinished()
+        XCTAssertFalse(host.sealed)
+        try host.attach(to: WKWebView(), account: owner)
+        await stops(host)
+    }
+
+    @MainActor func testADocumentServedOneAccountNeverAnswersAnother() async throws {
+        let (window, _, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        let page = WKWebView()
+        let first = UUID()
+        try host.attach(to: page, account: first)
+        XCTAssertFalse(host.needsNewDocument)
+        host.served()
+        await stops(host)
+        try host.attach(to: page, account: first)
+        XCTAssertFalse(host.needsNewDocument, "the same account keeps its document")
+        await stops(host)
+        try host.attach(to: page, account: UUID())
+        XCTAssertTrue(host.needsNewDocument)
+        host.documentChanged(WKWebView())
+        XCTAssertTrue(host.needsNewDocument, "another page's document changes nothing")
+        host.documentChanged(page)
+        XCTAssertFalse(host.needsNewDocument)
+        let other = WKWebView()
+        await stops(host)
+        try host.attach(to: other, account: first)
+        XCTAssertFalse(host.needsNewDocument, "a new page starts with no account")
+        await stops(host)
+    }
 }
 
 @MainActor private final class Tally {
     var refusals = 1
     var removed = 0
+    var closes = 0
+    var retries = 0
+    var retry = false
+    var delay = 0
 }

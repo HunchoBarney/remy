@@ -97,9 +97,10 @@ enum HomeHarness {
                 guard case .setup(let model) = window.surface?.page, model.step == .signIn, window.webView == nil else { exit(5) }
             } else {
                 connect()
+                var reloads = 0
                 for attempt in 1...2 {
-                    for _ in 0..<100 where loaded < attempt { try? await Task.sleep(for: .milliseconds(100)) }
-                    guard loaded == attempt, let web = window.webView else { exit(6) }
+                    for _ in 0..<100 where loaded < attempt + reloads { try? await Task.sleep(for: .milliseconds(100)) }
+                    guard loaded == attempt + reloads, let web = window.webView else { exit(6) }
                     let gallery = hidden && attempt == 1
                     let views = gallery ? ["Home", "Chat", "Calendar", "Tasks", "Inbox", "Devices", "Memory", "Activity", "Settings"] : ["Chat", "Calendar", "Settings"]
                     for view in views {
@@ -132,20 +133,28 @@ enum HomeHarness {
                         }
                     }
                     if codeDirectory != nil {
-                        let reply = try? await web.callAsyncJavaScript(
-                            "return await window.webkit.messageHandlers.remyCode.postMessage({command: {type: 'refresh'}, revision: 0})",
-                            in: nil, contentWorld: .page)
-                        guard (reply as? [String: Any])?["revision"] != nil else { exit(13) }
+                        func refreshed() async -> Bool {
+                            let reply = try? await web.callAsyncJavaScript(
+                                "return await window.webkit.messageHandlers.remyCode.postMessage({command: {type: 'refresh'}, revision: 0})",
+                                in: nil, contentWorld: .page)
+                            return (reply as? [String: Any])?["revision"] != nil
+                        }
+                        guard await refreshed() else { exit(13) }
                         if attempt == 1 {
                             codeAccount = UUID()
                             window.codeAccountChanged()
-                            for _ in 0..<50 where !window.codeHost.serves(codeAccount, on: web) { try? await Task.sleep(for: .milliseconds(100)) }
-                            guard window.codeHost.serves(codeAccount, on: web) else { exit(15) }
+                            reloads += 1
+                            for _ in 0..<50 where !window.codeHost.serves(codeAccount, on: web) || loaded < attempt + reloads {
+                                try? await Task.sleep(for: .milliseconds(100))
+                            }
+                            guard window.codeHost.serves(codeAccount, on: web), loaded == attempt + reloads, await refreshed() else { exit(15) }
                         }
                         var answers: [Bool] = []
                         let decision = window.requestQuit { answers.append($0) }
                         for _ in 0..<50 where answers.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
-                        guard decision == .terminateLater, answers == [true], !window.codeHost.installed else { exit(14) }
+                        guard decision == .terminateLater, answers == [true], !window.codeHost.installed, window.codeHost.sealed,
+                              window.requestQuit({ _ in }) == .terminateCancel else { exit(14) }
+                        window.resumeAfterQuitCheck()
                         print("code attempt=\(attempt) quit=\(answers)")
                     }
                     await post(home, ["type": "request", "id": "test\(attempt)", "text": "open Safari"])

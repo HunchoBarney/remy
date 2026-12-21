@@ -9,6 +9,16 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     private var sessions: CodeSessions?
     private(set) var account: UUID?
     private var generation: UUID?
+    /// Minted on every attach: a sheet or reply that outlives its attachment is dropped.
+    private var attachment: UUID?
+    /// The account the open document has been served. A document that saw one
+    /// account never hears from another; it must reload first.
+    private var documentAccount: UUID?
+    private weak var documentPage: WKWebView?
+    /// Sessions whose Stop wasn't confirmed: they answer refresh and Stop only.
+    private(set) var kept = false
+    /// Set once Code has stopped for quit, removal or sign-out, so nothing reconnects before it happens.
+    private(set) var sealed = false
     private var closing: Task<Bool, Never>?
     private weak var sheet: NSWindow?
     /// Where each account's Code index and working copies live. Tests and the harness replace it.
@@ -26,37 +36,72 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     /// Serves Code to the page for one account. Sessions kept after an unconfirmed
     /// Stop serve only their own account again, so two owners never share a copy.
     func attach(to page: WKWebView, account: UUID) throws {
-        guard self.page == nil, closing == nil else { throw CodeError.unavailable }
+        guard self.page == nil, closing == nil, !sealed else { throw CodeError.unavailable }
         if sessions != nil {
             guard self.account == account else { throw CodeError.unavailable }
         } else {
-            let generation = UUID()
-            let sessions = try CodeSessions(
-                directory: directory(), account: account, codex: .unavailable,
-                pick: { [weak self] in await self?.pick(generation) },
-                confirm: { [weak self] detail in await self?.confirm(detail, generation) ?? false },
-                makeRunner: { throw CodeError.unavailable }
-            )
-            self.sessions = sessions
-            self.account = account
-            self.generation = generation
-            pump(sessions)
+            try open(account)
         }
         self.page = page
+        attachment = UUID()
+        if documentPage !== page {
+            documentPage = page
+            documentAccount = nil
+        }
         page.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.channel)
-        page.evaluateJavaScript("window.dispatchEvent(new Event('remy:code-ready'))")
+        announce()
+    }
+
+    private func open(_ account: UUID) throws {
+        let generation = UUID()
+        let sessions = try CodeSessions(
+            directory: directory(), account: account, codex: .unavailable,
+            pick: { [weak self] in await self?.pick(generation) },
+            confirm: { [weak self] detail in await self?.confirm(detail, generation) ?? false },
+            makeRunner: { throw CodeError.unavailable }
+        )
+        self.sessions = sessions
+        self.account = account
+        self.generation = generation
+        kept = false
+        pump(sessions)
+    }
+
+    private func announce() {
+        guard admits else { return }
+        page?.evaluateJavaScript("window.dispatchEvent(new Event('remy:code-ready'))")
     }
 
     func serves(_ account: UUID, on page: WKWebView) -> Bool {
-        self.page === page && self.account == account && closing == nil
+        self.page === page && self.account == account
     }
+
+    /// The open document can be served the attached account.
+    private var admits: Bool { account != nil && (documentAccount == nil || documentAccount == account) }
+
+    /// The attached account differs from the one the open document saw.
+    var needsNewDocument: Bool { page != nil && !admits }
+
+    /// The open document has now been served the attached account.
+    func served() { documentAccount = account }
+
+    /// The page committed a new document: it has seen no account yet.
+    func documentChanged(_ page: WKWebView) {
+        guard page === documentPage else { return }
+        documentAccount = nil
+        announce()
+    }
+
+    func seal() { sealed = true }
+    func unseal() { sealed = false }
 
     private func pump(_ sessions: CodeSessions) {
         Task { [weak self] in
             for await update in sessions.updates {
                 guard let self else { break }
-                guard self.sessions === sessions, let page = self.page, Self.trusted(page.url),
+                guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
                       let value = try? Self.payload(update) else { continue }
+                self.served()
                 _ = try? await page.callAsyncJavaScript(
                     "window.dispatchEvent(new CustomEvent('remy:code', {detail: value}))",
                     arguments: ["value": value], in: nil, contentWorld: .page
@@ -67,21 +112,22 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     private func pick(_ generation: UUID) async -> URL? {
-        guard generation == self.generation, let window = page?.window, window.attachedSheet == nil else { return nil }
+        guard generation == self.generation, !kept, let attachment, admits,
+              let window = page?.window, window.attachedSheet == nil else { return nil }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.message = "Use the last Git commit in a separate working copy."
         sheet = panel
-        guard await panel.beginSheetModal(for: window) == .OK, generation == self.generation, window === page?.window
-        else { return nil }
+        guard await panel.beginSheetModal(for: window) == .OK, generation == self.generation,
+              attachment == self.attachment, window === page?.window else { return nil }
         return panel.url
     }
 
     private func confirm(_ detail: String, _ generation: UUID) async -> Bool {
-        guard generation == self.generation, let window = page?.window, window.attachedSheet == nil,
-              detail.utf8.count <= 32_768 else { return false }
+        guard generation == self.generation, !kept, let attachment, admits,
+              let window = page?.window, window.attachedSheet == nil, detail.utf8.count <= 32_768 else { return false }
         let alert = NSAlert()
         alert.messageText = "Allow this coding request?"
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 200))
@@ -98,7 +144,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         alert.addButton(withTitle: "Allow")
         sheet = alert.window
         let result = await alert.beginSheetModal(for: window)
-        return result == .alertSecondButtonReturn && generation == self.generation && window === page?.window
+        return result == .alertSecondButtonReturn && generation == self.generation
+            && attachment == self.attachment && window === page?.window
     }
 
     private static func payload(_ snapshot: CodeSnapshot) throws -> [String: Any] {
@@ -115,46 +162,101 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
               message.frameInfo.isMainFrame, Self.trusted(message.frameInfo.request.url), Self.trusted(page.url),
               let object = message.body as? [String: Any], JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object), data.count <= 320_000,
-              let request = try? JSONDecoder().decode(CodeRequest.self, from: data)
+              let request = try? JSONDecoder().decode(CodeRequest.self, from: data),
+              let attachment, admits
         else { return replyHandler(nil, "Unavailable") }
-        Task { [weak self, weak page] in
+        served()
+        let kept = kept
+        Task { [weak self] in
             var rejection: String?
             let state: CodeSnapshot
-            do { state = try await sessions.perform(request) }
-            catch {
+            if kept && !Self.allowedWhileKept(request.command) {
                 state = await sessions.snapshot
-                rejection = (error as? CodeError ?? .unavailable).localizedDescription
+                rejection = CodeError.unavailable.localizedDescription
+            } else {
+                do { state = try await sessions.perform(request) }
+                catch {
+                    state = await sessions.snapshot
+                    rejection = (error as? CodeError ?? .unavailable).localizedDescription
+                }
             }
-            guard let page, self?.page === page, self?.sessions === sessions, Self.trusted(page.url),
-                  var payload = try? Self.payload(state) else { return replyHandler(nil, "Closed") }
+            guard let self, self.attachment == attachment, self.sessions === sessions, let page = self.page,
+                  Self.trusted(page.url), var payload = try? Self.payload(state) else { return replyHandler(nil, "Closed") }
             payload["rejection"] = rejection
             replyHandler(payload, nil)
+            if kept, case .stop = request.command, rejection == nil { recover(sessions) }
+        }
+    }
+
+    static func allowedWhileKept(_ command: CodeRequest.Command) -> Bool {
+        switch command {
+        case .refresh, .stop: true
+        default: false
+        }
+    }
+
+    /// Kept sessions whose task now stopped: once they close, the same account
+    /// gets fresh sessions on the same page.
+    private func recover(_ sessions: CodeSessions) {
+        guard self.sessions === sessions, kept, closing == nil else { return }
+        closing = Task { [weak self, close] in
+            let stopped = await close(sessions)
+            guard let self else { return stopped }
+            self.closing = nil
+            guard stopped, self.sessions === sessions, let account = self.account else { return stopped }
+            self.sessions = nil
+            self.generation = nil
+            self.kept = false
+            if self.page != nil, !self.sealed {
+                do {
+                    try self.open(account)
+                    self.attachment = UUID()
+                    self.announce()
+                } catch {
+                    self.detach()
+                    self.account = nil
+                }
+            } else {
+                self.account = nil
+            }
+            return stopped
         }
     }
 
     /// Detaches from the page at once, ends any open sheet unanswered, and
     /// closes the sessions. They stay with this host if a Stop isn't confirmed.
     func retire() {
-        page?.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .page)
-        page = nil
-        if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
-        sheet = nil
+        detach()
         guard let sessions, closing == nil else { return }
         closing = Task { [weak self, close] in
             let stopped = await close(sessions)
-            if stopped, let self, self.sessions === sessions {
-                self.sessions = nil
-                self.account = nil
-                self.generation = nil
+            if let self, self.sessions === sessions {
+                if stopped {
+                    self.sessions = nil
+                    self.account = nil
+                    self.generation = nil
+                    self.kept = false
+                } else {
+                    self.kept = true
+                }
             }
             self?.closing = nil
             return stopped
         }
     }
 
+    private func detach() {
+        page?.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .page)
+        page = nil
+        attachment = nil
+        if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
+        sheet = nil
+    }
+
     var installed: Bool { sessions != nil }
 
     func shutdown() async -> Bool {
+        if let closing { _ = await closing.value }
         retire()
         return await closing?.value ?? (sessions == nil)
     }
