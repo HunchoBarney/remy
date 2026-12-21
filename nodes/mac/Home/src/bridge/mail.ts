@@ -83,7 +83,7 @@ const LISTS = 12
 const THREADS = 60
 const SECOND = 1_000
 const WAIT: Record<MailRequest["type"], number> = {
-  "mail.accounts": 30 * SECOND, "mail.list": 30 * SECOND, "mail.thread": 30 * SECOND, "mail.body": 30 * SECOND, "mail.file": 60 * SECOND,
+  "mail.accounts": 45 * SECOND, "mail.list": 45 * SECOND, "mail.thread": 45 * SECOND, "mail.body": 45 * SECOND, "mail.file": 60 * SECOND,
   "mail.change": 30 * SECOND, "mail.send": 20 * SECOND, "mail.unsend": 15 * SECOND, "mail.outbox": 15 * SECOND, "mail.outbox.clear": 15 * SECOND,
   "mail.draft.save": 30 * SECOND, "mail.draft.discard": 30 * SECOND, "mail.upload": 30 * SECOND, "mail.help": 90 * SECOND,
 }
@@ -1101,7 +1101,7 @@ export class MailDesk {
 
   async discardDraft(account: string, draft: string) {
     try {
-      await this.ask({ type: "mail.draft.discard", account, draft }, "mail.draft")
+      await this.ask({ type: "mail.draft.discard", account, draft }, "ok")
       return true
     } catch { return false }
   }
