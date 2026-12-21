@@ -1,7 +1,7 @@
 // Works out which checks a change needs and runs them, on a developer's machine and on GitHub alike. See README.md.
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { availableParallelism, homedir, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -259,29 +259,23 @@ async function ciPlan({ event, full, draft, branch }) {
 }
 
 /**
- * A checkout stamps every file with the current time, so a restored Swift build would compile everything again.
- * This gives each file that is unchanged since that build the time it had then.
+ * The time a file with this content gets before a Swift build, in whole seconds. Swift recompiles a file whose time isn't
+ * exactly what it was at the last build, and a checkout stamps every file with the current time, so a restored build would
+ * compile everything again. A time taken from the content is the same on every runner and changes when the content does.
  */
-function buildTimes(check, save) {
-  const list = join(ROOT, check.cwd, ".build/remy-times.json")
+export const contentTime = (sha) => 1_000_000_000 + parseInt(sha256(sha).slice(0, 7), 16)
+
+function stampTimes(check) {
   const files = filesOf("HEAD").filter(([path]) => reads(check, path))
-  if (save) {
-    if (existsSync(dirname(list))) writeFileSync(list, JSON.stringify(Object.fromEntries(files.map(([path, sha]) => [path, [sha, statSync(join(ROOT, path)).mtimeMs / 1000]]))))
-    return
-  }
-  if (!existsSync(list)) return console.log("[check] no earlier build to continue from")
-  const was = JSON.parse(readFileSync(list, "utf8"))
-  let same = 0
-  for (const [path, sha] of files) if (was[path]?.[0] === sha) { utimesSync(join(ROOT, path), was[path][1], was[path][1]); same++ }
-  console.log(`[check] continuing an earlier build: ${same} of ${files.length} files are unchanged`)
+  for (const [path, sha] of files) if (lstatSync(join(ROOT, path)).isFile()) utimesSync(join(ROOT, path), contentTime(sha), contentTime(sha))
+  console.log(`[check] ${existsSync(join(ROOT, check.cwd, ".build")) ? "continuing the last build on main" : "no earlier build to continue from"}`)
 }
 
 async function ciRun(id) {
   const check = checks[id]
-  if (check.buildCache) buildTimes(check, false)
+  if (check.buildCache) stampTimes(check)
   const failed = await runSteps(id, { base: process.env.CHECK_BASE, out: process.stdout })
   if (failed) { console.log(`::error title=${id}::${failed} failed. Run it yourself with: scripts/check ${id}`); return 1 }
-  if (check.buildCache) buildTimes(check, true)
   return 0
 }
 

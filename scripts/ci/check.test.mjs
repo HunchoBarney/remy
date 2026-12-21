@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { affected, filesOf, inputHash, later, reads, ROOT } from "./check.mjs"
+import { affected, contentTime, filesOf, inputHash, later, reads, ROOT } from "./check.mjs"
 import { checks } from "./checks.mjs"
 import { runNodeTests } from "./node-tests.mjs"
 import { active } from "./quarantine.mjs"
@@ -34,6 +34,13 @@ test("adding, removing or changing the mode of a file counts as a change", () =>
 
 test("a change to how checks run runs every check", () => {
   assert.deepEqual(after({ "scripts/ci/check.mjs": "2" }), Object.keys(checks).sort())
+})
+
+test("a file's build time comes from its content alone, in whole seconds and in the past", () => {
+  const times = Array.from({ length: 2000 }, (_, i) => contentTime(`100644 blob ${i}`))
+  assert.equal(contentTime("100644 blob 7"), times[7])
+  assert.ok(new Set(times).size > 1990)
+  for (const t of times) assert.ok(Number.isInteger(t) && t < Date.parse("2020-01-01") / 1000)
 })
 
 test("only Mac checks wait, and never on main or in a batch", () => {
