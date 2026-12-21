@@ -91,7 +91,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
   });
 
   test("a turn runs, asks for approval, applies Swift's one-shot allow, diffs and completes", async () => {
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
     approvalThread = thread.params.threadId;
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
@@ -100,7 +100,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
     assert.equal(approval.params.cwd, run.workspace);
     assert.match(approval.params.reason, /May I create/);
 
-    const busy = await helper.request("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly", threadId: approvalThread });
+    const busy = await helper.request("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite", threadId: approvalThread });
     assert.equal(busy.error.code, "busy");
     assert.equal((await helper.request("thread.forget", { threadId: approvalThread })).error.code, "busy");
 
@@ -129,13 +129,19 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
     assert.deepEqual(await helper.ok("turn.stop", { turnId }), { stopped: true });
   });
 
-  test("Codex only ever saw approval-required permissions and a one-shot accept", () => {
+  test("Codex only ever saw Edit's working-copy sandbox and a one-shot accept", () => {
     const frames = codexFrames(run).filter((entry) => entry.direction === "in");
     const turnStarts = frames.filter((entry) => entry.frame.method === "turn/start");
     assert.ok(turnStarts.length >= 1);
     for (const { frame } of turnStarts) {
-      assert.equal(frame.params.approvalPolicy, "untrusted");
-      assert.equal(frame.params.sandboxPolicy.type, "readOnly");
+      assert.equal(frame.params.approvalPolicy, "on-request");
+      assert.deepEqual(frame.params.sandboxPolicy, {
+        type: "workspaceWrite",
+        writableRoots: [],
+        networkAccess: false,
+        excludeSlashTmp: true,
+        excludeTmpdirEnvVar: true,
+      });
     }
     const decisions = frames.filter((entry) => entry.frame.result?.decision).map((entry) => entry.frame.result.decision);
     assert.deepEqual(decisions, ["accept"]);
@@ -147,7 +153,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
     const { turnId } = await helper.ok("turn.start", {
       cwd: run.workspace,
       prompt: APPROVAL,
-      mode: "readOnly",
+      mode: "workspaceWrite",
       threadId: approvalThread,
     });
     const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
@@ -216,12 +222,30 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
   });
 });
 
+describe("Read-only intake", { timeout: 120_000 }, () => {
+  test("Read-only declines an approval request itself: Swift is never asked and nothing is written", async () => {
+    const run = scratch();
+    const helper = start(run);
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const finished = await helper.event("turn.finished", (params) => params.turnId === turnId);
+    assert.equal(finished.params.outcome, "completed");
+    assert.deepEqual(helper.events("turn.approval", turnId), []);
+    assert.equal(existsSync(join(run.workspace, ".codex-probe-write-action.txt")), false);
+    const decisions = codexFrames(run)
+      .filter((entry) => entry.direction === "in" && entry.frame.result?.decision)
+      .map((entry) => entry.frame.result.decision);
+    assert.deepEqual(decisions, ["decline"]);
+    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
+  });
+});
+
 describe("shutdown and exits", { timeout: 180_000 }, () => {
   test("shutdown during a pending approval stops the turn first", async () => {
     const run = scratch();
     const helper = start(run);
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     await helper.event("turn.approval", (params) => params.turnId === turnId);
     const pids = tree(helper, run);
     const id = helper.nextId;
@@ -283,7 +307,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
     const run = scratch();
     const helper = start(run);
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     await helper.event("turn.approval", (params) => params.turnId === turnId);
     const pids = tree(helper, run);
     try {
@@ -301,7 +325,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
     const run = scratch();
     const helper = start(run, { idleExitSeconds: 2 });
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
     await sleep(5000);
     assert.equal(helper.events("idle.exit").length, 0, "no idle exit while an approval is pending");
@@ -318,7 +342,7 @@ describe("Stop fences approval answers", { timeout: 120_000 }, () => {
     const run = scratch();
     const helper = start(run);
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
     const stopId = helper.nextId++;
     const answerId = helper.nextId++;
@@ -343,6 +367,13 @@ describe("Stop fences approval answers", { timeout: 120_000 }, () => {
   });
 });
 
+/** Edit asks and Swift declines; Read-only never asks Swift, so the turn ends on its own. */
+const declineIfAsked = async (helper, turnId, mode) => {
+  if (mode === "readOnly") return;
+  const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+  await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: false });
+};
+
 describe("sandbox per turn", { timeout: 180_000 }, () => {
   test("workspaceWrite reaches Codex as a workspace-write sandbox and readOnly stays read-only", async () => {
     const run = scratch();
@@ -350,16 +381,15 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
     await greet(helper);
     for (const mode of ["readOnly", "workspaceWrite"]) {
       const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode });
-      const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
-      await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: false });
+      await declineIfAsked(helper, turnId, mode);
       const finished = await helper.event("turn.finished", (params) => params.turnId === turnId);
       assert.equal(finished.params.outcome, "completed");
     }
     const turnStarts = codexFrames(run).filter((entry) => entry.direction === "in" && entry.frame.method === "turn/start");
     assert.equal(turnStarts.length, 2);
-    assert.equal(turnStarts[0].frame.params.approvalPolicy, "untrusted");
+    assert.equal(turnStarts[0].frame.params.approvalPolicy, "never");
     assert.deepEqual(turnStarts[0].frame.params.sandboxPolicy, { type: "readOnly" });
-    assert.equal(turnStarts[1].frame.params.approvalPolicy, "untrusted");
+    assert.equal(turnStarts[1].frame.params.approvalPolicy, "on-request");
     assert.deepEqual(turnStarts[1].frame.params.sandboxPolicy, {
       type: "workspaceWrite",
       writableRoots: [],
@@ -381,17 +411,16 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
       const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
       threadId ??= thread.params.threadId;
       assert.equal(thread.params.threadId, threadId);
-      const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
-      await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: false });
+      await declineIfAsked(helper, turnId, mode);
       await helper.event("turn.finished", (params) => params.turnId === turnId);
     }
     const turnStarts = codexFrames(run).filter((entry) => entry.direction === "in" && entry.frame.method === "turn/start");
     assert.deepEqual(
       turnStarts.map((entry) => [entry.frame.params.approvalPolicy, entry.frame.params.sandboxPolicy.type]),
       [
-        ["untrusted", "workspaceWrite"],
-        ["untrusted", "readOnly"],
-        ["untrusted", "workspaceWrite"],
+        ["on-request", "workspaceWrite"],
+        ["never", "readOnly"],
+        ["on-request", "workspaceWrite"],
       ],
     );
     assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
@@ -417,7 +446,7 @@ describe("turn diff", { timeout: 120_000 }, () => {
     git(run.workspace, "commit", "-qm", "lib");
     const helper = start(run);
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
     writeFileSync(join(run.workspace, "lib", "lib.c"), "int x;\nint y;\n");
     await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
@@ -446,7 +475,7 @@ describe("T3's environment", { timeout: 120_000 }, () => {
     mkdirSync(inherited);
     const helper = start(run, { env: { CODEX_HOME: inherited } });
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
     const adapterEnv = environOf(helper.pid);
     assert.equal(adapterEnv.CODEX_HOME, inherited);

@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 08:22:39 +0000
+Subject: [PATCH 09/16] Codex sandbox: an approval-required run's remySandbox
+ option sets its sandbox and keeps commands inside it: workspaceWrite writes
+ only its working copy and asks only to leave the sandbox, anything else is
+ read-only with nothing to ask
+
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+index 252a89f..202acdb 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+@@ -242,7 +242,7 @@ describe("CodexAdapter runtime policy", () => {
+       const auto = yield* build("auto");
+       const fullAccess = yield* build("full-access");
+ 
+-      assert.equal(approvalRequired.approvalPolicy, "untrusted");
++      assert.equal(approvalRequired.approvalPolicy, "never");
+       assert.equal(approvalRequired.approvalsReviewer, "user");
+       assert.equal(approvalRequired.sandboxPolicy?.type, "readOnly");
+       assert.equal(autoAcceptEdits.approvalPolicy, "on-request");
+@@ -296,6 +296,53 @@ describe("CodexAdapter runtime policy", () => {
+     }),
+   );
+ 
++  it.effect("lets Remy's remySandbox option open only an approval-required working copy, asking only to leave the sandbox", () =>
++    Effect.gen(function* () {
++      const build = (
++        runtimeMode: "approval-required" | "auto-accept-edits" | "full-access",
++        remySandbox: string | undefined,
++      ) =>
++        CodexAdapter.buildCodexTurnStartParams({
++          nativeThreadId: `native-remy-${runtimeMode}`,
++          codexInput: [{ type: "text", text: "test" }],
++          runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app" },
++          modelSelection: {
++            instanceId: ProviderInstanceId.make("codex"),
++            model: "gpt-5.4",
++            ...(remySandbox === undefined
++              ? {}
++              : { options: [{ id: "remySandbox", value: remySandbox }] }),
++          },
++          hasT3Mcp: false,
++        });
++
++      const write = yield* build("approval-required", "workspaceWrite");
++      assert.equal(write.approvalPolicy, "on-request");
++      assert.equal(write.approvalsReviewer, "user");
++      assert.deepEqual(write.sandboxPolicy, {
++        type: "workspaceWrite",
++        writableRoots: [],
++        networkAccess: false,
++        excludeSlashTmp: true,
++        excludeTmpdirEnvVar: true,
++      });
++      for (const value of ["readOnly", "dangerFullAccess", "workspace-write"]) {
++        const params = yield* build("approval-required", value);
++        assert.equal(params.approvalPolicy, "never");
++        assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
++      }
++      const missing = yield* build("approval-required", undefined);
++      assert.equal(missing.approvalPolicy, "never");
++      assert.deepEqual(missing.sandboxPolicy, { type: "readOnly" });
++      assert.deepEqual((yield* build("full-access", "workspaceWrite")).sandboxPolicy, {
++        type: "dangerFullAccess",
++      });
++      assert.deepEqual((yield* build("auto-accept-edits", "workspaceWrite")).sandboxPolicy, {
++        type: "workspaceWrite",
++      });
++    }),
++  );
++
+   it.effect("sends MCP app model context as untrusted Codex context", () =>
+     Effect.gen(function* () {
+       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;
+@@ -1429,6 +1476,22 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
+     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+   );
+ 
++  it.effect("loads an approval-required thread read-only with nothing asked to leave the sandbox", () =>
++    Effect.gen(function* () {
++      const { thread, controller } = yield* openCodexHarness({
++        scenario: "restart-continuation-load-permissions",
++      });
++      yield* thread.resume({
++        runtimePolicy: { runtimeMode: "approval-required" },
++        restartContinuationRunId: RunId.make("run-restart-load"),
++      });
++      const load = controller.requests().find((request) => request.method === "thread/resume");
++      const params = load?.params as { readonly approvalPolicy?: unknown; readonly sandbox?: unknown };
++      assert.equal(params?.approvalPolicy, "never");
++      assert.equal(params?.sandbox, "read-only");
++    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
++  );
++
+   it.effect(
+     "a steer changing the service tier still steers when Codex rejects settings update",
+     () =>
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 8251676..efd14c9 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -897,6 +897,48 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
+   };
+ });
+ 
++/**
++ * Remy runs every turn as approval-required. Its `remySandbox` option picks the sandbox, and the
++ * approval policy keeps every command inside it unless the person allows an escape:
++ * - `workspaceWrite` may write its working copy only (no extra roots, no `/tmp` or `$TMPDIR`, no
++ *   network), and Codex asks (`on-request`) only before a command leaves the sandbox.
++ * - Any other value, or none, is read-only with `never`: nothing is asked and nothing can leave the
++ *   sandbox. Under `untrusted`, an allowed command would run outside it.
++ * Any other mode, or an explicit sandbox or approval policy, is left alone.
++ */
++function remyTurnPermissions(
++  runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
++  modelSelection: ModelSelection,
++  permissions: {
++    readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval | null | undefined;
++    readonly sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined;
++  },
++): {
++  readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval | null | undefined;
++  readonly sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined;
++} {
++  if (
++    runtimePolicy.runtimeMode !== "approval-required" ||
++    runtimePolicy.sandboxPolicy !== undefined ||
++    runtimePolicy.approvalPolicy !== undefined
++  ) {
++    return permissions;
++  }
++  const remySandbox = getModelSelectionStringOptionValue(modelSelection, "remySandbox");
++  return remySandbox === "workspaceWrite"
++    ? {
++        approvalPolicy: "on-request",
++        sandboxPolicy: {
++          type: "workspaceWrite",
++          writableRoots: [],
++          networkAccess: false,
++          excludeSlashTmp: true,
++          excludeTmpdirEnvVar: true,
++        },
++      }
++    : { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } };
++}
++
+ /**
+  * A run's permissions as `thread/resume` takes them. Codex continues an active goal on load with
+  * the thread's last permissions, before the run's turn can set them. A load takes a sandbox mode
+@@ -906,8 +948,15 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
+ const codexLoadPermissions = Effect.fnUntraced(function* (
+   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+ ) {
+-  const { approvalPolicy, approvalsReviewer, sandboxPolicy } =
+-    yield* codexTurnPermissions(runtimePolicy);
++  const permissions = yield* codexTurnPermissions(runtimePolicy);
++  const { approvalsReviewer, sandboxPolicy } = permissions;
++  // Remy's load is read-only, like its turns, and nothing may ask to leave that sandbox.
++  const approvalPolicy =
++    runtimePolicy.runtimeMode === "approval-required" &&
++    runtimePolicy.sandboxPolicy === undefined &&
++    runtimePolicy.approvalPolicy === undefined
++      ? "never"
++      : permissions.approvalPolicy;
+   return {
+     approvalsReviewer,
+     // A null policy leaves the choice to Codex, on a turn and on a load alike.
+@@ -985,8 +1034,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
+     /** The user's `model_reasoning_summary` from the Codex config, when set. */
+     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
+   }) {
+-    const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
++    const permissions = yield* codexTurnPermissions(input.runtimePolicy);
++    const { approvalsReviewer } = permissions;
++    const { approvalPolicy, sandboxPolicy } = remyTurnPermissions(
+       input.runtimePolicy,
++      input.modelSelection,
++      permissions,
+     );
+     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
+     const effort =

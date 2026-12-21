@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
-import { isUnknownThread, turnDiffText } from "../src/t3results.ts";
-import { t3Environment } from "../src/t3server.ts";
+import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
+import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
+import { Turn } from "../src/turns.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
   const splitter = new LineSplitter(64);
@@ -97,6 +98,69 @@ test("T3's environment drops an inherited CODEX_HOME and carries the parent watc
   assert.equal(t3Environment({ REMY_EXIT_ON_STDIN_CLOSE: "0" }).REMY_EXIT_ON_STDIN_CLOSE, "1");
 });
 
+test("the pinned Codex staged beside the shipped helper goes first on T3's PATH, found through the app's symlink", () => {
+  const root = mkdtempSync(join(tmpdir(), "remy-codex-"));
+  try {
+    const server = join(root, "Resources", "CodeServer");
+    mkdirSync(join(server, "codex", "bin"), { recursive: true });
+    writeFileSync(join(server, "remy-code-server"), "");
+    mkdirSync(join(root, "MacOS"));
+    symlinkSync("../Resources/CodeServer/remy-code-server", join(root, "MacOS", "remy-code-server"));
+    assert.equal(bundledCodex(join(root, "MacOS", "remy-code-server")), undefined, "no codex binary yet");
+    writeFileSync(join(server, "codex", "bin", "codex"), "");
+    const bin = bundledCodex(join(root, "MacOS", "remy-code-server"));
+    assert.equal(bin, join(realpathSync(server), "codex", "bin"));
+    assert.equal(t3Environment({ PATH: "/usr/bin:/bin" }, bin).PATH, `${bin}:/usr/bin:/bin`);
+    assert.equal(t3Environment({}, bin).PATH, bin);
+    assert.equal(bundledCodex(join(root, "missing")), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the bundled Codex runs once before T3 probes it, in a scratch home, and a slow or failing run never blocks the start", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-warm-")));
+  try {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const record = join(root, "record");
+    const slowMarker = join(root, "slow");
+    const started = join(root, "started");
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\nprintf '%s\\n' "$HOME" > "${started}"\n[ -f "${slowMarker}" ] && sleep 30\nprintf '%s\\n' "$*" "$HOME" "$CODEX_HOME" "$PATH" > "${record}"\nmkdir -p "$HOME/.codex/tmp"\necho codex-cli 0.166.0\n`);
+    chmodSync(join(bin, "codex"), 0o755);
+    const begun = Date.now();
+    await warmCodex(bin);
+    const [args, home, codexHome, path] = readFileSync(record, "utf8").trim().split("\n");
+    assert.equal(args, "--version");
+    assert.match(home, /remy-codex-warm-/, "a scratch home, never the person's, so their Codex home is untouched");
+    assert.equal(codexHome, home);
+    assert.equal(path, "/usr/bin:/bin:/usr/sbin:/sbin");
+    assert.equal(existsSync(home), false, "the scratch home is removed");
+    assert.ok(Date.now() - begun < 5_000);
+    rmSync(record);
+    writeFileSync(slowMarker, "");
+    const slow = Date.now();
+    await warmCodex(bin, 300);
+    assert.ok(Date.now() - slow < 5_000, "a run past its window is abandoned, not awaited");
+    assert.equal(existsSync(record), false, "the slow run was killed before it finished");
+    const slowHome = readFileSync(started, "utf8").trim();
+    assert.match(slowHome, /remy-codex-warm-/);
+    assert.equal(existsSync(slowHome), false, "the scratch home is removed after a killed run too");
+    await warmCodex(join(root, "missing"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex that T3 cannot find to run reads unavailable, never signed out", () => {
+  const codex = (installed, status, extra = {}) => [{ instanceId: "codex", enabled: true, installed, auth: { status, ...extra } }];
+  assert.deepEqual(authFrom(codex(false, "unauthenticated")), { state: "unavailable" });
+  assert.deepEqual(authFrom(codex(true, "unauthenticated")), { state: "signedOut" });
+  assert.deepEqual(authFrom(codex(true, "authenticated", { email: "fixture@example.invalid" })), { state: "connected", account: "fixture@example.invalid" });
+  assert.deepEqual(authFrom([{ ...codex(true, "authenticated")[0], enabled: false }]), { state: "unavailable" });
+  assert.deepEqual(authFrom([]), { state: "unavailable" });
+});
+
 test("a turn diff keeps tracked repositories' patches beside the root patch, under their folders", () => {
   const root = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n";
   const nested = [
@@ -164,4 +228,59 @@ test("only T3's thread-not-found reply counts as an unknown thread for Forget", 
   assert.equal(isUnknownThread(reply({ message: notFound.replace(threadId, "00000000-0000-4000-8000-000000000001") }), threadId), false);
   assert.equal(isUnknownThread(new Error("socket closed"), threadId), false);
   assert.equal(isUnknownThread(undefined, threadId), false);
+});
+
+test("a Read-only turn declines each non-question request once, across replays and status updates, and still asks its questions", () => {
+  const run = { id: "run-1", userMessageId: "message-1", status: "running", ordinal: 1 };
+  const projection = (status) => ({
+    runs: [run],
+    turnItems: [
+      { type: "approval_request", id: "item-1", runId: run.id, requestId: "request-command", requestKind: "command", prompt: "touch x" },
+      { type: "user_input_request", id: "item-2", runId: run.id, requestId: "request-question", questions: [{ question: "Which file?" }] },
+    ],
+    runtimeRequests: [
+      { id: "request-command", kind: "command", status },
+      { id: "request-question", kind: "user_input", status: "pending" },
+    ],
+    messages: [],
+    checkpoints: [],
+  });
+  const session = (readOnly) => {
+    const events = [];
+    const declined = [];
+    let counter = 0;
+    const turn = new Turn({
+      turnId: "turn-1",
+      threadId: "thread-1",
+      messageId: run.userMessageId,
+      cwd: "/w",
+      emit: (event, params) => events.push({ event, ...params }),
+      nextApprovalId: () => `approval-${++counter}`,
+      onComplete: async () => {},
+      readOnly,
+      decline: (requestId) => declined.push(requestId),
+    });
+    turn.applySnapshot(projection("pending"));
+    turn.applySnapshot(projection("pending"));
+    turn.applyEvent({ type: "runtime-request.updated", runId: run.id, payload: { id: "request-command", kind: "command", status: "pending" } });
+    turn.applyEvent({ type: "runtime-request.updated", runId: run.id, payload: { id: "request-command", kind: "command", status: "resolved" } });
+    turn.applySnapshot(projection("resolved"));
+    return { turn, events, declined };
+  };
+
+  const readOnly = session(true);
+  assert.deepEqual(readOnly.declined, ["request-command"]);
+  assert.deepEqual(
+    readOnly.events.map(({ event, kind }) => [event, kind]),
+    [["turn.approval", "question"]],
+  );
+  assert.equal(readOnly.events[0].reason, "Which file?");
+  assert.equal(readOnly.turn.pendingApprovals, 1);
+
+  const edit = session(false);
+  assert.deepEqual(edit.declined, []);
+  assert.deepEqual(
+    edit.events.map(({ event, kind }) => [event, kind]),
+    [["turn.approval", "command"], ["turn.approval", "question"], ["turn.resolved", undefined]],
+  );
 });

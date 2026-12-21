@@ -242,7 +242,7 @@ describe("CodexAdapter runtime policy", () => {
       const auto = yield* build("auto");
       const fullAccess = yield* build("full-access");
 
-      assert.equal(approvalRequired.approvalPolicy, "untrusted");
+      assert.equal(approvalRequired.approvalPolicy, "never");
       assert.equal(approvalRequired.approvalsReviewer, "user");
       assert.equal(approvalRequired.sandboxPolicy?.type, "readOnly");
       assert.equal(autoAcceptEdits.approvalPolicy, "on-request");
@@ -296,7 +296,7 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
-  it.effect("lets Remy's remySandbox option open only an approval-required working copy", () =>
+  it.effect("lets Remy's remySandbox option open only an approval-required working copy, asking only to leave the sandbox", () =>
     Effect.gen(function* () {
       const build = (
         runtimeMode: "approval-required" | "auto-accept-edits" | "full-access",
@@ -317,7 +317,7 @@ describe("CodexAdapter runtime policy", () => {
         });
 
       const write = yield* build("approval-required", "workspaceWrite");
-      assert.equal(write.approvalPolicy, "untrusted");
+      assert.equal(write.approvalPolicy, "on-request");
       assert.equal(write.approvalsReviewer, "user");
       assert.deepEqual(write.sandboxPolicy, {
         type: "workspaceWrite",
@@ -326,11 +326,14 @@ describe("CodexAdapter runtime policy", () => {
         excludeSlashTmp: true,
         excludeTmpdirEnvVar: true,
       });
-      for (const value of [undefined, "readOnly", "dangerFullAccess", "workspace-write"]) {
+      for (const value of ["readOnly", "dangerFullAccess", "workspace-write"]) {
         const params = yield* build("approval-required", value);
-        assert.equal(params.approvalPolicy, "untrusted");
+        assert.equal(params.approvalPolicy, "never");
         assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
       }
+      const missing = yield* build("approval-required", undefined);
+      assert.equal(missing.approvalPolicy, "never");
+      assert.deepEqual(missing.sandboxPolicy, { type: "readOnly" });
       assert.deepEqual((yield* build("full-access", "workspaceWrite")).sandboxPolicy, {
         type: "dangerFullAccess",
       });
@@ -1470,6 +1473,22 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         start?.params as { readonly input?: ReadonlyArray<{ readonly text?: string }> }
       )?.input;
       assert.isTrue(input?.some((item) => item.text?.includes(prompt)) ?? false);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("loads an approval-required thread read-only with nothing asked to leave the sandbox", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "restart-continuation-load-permissions",
+      });
+      yield* thread.resume({
+        runtimePolicy: { runtimeMode: "approval-required" },
+        restartContinuationRunId: RunId.make("run-restart-load"),
+      });
+      const load = controller.requests().find((request) => request.method === "thread/resume");
+      const params = load?.params as { readonly approvalPolicy?: unknown; readonly sandbox?: unknown };
+      assert.equal(params?.approvalPolicy, "never");
+      assert.equal(params?.sandbox, "read-only");
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

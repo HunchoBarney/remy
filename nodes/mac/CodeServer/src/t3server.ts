@@ -1,6 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import type { Diagnostics } from "./diagnostics.ts";
 
@@ -41,10 +44,48 @@ const command = (serverEntry: string | undefined): { file: string; args: string[
  * inherited one; the managed home comes from REMY_CODEX_HOME or its default. The parent watch
  * (REMY_EXIT_ON_STDIN_CLOSE) is set here for T3 only; the adapter itself never reads it.
  */
-export const t3Environment = (parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+export const t3Environment = (parent: NodeJS.ProcessEnv, codexBin?: string): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = { ...parent, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1", REMY_EXIT_ON_STDIN_CLOSE: "1" };
   delete env.CODEX_HOME;
+  if (codexBin) env.PATH = parent.PATH ? `${codexBin}:${parent.PATH}` : codexBin;
   return env;
+};
+
+/**
+ * The pinned Codex that build-code-server.sh stages beside the shipped helper, as `codex/bin`
+ * next to the real executable (the app links it from Contents/MacOS). T3 finds it on PATH as a
+ * local install, so nothing is downloaded and the person's own Codex is never used.
+ */
+export const bundledCodex = (execPath: string): string | undefined => {
+  try {
+    const bin = join(dirname(realpathSync(execPath)), "codex", "bin");
+    return statSync(join(bin, "codex")).isFile() ? bin : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Runs the bundled Codex once before T3 probes it. macOS scans a newly signed binary on its first
+ * launch (JARA-368's first hardened hello on the Mac took 7.7 s), which can outlast the 5 s T3 gives
+ * its version probe, so the first Code open after an install could read Codex as unavailable. Later launches take about
+ * 50 ms. It runs in a scratch home, never the person's ~/.codex. A run that fails is ignored, and one
+ * that outlasts its window is killed; T3 starts either way.
+ */
+export const warmCodex = async (codexBin: string, timeoutMs = 30_000): Promise<void> => {
+  const home = mkdtempSync(join(tmpdir(), "remy-codex-warm-"));
+  try {
+    await new Promise<void>((resolve) => {
+      execFile(
+        join(codexBin, "codex"),
+        ["--version"],
+        { env: { HOME: home, CODEX_HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }, timeout: timeoutMs, killSignal: "SIGKILL" },
+        () => resolve(),
+      );
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 };
 
 /** The T3 server child: loopback only, ephemeral port, one-time bootstrap token on fd 3. */
@@ -81,6 +122,8 @@ export class T3Server {
     const bootstrap = randomBytes(32).toString("base64url");
     options.diagnostics.redact(bootstrap);
     const { file, args } = command(options.serverEntry);
+    const codex = bundledCodex(process.execPath);
+    if (codex) await warmCodex(codex);
     const child = spawn(
       file,
       [
@@ -95,7 +138,7 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: t3Environment(process.env),
+        env: t3Environment(process.env, codex),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );

@@ -830,30 +830,45 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
 });
 
 /**
- * Remy runs every turn as approval-required, which Codex sandboxes read-only. A run whose
- * `remySandbox` option is `workspaceWrite` may write its working copy only: no extra roots, no
- * `/tmp` or `$TMPDIR`, and no network; approvals stay `untrusted`. Any other mode, or an explicit sandbox, is left alone.
+ * Remy runs every turn as approval-required. Its `remySandbox` option picks the sandbox, and the
+ * approval policy keeps every command inside it unless the person allows an escape:
+ * - `workspaceWrite` may write its working copy only (no extra roots, no `/tmp` or `$TMPDIR`, no
+ *   network), and Codex asks (`on-request`) only before a command leaves the sandbox.
+ * - Any other value, or none, is read-only with `never`: nothing is asked and nothing can leave the
+ *   sandbox. Under `untrusted`, an allowed command would run outside it.
+ * Any other mode, or an explicit sandbox or approval policy, is left alone.
  */
-function remyTurnSandboxPolicy(
+function remyTurnPermissions(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
   modelSelection: ModelSelection,
-  sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined,
-): CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined {
+  permissions: {
+    readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval | null | undefined;
+    readonly sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined;
+  },
+): {
+  readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval | null | undefined;
+  readonly sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined;
+} {
   if (
     runtimePolicy.runtimeMode !== "approval-required" ||
-    runtimePolicy.sandboxPolicy !== undefined
+    runtimePolicy.sandboxPolicy !== undefined ||
+    runtimePolicy.approvalPolicy !== undefined
   ) {
-    return sandboxPolicy;
+    return permissions;
   }
-  return getModelSelectionStringOptionValue(modelSelection, "remySandbox") === "workspaceWrite"
+  const remySandbox = getModelSelectionStringOptionValue(modelSelection, "remySandbox");
+  return remySandbox === "workspaceWrite"
     ? {
-        type: "workspaceWrite",
-        writableRoots: [],
-        networkAccess: false,
-        excludeSlashTmp: true,
-        excludeTmpdirEnvVar: true,
+        approvalPolicy: "on-request",
+        sandboxPolicy: {
+          type: "workspaceWrite",
+          writableRoots: [],
+          networkAccess: false,
+          excludeSlashTmp: true,
+          excludeTmpdirEnvVar: true,
+        },
       }
-    : sandboxPolicy;
+    : { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } };
 }
 
 /**
@@ -865,8 +880,15 @@ function remyTurnSandboxPolicy(
 const codexLoadPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ) {
-  const { approvalPolicy, approvalsReviewer, sandboxPolicy } =
-    yield* codexTurnPermissions(runtimePolicy);
+  const permissions = yield* codexTurnPermissions(runtimePolicy);
+  const { approvalsReviewer, sandboxPolicy } = permissions;
+  // Remy's load is read-only, like its turns, and nothing may ask to leave that sandbox.
+  const approvalPolicy =
+    runtimePolicy.runtimeMode === "approval-required" &&
+    runtimePolicy.sandboxPolicy === undefined &&
+    runtimePolicy.approvalPolicy === undefined
+      ? "never"
+      : permissions.approvalPolicy;
   return {
     approvalsReviewer,
     // A null policy leaves the choice to Codex, on a turn and on a load alike.
@@ -945,11 +967,11 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
   }) {
     const permissions = yield* codexTurnPermissions(input.runtimePolicy);
-    const { approvalPolicy, approvalsReviewer } = permissions;
-    const sandboxPolicy = remyTurnSandboxPolicy(
+    const { approvalsReviewer } = permissions;
+    const { approvalPolicy, sandboxPolicy } = remyTurnPermissions(
       input.runtimePolicy,
       input.modelSelection,
-      permissions.sandboxPolicy,
+      permissions,
     );
     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
     const effort =

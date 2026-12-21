@@ -518,7 +518,7 @@ private actor OpenCopy {
     let hello = try await helper.start()
     let open = OpenCopy()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
-                                    claude: .ready, pick: { trial.project }, confirm: { _ in true },
+                                    claude: .ready, openInClaude: true, pick: { trial.project }, confirm: { _ in true },
                                     present: { await open.set($0) }, terminal: { (.ready, await open.copy) })
     let picked = try await perform(sessions, ["type": "chooseFolder"])
     try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
@@ -572,7 +572,7 @@ private actor OpenCopy {
     let presenting = AsyncStream<Void>.makeStream()
     let open = OpenCopy()
     let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
-                                    claude: .ready, pick: { trial.project }, confirm: { _ in true },
+                                    claude: .ready, openInClaude: true, pick: { trial.project }, confirm: { _ in true },
                                     present: { copy in
         presenting.continuation.yield()
         for await _ in gate.stream { break }

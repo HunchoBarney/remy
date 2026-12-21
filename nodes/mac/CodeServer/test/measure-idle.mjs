@@ -65,7 +65,7 @@ try {
   const { turnId } = await helper.ok("turn.start", {
     cwd: scratch.workspace,
     prompt: "[replay:tool_call_read_only_on_request] measure",
-    mode: "readOnly",
+    mode: "workspaceWrite",
   });
   const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
   await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });

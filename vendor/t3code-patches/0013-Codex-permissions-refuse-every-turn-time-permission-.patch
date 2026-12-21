@@ -7,10 +7,10 @@ Subject: [PATCH 13/16] Codex permissions: refuse every turn-time permission
 
 
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-index 6678cc0..fc13f65 100644
+index 202acdb..2322780 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-@@ -7250,7 +7250,7 @@ describe("CodexAdapter file-change approval paths", () => {
+@@ -7269,7 +7269,7 @@ describe("CodexAdapter file-change approval paths", () => {
    );
  
    it.effect(
@@ -19,7 +19,7 @@ index 6678cc0..fc13f65 100644
      () =>
        Effect.gen(function* () {
          const reason = "Needed to build the project.";
-@@ -7270,20 +7270,25 @@ describe("CodexAdapter file-change approval paths", () => {
+@@ -7289,20 +7289,25 @@ describe("CodexAdapter file-change approval paths", () => {
            ...addA,
            path: `/w/${String(index).padStart(2, "0")}.ts`,
          }));
@@ -54,7 +54,7 @@ index 6678cc0..fc13f65 100644
                  yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
                    threadId,
                    turnId,
-@@ -7319,49 +7324,50 @@ describe("CodexAdapter file-change approval paths", () => {
+@@ -7338,49 +7343,50 @@ describe("CodexAdapter file-change approval paths", () => {
                    parsedCmd: [],
                    reason,
                  });
@@ -127,7 +127,7 @@ index 6678cc0..fc13f65 100644
    );
  });
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-index 27a392c..55fc77a 100644
+index efd14c9..9a80cb8 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 @@ -302,43 +302,6 @@ function codexCommandApprovalPrompt(
@@ -212,7 +212,7 @@ index 27a392c..55fc77a 100644
  function answerValueToStrings(value: unknown): ReadonlyArray<string> {
    if (Array.isArray(value)) {
      return value.map((item) => String(item));
-@@ -7214,66 +7146,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+@@ -7236,66 +7168,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
            }).pipe(Effect.orDie),
          );
  

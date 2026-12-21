@@ -1,4 +1,24 @@
-import type { OrchestrationGetTurnDiffResult } from "@t3tools/contracts";
+import type { OrchestrationGetTurnDiffResult, ServerConfig } from "@t3tools/contracts";
+import type { AuthState } from "./protocol.ts";
+
+/**
+ * Codex's sign-in as Swift sees it. A Codex T3 cannot find to run reads unavailable: T3 reports
+ * it unauthenticated whatever its sign-in, and a sign-in could never make it ready.
+ */
+export const authFrom = (providers: ServerConfig["providers"]): AuthState => {
+  const codex = providers.find((provider) => provider.instanceId === "codex");
+  if (!codex || !codex.enabled || codex.installed === false) return { state: "unavailable" };
+  switch (codex.auth.status) {
+    case "authenticated": {
+      const account = codex.auth.email ?? codex.auth.label;
+      return account ? { state: "connected", account } : { state: "connected" };
+    }
+    case "unauthenticated":
+      return { state: "signedOut" };
+    default:
+      return { state: "unavailable" };
+  }
+};
 
 /** Paths in one file header of a Git patch, rewritten under `prefix` (`a/x` becomes `a/<prefix>x`). */
 const prefixHeader = (line: string, prefix: string): string => {

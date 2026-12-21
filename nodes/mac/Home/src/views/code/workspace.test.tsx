@@ -261,6 +261,10 @@ describe("Code workspace", () => {
     expect(v.button("Stop").disabled).toBe(false)
     expect(v.button("Folder permissions").textContent).toContain("Read-only + checks")
   })
+  it("says Read-only never leaves its sandbox, and only Edit asks for wider access", () => {
+    const v = mount({})
+    expect(v.button("Folder permissions").title).toBe("Sandboxed commands can run. Nothing runs outside the sandbox.")
+  })
   it("opens a Chat draft once in a new task, never sending on mount, empty Enter, IME or repeat", async () => {
     const v = mount({ open: { nonce: 1, draft: "Check prices" } })
     expect(v.consumeOpen).toHaveBeenCalledTimes(1)

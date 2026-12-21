@@ -94,6 +94,8 @@ export class Turn {
   private readonly emit: Emit;
   private readonly onComplete: (turn: Turn) => Promise<void>;
   private readonly nextApprovalId: () => string;
+  private readonly readOnly: boolean;
+  private readonly decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
   private resolveFinished!: (outcome: TurnOutcome) => void;
   private readonly byRequest = new Map<string, Approval>();
   private readonly details = new Map<string, Details>();
@@ -113,6 +115,9 @@ export class Turn {
     emit: Emit;
     nextApprovalId: () => string;
     onComplete: (turn: Turn) => Promise<void>;
+    /** Read-only never asks: an approval request is declined here, and Swift never sees it. */
+    readOnly: boolean;
+    decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
   }) {
     this.turnId = input.turnId;
     this.threadId = input.threadId;
@@ -121,6 +126,8 @@ export class Turn {
     this.emit = input.emit;
     this.nextApprovalId = input.nextApprovalId;
     this.onComplete = input.onComplete;
+    this.readOnly = input.readOnly;
+    this.decline = input.decline;
     this.finished = new Promise((resolve) => (this.resolveFinished = resolve));
   }
 
@@ -300,6 +307,12 @@ export class Turn {
       answered: false,
     };
     this.byRequest.set(request.id, approval);
+    if (this.readOnly && approval.kind !== "question") {
+      approval.resolved = true;
+      approval.answered = true;
+      this.decline(request.id);
+      return;
+    }
     this.approvals.set(approval.approvalId, approval);
     const details = this.details.get(request.id) ?? {};
     this.send("turn.approval", {

@@ -64,6 +64,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - name: Let the staged Codex's bubblewrap set up its namespaces (Ubuntu's AppArmor restricts them for unprivileged users)
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build the helper with make app's own target and paths (pinned Node, bundle check, hello and shutdown)
         working-directory: nodes/mac
         run: |
@@ -106,7 +109,7 @@ jobs:
           mkdir -p "$app/MacOS" "$app/Resources"
           cp -R "$RUNNER_TEMP/helper" "$app/Resources/CodeServer"
           ln -s ../Resources/CodeServer/remy-code-server "$app/MacOS/remy-code-server"
-          node ../../nodes/mac/CodeServer/test/smoke-helper.mjs "$app/MacOS/remy-code-server"
+          node ../../nodes/mac/CodeServer/test/smoke-helper.mjs "$app/MacOS/remy-code-server" --codex
       - name: The helper exits with the parent that holds its stdin
         run: node ../scripts/smoke-parent-exit.mjs "$RUNNER_TEMP/helper/remy-code-server"
       - name: Smoke test /ws and measure idle use
