@@ -739,6 +739,21 @@ final class Onboarding {
         scans?.retireRetry()
     }
 
+    /// The brain link dropped or came back, on either launch. A drop retires pending sign-ins and the scan's retry; a return
+    /// re-reads the apps on Email or Apps, so only a fresh lookup and a new press can start a sign-in, resends submitted
+    /// picks and resumes device pairing.
+    func brainConnected(_ up: Bool) {
+        guard up else { return disconnected() }
+        if step == .email || step == .apps { apps.refresh(email: step == .email) }
+        watch.connected()
+        reconnectDevices()
+    }
+
+    /// A brain message for first run's steps. Returns true when it answers them alone.
+    func fromBrainLink(_ message: [String: Any]) -> Bool {
+        apps.fromBrain(message) || devices.fromBrain(message) || watch.fromBrain(message) || fromBrain(message)
+    }
+
     func forgetAccount() {
         watch.reset()
         scans?.reset()

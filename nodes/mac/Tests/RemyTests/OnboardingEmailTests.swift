@@ -137,6 +137,67 @@ struct OnboardingEmailTests {
         #expect(tried.emailPhase == .connected(nil))
     }
 
+    /// JARA-383 383-A: the app-only launch reaches Email through the same link lifecycle as the legacy one.
+    @Test func appOnlyEmailRetiresOnDisconnectAndNeedsAFreshLookupAfterReconnect() throws {
+        let model = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: defaults())
+        let box = Box()
+        var opened: [URL] = []
+        model.apps.send = { message, _ in box.sent.append(message) }
+        model.apps.open = { opened.append($0) }
+        model.embed([.email, .watch, .apps, .devices], start: {}, completed: {})
+        #expect(model.appOnly)
+        #expect(model.step == .email)
+        #expect(box.sent.last?["type"] as? String == "apps.list")
+        let first = try #require(box.sent.last?["id"] as? String)
+        _ = model.fromBrainLink(["type": "apps", "id": first, "apps": []])
+        #expect(model.apps.catalog == .loaded)
+        model.connectEmail()
+        let attempt = try #require(box.sent.last?["id"] as? String)
+        #expect(box.sent.last?["type"] as? String == "apps.connect")
+
+        model.brainConnected(false)
+        #expect(model.apps.state("gmail") == .idle)
+        _ = model.fromBrainLink(["type": "apps.connect", "id": attempt, "url": "https://example.com/late"])
+        #expect(opened.isEmpty)
+
+        let sent = box.sent.count
+        model.brainConnected(true)
+        let lookup = try #require(box.sent.last?["id"] as? String)
+        #expect(box.sent.count == sent + 1)
+        #expect(box.sent.last?["type"] as? String == "apps.list")
+        model.connectEmail()
+        _ = model.fromBrainLink(["type": "apps", "id": first, "apps": []])
+        model.connectEmail()
+        #expect(box.sent.count == sent + 1)
+        _ = model.fromBrainLink(["type": "apps", "id": lookup, "apps": []])
+        #expect(box.sent.count == sent + 1)
+        model.connectEmail()
+        #expect(box.sent.count == sent + 2)
+        #expect(box.sent.last?["type"] as? String == "apps.connect")
+        #expect(box.sent.last?["id"] as? String != attempt)
+    }
+
+    @Test func appOnlyResendsSubmittedPicksAndRoutesTheirReply() throws {
+        let model = Onboarding(check: { _ in true }, prompts: { _ in false }, defaults: defaults())
+        model.apps.send = { _, _ in }
+        var writes: [[String: Any]] = []
+        model.watch.send = { message, _ in writes.append(message) }
+        model.embed([.watch, .apps, .devices], start: {}, completed: {})
+        model.watch.set(.bills, on: false)
+        model.watch.save()
+        let id = try #require(writes.last?["id"] as? String)
+        #expect(model.watch.unsaved)
+        model.brainConnected(false)
+        model.brainConnected(true)
+        #expect(writes.count == 2)
+        let resent = try #require(writes.last?["id"] as? String)
+        #expect(resent != id)
+        _ = model.fromBrainLink(["type": "suggestions.settings", "id": id])
+        #expect(model.watch.unsaved)
+        _ = model.fromBrainLink(["type": "suggestions.settings", "id": resent])
+        #expect(!model.watch.unsaved)
+    }
+
     @Test func gmailNeedsAFreshSuccessfulLookupAndAnotherPress() throws {
         let (model, box) = atEmail(defaults(), checked: false)
         let old = try #require(box.sent.last?["id"] as? String)

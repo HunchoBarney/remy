@@ -37,6 +37,15 @@ final class AppOnlyTests: XCTestCase {
         XCTAssertFalse(checked)
     }
 
+    /// The app-only and legacy launches share first run's link lifecycle (JARA-383 383-A): each launch's brain hooks call it.
+    func testBothLaunchesRouteFirstRunThroughTheSharedLinkLifecycle() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/Remy/RemyApp.swift"), encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "onboarding.brainConnected(up)").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "onboarding.fromBrainLink(object)").count - 1, 2)
+        XCTAssertFalse(source.contains("onboarding.apps.fromBrain("))
+    }
+
     func testOldWorkerCannotDispatchEvenUnknownTools() async {
         let brain = BrainLink()
         for tool in ["computer", "type_focused", "screen", "future_tool"] {
