@@ -1,4 +1,7 @@
-import type { MailKind } from "./mail-kind.ts";
+/** What one email is (mail-kind.ts decides). This file imports nothing, so Home can use its types without the brain's packages. */
+export type MailKind =
+  | "person" | "travel" | "event" | "appointment" | "bill" | "renewal" | "delivery" | "invite" | "account"
+  | "promotion" | "newsletter" | "notification" | "outreach";
 
 /**
  * The Mail view's messages between Home and the brain. Home shows Mail only when the brain lists `MAIL_CAPABILITY` in
@@ -162,7 +165,9 @@ export type MailAnswer =
   | { type: "mail.body"; id: string; message: MailMessage }
   | { type: "mail.file"; id: string; name: string; mime: string; url: string }
   | { type: "mail.changed"; id: string; done: string[]; failed: { thread: string; error: string }[] }
-  /** Answers a send, an undo or a mail.outbox; pushed without an id whenever a message moves on. Newest first. */
+  /** A draft was discarded. */
+  | { type: "ok"; id: string }
+  /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
   | { type: "mail.outbox"; id?: string; items: MailOut[] }
   | { type: "mail.draft"; id: string; draft: string }
   | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
