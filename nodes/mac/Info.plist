@@ -18,8 +18,6 @@
     <string>13</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSLocationUsageDescription</key>
     <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
     <key>NSLocationWhenInUseUsageDescription</key>

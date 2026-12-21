@@ -521,6 +521,7 @@ final class Onboarding {
     static let stepKey = "onboarding.step"
     /// Set once first run is finished, or was never needed; the brain hears it on hello as onboarded.
     static let doneKey = "onboarding.done"
+    private static let skippedKey = "onboarding.skippedPermissions"
 
     var steps: [Step] = []
     var index = 0
@@ -566,6 +567,9 @@ final class Onboarding {
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
     @ObservationIgnored private var closeObserver: NSObjectProtocol?
     @ObservationIgnored private var start: (() -> Void)?
+    @ObservationIgnored private var completed: (() -> Void)?
+    private(set) var appOnly = false
+    private var embeddedHidden = false
     @ObservationIgnored var onSignedIn: (() -> Void)?
     @ObservationIgnored var onInstallRejected: ((Account.Status) -> Void)?
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
@@ -601,11 +605,54 @@ final class Onboarding {
         return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
     }
 
-    static func steps(account: Account.Status, defaults: UserDefaults = .standard) -> [Step] {
+    static func steps(account: Account.Status, defaults: UserDefaults = .standard, appOnly: Bool = true,
+                      missing: () -> [Permission] = { Permission.allCases.filter(\.missing) }) -> [Step] {
         let saved = defaults.string(forKey: stepKey).flatMap(Step.init(key:))
         let privacyPending = !defaults.bool(forKey: doneKey) && (saved == nil || saved == .signIn || saved == .privacy)
-        return plan(account: account, missing: Permission.allCases.filter(\.missing),
+        if appOnly {
+            var steps: [Step] = account == .signedOut ? [.signIn] : []
+            guard !defaults.bool(forKey: doneKey), account != .unknown else { return steps }
+            if privacyPending { steps.append(.privacy) }
+            let rest: [Step] = [.apps, .devices]
+            return steps + rest[(saved.flatMap { rest.firstIndex(of: $0) } ?? 0)...]
+        }
+        let skipped = Set(defaults.stringArray(forKey: skippedKey) ?? [])
+        return plan(account: account, missing: missing().filter { !skipped.contains(Step.permission($0).key) },
                     resuming: saved != nil || defaults.bool(forKey: resumeKey), at: saved, privacyPending: privacyPending)
+    }
+
+    func embed(_ steps: [Step], start: @escaping () -> Void, completed: @escaping () -> Void) {
+        appOnly = true
+        self.steps = steps
+        self.start = start
+        self.completed = completed
+        index = 0
+        code = ""
+        codeError = nil
+        if recoveryMessage == nil { defaults.set(true, forKey: Self.resumeKey) }
+        entered()
+    }
+
+    func hideSetup() {
+        embeddedHidden = true
+        left()
+    }
+
+    func reopenSetup() {
+        guard embeddedHidden else { return }
+        embeddedHidden = false
+        reconnectDevices()
+    }
+
+    func reconnectDevices() {
+        if !embeddedHidden, step == .devices, devices.link == nil { devices.start() }
+    }
+
+    func skipPermission() {
+        guard case .permission = step else { return }
+        let skipped = Set(defaults.stringArray(forKey: Self.skippedKey) ?? [])
+        defaults.set(Array(skipped.union([step.key])), forKey: Self.skippedKey)
+        advance()
     }
 
     /// Shows the window. The start closure arms the voice and the brain link:
@@ -667,6 +714,13 @@ final class Onboarding {
 
     func suspend() {
         start = nil
+        if appOnly {
+            completed = nil
+            cancelWaiting()
+            left()
+            steps = []
+            return
+        }
         let wasQuitting = quitting
         quitting = true
         window?.close()
@@ -787,6 +841,15 @@ final class Onboarding {
         defaults.removeObject(forKey: Self.resumeKey)
         defaults.removeObject(forKey: Self.stepKey)
         defaults.set(true, forKey: Self.doneKey)
+        if appOnly {
+            let completed = self.completed
+            self.completed = nil
+            left()
+            steps = []
+            begin()
+            completed?()
+            return
+        }
         window?.close()
     }
 
@@ -802,17 +865,18 @@ final class Onboarding {
     // MARK: private
 
     private func entered() {
+        if appOnly, step == .devices, !devicesEnabled { return finish() }
         if recoveryMessage == nil { defaults.set(step.key, forKey: Self.stepKey) }
         if [.apps, .devices, .hello].contains(step) { begin() }
         if step == .apps { apps.refresh() }
-        if step == .devices { devices.start() }
+        if step == .devices, !embeddedHidden { devices.start() }
         refresh()
     }
 
     /// Leaving the devices step stops its code renewal and any TV search.
     private func left() {
         guard step == .devices else { return }
-        devices.stop()
+        devices.stop(clearLink: appOnly)
         tv.cancel()
     }
 
@@ -875,7 +939,7 @@ final class Onboarding {
     }
 
     /// Back from System Settings: the apps step re-reads its connections, a permission step checks again.
-    private func cameBack() {
+    func cameBack() {
         if step == .apps { apps.cameBack() }
         refresh()
     }
@@ -970,8 +1034,13 @@ struct OnboardingView: View {
             }
         case .privacy:
             VStack(alignment: .leading, spacing: 15) {
-                Label("The wake phrase is checked on this Mac.", systemImage: "waveform")
-                Label("Live voice sends audio to the voice service.", systemImage: "mic")
+                if model.appOnly {
+                    Label("Chat sends your questions to Remy.", systemImage: "text.bubble")
+                    Label("Calendar access is optional.", systemImage: "calendar")
+                } else {
+                    Label("The wake phrase is checked on this Mac.", systemImage: "waveform")
+                    Label("Live voice sends audio to the voice service.", systemImage: "mic")
+                }
                 Label("You choose which apps to connect.", systemImage: "square.grid.2x2")
             }
             .font(.system(size: 13, weight: .medium))
@@ -1037,7 +1106,7 @@ struct OnboardingView: View {
             model.waitingForAllow
                 ? model.waitingFingerprint.map { "Check that your other device shows \($0), then tap Allow there." } ?? "Now tap Allow on your other device to add this Mac."
                 : model.codeError ?? model.recoveryMessage ?? "Enter the code from your invite, or from Remy on another device."
-        case .privacy: "You can turn off crash reports in the Remy menu."
+        case .privacy: model.appOnly ? "You can change crash reporting in Settings." : "You can turn off crash reports in the Remy menu."
         case .permission(.screenRecording) where model.screenNeedsRestart:
             model.screenRestartError ?? "Screen Recording is allowed in System Settings. Restart Remy to use it. Setup will pick up here."
         case .permission(let permission): permission.line
@@ -1120,7 +1189,7 @@ struct OnboardingView: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             case .permission(.screenRecording) where model.screenNeedsRestart:
-                Button("Not now") { model.advance() }
+                Button("Not now") { model.skipPermission() }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                 Button("Restart Remy") { model.restartRemy() }
@@ -1132,7 +1201,7 @@ struct OnboardingView: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Not now") { model.advance() }
+                    Button("Not now") { model.skipPermission() }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
                     Button(model.prompts(permission) ? "Allow" : "Open System Settings") { Task { await model.allow(permission) } }

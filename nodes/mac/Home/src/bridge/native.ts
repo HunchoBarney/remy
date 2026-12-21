@@ -2,6 +2,7 @@ import type { Bridge, Inbound, Outbound } from "./types"
 
 declare global {
   interface Window {
+    remyAppOnly?: boolean
     webkit?: { messageHandlers?: { remy?: { postMessage(message: unknown): void } } }
     remy?: { receive(message: Inbound): void }
   }

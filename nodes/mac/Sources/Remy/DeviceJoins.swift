@@ -68,9 +68,13 @@ final class DeviceJoins {
         update()
     }
 
-    func disconnected() {
+    func disconnected(clearPending: Bool = false) {
         for join in sending.values { answered[join.id] = nil }
         sending.removeAll()
+        if clearPending {
+            joins.removeAll()
+            update()
+        }
     }
 
     /// A brain message. Returns true when it was about a join, which nothing else needs.

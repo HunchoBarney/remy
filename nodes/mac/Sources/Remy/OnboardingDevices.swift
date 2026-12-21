@@ -54,12 +54,13 @@ final class DeviceLinks {
         mint()
     }
 
-    func stop() {
+    func stop(clearLink: Bool = false) {
         renew?.cancel()
         renew = nil
         answerWait?.cancel()
         answerWait = nil
         asked = nil
+        if clearLink { link = nil }
     }
 
     func mint() {

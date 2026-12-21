@@ -54,7 +54,7 @@ function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: (
 /** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
 function ToDo({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { tasks, connection, macFresh } = useRemyState()
+  const { tasks, connection, macFresh, appOnly } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const { rows, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
@@ -71,7 +71,7 @@ function ToDo({ go }: { go: (view: View) => void }) {
     <div className={wrap}>
       <Section title="To do" action={more}>
         {rows.length === 0 ? (
-          <p className="px-3 py-1 text-small text-pretty text-muted-foreground">Nothing with a due date. Add one from an email in Needs you, or say “Hey Remy, remind me to…”</p>
+          <p className="px-3 py-1 text-small text-pretty text-muted-foreground">Nothing with a due date.{!appOnly && " Add one from an email in Needs you, or say “Hey Remy, remind me to…”"}</p>
         ) : (
           <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
             <AnimatePresence initial={false}>
@@ -251,8 +251,8 @@ export function DayTimeline() {
 /** A first day: asks to try, picked from what's connected, and how to call Remy. Gone once he has asked anything. */
 function Starters({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { apps, turns, loaded, settings, paused, composerDraft } = useRemyState()
-  if (paused || !loaded.node || turns.length || composerDraft) return null
+  const { apps, turns, loaded, settings, paused, composerDraft, appOnly } = useRemyState()
+  if (appOnly || paused || !loaded.node || turns.length || composerDraft) return null
   const has = (slug: string) => apps.some((a) => a.slug === slug && a.status === "connected")
   const asks = [
     has("gmail") && "What needs my attention in my inbox?",

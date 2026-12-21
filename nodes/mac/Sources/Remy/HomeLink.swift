@@ -23,7 +23,7 @@ final class HomeLink {
     /// come back empty, since Home already shows it's connecting.
     private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
 
-    let window = HomeWindow()
+    let window: HomeWindow
     var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
@@ -69,6 +69,8 @@ final class HomeLink {
     private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
+    private var confirmations: [String: [String: Any]] = [:]
+    private var retiredConfirmations: [String: Int] = [:]
     private var voiceState = "standby"
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
@@ -111,6 +113,7 @@ final class HomeLink {
 
     init(brain: BrainLink, forward: Forward? = nil, defaults: UserDefaults = .standard) {
         self.brain = brain
+        window = HomeWindow(appOnly: brain.appOnly)
         self.forward = forward ?? brain.forward
         self.defaults = defaults
         window.onMessage = { [weak self] message in self?.receive(message) }
@@ -181,9 +184,18 @@ final class HomeLink {
 
     // MARK: from the Mac
 
+    private func clearConfirmations(stopped: Bool) {
+        for (id, card) in confirmations {
+            if stopped { retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue }
+            window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+        }
+        confirmations.removeAll()
+    }
+
     func connected(_ up: Bool) {
         if !up {
             features = nil
+            clearConfirmations(stopped: false)
             typed = typed.filter { $0.value != .mailOffer }
         }
         if up { retryAt = nil }
@@ -331,7 +343,15 @@ final class HomeLink {
             if let item = object["item"] as? [String: Any] { rememberActivity(item) }
         case "error":
             if let id = object["id"] as? String, typed[id] == .mailOffer { typed[id] = nil }
+        case "confirm" where brain.appOnly:
+            retiredConfirmations = retiredConfirmations.filter { $0.value > now }
+            guard let id = object["id"] as? String, retiredConfirmations[id] == nil, object["remote"] as? Bool != true,
+                  let expires = object["expires_at"] as? NSNumber, expires.intValue > now else { return }
+            confirmations[id] = object
         case "confirm.cleared":
+            if let id = object["id"] as? String, let card = confirmations.removeValue(forKey: id) {
+                retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            }
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
         default: break
@@ -344,6 +364,25 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        if brain.appOnly {
+            guard held?() != true else { return }
+            let allowed: Bool
+            switch type {
+            case "confirm.answer":
+                guard !paused, brain.connected, Self.wakeSetting(message["yes"]) != nil,
+                      let card = confirmations.removeValue(forKey: id),
+                      let expiry = card["expires_at"] as? NSNumber, expiry.intValue > now else {
+                    return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+                }
+                retiredConfirmations[id] = expiry.intValue
+                allowed = true
+            case "voice.start", "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
+            case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
+            case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
+            default: allowed = true
+            }
+            guard allowed else { return window.send(["type": "error", "id": id, "error": "That setting isn't available in this version of Remy."]) }
+        }
         if type == "history.delete", let conversation = message["conversation"] as? String, conversation.hasPrefix("mac-local-") {
             let turns = sessionChat.first(where: { $0.conversation == conversation })?.turns ?? []
             sessionChat.removeAll { $0.conversation == conversation }
@@ -361,7 +400,9 @@ final class HomeLink {
                 message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
-                if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+                if !brain.appOnly {
+                    if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+                }
             }
             return forward(message) { [weak self] in
                 if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
@@ -408,6 +449,7 @@ final class HomeLink {
             Task {
                 switch await signOut?() ?? .failed {
                 case .signedOut, .unconfirmed:
+                    if brain.appOnly { return }
                     ok(id)
                     forgetHome()
                     window.close()
@@ -457,6 +499,7 @@ final class HomeLink {
             typed[request] = .home
             answer?(request, yes)
         case "stop":
+            if brain.appOnly, message["run"] as? String == nil { clearConfirmations(stopped: true) }
             stop?(message["run"] as? String)
             ok(id)
         case "voice.start":
@@ -546,6 +589,8 @@ final class HomeLink {
         window.send(["type": "activity", "items": activity])
         if let place { window.send(place) }
         made.forEach(window.send)
+        confirmations = confirmations.filter { ($0.value["expires_at"] as? NSNumber)?.intValue ?? 0 > now }
+        confirmations.values.forEach(window.send)
         for entry in sessionChat {
             for turn in entry.turns { window.send(["type": "turn", "turn": turn]) }
         }
@@ -594,6 +639,8 @@ final class HomeLink {
         typed = [:]
         asked = [:]
         question = nil
+        confirmations.removeAll()
+        retiredConfirmations.removeAll()
         place = nil
         features = nil
     }
@@ -661,13 +708,14 @@ final class HomeLink {
     }
 
     private func settings() -> [String: Any] {
-        var apps = Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
+        var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
         apps.append(["app": "Calendar", "granted": EKEventStore.authorizationStatus(for: .event) == .fullAccess])
         apps.append(["app": "Reminders", "granted": EKEventStore.authorizationStatus(for: .reminder) == .fullAccess])
         var settings: [String: Any] = [
-            "hotkey": "⌃⌥Space",
+            "appOnly": brain.appOnly,
+            "hotkey": brain.appOnly ? "" : "⌃⌥Space",
             "apps": apps,
-            "wake": ["on": wake?() ?? true],
+            "wake": ["on": !brain.appOnly && (wake?() ?? true)],
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
         ]
@@ -677,6 +725,7 @@ final class HomeLink {
             native.account = signedIn
             settings.merge(native.fields) { $1 }
         }
+        if brain.appOnly { settings["alerts"] = nil }
         return settings
     }
 

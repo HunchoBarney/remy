@@ -26,6 +26,22 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
     private var requestedOffer: String?
+    let surface: AppSurface?
+
+    init(appOnly: Bool = false) {
+        surface = appOnly ? AppSurface() : nil
+    }
+
+    func present(_ page: AppSurface.Page) {
+        guard let surface else { return }
+        if case .setup(let model) = surface.page { model.hideSetup() }
+        surface.page = page
+        if window == nil, case .setup(let model) = page { model.hideSetup() }
+        if let window {
+            retirePage()
+            loadContent(in: window)
+        }
+    }
 
     func show() {
         let window = window ?? make()
@@ -125,6 +141,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     private func installSavedHomeKey(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
+        if surface != nil {
+            controller.addUserScript(WKUserScript(source: "window.remyAppOnly = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         controller.addUserScript(Self.savedHomeKeyScript(savedHomeKey()))
     }
 
@@ -145,13 +164,6 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     private func make() -> NSWindow {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
-        config.userContentController.add(self, name: "remy")
-        installSavedHomeKey(config.userContentController)
-        let webView = HomeWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = self
-        webView.setValue(false, forKey: "drawsBackground")
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -162,14 +174,34 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 720, height: 540)
-        window.contentView = webView
+        loadContent(in: window)
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("RemyHome")
-        if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
         self.window = window
-        self.webView = webView
         return window
+    }
+
+    private func loadContent(in window: NSWindow) {
+        if let surface {
+            if case .setup(let model) = surface.page { model.reopenSetup() }
+            switch surface.page {
+            case .waiting, .setup:
+                window.contentView = surface.host(webView: nil)
+                return
+            case .home: break
+            }
+        }
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
+        config.userContentController.add(self, name: "remy")
+        installSavedHomeKey(config.userContentController)
+        let webView = HomeWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        self.webView = webView
+        window.contentView = surface?.host(webView: webView) ?? webView
+        if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
     }
 
     #if DEBUG
@@ -185,18 +217,27 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     #endif
 
     func windowWillClose(_ notification: Notification) {
+        if case .setup(let model) = surface?.page { model.hideSetup() }
+        retirePage()
+        window = nil
+    }
+
+    private func retirePage() {
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
         webView = nil
-        window = nil
         pageReady = false
         requestedView = nil
+        requestedOffer = nil
         renderedView = nil
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === webView, let body = message.body as? [String: Any] else { return }
+        guard let webView, message.webView === webView, message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url, url.scheme == Self.scheme, url.host == "app",
+              let body = message.body as? [String: Any] else { return }
         if body["type"] as? String == "view.rendered" {
-            guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == Self.scheme else { return }
             if let revision = body["revision"] as? Int,
                let view = (body["view"] as? String).flatMap(View.init(rawValue:)) {
                 renderedView = (view, revision)

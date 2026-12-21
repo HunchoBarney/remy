@@ -101,7 +101,7 @@ const connectOnly = (request: string) => /^\s*(?:please\s+)?(?:can you\s+)?(?:re
 const COUNT_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 
 /** connect, connected, find and run over the home's cloud apps. */
-export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: string) => Promise<UndoOffer>): Tool {
+export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, undo?: (app: string) => Promise<UndoOffer>): Tool {
   const scans: { tool: string; app: App; items: unknown[]; idField: string }[] = [];
   const attempted = <T>(work: Promise<T>): Promise<T> => work.catch((error) => {
     if (unknownOutcome(error)) turn.uncertain = true;
@@ -109,12 +109,12 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   });
   return tool({
     name: "apps",
-    description: `The person's cloud apps through Composio: Gmail, Google Calendar, Slack, Notion, Linear, GitHub and about a thousand more. find: the tools for a task, with their arguments. run: one of those tools. scan: every page of a list tool, filtered with where, counted. bulk: one change to many items, asked once. undo: offer to take back the last bulk change in app; his yes runs it. connect: open an app's sign-in page on the Mac. connected: which apps are connected.`,
+    description: `The person's cloud apps through Composio: Gmail, Google Calendar, Slack, Notion, Linear, GitHub and about a thousand more. find: the tools for a task, with their arguments. run: one of those tools. scan: every page of a list tool, filtered with where, counted. bulk: one change to many items, asked once. undo: offer to take back the last bulk change in app; his yes runs it.${direct ? " connect: open an app's sign-in page on the Mac." : ""} connected: which apps are connected.`,
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["find", "run", "scan", "bulk", "undo", "connect", "connected"] },
-        app: { type: "string", description: "For connect and undo: the app's name, such as Linear or Google Drive." },
+        action: { type: "string", enum: ["find", "run", "scan", "bulk", "undo", ...(direct ? ["connect"] : []), "connected"] },
+        app: { type: "string", description: `For ${direct ? "connect and " : ""}undo: the app's name, such as Linear or Google Drive.` },
         task: { type: "string", description: "For find: what to do, such as \"read my latest emails from Priya\"." },
         tool: { type: "string", description: "For run and scan: the tool's name from find, such as GMAIL_FETCH_EMAILS. For bulk: the tool that changes one item (or a batch of them), such as TODOIST_CLOSE_TASK_V1." },
         arguments: { type: "object", description: "For run and scan: the tool's arguments (for scan, the largest page size it allows). For bulk: the arguments every item shares, such as { rsvp_response: \"accepted\", calendar_id: \"primary\" }." },
@@ -165,6 +165,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     if (mail && args.action !== "run") return "That operation isn't available from an email offer.";
     switch (args.action) {
       case "connect": {
+        if (!direct) return "Connect the app in Settings.";
         const name = String(args.app ?? "").trim();
         if (!name) return "Name the app to connect.";
         const connection = await attempted(apps.connect(name, turn.abort.signal));

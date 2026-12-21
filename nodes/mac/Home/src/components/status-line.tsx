@@ -20,8 +20,16 @@ export function useCharacterState(): CharacterState {
 }
 
 function useStatusLabel(state: CharacterState) {
-  const { voice, connection, paused, settings } = useRemyState()
-  return paused ? "Paused" : connection === "connecting" ? "Connecting…" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : state === "acting" ? "Working" : settings?.wake?.on === false ? "Not listening" : "Listening for you"
+  const { connection, paused, settings, appOnly } = useRemyState()
+  if (paused) return "Paused"
+  if (connection === "connecting") return "Connecting…"
+  if (appOnly && connection === "offline") return "Offline"
+  if (state === "thinking") return "Thinking"
+  if (state === "acting") return "Working"
+  if (appOnly) return "Online"
+  if (state === "listening") return "Listening"
+  if (state === "speaking") return "Speaking"
+  return settings?.wake?.on === false ? "Not listening" : "Listening for you"
 }
 
 function PauseButton() {
