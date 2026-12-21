@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Remy
 
@@ -89,5 +90,70 @@ final class AppBridgeTests: XCTestCase {
             home.window.onMessage?(["type": "confirm.answer", "id": id, "yes": true, "action": "forged", "signature": "forged"])
         }
         XCTAssertEqual(answers, ["current"])
+    }
+
+    func testWorkerMustAcknowledgeModeOnEachSocketBeforeAgentWork() {
+        let brain = BrainLink()
+        var sent: [String] = []
+        brain.frames = { sent.append($0["type"] as? String ?? "") }
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+        brain.request(id: "one", text: "ask")
+        XCTAssertEqual(sent, ["request"])
+        brain.disconnect(message: "lost", reconnecting: true)
+        sent = []
+        brain.request(id: "two", text: "ask")
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string(BrainLink.receiptsCapability)])]))
+        brain.request(id: "three", text: "ask")
+        for type in ["resume.run", "task.help", "feed.act", "confirm.answer", "calendar.get", "apps.connect"] {
+            brain.forward(["type": type, "id": "test"]) {}
+        }
+        brain.stopRun()
+        XCTAssertEqual(sent, ["calendar.get", "apps.connect", "stop"])
+    }
+
+    func testStopAllRetiresApprovalsButTargetedStopDoesNot() {
+        let brain = BrainLink()
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+        var answers: [String] = []
+        let home = HomeLink(brain: brain, forward: { message, _ in answers.append(message["id"] as? String ?? "") })
+        let expires = Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000
+        for id in ["a", "b"] {
+            let card: JSONValue = .object(["type": .string("confirm"), "id": .string(id), "prompt": .string("Delete?"), "expires_at": .number(expires)])
+            home.fromBrain(card)
+            if id == "a" { home.window.onMessage?(["type": "stop", "run": "other"]) }
+            else {
+                home.window.onMessage?(["type": "stop"])
+                home.fromBrain(card)
+            }
+            home.window.onMessage?(["type": "confirm.answer", "id": id, "yes": true])
+        }
+        XCTAssertEqual(answers, ["a"])
+    }
+
+    func testClosingDeviceSetupRetiresMintAndTVSearch() throws {
+        let name = "AppBridgeTests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let tv = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        let model = Onboarding(defaults: defaults, tv: tv)
+        model.devicesEnabled = true
+        var asked: [String] = []
+        model.devices.send = { message, _ in
+            if message["type"] as? String == "devices.link", let id = message["id"] as? String { asked.append(id) }
+        }
+        let window = HomeWindow(appOnly: true)
+        model.embed([.devices], start: {}, completed: {})
+        window.present(.setup(model))
+        let first = try XCTUnwrap(asked.last)
+        tv.start()
+        window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        model.devices.fromBrain(["type": "devices.link", "id": first, "code": "ABCDEF", "url": "https://example.invalid/link"])
+        XCTAssertNil(model.devices.link)
+        XCTAssertEqual(tv.state, .idle)
+        model.devices.stop()
+        tv.cancel()
     }
 }
