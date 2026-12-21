@@ -60,7 +60,11 @@ public struct Workspace: Sendable, Codable, Equatable {
               Git.isObjectID(baseline) else { throw WorkspaceError.changed }
         try folder.verify()
         try Git.validate(root, workspace: true)
-        guard try Git.branch(in: root) == branch else { throw WorkspaceError.changed }
+        let shallow = try FileHandle(forReadingFrom: root.appending(path: ".git/shallow"))
+        defer { try? shallow.close() }
+        let expected = Data("\(baseline)\n".utf8)
+        guard try shallow.read(upToCount: expected.count + 1) == expected,
+              try Git.branch(in: root) == branch else { throw WorkspaceError.changed }
         try Git.run(root, ["merge-base", "--is-ancestor", baseline, "HEAD"])
     }
 

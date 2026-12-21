@@ -189,7 +189,7 @@ struct WorkspaceTests {
         }
     }
 
-    @Test(arguments: ["symlink", "hardlink", "alternates", "hook", "config", "shallow"])
+    @Test(arguments: ["symlink", "hardlink", "alternates", "hook", "config", "shallow", "missingBoundary", "extraBoundary"])
     func refusesUnsafeResume(change: String) throws {
         try withProject { source, copies in
             let folder = try ProjectFolder.pick(source)
@@ -207,6 +207,10 @@ struct WorkspaceTests {
                 try write("fixture", workspace.root, ".git/hooks/post-checkout")
             case "shallow":
                 try write("", workspace.root, ".git/shallow")
+            case "missingBoundary":
+                try FileManager.default.removeItem(at: workspace.root.appending(path: ".git/shallow"))
+            case "extraBoundary":
+                try write("\(workspace.baseline)\n\(workspace.baseline)\n", workspace.root, ".git/shallow")
             default:
                 try git(workspace.root, "config", "core.worktree", source.path)
             }
