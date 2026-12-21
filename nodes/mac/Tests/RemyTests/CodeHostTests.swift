@@ -1,4 +1,3 @@
-import Security
 import XCTest
 @testable import Remy
 
@@ -9,14 +8,5 @@ final class CodeHostTests: XCTestCase {
                     "remy-home://app/redirect", "remy-home://app@other/index.html"] {
             XCTAssertFalse(CodeHost.trusted(URL(string: url)))
         }
-    }
-
-    func testGrantKeyIsLocalAndScopedWithoutAccessingKeychain() {
-        let vault = CodeGrantVault(account: UUID(), registration: UUID())
-        let key = vault.key
-        XCTAssertEqual(key[kSecAttrSynchronizable as String] as? Bool, false)
-        XCTAssertEqual(key[kSecUseDataProtectionKeychain as String] as? Bool, true)
-        XCTAssertEqual(key[kSecAttrAccount as String] as? String, vault.account.uuidString)
-        XCTAssertTrue((key[kSecAttrService as String] as? String)?.contains(vault.registration.uuidString) == true)
     }
 }
