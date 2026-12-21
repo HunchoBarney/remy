@@ -143,6 +143,32 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
     #expect(FileManager.default.fileExists(atPath: try #require(starts.first).cwd.path))
 }
 
+@Test func failedResumeDoesNotStrandLocalReview() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let sessions = try trial.make(runner)
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let id = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": id, "text": "Test"], revision: picked.revision))
+    let running = try await waitFor(.running, in: sessions)
+    let task = try #require(running.threads.first)
+    let copy = try #require(await runner.starts.first?.cwd)
+    try Data("change\n".utf8).write(to: copy.appending(path: "cart.txt"))
+    await runner.emit(.finished(.completed))
+    let completed = try await waitFor(.completed, in: sessions)
+    let moved = trial.project.appendingPathExtension("moved")
+    try FileManager.default.moveItem(at: trial.project, to: moved)
+    try await sessions.perform(request(["type": "send", "folderId": id, "threadId": task.id, "text": "Continue"],
+                                       revision: completed.revision))
+    let failed = try await waitFor(.failed, in: sessions)
+    try FileManager.default.moveItem(at: moved, to: trial.project)
+    let reviewed = try await sessions.perform(request(["type": "review", "threadId": task.id], revision: failed.revision))
+    #expect(reviewed.threads.first?.diff?.contains("+change") == true)
+    #expect(await runner.starts.count == 1)
+    #expect(await sessions.close())
+}
+
 @Test func cancelledNativeConsentNeverElevatesOrAnswers() async throws {
     let trial = try Fixture()
     defer { try? FileManager.default.removeItem(at: trial.directory) }

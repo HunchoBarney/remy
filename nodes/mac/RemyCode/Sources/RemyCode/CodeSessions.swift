@@ -205,6 +205,7 @@ public actor CodeSessions {
         }
         if save, var session {
             session.status = snapshot.threads[i].status
+            session.turnId = turn.id
             do { try store.save(session) }
             catch {
                 snapshot.threads[i].error = CodeError.storage.localizedDescription
