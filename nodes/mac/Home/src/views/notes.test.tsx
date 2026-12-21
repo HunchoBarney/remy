@@ -75,3 +75,20 @@ it("does not acknowledge saving an excerpt from an unrelated Memory list", async
   expect((await result)?.remembered).toBe("fact-2")
   client.dispose()
 })
+
+it("ignores a delayed remember receipt from before a Home reset, even with the same fact id", async () => {
+  const { client, receive, sent } = setup()
+  const home = (id: string) => receive({ type: "settings", settings: { epoch: id, account_key: id, hotkey: "", apps: [] } })
+  home("a")
+  const pending = client.write({ type: "memory.remember", text: "Previous home", session: "a" }, "remember", "memory")
+  const id = (sent.at(-1) as { id: string }).id
+  receive({ type: "snapshot.clear" })
+  home("b")
+  const fact = { id: "fact-1", source: "saved", kind: "note", text: "Current home", at: 1 } as const
+  receive({ type: "memory", facts: [fact], learning: false })
+  receive({ type: "memory", id, facts: [{ ...fact, text: "Previous home" }], learning: false, remembered: fact.id })
+  expect(await pending).toBeUndefined()
+  expect(client.state.facts).toEqual([fact])
+  expect(client.state.writing.remember).toBe(false)
+  client.dispose()
+})
