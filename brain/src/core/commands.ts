@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CoreCommand, CoreInbound, CoreKind, CoreQuery } from "../core-contract.ts";
+import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
 import type { Work } from "./work.ts";
 
 /** A request's or result's id is its run's and the runner's key for it. */
@@ -17,6 +17,7 @@ const link = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["thread", "run"]), id }),
   z.strictObject({ kind: z.literal("pull_request"), url, title: line(300).optional(), 
     state: z.enum(["draft", "open", "merged", "closed"]).optional(), checks: z.enum(["pending", "passing", "failing"]).optional(), head: z.string().regex(/^[0-9a-f]{7,64}$/).optional() }),
+  z.strictObject({ kind: z.literal("mail"), account: line(200), thread: z.string().regex(/^[\w-]{1,128}$/), title: line(300).optional() }),
   z.strictObject({ kind: z.literal("url"), url, title: line(300).optional() }),
 ]);
 const about = z.strictObject({ kind: z.enum(["mail", "event", "thread", "issue", "agent"]), id: line(800), label: z.string().trim().max(500), account: line(200).optional() });
@@ -57,24 +58,28 @@ const thread = z.strictObject({ title: line(200), agent: id, project: id, issue:
 const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
   z.strictObject(Object.fromEntries(Object.entries(shape.shape).map(([key, field]) => [key, (field as z.ZodType).nullable().optional()])));
 
+const changes = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
+    base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
+  z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
+  z.strictObject({ op: z.literal("thread.delete"), thread: id }),
+  z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
+  z.strictObject({ op: z.literal("issue.create"), issue }),
+  z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
+  z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
+  z.strictObject({ op: z.literal("issue.delete"), issue: id }),
+  z.strictObject({ op: z.literal("agent.create"), agent }),
+  z.strictObject({ op: z.literal("agent.update"), agent: id, expect, set: patch(agent.extend({ paused: on })) }),
+  z.strictObject({ op: z.literal("agent.delete"), agent: id }),
+  z.strictObject({ op: z.literal("project.create"), project }),
+  z.strictObject({ op: z.literal("project.update"), project: id, expect, set: patch(project.extend({ archived: on })) }),
+  z.strictObject({ op: z.literal("project.delete"), project: id }),
+]);
+/** What a person can change besides starting and stopping work, by its `op`. Agents get these as tools (tools/work.ts). */
+export const changeSchema = (op: string) => changes.options.find((option) => option.shape.op.value === op)!;
+
 const command = z.union([
-  z.discriminatedUnion("op", [
-    z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
-      base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
-    z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
-    z.strictObject({ op: z.literal("thread.delete"), thread: id }),
-    z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
-    z.strictObject({ op: z.literal("issue.create"), issue }),
-    z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
-    z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
-    z.strictObject({ op: z.literal("issue.delete"), issue: id }),
-    z.strictObject({ op: z.literal("agent.create"), agent }),
-    z.strictObject({ op: z.literal("agent.update"), agent: id, expect, set: patch(agent.extend({ paused: on })) }),
-    z.strictObject({ op: z.literal("agent.delete"), agent: id }),
-    z.strictObject({ op: z.literal("project.create"), project }),
-    z.strictObject({ op: z.literal("project.update"), project: id, expect, set: patch(project.extend({ archived: on })) }),
-    z.strictObject({ op: z.literal("project.delete"), project: id }),
-  ]),
+  changes,
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
@@ -104,7 +109,8 @@ export const inbound = z.discriminatedUnion("type", [
 /** What a command made or touched, and the runs its Stop is still waiting for. */
 export interface Outcome { made?: string; unconfirmed?: string[] }
 
-export function apply(work: Work, command: CoreCommand): Outcome {
+/** `run`: the agent's run that asks, when it isn't him. */
+export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | "agent" = "me"): Outcome {
   switch (command.op) {
     case "thread.create": {
       const made = work.createThread(command).id;
@@ -130,7 +136,7 @@ export function apply(work: Work, command: CoreCommand): Outcome {
     }
     case "issue.create": return { made: work.createIssue(command.issue).id };
     case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect).id };
-    case "issue.comment": work.comment(command.issue, command.text); return { made: command.issue };
+    case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
     case "issue.delete": work.deleteIssue(command.issue); return {};
     case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };

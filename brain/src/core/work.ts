@@ -185,6 +185,7 @@ export class Work {
       store.dropOrders(name);
       if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.join("\n\n"), runner: run.runner, owed: true });
     }
+    if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     this.refresh(run.thread, state);
     return moved;
   }
@@ -211,6 +212,13 @@ export class Work {
       }
     }
     return waiting;
+  }
+
+  /** Every run that `name` led to. */
+  under(name: string): Run[] {
+    const found = this.store.all("run", { parent: name });
+    for (let n = 0; n < found.length; n++) found.push(...this.store.all("run", { parent: found[n].id }));
+    return found;
   }
 
   activeRuns(thread?: string): Run[] {
@@ -356,10 +364,27 @@ export class Work {
     this.store.set("issue", issue, {});
   }
 
+  /** Work on an issue began, so it is in progress and someone has it. */
+  private taken(name: string, agent: string): void {
+    const issue = this.store.get("issue", name);
+    if (!issue || (issue.state !== "todo" && issue.state !== "backlog")) return;
+    this.updateIssue(name, { state: "in_progress", ...(issue.assignee ? {} : { assignee: { agent } }) });
+  }
+
+  /** An issue follows its pull requests: in review while one is open, and done once none is and one was merged. */
+  follow(name: string): void {
+    const issue = this.store.need("issue", name);
+    if (!isOpen(issue)) return;
+    const states = issue.links.flatMap((link) => (link.kind === "pull_request" && link.state ? [link.state] : []));
+    if (states.includes("open")) { if (issue.state !== "in_review") this.updateIssue(name, { state: "in_review" }); }
+    else if (states.includes("merged") && !states.includes("draft")) this.updateIssue(name, { state: "done" });
+  }
+
   /** Adds a link, or brings the one to the same thing up to date. */
   link(name: string, link: Issue["links"][number]): Issue {
     const issue = this.store.need("issue", name);
-    const same = (other: Issue["links"][number]) => other.kind === link.kind && ("id" in other ? "id" in link && other.id === link.id : "url" in link && other.url === link.url);
+    const same = (other: Issue["links"][number]) => other.kind === link.kind && ("id" in other ? "id" in link && other.id === link.id
+      : "thread" in other ? "thread" in link && other.thread === link.thread && other.account === link.account : "url" in link && other.url === link.url);
     const at = issue.links.findIndex(same);
     return this.store.set("issue", issue, { links: at < 0 ? [...issue.links, link]
       : issue.links.map((other, n) => (n === at ? { ...other, ...link } as Issue["links"][number] : other)) });

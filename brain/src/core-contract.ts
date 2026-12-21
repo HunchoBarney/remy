@@ -119,6 +119,8 @@ export type Assignee = "me" | { agent: string };
 export type IssueLink =
   | { kind: "thread" | "run"; id: string }
   | ({ kind: "pull_request"; url: string; title?: string } & PullRequest)
+  /** An email conversation; `account` is its mailbox's connection key, as in `ConnectionGrant`. */
+  | { kind: "mail"; account: string; thread: string; title?: string }
   | { kind: "url"; url: string; title?: string };
 
 /** `head` is the commit `checks` are about, and the only one a yes to merge covers. */
