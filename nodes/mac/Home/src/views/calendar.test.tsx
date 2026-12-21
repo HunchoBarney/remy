@@ -302,6 +302,21 @@ it("a newly visible conflict invalidates the earlier Hold even if it came from t
   expect(button("Refresh")).toBeDefined()
 })
 
+it("refreshing a disagreement rereads the grid uncached so a moved meeting can clear it", () => {
+  const { client, button, answer, reads } = open([])
+  act(() => client.browseCalendar(at(-24), at(144)))
+  answer(reads().at(-1)!, [review])
+  answer(reads().at(-1)!, [])
+  act(() => button("Refresh")!.click())
+  const [today, grid] = reads().slice(-2)
+  expect(grid).toMatchObject({ from: at(-24), check_today: true })
+  answer(grid, [])
+  answer(today, [])
+  expect(button("Hold")).toBeDefined()
+  act(() => client.refreshCalendar())
+  expect(reads().at(-1)).not.toHaveProperty("check_today")
+})
+
 it("retains a grid-first conflict across a slow checked response and navigation", () => {
   const { client, button, answer, reads } = open([])
   act(() => client.refreshCalendar())

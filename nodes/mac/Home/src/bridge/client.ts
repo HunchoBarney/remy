@@ -450,10 +450,11 @@ export class RemyClient {
   }
 
   refreshCalendar() {
+    const disagree = this.state.calendar?.conflicting === true
     const today = new Date(clock()).setHours(0, 0, 0, 0)
     this.loadCalendar(today, new Date(today).setHours(72), true)
     const grid = this.state.calendarGrid
-    if (grid) this.browseCalendar(grid.from, grid.to, true)
+    if (grid) this.browseCalendar(grid.from, grid.to, true, disagree)
   }
 
   private cancelReads(...targets: string[]) {
@@ -776,14 +777,14 @@ export class RemyClient {
     this.send({ type: "calendar.get", id, from, to, check_today: true }, "load-calendar")
   }
 
-  browseCalendar(from: number, to: number, refresh = false) {
+  browseCalendar(from: number, to: number, refresh = false, uncached = false) {
     const grid = this.state.calendarGrid
     const same = grid?.from === from && grid.to === to
     if (same && !refresh) return
     this.cancelReads("load-grid")
     this.gridParts = {}
     this.set({ calendarGrid: { from, to, calendars: grid?.calendars ?? this.state.calendar?.calendars ?? [], events: same ? grid.events : [], loading: true } })
-    this.send({ type: "calendar.get", id: "grid-" + nextId(), from, to }, "load-grid")
+    this.send({ type: "calendar.get", id: "grid-" + nextId(), from, to, ...(uncached && { check_today: true as const }) }, "load-grid")
   }
 
   closeCalendarGrid() {
