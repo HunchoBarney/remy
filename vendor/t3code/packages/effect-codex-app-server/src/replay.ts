@@ -189,8 +189,11 @@ function normalizeReplayFrame(value: unknown): unknown {
     if (typeof params.clientInfo === "object" && params.clientInfo !== null) {
       normalized.params = {
         ...params,
+        // Remy names its client itself (apps/server/src/remy/brand.ts); fixtures record T3's name.
         clientInfo: {
           ...(params.clientInfo as Record<string, unknown>),
+          name: "<ignored>",
+          title: "<ignored>",
           version: "<ignored>",
         },
       };
