@@ -529,6 +529,22 @@ struct TVPairingTests {
         #expect(pairing.state == .idle)
     }
 
+    @Test func homeForwardsForgetOnlyForTheAdvertisedPairing() {
+        let home = HomeLink.staged(brain: BrainLink(tools: NodeTools(consent: LocalConsent())))
+        var forwarded: [String] = []
+        home.tvRequest = { type, message in
+            #expect(type == "tv.forget")
+            forwarded.append(message["id"] as? String ?? "")
+        }
+        home.tv = { ["on": true] }
+        home.window.onMessage?(["type": "tv.forget", "id": "hidden", "revision": "current"])
+        home.tv = { ["on": false, "revision": "current"] }
+        home.window.onMessage?(["type": "tv.forget", "id": "missing"])
+        home.window.onMessage?(["type": "tv.forget", "id": "stale", "revision": "previous"])
+        home.window.onMessage?(["type": "tv.forget", "id": "confirmed", "revision": "current"])
+        #expect(forwarded == ["confirmed"])
+    }
+
     @Test func homeRejectsMissingAndReplacedTVBeforeAnyCleanup() async throws {
         let name = "tv-stale-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
