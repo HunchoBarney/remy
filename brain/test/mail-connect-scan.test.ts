@@ -125,6 +125,23 @@ test("disconnect can stop the terminal push while the outcome is being saved", a
   assert.equal(await scan.status(), undefined);
 });
 
+test("KAR-544: an old clear cannot erase a new sibling scan started during cancellation", async () => {
+  const storage = store();
+  const scan = new MailConnectScan(storage);
+  const finish = Promise.withResolvers<void>();
+  const clearing = scan.clear("gmail");
+  const sibling = scan.start("gmail", 101, async () => {
+    await finish.promise;
+    return { read: 1, found: 0, incomplete: false };
+  }, () => {}, "next", "opaque-key");
+  await clearing;
+  const restored = await new MailConnectScan(storage).status();
+  finish.resolve();
+  await sibling.work;
+  assert.equal(restored?.scan, sibling.frame.scan);
+  assert.equal(restored?.connection_key, "opaque-key");
+});
+
 test("retry requires the stored generation and cannot claim a completed retry twice", async () => {
   const storage = store();
   const scan = new MailConnectScan(storage);

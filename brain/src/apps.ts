@@ -10,6 +10,8 @@
 import { safeSchema, stripReserved } from "./untrusted.ts";
 import { CALENDAR_CREATE, tapEffect } from "./remote-approval.ts";
 import { OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
+import { sha256 } from "./homes.ts";
+import type { Sql } from "./memory.ts";
 
 /** A toolkit in Composio's catalog. */
 export interface App { slug: string; name: string }
@@ -19,6 +21,88 @@ export type Connection = { app: App; url: string; account?: string } | { refused
 
 /** An account of an app that stopped working (the provider expired or revoked it): its label and when it stopped, each when known. */
 export interface LostAccount { account?: string; stopped_at?: number }
+type ConnectionStatus = LostAccount & { key: string; status: AppStatus["status"]; removal?: "unconfirmed" };
+export const connectionKey = (slug: string, id: string): Promise<string> => sha256(JSON.stringify([slug, id]));
+export type RemovalTarget = { account: string; project: string; link?: string; empty?: boolean };
+/** Home keeps a saved snapshot for three days; a verified receipt outlives it by a day so a reopened Home can still apply it. */
+export const REMOVAL_HISTORY_MS = 4 * 24 * 60 * 60 * 1000;
+/**
+ * How long after its DELETE exchange settled a still-listed account counts as not removed. Composio documents that a
+ * successful delete stops the account immediately, so a later listing only means the request never took effect, unless
+ * it was still queued behind the client's deadline. Ten minutes is several times the 60 s client deadline plus the
+ * 100 s an edge proxy holds an origin request, so no exchange we gave up on can still land after it.
+ */
+export const REMOVAL_GRACE_MS = 10 * 60 * 1000;
+/** Statuses Composio documents for a DELETE it rejected without acting: malformed, unauthenticated, forbidden. */
+const DELETE_REFUSED = new Set([400, 401, 403]);
+type RemovalState = "pending" | "absent" | "verified" | "released";
+export type RemovalJournal = { begin(target: RemovalTarget): void; settled(): void; refused(): void; absent(empty: boolean): void };
+
+/**
+ * Each scoped removal by home and opaque key: pending from before its one DELETE is sent until a complete owned
+ * inventory shows the account gone, absent until its local cleanup finishes, then a verified receipt kept for
+ * REMOVAL_HISTORY_MS. A pending account is never read. A documented refusal, or a complete inventory still listing the
+ * account REMOVAL_GRACE_MS after the exchange settled, releases it as not removed, so only a fresh explicit Remove can
+ * send another DELETE. Nothing here ever sends one on its own.
+ */
+export class ConnectionRemovals {
+  constructor(private readonly sql: Sql, private readonly now = () => Date.now()) {
+    sql.exec(`CREATE TABLE IF NOT EXISTS connection_removal_journal (home TEXT NOT NULL, key TEXT NOT NULL, slug TEXT NOT NULL, state TEXT NOT NULL,
+      target TEXT, at INTEGER NOT NULL, announced INTEGER NOT NULL DEFAULT 0, attempt TEXT, settled INTEGER, PRIMARY KEY (home, key))`);
+  }
+
+  list(home: string) {
+    this.sql.exec("DELETE FROM connection_removal_journal WHERE home = ? AND state IN ('verified', 'released') AND at < ?", home, this.now() - REMOVAL_HISTORY_MS);
+    return this.sql.exec("SELECT slug, key, state, target, at, announced, settled FROM connection_removal_journal WHERE home = ?", home).toArray()
+      .map(({ slug, key, state, target, at, announced, settled }) => ({ slug: String(slug), key: String(key), state: String(state) as RemovalState,
+        target: target ? JSON.parse(String(target)) as RemovalTarget : undefined, at: Number(at), announced: Number(announced) === 1,
+        settled: settled === null || settled === undefined ? undefined : Number(settled) }));
+  }
+
+  /** The accounts and opaque keys whose removal isn't resolved, which nothing may read. */
+  unresolved(home: string) {
+    const rows = this.sql.exec("SELECT key, target FROM connection_removal_journal WHERE home = ? AND state IN ('pending', 'absent')", home).toArray();
+    const targets = rows.map(({ target }) => JSON.parse(String(target)) as RemovalTarget);
+    return { keys: new Set(rows.map(({ key }) => String(key))), accounts: new Set(targets.map(({ account }) => account)),
+      links: new Set(targets.flatMap(({ link }) => link ? [link] : [])) };
+  }
+
+  journal(home: string, slug: string, key: string, link?: string): RemovalJournal {
+    const attempt = crypto.randomUUID();
+    let target: RemovalTarget | undefined;
+    const pending = "home = ? AND key = ? AND attempt = ? AND state = 'pending'";
+    return {
+      begin: (begun) => {
+        target = { ...begun, ...(link ? { link } : {}) };
+        this.sql.exec("INSERT OR REPLACE INTO connection_removal_journal (home, key, slug, state, target, at, announced, attempt, settled) VALUES (?, ?, ?, 'pending', ?, ?, 0, ?, NULL)",
+          home, key, slug, JSON.stringify(target), this.now(), attempt);
+      },
+      settled: () => { this.sql.exec(`UPDATE connection_removal_journal SET settled = ? WHERE settled IS NULL AND ${pending}`, this.now(), home, key, attempt); },
+      refused: () => { this.sql.exec(`UPDATE connection_removal_journal SET state = 'released', at = ? WHERE ${pending}`, this.now(), home, key, attempt); },
+      absent: (empty) => {
+        if (target) this.sql.exec(`UPDATE connection_removal_journal SET state = 'absent', target = ? WHERE ${pending}`, JSON.stringify({ ...target, empty }), home, key, attempt);
+      },
+    };
+  }
+
+  /** A complete owned inventory still lists the account after its exchange settled and the grace passed: it wasn't removed. */
+  notRemoved(home: string, key: string) {
+    this.sql.exec("UPDATE connection_removal_journal SET state = 'released', at = ? WHERE home = ? AND key = ? AND state = 'pending'", this.now(), home, key);
+  }
+
+  absent(home: string, key: string, target: RemovalTarget) {
+    this.sql.exec("UPDATE connection_removal_journal SET state = 'absent', target = ? WHERE home = ? AND key = ? AND state = 'pending'", JSON.stringify(target), home, key);
+  }
+
+  verified(home: string, key: string) {
+    this.sql.exec("UPDATE connection_removal_journal SET state = 'verified', target = NULL, at = ?, announced = 0 WHERE home = ? AND key = ? AND state = 'absent'", this.now(), home, key);
+  }
+
+  announced(home: string, keys: string[]) {
+    for (const key of keys) this.sql.exec("UPDATE connection_removal_journal SET announced = 1 WHERE home = ? AND key = ? AND state = 'verified'", home, key);
+  }
+}
+
 /** One of the home's connected apps, as the Home window lists it. */
 export interface AppStatus extends App {
   logo?: string; status: "connected" | "needs_auth" | "error"; error?: string; account?: string;
@@ -26,6 +110,7 @@ export interface AppStatus extends App {
   stopped_at?: number;
   /** Its named accounts that stopped and weren't connected again, on a connected app too (a second mailbox that expired). */
   lost?: LostAccount[];
+  accounts?: ConnectionStatus[];
 }
 
 /** One app tool call, as the model asked for it. */
@@ -378,6 +463,8 @@ export interface SessionStore {
   get(): Promise<string | undefined>; put(id: string | undefined): Promise<void>;
   /** The ids of this home's connected accounts Remy has seen working. Without it, no account reads as lost. */
   worked?: { get(): Promise<string[] | undefined>; put(ids: string[]): Promise<void> };
+  /** Accounts whose removal isn't resolved: never read, routed or offered as connected. */
+  suspended?: () => Set<string>;
 }
 
 /** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
@@ -416,10 +503,12 @@ export class ComposioApps implements Apps {
    * The toolkit Composio's catalog has for `name`: an exact slug or name match, or the only search hit.
    * Several loose hits come back as their names, since Composio doesn't rank them and a wrong guess would open another app's sign-in.
    */
-  private async toolkit(name: string, signal?: AbortSignal): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
+  private async toolkit(name: string, signal?: AbortSignal, exactSlug = false): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
+    if (exactSlug && !connectorSlug(name)) return [];
     const reply = await this.request("GET", `/toolkits?search=${encodeURIComponent(name)}&limit=20`, undefined, signal);
     if (!reply.ok) throw new ComposioError(reply.status, "/toolkits", await failure(reply));
     const { items = [] } = (await reply.json()) as { items?: { slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] }[] };
+    if (exactSlug) return items.find((item) => item.slug === name) ?? [];
     return items.find((item) => plain(item.slug) === plain(name) || plain(item.name) === plain(name)) ?? (items.length === 1 ? items[0] : items.slice(0, 5).map((item) => item.name));
   }
 
@@ -497,8 +586,8 @@ export class ComposioApps implements Apps {
     }
   }
 
-  async connect(name: string, signal?: AbortSignal, attempt?: string): Promise<Connection> {
-    const toolkit = await this.toolkit(name, signal);
+  async connect(name: string, signal?: AbortSignal, attempt?: string, match: "search" | "slug" = "search"): Promise<Connection> {
+    const toolkit = await this.toolkit(name, signal, match === "slug");
     if (Array.isArray(toolkit)) {
       return toolkit.length
         ? { refused: `No app is called exactly ${name}. Did they mean ${toolkit.join(", ")}? Connect again with the exact name.`, reason: "ambiguous" }
@@ -515,7 +604,7 @@ export class ComposioApps implements Apps {
     const { redirect_url, connected_account_id } = await this.call<{ redirect_url: string; connected_account_id?: string }>("POST", "/link",
       { toolkit: toolkit.slug, ...(callback ? { callback_url: callback.toString() } : {}) }, signal);
     return { app: { slug: toolkit.slug, name: toolkit.name }, url: redirect_url,
-      ...(attempt && typeof connected_account_id === "string" && connected_account_id ? { account: connected_account_id } : {}) };
+      ...(typeof connected_account_id === "string" && connected_account_id ? { account: connected_account_id } : {}) };
   }
 
   async connectOutlookMail(config: string, attempt: string): Promise<{ url: string; account: string }> {
@@ -542,29 +631,58 @@ export class ComposioApps implements Apps {
     return items;
   }
 
+  private suspended(id: unknown): boolean {
+    return typeof id === "string" && this.store.suspended?.().has(id) === true;
+  }
+
   async connected(): Promise<App[]> {
     const items = await this.connectedToolkits();
-    return items.filter((item) => item.connected_account).map(({ slug, name }) => ({ slug, name }));
+    return items.filter((item) => item.connected_account && !this.suspended(item.connected_account.id)).map(({ slug, name }) => ({ slug, name }));
   }
 
   async connectedAccount(slug: string, signal?: AbortSignal): Promise<string | undefined> {
     const matches = (await this.connectedToolkits(signal)).filter((item) => item.slug === slug);
     const ids = new Set(matches.map(({ connected_account }) => connected_account?.id));
-    if (ids.size === 1) return matches[0]?.connected_account?.id;
+    const id = matches[0]?.connected_account?.id;
+    if (ids.size === 1 && !this.suspended(id)) return id;
   }
 
-  private async accountRows(signal?: AbortSignal, strict = false): Promise<ConnectedRow[]> {
+  private async accountRows(signal?: AbortSignal, strict: boolean | "removal" = false): Promise<ConnectedRow[]> {
     const rows: ConnectedRow[] = [];
     const cursors = new Set<string>();
+    const ids = new Set<string>();
+    let total: number | undefined;
+    let pages: number | undefined;
     let cursor = "";
     for (let page = 0; page < ACCOUNT_PAGES; page++) {
       const query = new URLSearchParams({ user_ids: this.user, limit: "100", ...(cursor ? { cursor } : {}) });
       const listed = await this.request("GET", `/connected_accounts?${query}`, undefined, signal);
       if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Couldn't read the home's app connections.");
-      const { items, next_cursor } = (await listed.json()) as { items?: ConnectedRow[]; next_cursor?: unknown };
+      const { items, next_cursor, total_items, total_pages } = (await listed.json()) as {
+        items?: ConnectedRow[]; next_cursor?: unknown; total_items?: number; total_pages?: number;
+      };
       if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
+      total ??= total_items;
+      pages ??= total_pages;
+      const last = next_cursor == null || next_cursor === "";
+      if ((total_items !== undefined && (!Number.isSafeInteger(total_items) || total !== total_items))
+        || (total_pages !== undefined && (!Number.isSafeInteger(total_pages) || pages !== total_pages))
+        || (last && ((total !== undefined && rows.length + items.length !== total)
+          || (pages !== undefined && page + 1 !== pages && !(pages === 0 && page === 0 && !items.length))))) {
+        throw new ComposioError(502, "/connected_accounts", "Incomplete account inventory.");
+      }
+      if (strict === "removal") {
+        for (const row of items) {
+          if (!row || row.user_id !== this.user || typeof row.id !== "string" || !/^[\w-]+$/.test(row.id) || ids.has(row.id)
+            || (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) && row.toolkit?.slug !== "outlook")
+            || !connectorSlug(row.toolkit?.slug) || typeof row.status !== "string" || !row.status) {
+            throw new ComposioError(502, "/connected_accounts", "Could not verify account ownership for removal.");
+          }
+          ids.add(row.id);
+        }
+      }
       rows.push(...items.filter((row) => row && (strict || row.user_id === undefined || row.user_id === this.user)));
-      if (next_cursor === null || next_cursor === undefined || next_cursor === "") return rows;
+      if (last) return rows;
       if (typeof next_cursor !== "string" || cursors.has(next_cursor)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
       cursors.add(next_cursor);
       cursor = next_cursor;
@@ -577,7 +695,7 @@ export class ComposioApps implements Apps {
     const active = rows.flatMap((row) => {
       const app = row.toolkit?.slug;
       const id = row.id;
-      if (!app || typeof id !== "string" || !id || !this.activeRow(row, app)) return [];
+      if (!app || typeof id !== "string" || !id || !this.activeRow(row, app) || this.suspended(id)) return [];
       if (strict && rows.some((other) => other.id === id && !this.activeRow(other, app))) return [];
       return [{ app, id }];
     });
@@ -597,16 +715,22 @@ export class ComposioApps implements Apps {
     return row.toolkit?.slug === app && row.status === "ACTIVE" && !row.is_disabled && (row.user_id === undefined || row.user_id === this.user);
   }
 
-  async activeAccount(route: AccountRoute, signal?: AbortSignal): Promise<boolean> {
+  async activeAccount(route: AccountRoute, signal?: AbortSignal, verifyOwner = false): Promise<boolean> {
+    if (this.suspended(route.id)) return false;
     const rows = await this.accountLookup(route, signal);
+    if (verifyOwner && (rows.length !== 1 || rows[0].user_id !== this.user)) return false;
     return rows.length > 0 && rows.every((row) => this.activeRow(row, route.app));
   }
 
   async activeOutlookGrant(id: string, config: string, signal?: AbortSignal): Promise<boolean> {
     if (!this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return false;
     const rows = await this.accountLookup({ app: "outlook", id }, signal);
-    return rows.length === 1 && rows.some((row) => this.activeRow(row, "outlook") && row.user_id === this.user && row.auth_config?.id === config
-      && row.auth_config.auth_scheme === "OAUTH2" && row.auth_config.is_composio_managed === true && row.auth_config.is_disabled === false);
+    return rows.length === 1 && this.managedOutlookRow(rows[0], config);
+  }
+
+  private managedOutlookRow(row: ConnectedRow, config: string): boolean {
+    return this.activeRow(row, "outlook") && row.user_id === this.user && row.auth_config?.id === config
+      && row.auth_config.auth_scheme === "OAUTH2" && row.auth_config.is_composio_managed === true && row.auth_config.is_disabled === false;
   }
 
   /**
@@ -614,12 +738,22 @@ export class ComposioApps implements Apps {
    * revoked it, so only a new sign-in brings it back), or failed. Composio refreshes OAuth tokens itself, so nothing here
    * stops on a token's normal expiry. A sign-in that was started and never finished is no connection, working or lost,
    * and Composio expires an abandoned one too, so an account only reads as stopped once Remy has seen it working; a
-   * failed sign-in that never worked is an error, never a lost account.
+   * failed sign-in that never worked is an error for legacy callers only. Home never treats it as a reconnect.
    */
-  async list(): Promise<AppStatus[]> {
-    const items = await this.accountRows();
+  async list(mode: "legacy" | "home" | "accounts" = "legacy"): Promise<AppStatus[]> {
+    return this.statuses(await this.accountRows(), mode);
+  }
+
+  async removalInventory() {
+    const rows = await this.accountRows(undefined, "removal");
+    const apps = this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) ? [] : await this.statuses(rows, "accounts");
+    return { apps, ids: new Set(rows.map(({ id }) => id)), project: await sha256(this.apiKey) };
+  }
+
+  private async statuses(items: ConnectedRow[], mode: "legacy" | "home" | "accounts"): Promise<AppStatus[]> {
     const worked = await this.workedAccounts(items);
     const rank = { connected: 2, needs_auth: 1, error: 0 } as const;
+    const accounts = new Map<string, ConnectionStatus[]>();
     const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
     const names = new Map<string, (string | undefined)[]>();
     const stopped = new Map<string, (LostAccount & { status: AppStatus["status"] })[]>();
@@ -628,29 +762,89 @@ export class ComposioApps implements Apps {
       if (!slug || PENDING.has(item.status ?? "")) continue;
       const status: AppStatus["status"] = item.status === "ACTIVE" && !item.is_disabled ? "connected" : item.status === "FAILED" ? "error" : "needs_auth";
       const lost = status !== "connected" && typeof item.id === "string" && worked.has(item.id);
-      if (status === "needs_auth" && !lost) continue;
+      if (status !== "connected" && !lost && (mode !== "legacy" || status === "needs_auth")) continue;
       const seen = best.get(slug);
-      if (!seen || rank[status] > rank[seen.status]) best.set(slug, { status, ...(status === "error" && item.status_reason ? { error: item.status_reason } : {}) });
-      const label = accountLabel(item.state?.val?.displayName);
-      if (status === "connected") (names.get(slug) ?? names.set(slug, []).get(slug)!).push(label);
-      else if (lost) {
-        const at = typeof item.updated_at === "string" ? Date.parse(item.updated_at) : NaN;
-        (stopped.get(slug) ?? stopped.set(slug, []).get(slug)!).push({ status, ...(label ? { account: label } : {}), ...(Number.isFinite(at) ? { stopped_at: at } : {}) });
+      if (!seen || rank[status] > rank[seen.status]) best.set(slug, { status, ...(mode === "legacy" && status === "error" && item.status_reason ? { error: item.status_reason } : {}) });
+      const display = accountLabel(item.state?.val?.displayName);
+      const label = display === item.id ? undefined : display;
+      const at = lost && typeof item.updated_at === "string" ? Date.parse(item.updated_at) : NaN;
+      const detail = { status, ...(label ? { account: label } : {}), ...(Number.isFinite(at) ? { stopped_at: at } : {}) };
+      if (mode === "accounts" && item.user_id === this.user && typeof item.id === "string" && item.id) {
+        const key = await connectionKey(slug, item.id);
+        (accounts.get(slug) ?? accounts.set(slug, []).get(slug)!).push({ key, ...detail });
       }
+      if (status === "connected") (names.get(slug) ?? names.set(slug, []).get(slug)!).push(label);
+      else if (lost) (stopped.get(slug) ?? stopped.set(slug, []).get(slug)!).push(detail);
     }
     if (!best.size) return [];
-    const { items: kits = [] } = await this.call<{ items?: { slug: string; name: string; logo?: string; meta?: { logo?: string } }[] }>(
-      "GET", `/toolkits?toolkits=${[...best.keys()].join(",")}&limit=50`);
+    const metadata = await this.call<{ items?: { slug: string; name: string; logo?: string; meta?: { logo?: string } }[] }>(
+      "GET", `/toolkits?toolkits=${[...best.keys()].join(",")}&limit=50`).catch((error) => {
+        if (mode !== "accounts") throw error;
+        return undefined;
+      });
+    const kits = Array.isArray(metadata?.items) ? metadata.items : [];
     return [...best].map(([slug, state]) => {
-      const kit = kits.find((item) => item.slug === slug);
+      const kit = kits.find((item) => item?.slug === slug);
       const logo = kit?.logo ?? kit?.meta?.logo;
       const working = names.get(slug) ?? [];
       const [account, ...more] = working;
       const lost = lostAccounts(stopped.get(slug) ?? [], working);
       const at = state.status === "connected" ? undefined : Math.max(...(stopped.get(slug) ?? []).filter((one) => one.status === state.status).map((one) => one.stopped_at ?? -Infinity));
       return { slug, name: kit?.name ?? slug, ...(logo ? { logo } : {}), ...state, ...(account && !more.length && state.status === "connected" ? { account } : {}),
+        ...(accounts.has(slug) ? { accounts: accounts.get(slug) } : {}),
         ...(at !== undefined && Number.isFinite(at) ? { stopped_at: at } : {}), ...(lost.length ? { lost } : {}) };
     });
+  }
+
+  /** A key identifies a row, not authority to delete it. Both complete inventories must be unambiguous and explicitly owned by this home. */
+  async remove(slug: string, key: string, audit: ConnectorRemovalAudit, allowed: () => Promise<boolean>, journal: RemovalJournal): Promise<{ account: string; apps: AppStatus[] }> {
+    if (!connectorSlug(slug) || typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) {
+      throw new ComposioError(400, "/connected_accounts", "Invalid connection.");
+    }
+    const rows = await this.accountRows(undefined, "removal");
+    let account: string | undefined;
+    for (const row of rows) {
+      if (row.toolkit?.slug !== slug || !row.id || PENDING.has(row.status ?? "") || await connectionKey(slug, row.id) !== key) continue;
+      if (account || (!this.activeRow(row, slug) && !(await this.store.worked?.get())?.includes(row.id))) {
+        throw new ComposioError(409, "/connected_accounts", "The connection changed.");
+      }
+      account = row.id;
+    }
+    if (!account || this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) throw new ComposioError(409, "/connected_accounts", "The connection changed.");
+    const after = await this.removeRow(slug, account, audit, allowed, journal);
+    return { account, apps: await this.statuses(after, "accounts") };
+  }
+
+  /** The isolated project must never open an unscoped router session, even to fetch toolkit names. */
+  async removeOutlook(id: string, config: string, audit: ConnectorRemovalAudit, allowed: () => Promise<boolean>, journal: RemovalJournal): Promise<boolean> {
+    if (!this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) throw new TypeError("Expected an isolated mail project.");
+    const rows = await this.accountRows(undefined, "removal");
+    if (!rows.some((row) => row.id === id && this.managedOutlookRow(row, config))) {
+      throw new ComposioError(409, "/connected_accounts", "The Outlook connection changed.");
+    }
+    const after = await this.removeRow("outlook", id, audit, allowed, journal);
+    return after.length === 0;
+  }
+
+  private async removeRow(slug: string, account: string, audit: ConnectorRemovalAudit, allowed: () => Promise<boolean>, journal: RemovalJournal): Promise<ConnectedRow[]> {
+    const project = await sha256(this.apiKey);
+    if (!await allowed()) throw new ComposioError(409, "/connected_accounts", "The connection changed.");
+    journal.begin({ account, project });
+    try {
+      await this.deleteConnection({ id: account, toolkit: { slug } }, audit);
+      journal.settled();
+    } catch (error) {
+      journal.settled();
+      if (error instanceof ComposioError && DELETE_REFUSED.has(error.status)) journal.refused();
+      throw error;
+    } finally {
+      this.accountSessions.delete(JSON.stringify([slug, account]));
+      await this.store.put(undefined);
+    }
+    const after = await this.accountRows(undefined, "removal");
+    if (after.some((row) => row.id === account)) throw new ComposioError(409, "/connected_accounts", "The connection is still listed.");
+    journal.absent(after.length === 0);
+    return after;
   }
 
   /**
@@ -720,6 +914,7 @@ export class ComposioApps implements Apps {
   async execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: string | AccountRoute): Promise<unknown> {
     args = stripReserved(args, "connector");
     const route = typeof account === "string" ? { app: "gmail", id: account } : account;
+    if (this.suspended(route?.id)) throw new ComposioError(409, "/execute", "That connection is being removed.");
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) &&
       (route?.app !== "outlook" || !route.id || !["OUTLOOK_LIST_MESSAGES", "OUTLOOK_GET_MESSAGE"].includes(tool) || args.user_id !== "me")) {
       throw new TypeError("Outlook mail must use a scoped read.");
@@ -767,6 +962,9 @@ export class ComposioApps implements Apps {
 
   async run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }> {
     if (this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX)) return { ok: false, text: "Use the scoped Outlook mail reader." };
+    if (this.suspended(action.account?.id) || (!action.account && this.suspended(gmailAccount))) {
+      return { ok: false, text: "The account this action was prepared for is no longer available." };
+    }
     if (action.account) {
       const { app, id } = action.account;
       if (!action.tool.startsWith(app.toUpperCase() + "_")

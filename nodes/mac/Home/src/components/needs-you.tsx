@@ -22,6 +22,7 @@ import { AppLogo } from "./app-logo"
 import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { emptyReason } from "./connection-notice"
+import { accountRows, issues } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
@@ -345,7 +346,10 @@ export function Approvals() {
 
 export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }) {
   const client = useClient()
-  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused, stale } = useRemyState()
+  const state = useRemyState()
+  const { feed, apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale } = state
+  const incomplete = issues(state)
+  const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
@@ -362,7 +366,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
   const rows = main.slice(top.length, more ? main.length : limit)
   const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
   const empty = items.length === 0 && confirms.length === 0
-  const checkingApps = Boolean(onConnect) && empty && !loaded.apps
+  const checkingApps = empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
   const current = stale.feed === undefined && stale.apps === undefined
@@ -415,13 +419,15 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
-        ) : empty ? (
+        ) : empty && (incomplete.size || errors["load-apps"]) ? null : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (
             <div className="flex flex-col items-start gap-2 px-3 py-3">
               <p className="text-small text-muted-foreground">No connected apps</p>
               <Button size="xs" variant="outline" className="rounded-full" onClick={onConnect}>Connect an app</Button>
             </div>
-          ) : <Empty>{tab === "waiting" ? "Nothing waiting on others" : emptyReason({ apps, connection, paused })}</Empty>
+          ) : !full && feed.length && onSeeAll ? (
+            <Button size="xs" variant="ghost" onClick={onSeeAll}>View in Inbox</Button>
+          ) : <Empty>{paused || checked ? emptyReason({ apps, connection, paused }) : "No items to show"}</Empty>
         ) : (
           <div>
             {top.length > 0 && (
@@ -450,15 +456,16 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             )}
           </div>
         )}
-        {!stream && connection !== "offline" && stale.feed === undefined && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
-        {connection !== "offline" && checkingApps && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
-        {full && partial.length > 0 && (
-          <div className="space-y-1 pt-1">
-            {partial.map((slug) => (
-              <div key={slug} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
+        {connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
+        {connection !== "offline" && incomplete.size > 0 && (
+          <div role="status" className="space-y-1 pt-1">
+            {[...incomplete].map(([id, read]) => (
+              <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
                 <CloudOff className="size-3.5 shrink-0" />
-                <span className="flex-1">Couldn't check <span className="font-medium text-foreground">{byApp.get(slug)?.name ?? slug}</span></span>
-                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" onClick={() => client.refreshFeed()}>Try again</Button>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">{read.label}</span> · {read.status === "unchecked" ? "Not checked" : read.status === "partial" ? "Check incomplete" : "Couldn't check"}<br />
+                  {read.last ? `Last checked ${new Date(read.last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No successful check recorded"}
+                </span>
+                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" disabled={paused || connection !== "online"} onClick={() => read.channel === "calendar" ? client.refreshCalendar(true) : client.refreshFeed(false, true)}>Retry</Button>
               </div>
             ))}
           </div>
@@ -482,8 +489,9 @@ export const needsEmail = (settings: Settings | null | undefined, apps: Connecte
 
 function ConnectButton({ slug, name }: { slug: string; name: string }) {
   const client = useClient()
+  const { connectingApps, connection } = useRemyState()
   return (
-    <Button size="sm" variant="outline" className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.connectApp(slug)}>
+    <Button size="sm" variant="outline" disabled={connection !== "online" || ["browser", "opening"].includes(connectingApps[slug]?.phase ?? "")} className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.connectApp(slug)}>
       <AppLogo src={`https://logos.composio.dev/api/${slug}`} name={name} className="size-5 rounded-full" />
       {name}
     </Button>

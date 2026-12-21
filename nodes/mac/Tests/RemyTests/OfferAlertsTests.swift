@@ -25,13 +25,106 @@ struct OfferAlertsTests {
         alerts.settings = OfferAlertSettings(defaults: UserDefaults(suiteName: "offer-alerts-\(UUID().uuidString)")!)
         alerts.moment = { _ in moment }
         alerts.paused = { paused }
-        alerts.post = { alert, quiet in harness.posted.append((alert, quiet)) }
+        alerts.authorizationStatus = { .authorized }
+        alerts.requestAuthorization = { Issue.record("Unexpected permission request"); return false }
+        alerts.retract = { _ in Issue.record("Unexpected notification retraction") }
+        alerts.post = { alert, quiet, added in
+            harness.posted.append((alert, quiet))
+            added()
+        }
         alerts.speak = { harness.said.append($0) }
         alerts.now = { Calendar.current.date(bySettingHour: 14, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_797_000_000))! }
         return (alerts, harness)
     }
 
     private func settle() async { for _ in 0..<5 { await Task.yield() } }
+
+    @Test func removalRetractsOnlyThatConnectionsNotificationsAndIgnoresLateAlerts() async {
+        let (alerts, harness) = make()
+        let work = String(repeating: "a", count: 64)
+        let personal = String(repeating: "b", count: 64)
+        var removed: [String] = []
+        alerts.retract = { removed.append($0) }
+        func send(_ id: String, _ key: String) {
+            var frame = Self.frame(id, speak: false)
+            frame["connection_key"] = key
+            alerts.fromBrain(frame)
+        }
+        send("first", work)
+        send("second", personal)
+        await settle()
+        #expect(!alerts.fromBrain(["type": "apps", "removed": ["slug": "gmail", "key": work], "apps": []]))
+        send("late", work)
+        send("third", personal)
+        await settle()
+        #expect(removed == [work])
+        #expect(harness.posted.map { $0.0.id }.sorted() == ["first", "second", "third"])
+    }
+
+    @Test(arguments: [false, true])
+    func removalWhileCheckingPermissionPreventsEnqueueButNotSiblingAlerts(duringPrompt: Bool) async throws {
+        let (alerts, harness) = make()
+        let work = String(repeating: "a", count: 64)
+        let personal = String(repeating: "b", count: 64)
+        var removed: [String] = []
+        alerts.retract = { removed.append($0) }
+        let removal = ["slug": "gmail", "key": work]
+        alerts.authorizationStatus = { [unowned alerts] in
+            if duringPrompt { return .notDetermined }
+            alerts.fromBrain(["type": "apps", "removed": removal, "apps": []])
+            return .authorized
+        }
+        alerts.requestAuthorization = { [unowned alerts] in
+            alerts.fromBrain(["type": "apps", "id": "readback", "removals": [removal], "apps": []])
+            return true
+        }
+        var frame = Self.frame("work", speak: false)
+        frame["connection_key"] = work
+        let pending = try #require(OfferAlert(frame))
+        await alerts.notify(pending, quiet: false)
+        #expect(removed == [work])
+        #expect(harness.posted.isEmpty)
+
+        alerts.authorizationStatus = { .authorized }
+        var sibling = Self.frame("personal", speak: false)
+        sibling["connection_key"] = personal
+        let active = try #require(OfferAlert(sibling))
+        await alerts.notify(active, quiet: false)
+        #expect(harness.posted.map { $0.0.connectionKey } == [personal])
+    }
+
+    @Test func inventoryRemovalsFenceEveryRemovedAccountBeforeSpeechOrEnqueue() async {
+        let (alerts, harness) = make()
+        var removed: [String] = []
+        alerts.retract = { removed.append($0) }
+        let removals = ["work", "school"].map { ["slug": "gmail", "key": $0] }
+        #expect(!alerts.fromBrain(["type": "apps", "id": "readback", "removals": removals, "apps": []]))
+        for key in ["work", "school", "personal"] {
+            var frame = Self.frame(key, title: key)
+            frame["connection_key"] = key
+            alerts.fromBrain(frame)
+        }
+        await settle()
+        #expect(removed.sorted() == ["school", "work"])
+        #expect(harness.posted.map { $0.0.id } == ["personal"])
+        #expect(harness.said == ["Heads up, a trip: personal. It's in Home."])
+    }
+
+    @Test func removalAfterEnqueueRetractsAgainWhenTheAddCompletes() async throws {
+        let (alerts, _) = make()
+        var removed: [String] = []
+        alerts.retract = { removed.append($0) }
+        alerts.post = { [unowned alerts] _, _, added in
+            alerts.fromBrain(["type": "apps", "removed": ["slug": "gmail", "key": "work"]])
+            #expect(removed == ["work"])
+            added()
+        }
+        var frame = Self.frame("work", speak: false)
+        frame["connection_key"] = "work"
+        let pending = try #require(OfferAlert(frame))
+        await alerts.notify(pending, quiet: false)
+        #expect(removed == ["work", "work"])
+    }
 
     @Test func anAlertFrameParsesAndAnythingElseIsHomes() {
         #expect(OfferAlert(Self.frame())?.kind == .trip)

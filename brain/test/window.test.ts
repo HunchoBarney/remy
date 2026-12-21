@@ -12,7 +12,7 @@ import { arrange, endOfDay, Feed, HOME_MAIL_REFRESH_MS, person, same, type FeedI
 import { MailActions } from "../src/mail-actions.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import { SqlMemory } from "../src/memory.ts";
-import { Suggestions } from "../src/suggest.ts";
+import { candidates, Suggestions } from "../src/suggest.ts";
 import { Undos } from "../src/calendar.ts";
 import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
@@ -27,9 +27,10 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { Directory, Home } = await import("../src/index.ts");
+const { Directory, Home, default: worker } = await import("../src/index.ts");
 
 const accountKey = (account: string) => createHash("sha256").update(account).digest("hex");
+const readKey = (slug: string, id: string) => accountKey(JSON.stringify([slug, id]));
 const googleId = (account: string, id: string) => `googlecalendar:${accountKey(account)}:${id}`;
 const googleEvent = (account: string, id: string, calendar?: string) => googleId(account, `${calendar === undefined ? "p" : "c:" + calendar}:${id}`);
 const gmailFixtureKey = "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126";
@@ -115,6 +116,15 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
 });
 
 
+test("Home read checks do not turn malformed app responses into empty successes", async () => {
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const apps = ["slack", "github", "linear"];
+  const result = await feed.get(apps, async () => ({}), undefined, "UTC", true);
+  assert.deepEqual(result.checks, apps.map((slug) => ({ slug, status: "failed", checked_at: NOW })));
+  assert.deepEqual(result.partial, apps);
+  assert.deepEqual(result.failed, apps);
+});
+
 test("a Gmail cache failure cannot make the Home feed lose healthy cards", async (t) => {
   const sql = memorySql();
   const exec = sql.exec.bind(sql);
@@ -182,7 +192,8 @@ test("an app's read is reused for an hour, a slow app comes back as partial, and
   feed.hide("gmail:m1");
   now += 10 * DAY;
   const slow = (tool: string) => new Promise((resolve) => setTimeout(() => resolve(DATA[tool]), 60));
-  assert.deepEqual(await feed.get(["gmail", "github"], slow), { items: [], partial: ["gmail", "github"], failed: [] });
+  assert.deepEqual(await feed.get(["gmail", "github"], slow), { items: [], partial: ["gmail", "github"], failed: [],
+    checks: ["gmail", "github"].map((slug) => ({ slug, status: "partial", checked_at: now })) });
   await Promise.all(pending);
   assert.deepEqual((await feed.get(["gmail", "github"], slow)).items.map((item) => item.id), ["github:7"]);
   now += HOUR;
@@ -370,6 +381,157 @@ function home(env: Record<string, unknown> = {}) {
   };
   return { instance, sql, stored, ...connect(), work, connect };
 }
+
+test("KAR-544: a removed mailbox loses its offers, drafts and scan, not its sibling's", async () => {
+  const { instance, ws, sent, sql, stored } = home();
+  const inside = instance as any;
+  ws.serializeAttachment({ home: "owner", install: "fixture", mailActions: true, suggestions: true, offerAlerts: true });
+  const now = Date.now();
+  const day = new Date(now + 5 * DAY).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const sources = ["private-removed", "private-kept"].map((account) => ({
+    key: accountKey(account), account, multi: true, run: async () => ({}),
+  }));
+  const [removed, kept] = sources;
+  const found = sources.flatMap(({ key }, i) => inside.mail.candidates([{
+    id: `gmail:${key}:flight`, thread: "flight", from: { name: "Airline" }, subject: `Flight ${i}`,
+    text: `Airline confirmed your outbound flight on ${day}: 6:30 pm UTC.`, canReply: false, at: now - HOUR,
+  }], now, {}, { timeZone: "UTC", localOnly: true }));
+  assert.equal(found.length, 2);
+  inside.cloudReads = async () => ({ run: async () => ({}), gmail: sources });
+  inside.checkMail = async () => found;
+  await inside.refreshMail("owner", "UTC", ws, false, true);
+  const alerts = sent.filter(({ type }) => type === "offer.alert");
+  assert.equal(alerts.length, 2);
+  const keys = sources.map(({ account }) => accountKey(JSON.stringify(["gmail", account])));
+  assert.deepEqual(alerts.map(({ suggestion }) => suggestion.connection_key), keys);
+  assert.deepEqual(alerts.map(({ connection_key }) => connection_key), keys);
+  assert.deepEqual(sent.findLast(({ type }) => type === "suggestions").suggestions.map((s: any) => s.connection_key), keys);
+  assert.doesNotMatch(JSON.stringify(sent), /private-(removed|kept)/);
+
+  for (const { key, account } of sources) {
+    const id = `gmail:${key}:flight`;
+    for (const cache of [`items:gmail:v3:${key}`, `gmail:home-scan:v1:${key}`, `${id}:detail:${now}`, `gmail:${key}:gmail:headers:flight`]) {
+      sql.exec("INSERT INTO feed_cache VALUES (?, ?, ?)", cache, now, JSON.stringify({ items: [], mail: [] }));
+    }
+    inside.feed.keepDraft({ id, at: now }, "Unsent");
+    sql.exec("INSERT INTO feed_promises VALUES (?, ?, ?)", id, now, "fixture");
+    sql.exec("INSERT INTO mail_intents VALUES (?, ?, ?)", id, now, "{}");
+    sql.exec("INSERT INTO mail_research VALUES (?, ?, ?, ?)", id, now, "", "{}");
+    sql.exec("INSERT INTO written_to VALUES (?, ?)", key, "person@example.test");
+    stored.set(`cleanupDue:${key}`, now);
+    stored.set(account === removed.account ? "connectOwner:gmail" : "connectPending:gmail", { account });
+  }
+  stored.set("mailConnectScan:gmail", { source: "gmail", state: "done" });
+  inside.suggestions.act(found[0].suggestion.id, "snooze", now + HOUR);
+  await inside.connectionRemoved("gmail", removed.account);
+  const reopened = new Suggestions(sql);
+  assert.equal(reopened.get(found[0].suggestion.id), undefined);
+  assert.equal(reopened.get(found[1].suggestion.id)?.connection_key, keys[1]);
+  for (const table of ["feed_cache", "feed_drafts", "feed_promises", "mail_intents", "mail_research", "written_to"]) {
+    const rows = sql.exec(`SELECT * FROM ${table}`).toArray();
+    assert.equal(rows.length, table === "feed_cache" ? 4 : 1, table);
+    assert.ok(rows.every((row) => JSON.stringify(row).includes(kept.key)), table);
+  }
+  assert.equal(stored.has(`cleanupDue:${removed.key}`), false);
+  assert.equal(stored.has(`cleanupDue:${kept.key}`), true);
+  assert.equal(stored.has("connectOwner:gmail"), false);
+  assert.equal(stored.has("mailConnectScan:gmail"), false);
+  assert.equal(stored.has("connectPending:gmail"), true);
+});
+
+test("KAR-544: messages from one sender in two mailboxes aren't merged into one reply offer", () => {
+  const mail = ["first", "second"].map((account): FeedItem => ({
+    id: `gmail:${accountKey(account)}:message`, app: "gmail", kind: "reply", title: "Question",
+    at: NOW - 2 * DAY, from: { id: "same@example.test", name: "Same" },
+  }));
+  assert.deepEqual(candidates(mail, NOW, "UTC"), []);
+});
+
+test("KAR-544: a draft batch that finishes after removal saves only the remaining mailbox's draft", async () => {
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const KEYS = { fetch: async () => {
+    started.resolve();
+    await gate.promise;
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant",
+      status: "completed", content: [{ type: "output_text", text: JSON.stringify({ drafts: ["First draft", "Second draft"] }), annotations: [] }] }] });
+  } };
+  const { instance, ws, sql } = home({ KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture", MODEL: "fixture" });
+  const inside = instance as any;
+  const items = ["first", "second"].map((account) => ({
+    id: `gmail:${accountKey(account)}:message`, app: "gmail", kind: "reply", title: "Question", at: Date.now(),
+  }));
+  const drafts = inside.draftFeed(ws, items);
+  await started.promise;
+  await inside.connectionRemoved("gmail", "first");
+  gate.resolve();
+  assert.equal(await drafts, 1);
+  assert.deepEqual(sql.exec("SELECT draft FROM feed_drafts").toArray().map(({ draft }) => draft), ["Second draft"]);
+});
+
+test("KAR-544: legacy Google offers, morning brief and pending scans are evicted by account", async () => {
+  const { instance, sql, stored } = home();
+  const inside = instance as any;
+  const now = Date.now();
+  const offers = ["remove", "keep"].flatMap((account) => {
+    const item = googleEvent(account, "meeting");
+    return ["calendar.rsvp", "calendar.connect"].map((rule) => ({
+      app: rule === "calendar.rsvp" ? "googlecalendar" : `${rule}:${accountKey(account)}`,
+      item, suggestion: { id: `${rule}:${item}`, kind: "nudge", title: account, at: now, rule: { id: rule, label: "Calendar" } },
+    }));
+  });
+  const items = ["remove", "keep"].map((account) => ({
+    app: "googlecalendar", title: account, connection_key: accountKey(JSON.stringify(["googlecalendar", account])),
+  }));
+  const brief = { app: "remy", suggestion: { id: "morning", title: "Brief", kind: "brief", rule: { id: "brief.morning", label: "Brief" }, items, at: now } };
+  inside.suggestions.found(offers, now, [], brief);
+  stored.set("connectOwner:googlecalendar", { account: "keep" });
+  stored.set("mailConnectScan:googlecalendar", { state: "done", source: "googlecalendar" });
+  stored.set("connectPending:googlecalendar", { account: "remove" });
+  await inside.connectionRemoved("googlecalendar", "remove");
+  const reopened = new Suggestions(sql);
+  assert.deepEqual(reopened.get("morning")?.items, [items[1]]);
+  assert.deepEqual(offers.map(({ suggestion }) => reopened.get(suggestion.id)?.title), [undefined, undefined, "keep", "keep"]);
+  assert.equal(stored.has("connectPending:googlecalendar"), false);
+  assert.equal(stored.has("connectOwner:googlecalendar"), true);
+  assert.equal(stored.has("mailConnectScan:googlecalendar"), true);
+});
+
+test("KAR-544: removing one connection during feed, scan, classification and offer work fences late results", async () => {
+  const { instance, ws, sent, sql } = home();
+  const inside = instance as any;
+  const account = "fixture-private";
+  const key = accountKey(account);
+  const id = `gmail:${key}:message`;
+  const now = Date.now();
+  ws.serializeAttachment({ home: "owner", install: "fixture", mailActions: true, suggestions: true, offerAlerts: true });
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const run = async () => { await gate.promise; return { messages: [] }; };
+  const gmail = [{ account, key, run, multi: false }];
+  inside.cloudReads = async () => ({ run, gmail });
+  inside.checkMail = async () => {
+    started.resolve();
+    await gate.promise;
+    return [{ app: "gmail", item: id, suggestion: { id: "gmail.next:" + id, kind: "offer", at: now,
+      rule: { id: "gmail.travel", label: "Travel" }, mail_rank: 1, mail_actions: [], title: "Removed offer" } }];
+  };
+  const jobs = [
+    inside.refreshMail("owner", "UTC", ws, false, true),
+    inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail),
+    inside.feed.scanMail(gmail),
+    inside.mail.check([{ id, thread: "thread", subject: "A question", text: "Can you help?", from: { name: "Person" },
+      at: now, canReply: true }], now, async () => { await gate.promise; return [{ intent: "ignore" }]; }),
+  ];
+  await started.promise;
+  await inside.connectionRemoved("gmail", account);
+  gate.resolve();
+  await Promise.all(jobs);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache").toArray(), []);
+  assert.deepEqual(sql.exec("SELECT id FROM mail_intents").toArray(), []);
+  assert.deepEqual(sql.exec("SELECT id FROM suggestions").toArray(), []);
+  assert.doesNotMatch(JSON.stringify(sent), /Removed offer|offer\.alert/);
+});
 
 /** The current minute in Los Angeles as HH:MM, a brief time that is due now. */
 const thisMinute = () => new Intl.DateTimeFormat("en-GB", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(Date.now());
@@ -3443,6 +3605,539 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
   }
 });
 
+const connectionFixture = (id: string, status = "ACTIVE") => ({
+  user_id: "owner", id, toolkit: { slug: "gmail" }, status, state: { val: { displayName: "same@example.test" } },
+});
+const fixtureKey = (id: string) => accountKey(JSON.stringify(["gmail", id]));
+
+test("Home connections: account inventory distinguishes siblings and drops abandoned failures without exposing connector data", async (t) => {
+  const { say, sent, stored } = home({ COMPOSIO_API_KEY: "fixture" });
+  stored.set("composioWorkedAccounts", ["ca_was_active"]);
+  const stopped = "2026-12-01T12:00:00Z";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [
+      connectionFixture("ca_active"), { ...connectionFixture("ca_was_active", "FAILED"), updated_at: stopped, status_reason: "ca_private" },
+      { ...connectionFixture("ca_abandoned", "FAILED"), toolkit: { slug: "discord" } }, connectionFixture("ca_pending", "INITIATED"),
+      { ...connectionFixture("ca_foreign"), user_id: "other" },
+    ] });
+    if (path.endsWith("/session")) return Response.json({ session_id: "s" });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  await say({ type: "apps.list", id: "list" });
+  assert.deepEqual(sent.at(-1), { type: "apps", id: "list", apps: [
+    { slug: "gmail", name: "Gmail", status: "connected", account: "same@example.test", accounts: [
+      { key: fixtureKey("ca_active"), status: "connected", account: "same@example.test" },
+      { key: fixtureKey("ca_was_active"), status: "error", account: "same@example.test", stopped_at: Date.parse(stopped) },
+    ] },
+  ] });
+  assert.doesNotMatch(JSON.stringify(sent), /ca_/);
+});
+
+test("Home connections: removal checks every page before and after one delete, then updates only this home's sockets", async (t) => {
+  const { say, sent, stored, connect, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+  const keep = `items:gmail:v3:${accountKey("ca_keep")}`;
+  sql.exec("INSERT INTO feed_cache VALUES (?, 42, '[]')", keep);
+  const other = connect();
+  const foreign = connect();
+  foreign.ws.serializeAttachment({ home: "other" });
+  stored.set("composioWorkedAccounts", ["ca_old", "ca_keep"]);
+  stored.set("composioSessionAll", "old-session");
+  const calls: string[] = [];
+  const log = t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const { pathname, searchParams } = new URL(url);
+    if (init?.method === "DELETE") {
+      calls.push(`delete ${pathname}`);
+      return new Response(null, { status: 204 });
+    }
+    if (pathname.endsWith("/connected_accounts")) {
+      assert.equal(searchParams.get("user_ids"), "owner");
+      assert.equal(searchParams.has("toolkit_slugs"), false);
+      calls.push(searchParams.get("cursor") ?? "first");
+      if (!searchParams.has("cursor")) return Response.json({ items: [connectionFixture("ca_keep")], next_cursor: "second" });
+      return Response.json({ items: calls.length === 2 ? [connectionFixture("ca_old", "EXPIRED")] : [] });
+    }
+    if (pathname.endsWith("/session")) return Response.json({ session_id: "fresh" });
+    assert.ok(pathname.endsWith("/fresh/toolkits"));
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  const removed = { slug: "gmail", key: fixtureKey("ca_old") };
+  await say({ type: "apps.remove", id: "remove", ...removed });
+  assert.equal(sql.exec("SELECT value FROM feed_cache WHERE key = ?", keep).toArray()[0]?.value, "[]");
+  assert.deepEqual(calls, ["first", "second", "delete /api/v3.1/connected_accounts/ca_old", "first", "second"]);
+  const frame = { type: "apps", removed, apps: [{ slug: "gmail", name: "Gmail", status: "connected", account: "same@example.test",
+    accounts: [{ key: fixtureKey("ca_keep"), status: "connected", account: "same@example.test" }] }] };
+  assert.deepEqual(sent, [{ ...frame, id: "remove" }]);
+  assert.deepEqual(other.sent, [frame]);
+  assert.deepEqual(foreign.sent, []);
+  assert.deepEqual(stored.get("composioWorkedAccounts"), ["ca_keep"]);
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(({ arguments: args }) => args)), /ca_old|ca_keep|same@example/);
+});
+
+test("Home connections: unverified, malformed, mismatched and stale removals fail closed without a slug fallback", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const row = connectionFixture("ca_exact");
+  let page: unknown;
+  let deletes = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") deletes++;
+    return Response.json(page);
+  });
+  for (const body of [
+    { items: [] }, { items: [null, row] }, { items: [row, row] }, { items: [{ ...row, user_id: undefined }] },
+    { items: [{ ...row, toolkit: { slug: "slack" } }] }, { items: [{ ...row, user_id: "foreign" }] },
+    { items: [row, { ...row, user_id: "foreign" }] }, { items: [row], next_cursor: "loop" },
+    { items: [row], next_cursor: 1 }, { items: [row], total_items: 2 }, { items: [connectionFixture("ca_exact", "INITIATED")] },
+  ]) {
+    page = body;
+    const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+    await say({ type: "apps.remove", id: "bad", slug: "gmail", key: fixtureKey("ca_exact") });
+    assert.equal(sent.at(-1)?.type, "error", JSON.stringify(body));
+    assert.equal(deletes, 0);
+  }
+  page = { items: [row] };
+  for (const key of [undefined, "ca_exact", fixtureKey("ca_sibling"), [fixtureKey("ca_exact")]]) {
+    const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+    await say({ type: "apps.remove", id: "bad", slug: "gmail", key });
+    assert.equal(sent.at(-1)?.type, "error");
+  }
+  const locked = home({ COMPOSIO_API_KEY: "fixture", DEVICE_KEYS: "approvals" });
+  await locked.say({ type: "apps.remove", id: "bad", slug: "gmail", key: fixtureKey("ca_exact") });
+  assert.equal(locked.sent.at(-1)?.error, "device_key_required");
+  assert.equal(deletes, 0);
+});
+
+test("Home connections: still listed, incomplete or uncertain removal is never acknowledged or retried", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(console, "error", () => {});
+  const target = connectionFixture("ca_exact");
+  let deletes = 0;
+  let result: unknown;
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      deletes++;
+      if (!result) throw new Error("uncertain");
+      return new Response(null, { status: 404 });
+    }
+    return Response.json(deletes ? result : { items: [target] });
+  });
+  for (result of [undefined, { items: [target] }, { items: [null] }, { items: [], next_cursor: "loop" }, { items: [], total_pages: 2 }]) {
+    deletes = 0;
+    const { say, sent, connect } = home({ COMPOSIO_API_KEY: "fixture" });
+    const other = connect();
+    await say({ type: "apps.remove", id: "bad", slug: "gmail", key: fixtureKey("ca_exact") });
+    assert.equal(deletes, 1);
+    assert.equal(sent.at(-1)?.type, "error");
+    assert.match(sent.at(-1)?.error, /check|confirm/i);
+    assert.deepEqual(other.sent, []);
+  }
+});
+
+test("Home connections: double removal sends one delete; losing toolkit artwork cannot undo verified absence", async (t) => {
+  const { instance, ws, sent, work } = home({ COMPOSIO_API_KEY: "fixture" });
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let deletes = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      deletes++;
+      started.resolve();
+      await release.promise;
+      return new Response(null, { status: 204 });
+    }
+    if (new URL(url).pathname.endsWith("/connected_accounts")) return Response.json({
+      items: [connectionFixture("ca_keep"), ...(deletes ? [] : [connectionFixture("ca_active")])],
+    });
+    return Response.json({}, { status: 503 });
+  });
+  const remove = (id: string) => instance.webSocketMessage(ws as never, JSON.stringify({ type: "apps.remove", id, slug: "gmail", key: fixtureKey("ca_active") }));
+  await remove("one");
+  await started.promise;
+  await remove("two");
+  release.resolve();
+  await Promise.all(work);
+  assert.equal(deletes, 1);
+  assert.equal(sent.find((frame) => frame.id === "two")?.type, "error");
+  const reply = sent.find((frame) => frame.id === "one");
+  assert.deepEqual(reply?.removed, { slug: "gmail", key: fixtureKey("ca_active") });
+  assert.deepEqual(reply.apps[0].accounts.map(({ key }: { key: string }) => key), [fixtureKey("ca_keep")]);
+});
+
+test("Home connections: a loose toolkit hit cannot start another app's sign-in", async (t) => {
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  const routes: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input);
+    routes.push(url.pathname);
+    if (url.pathname.endsWith("/session")) return Response.json({ session_id: "fixture" });
+    if (url.pathname.endsWith("/link")) return Response.json({ redirect_url: "https://wrong.example.test", connected_account_id: "ca_wrong" });
+    return Response.json({ items: [{ slug: "unrelated", name: "Discord", composio_managed_auth_schemes: ["OAUTH2"] }] });
+  });
+  for (const slug of ["gmail", "discord"]) {
+    await say({ type: "apps.connect", id: slug, slug });
+    assert.ok(sent.at(-1)?.error);
+    assert.equal(sent.at(-1)?.url, undefined);
+  }
+  assert.deepEqual(routes, ["/api/v3.1/toolkits", "/api/v3.1/toolkits"]);
+});
+
+test("Home connections: an incomplete inventory cannot replace the current account list", async (t) => {
+  const { say, sent, stored } = home({ COMPOSIO_API_KEY: "fixture" });
+  stored.set("composioWorkedAccounts", ["ca_old"]);
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", async () => Response.json({ items: [], total_items: 1, total_pages: 2 }));
+  await say({ type: "apps.list", id: "partial" });
+  assert.equal(sent.at(-1)?.type, "error");
+  assert.deepEqual(stored.get("composioWorkedAccounts"), ["ca_old"]);
+});
+
+test("Home connections: deferred removal requires owned complete absence, survives restart and never repeats a delete or cleanup", async (t) => {
+  const { instance, ws, stored, sql, connect, sent, say } = home({ COMPOSIO_API_KEY: "fixture" });
+  const peer = connect();
+  const foreign = connect();
+  foreign.ws.serializeAttachment({ home: "other" });
+  const target = connectionFixture("ca_pending_delete");
+  const keep = connectionFixture("ca_sibling");
+  const removed = { slug: "gmail", key: fixtureKey(target.id) };
+  const due = `cleanupDue:${accountKey(target.id)}`;
+  const sibling = `items:gmail:v3:${accountKey(keep.id)}`;
+  stored.set(due, 42);
+  sql.exec("INSERT INTO feed_cache VALUES (?, 42, '[]')", sibling);
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
+  let deletes = 0;
+  let lastPage: unknown;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (init?.method === "DELETE") {
+      deletes++;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith("/session")) return Response.json({ session_id: "session" });
+    if (!url.pathname.endsWith("/connected_accounts")) return Response.json({ items: [] });
+    if (!deletes) return Response.json({ items: [target, keep] });
+    if (!lastPage) return new Response(null, { status: 503 });
+    if (url.searchParams.get("user_ids") !== "owner") return Response.json({ items: [] });
+    if (!url.searchParams.has("cursor")) return Response.json({ items: [keep], next_cursor: "more" });
+    return Response.json(lastPage);
+  });
+  await say({ type: "apps.remove", id: "delete", ...removed });
+  assert.match(sent.at(-1)?.error, /confirm removal/i);
+  const { ctx, env } = instance as any;
+  const resumed = new Home(ctx, env) as any;
+  const cleanup = t.mock.method(resumed, "connectionRemoved");
+  const list = (id: string) => resumed.window(ws, { type: "apps.list", id });
+  lastPage = { items: [] };
+  await foreign.say({ type: "apps.list", id: "foreign" });
+  assert.equal(foreign.sent.at(-1)?.removals, undefined);
+  for (lastPage of [{ items: [], total_items: 2 }, { items: [{ ...target, user_id: "other" }] }, { items: [keep] }]) {
+    await assert.rejects(list("partial"));
+  }
+  lastPage = { items: [target] };
+  await list("still-present");
+  assert.equal(sent.at(-1)?.removals, undefined);
+  await assert.rejects(resumed.window(ws, { type: "apps.remove", id: "repeat", ...removed }));
+  assert.equal(deletes, 1);
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.equal(stored.get(due), 42);
+  assert.deepEqual(peer.sent, []);
+  lastPage = { items: [] };
+  await list("verified");
+  assert.deepEqual(sent.at(-1)?.removals, [removed]);
+  assert.deepEqual(peer.sent.map((frame) => frame.removed), [removed]);
+  assert.equal(foreign.sent.length, 1);
+  assert.equal(stored.has(due), false);
+  assert.equal(sql.exec("SELECT value FROM feed_cache WHERE key = ?", sibling).toArray()[0]?.value, "[]");
+  await list("again");
+  assert.equal(cleanup.mock.callCount(), 1);
+  assert.equal(deletes, 1);
+  assert.doesNotMatch(JSON.stringify([sent, peer.sent, foreign.sent]), /ca_pending_delete|ca_sibling/);
+});
+
+test("Home connections: a crossed read and a replaced socket cannot consume a verified receipt", async (t) => {
+  const { instance, sent, say, connect } = home({ COMPOSIO_API_KEY: "fixture" });
+  const removed = { slug: "gmail", key: fixtureKey("ca_target") };
+  const cleanup = t.mock.method(instance as any, "connectionRemoved");
+  const waiting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let deletes = 0;
+  let reads = 0;
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      deletes++;
+      return new Response(null, { status: 204 });
+    }
+    if (!deletes) return Response.json({ items: [connectionFixture("ca_target")] });
+    reads++;
+    if (reads === 1 || reads === 4) return new Response(null, { status: 503 });
+    if (reads === 2) {
+      waiting.resolve();
+      await resume.promise;
+    }
+    return Response.json({ items: [] });
+  });
+  await say({ type: "apps.remove", id: "remove", ...removed });
+  const older = say({ type: "apps.list", id: "old" });
+  await waiting.promise;
+  const replaced = connect();
+  const route = (instance as any).window(replaced.ws, { type: "apps.list", id: "current" });
+  replaced.ws.serializeAttachment({ home: "other" });
+  await route;
+  resume.resolve();
+  await older;
+  assert.deepEqual(replaced.sent, []);
+  assert.equal(sent.find((frame) => frame.id === "old")?.type, "error");
+  assert.deepEqual(sent.filter((frame) => frame.removed).map((frame) => frame.removed), [removed]);
+  await say({ type: "apps.list", id: "unavailable" });
+  assert.equal(sent.at(-1)?.type, "error");
+  await say({ type: "apps.list", id: "recovered" });
+  assert.deepEqual(sent.at(-1)?.removals, [removed]);
+  await say({ type: "apps.list", id: "again" });
+  assert.equal(sent.at(-1)?.removals, undefined);
+  assert.equal(cleanup.mock.callCount(), 1);
+  assert.equal(deletes, 1);
+});
+
+test("Home connections: a lost DELETE response reconciles after restart and replays through the snapshot lifetime", async (t) => {
+  const { instance, sent, say, ws, stored, sql, connect } = home({ COMPOSIO_API_KEY: "fixture" });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(console, "log", () => {});
+  const target = connectionFixture("ca_uncertain");
+  const removed = { slug: "gmail", key: fixtureKey(target.id) };
+  const due = `cleanupDue:${accountKey(target.id)}`;
+  stored.set(due, now);
+  let recorded = false;
+  let deletes = 0;
+  t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      deletes++;
+      const row = sql.exec("SELECT target FROM connection_removal_journal WHERE home = ? AND key = ?", "owner", removed.key).toArray()[0];
+      recorded = !!row && JSON.parse(String(row.target)).account === target.id;
+      throw new Error("reply lost");
+    }
+    return Response.json({ items: deletes ? [] : [target] });
+  });
+  await say({ type: "apps.remove", id: "remove", ...removed });
+  assert.equal(sent.at(-1)?.type, "error");
+  assert.equal(recorded, true);
+  assert.equal(stored.get(due), now);
+  const { ctx, env } = instance as any;
+  const resumed = new Home(ctx, env) as any;
+  const cleanup = t.mock.method(resumed, "connectionRemoved");
+  const list = (id: string, socket = ws, replay = true) => resumed.window(socket, { type: "apps.list", id, removal_history: replay });
+  await list("reconcile");
+  assert.deepEqual(sent.at(-1)?.removals, [removed]);
+  assert.equal(stored.has(due), false);
+  const reopened = connect();
+  const foreign = connect();
+  foreign.ws.serializeAttachment({ home: "other" });
+  await list("foreign", foreign.ws);
+  assert.equal(foreign.sent.at(-1)?.removals, undefined);
+  await list("legacy", reopened.ws, false);
+  assert.equal(reopened.sent.at(-1)?.removals, undefined);
+  now += 3 * DAY + HOUR;
+  await list("history", reopened.ws);
+  assert.deepEqual(reopened.sent.at(-1)?.removals, [removed]);
+  now += DAY;
+  await list("expired", reopened.ws);
+  assert.equal(reopened.sent.at(-1)?.removals, undefined);
+  assert.equal(cleanup.mock.callCount(), 1);
+  assert.equal(deletes, 1);
+  assert.doesNotMatch(JSON.stringify([sent, reopened.sent]), /ca_uncertain/);
+});
+
+test("Home connections: a definitive refusal releases the target and a successful send does not consume history", async (t) => {
+  const { instance, sent, say, connect } = home({ COMPOSIO_API_KEY: "fixture" });
+  const removed = { slug: "gmail", key: fixtureKey("ca_denied") };
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
+  let deletes = 0;
+  t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") return new Response(null, { status: ++deletes === 1 ? 403 : 204 });
+    return Response.json({ items: deletes === 2 ? [] : [connectionFixture("ca_denied")] });
+  });
+  await say({ type: "apps.remove", id: "blocked", ...removed });
+  assert.equal(sent.at(-1)?.type, "error");
+  await say({ type: "apps.list", id: "refresh", removal_history: true });
+  assert.equal(sent.at(-1)?.removals, undefined);
+  assert.equal(deletes, 1);
+  await say({ type: "apps.remove", id: "new-consent", ...removed });
+  assert.deepEqual(sent.at(-1)?.removed, removed);
+  const { ctx, env } = instance as any;
+  const reopened = connect();
+  const resumed = new Home(ctx, env) as any;
+  for (const id of ["reload", "again"]) {
+    await resumed.window(reopened.ws, { type: "apps.list", id, removal_history: true });
+    assert.deepEqual(reopened.sent.at(-1)?.removals, [removed]);
+  }
+  assert.equal(deletes, 2);
+  assert.equal(sent.filter((frame) => frame.removed).length, 1);
+});
+
+test("Home connections: an uncertain delete stays locked and unread until settled plus grace, then one fresh Remove dispatches", async (t) => {
+  const { instance, sent, say } = home({ COMPOSIO_API_KEY: "fixture" });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const level of ["log", "warn", "error"] as const) t.mock.method(console, level, () => {});
+  const stuck = connectionFixture("ca_stuck");
+  const other = connectionFixture("ca_other");
+  const removed = { slug: "gmail", key: fixtureKey(stuck.id) };
+  let deletes = 0;
+  const executed: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (init?.method === "DELETE") return new Response(null, { status: ++deletes === 1 ? 500 : 204 });
+    if (url.pathname.endsWith("/connected_accounts")) return Response.json({ items: deletes >= 2 ? [other] : [stuck, other] });
+    if (url.pathname.endsWith("/session")) return Response.json({ session_id: "s" });
+    if (url.pathname.endsWith("/execute")) {
+      executed.push(JSON.parse(String(init?.body)).tool_slug);
+      return Response.json({ result_type: "completed", data: {} });
+    }
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  await say({ type: "apps.remove", id: "uncertain", ...removed });
+  assert.equal(sent.at(-1)?.type, "error");
+  const list = async (id: string) => {
+    await say({ type: "apps.list", id, removal_history: true });
+    return sent.at(-1)?.apps?.find(({ slug }: { slug: string }) => slug === "gmail")?.accounts;
+  };
+  const sources = async () => (await (instance as any).cloudReads("owner", false)).gmail.map(({ account }: { account: string }) => account);
+  const locked = [
+    { key: removed.key, status: "connected", account: "same@example.test", removal: "unconfirmed" },
+    { key: fixtureKey(other.id), status: "connected", account: "same@example.test" },
+  ];
+  assert.deepEqual(await list("locked"), locked);
+  assert.deepEqual(await sources(), [other.id]);
+  const apps = await (instance as any).apps("owner");
+  await assert.rejects(apps.execute("GMAIL_FETCH_EMAILS", {}, undefined, { app: "gmail", id: stuck.id }));
+  assert.equal(await apps.activeAccount({ app: "gmail", id: stuck.id }), false);
+  assert.deepEqual(executed, []);
+  now += 10 * 60_000 - 1000;
+  assert.deepEqual(await list("before-grace"), locked);
+  await say({ type: "apps.remove", id: "early", ...removed });
+  assert.equal(sent.at(-1)?.type, "error");
+  assert.equal(deletes, 1);
+  now += 2000;
+  assert.deepEqual(await list("released"), locked.map(({ removal: _, ...account }) => account));
+  assert.equal(sent.at(-1)?.removals, undefined);
+  assert.deepEqual(await sources(), [stuck.id, other.id]);
+  await say({ type: "apps.remove", id: "fresh", ...removed });
+  assert.deepEqual(sent.at(-1)?.removed, removed);
+  assert.equal(deletes, 2);
+  assert.doesNotMatch(JSON.stringify(sent), /ca_stuck|ca_other/);
+});
+
+test("Home connections: a restart mid-DELETE stays locked until the request deadline plus grace", async (t) => {
+  const { instance, ws, sql, sent, work } = home({ COMPOSIO_API_KEY: "fixture" });
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const level of ["log", "warn", "error"] as const) t.mock.method(console, level, () => {});
+  const target = connectionFixture("ca_inflight");
+  const removed = { slug: "gmail", key: fixtureKey(target.id) };
+  const dispatched = Promise.withResolvers<void>();
+  const hang = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (init?.method === "DELETE") {
+      dispatched.resolve();
+      return hang.promise;
+    }
+    if (url.pathname.endsWith("/connected_accounts")) return Response.json({ items: [target] });
+    if (url.pathname.endsWith("/session")) return Response.json({ session_id: "s" });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail" }] });
+  });
+  const started = now;
+  await instance.webSocketMessage(ws as never, JSON.stringify({ type: "apps.remove", id: "inflight", ...removed }));
+  await dispatched.promise;
+  assert.equal(sql.exec("SELECT settled FROM connection_removal_journal WHERE home = ? AND key = ?", "owner", removed.key).toArray()[0]?.settled, null);
+  const { ctx, env } = instance as any;
+  const resumed = new Home(ctx, env) as any;
+  const removal = async (id: string) => {
+    await resumed.window(ws, { type: "apps.list", id, removal_history: true });
+    return sent.at(-1)?.apps?.[0]?.accounts?.[0]?.removal;
+  };
+  const sources = async () => (await resumed.cloudReads("owner", false)).gmail.map(({ account }: { account: string }) => account);
+  now = started + 60_000 + 10 * 60_000 - 1000;
+  assert.equal(await removal("pending"), "unconfirmed");
+  assert.deepEqual(await sources(), []);
+  now += 2000;
+  assert.equal(await removal("released"), undefined);
+  assert.deepEqual(await sources(), [target.id]);
+  hang.resolve(new Response(null, { status: 500 }));
+  await Promise.allSettled(work);
+  assert.equal(await removal("late-settlement"), undefined);
+});
+
+test("Home connections: legacy sign-in replies bind the opaque key and browser copy to the actual account, not a working sibling", async (t) => {
+  const { say, sent, instance, stored } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test" });
+  stored.set("appsKey", "fixture-key");
+  let active = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/session")) return Response.json({ session_id: "s" });
+    if (path.endsWith("/link")) return Response.json({ redirect_url: "https://connect.test", connected_account_id: "ca_new" });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: [connectionFixture("ca_sibling"), connectionFixture("ca_new", active ? "ACTIVE" : "INITIATED")] });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"], toolkit: { slug: "gmail" } }] });
+  });
+  await say({ type: "apps.connect", id: "link", slug: "gmail" });
+  assert.deepEqual(sent.at(-1), { type: "apps.connect", id: "link", url: "https://connect.test", connection_key: fixtureKey("ca_new") });
+  const page = async (params: string, key = "fixture-key") => {
+    const response = await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=${key}&app=gmail&${params}`),
+      { HOME: { idFromName: () => "owner", get: () => instance } } as never);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    const text = await response.text();
+    assert.doesNotMatch(text, /ca_|fixture-key|same@example/);
+    return text;
+  };
+  const success = "status=success&connected_account_id=ca_new";
+  assert.match(await page(success), /couldn.t verify/i);
+  assert.match(await page("status=failed"), /sign-in failed/i);
+  active = true;
+  assert.match(await page(success), /connection verified/i);
+  assert.match(await page("status=success"), /couldn.t verify/i);
+  assert.match(await page(success, "wrong"), /couldn.t verify/i);
+  assert.match(await page(`${success}&attempt=wrong`), /couldn.t verify/i);
+  assert.doesNotMatch(JSON.stringify(sent), /ca_new|ca_sibling/);
+});
+
+test("Home connections: scoped browser returns distinguish verified, failed and unverified callbacks", async (t) => {
+  const { instance, stored, ws } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test" });
+  stored.set("appsKey", "fixture-key");
+  stored.set("homeName", "owner");
+  ws.serializeAttachment({ home: "owner", node: "n", conn: "c", install: "synthetic", scanProgress: true, mailActions: true });
+  const pending = { node: "n", conn: "c", nonce: "nonce", started: Date.now(), account: "ca_current" };
+  stored.set("connectPending:gmail", pending);
+  const inside = instance as any;
+  inside.admitted = async () => true;
+  inside.startGoogleConnectScan = t.mock.fn();
+  let active = false;
+  inside.apps = async () => ({ activeAccount: async () => active, list: async () => [] });
+  const page = async (status: string, id = "ca_current") => {
+    const url = `https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=gmail&attempt=nonce&connected_account_id=${id}&status=${status}`;
+    return (await worker.fetch(new Request(url), { HOME: { idFromName: () => "owner", get: () => instance } } as never)).text();
+  };
+  assert.match(await page("success"), /couldn.t verify/i);
+  assert.match(await page("failed", "ca_wrong"), /couldn.t verify/i);
+  assert.match(await page("failed"), /sign-in failed/i);
+  assert.equal(stored.has("connectPending:gmail"), false);
+  stored.set("connectPending:gmail", pending);
+  active = true;
+  assert.match(await page("success"), /connection verified/i);
+  assert.match(await page("success"), /couldn.t verify/i);
+  assert.equal(inside.startGoogleConnectScan.mock.callCount(), 1);
+});
+
 test("Home disconnect logs neither client text nor provider errors while reloading apps", async (t) => {
   const logged = t.mock.method(console, "log", () => {});
   const errors = t.mock.method(console, "error", () => {});
@@ -3576,7 +4271,8 @@ test("JARA-139-07: calls that find a home's allowance empty at once share one ta
   }
 });
 
-test("JARA-139-07: a calendar read refused by the meter tells the window why instead of showing an empty calendar", async () => {
+test("JARA-139-07: a calendar read refused by the meter tells the window why instead of showing an empty calendar", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const original = globalThis.fetch;
   let listed = false;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -3600,7 +4296,8 @@ test("JARA-139-07: a calendar read refused by the meter tells the window why ins
     await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
     await say({ type: "calendar.get", id: "c1", from: Date.UTC(2027, 0, 1), to: Date.UTC(2027, 0, 2) });
     assert.ok(listed);
-    assert.deepEqual(sent.filter((message) => message.id === "c1"), [{ type: "error", id: "c1", error: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC." }]);
+    assert.deepEqual(sent.filter((message) => message.id === "c1"), [{ type: "error", id: "c1", error: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC.",
+      checks: [{ slug: "googlecalendar", key: readKey("googlecalendar", "ca"), status: "partial", checked_at: NOW }] }]);
   } finally {
     globalThis.fetch = original;
   }
@@ -4173,6 +4870,7 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   assert.equal(calendarReads, 1);
   const scan = sent.findLast(({ type }) => type === "scan");
   assert.equal(scan?.state, "done");
+  assert.equal(scan.connection_key, accountKey(JSON.stringify(["gmail", accounts.gmail])));
   assert.equal(scan.found, 2);
   assert.equal(scan.read, 1);
   assert.equal(scan.window_days, 14);
@@ -4185,6 +4883,7 @@ test("KAR-432: verified Gmail and Calendar connect share the Home rank without i
   assert.ok(scan.first_offer_at - scan.connected_at <= 60_000);
   const cards = sent.findLast(({ type }) => type === "suggestions")?.suggestions;
   assert.deepEqual(cards.map(({ title }: { title: string }) => title), ["Fixture private flight subject", "Fixture private invite"]);
+  assert.deepEqual(cards.map((card: any) => card.connection_key), [scan.connection_key, accountKey(JSON.stringify(["googlecalendar", accounts.googlecalendar]))]);
   assert.equal(cards[1].event, undefined, "a connect invitation is read-only");
   assert.deepEqual(scan.speak, { mode: "count", text: "I found 2 things for you to check in Home." });
   assert.doesNotMatch(JSON.stringify(scan), /Dec 20|Fixture private|synthetic-bearer/i);
@@ -4742,6 +5441,183 @@ test("looking up a Calendar invite does not replace a confirmation opened during
   assert.ok(sent.some((frame) => frame.type === "confirm.cleared" && frame.id === confirm.id && frame.outcome === "no"));
 });
 
+test("Home read checks distinguish Gmail siblings and preserve the actual cached read time", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const provider = homeReadProvider((tool, args, id) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    if (id === "ca-second") return Response.json({}, { status: 403 });
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).includes("is:unread") ? [{
+      messageId: "fixture", threadId: "thread", sender: "Sender <sender@example.test>", subject: "A question",
+      messageTimestamp: new Date().toISOString(), payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
+    }] : [] } });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  const good = readKey("gmail", "ca-first");
+  const bad = readKey("gmail", "ca-second");
+  for (const id of ["fresh", "cached"]) {
+    await say({ type: "feed.get", id, kinds: ["reply"] });
+    const frame = sent.find((value) => value.id === id);
+    assert.deepEqual(frame.partial, ["gmail"]);
+    assert.deepEqual(frame.checks, [
+      { slug: "gmail", key: good, status: "ok", checked_at: NOW, last_success: NOW },
+      { slug: "gmail", key: bad, status: "failed", checked_at: NOW },
+    ]);
+    assert.deepEqual(frame.items.map((item: FeedItem) => item.connection_key), [good]);
+    assert.doesNotMatch(JSON.stringify(frame), /ca-first|ca-second/);
+    assert.deepEqual(provider.calls.map(({ account }) => account).sort(), ["ca-first", "ca-first", "ca-first", "ca-second", "ca-second", "ca-second"]);
+    t.mock.timers.tick(5000);
+  }
+});
+
+test("Home read checks keep an empty success distinct from an incomplete Gmail read even on an error frame", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const provider = homeReadProvider((_tool, args, id) => id === "ca-first" && String(args.query).startsWith("newer_than:14d")
+    ? Response.json({}, { status: 403 }) : Response.json({ result_type: "completed", data: { messages: [] } }));
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "feed.get", id: "empty", kinds: ["reply"] });
+  const frame = sent.find((value) => value.id === "empty");
+  assert.equal(frame.type, "error");
+  assert.deepEqual(frame.checks, [
+    { slug: "gmail", key: readKey("gmail", "ca-first"), status: "partial", checked_at: NOW },
+    { slug: "gmail", key: readKey("gmail", "ca-second"), status: "ok", checked_at: NOW, last_success: NOW },
+  ]);
+});
+
+test("Home read checks identify only the selected Google route and never promote a cached truncated page to success", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const provider = homeReadProvider((tool) => Response.json({ result_type: "completed", data: tool === "GOOGLECALENDAR_LIST_CALENDARS"
+    ? { items: [{ id: "primary", primary: true }] }
+    : { items: [{ id: "invite", summary: "Synthetic invite", attendees: [{ self: true, responseStatus: "needsAction" }],
+      start: { dateTime: new Date(NOW + HOUR).toISOString() }, end: { dateTime: new Date(NOW + 2 * HOUR).toISOString() } }], nextPageToken: "more" } }),
+  "ca-cal", "ca-other-cal");
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  const key = readKey("googlecalendar", "ca-cal");
+  for (const id of ["fresh", "cached"]) {
+    await say({ type: "calendar.get", id, from: NOW, to: NOW + DAY });
+    const frame = sent.find((value) => value.id === id);
+    assert.equal(frame.events.length, 1);
+    assert.deepEqual(frame.checks, [{ slug: "googlecalendar", key, status: "partial", checked_at: NOW }]);
+    assert.equal(frame.calendars.find((row: any) => row.source === "googlecalendar").connection_key, key);
+    assert.doesNotMatch(JSON.stringify(frame), /ca-cal|ca-other-cal/);
+    t.mock.timers.tick(5000);
+  }
+  assert.equal(provider.calls.length, 2);
+  await say({ type: "feed.get", id: "invites", kinds: ["invite"] });
+  const frame = sent.find((value) => value.id === "invites");
+  assert.equal(frame.items[0].connection_key, key);
+  assert.deepEqual(frame.checks, [{ slug: "googlecalendar", key, status: "partial", checked_at: NOW + 10000 }]);
+  assert.deepEqual(frame.partial, ["googlecalendar"]);
+});
+
+for (const initial of ["failed", "partial"]) test(`manual feed retry bypasses a ${initial} read once, without rechecking a healthy sibling`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  let recovered = false;
+  const unread: string[] = [];
+  const provider = homeReadProvider(async (_tool, args, id) => {
+    const query = String(args.query);
+    if (query.includes("is:unread")) unread.push(id!);
+    if (id === "ca-second" && !recovered && (initial === "failed" || query.startsWith("newer_than:14d"))) return Response.json({}, { status: 403 });
+    await new Promise((resolve) => setImmediate(resolve));
+    return Response.json({ result_type: "completed", data: { messages: [] } });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  const get = (id: string, retry?: unknown) => say({ type: "feed.get", id, kinds: ["reply"], retry });
+  await get("first");
+  recovered = true;
+  t.mock.timers.tick(1);
+  await get("normal");
+  await get("malformed", "true");
+  for (const id of ["first", "normal", "malformed"]) {
+    const frame = sent.find((value) => value.id === id);
+    assert.equal(frame.type, "error");
+    assert.equal(frame.checks[1].status, initial);
+  }
+  assert.deepEqual(unread.sort(), ["ca-first", "ca-second"]);
+  await Promise.all([get("retry-1", true), get("retry-2", true)]);
+  await get("healthy", true);
+  for (const id of ["retry-1", "retry-2", "healthy"]) {
+    const frame = sent.find((value) => value.id === id);
+    assert.equal(frame.type, "feed");
+    assert.deepEqual(frame.checks.map((check: any) => [check.status, check.checked_at]), [["ok", NOW], ["ok", NOW + 1]]);
+  }
+  assert.deepEqual(unread.sort(), ["ca-first", "ca-second", "ca-second"]);
+});
+
+test("a normal feed refresh joins an in-flight manual retry rather than replaying the old error", async () => {
+  const feed = new Feed(memorySql(), () => {}, () => NOW);
+  const run = Promise.withResolvers<unknown>();
+  let calls = 0;
+  const read = async () => {
+    if (++calls === 1) throw new Error("Synthetic read failure");
+    return run.promise;
+  };
+  const get = (retry = false) => feed.get(["github"], read, undefined, "UTC", true, undefined, undefined, undefined, retry);
+  assert.deepEqual((await get()).failed, ["github"]);
+  const retry = get(true);
+  const normal = get();
+  run.resolve({ items: [] });
+  assert.deepEqual((await normal).checks, (await retry).checks);
+  assert.equal(calls, 2);
+});
+
+for (const initial of ["list", "events", "malformed-event"]) test(`manual calendar retry bypasses only the incomplete ${initial} page`, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const reads: string[] = [];
+  let recovered = false;
+  const provider = homeReadProvider(async (tool, args) => {
+    const list = tool === "GOOGLECALENDAR_LIST_CALENDARS";
+    const name = list ? "list" : String(args.calendarId);
+    reads.push(name);
+    await new Promise((resolve) => setImmediate(resolve));
+    const items = list ? [{ id: "events", primary: true }, { id: "healthy" }]
+      : !recovered && initial === "malformed-event" && name === "events" ? [{ id: "bad-date" }] : [];
+    return Response.json({ result_type: "completed", data: { items, ...(!recovered && name === initial ? { nextPageToken: "more" } : {}) } });
+  });
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  const get = (id: string, retry?: unknown) => say({ type: "calendar.get", id, from: NOW, to: NOW + DAY, retry });
+  await get("first");
+  recovered = true;
+  t.mock.timers.tick(1);
+  await get("normal");
+  await get("malformed", "true");
+  for (const id of ["first", "normal", "malformed"]) assert.equal(sent.find((value) => value.id === id).checks[0].status, "partial");
+  assert.deepEqual(reads, ["list", "events", "healthy"]);
+  await Promise.all([get("retry-1", true), get("retry-2", true)]);
+  await get("healthy", true);
+  for (const id of ["retry-1", "retry-2", "healthy"]) {
+    const frame = sent.find((value) => value.id === id);
+    assert.deepEqual(frame.checks, [{ slug: "googlecalendar", key: readKey("googlecalendar", "ca-cal"), status: "ok", checked_at: NOW + 1, last_success: NOW + 1 }]);
+  }
+  assert.deepEqual(reads, ["list", "events", "healthy", initial === "list" ? "list" : "events"]);
+});
+
+test("Home read checks cannot revive calendars or task lists while an old inventory request finishes", async () => {
+  const { instance, say, sent } = home();
+  const inside = instance as any;
+  const calls: string[] = [];
+  for (const [id, app] of [["calendar", "googlecalendar"], ["tasks", "todoist"]]) {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    inside.cloudReads = async () => {
+      started.resolve();
+      await resume.promise;
+      return { apps: [app], run: async (tool: string) => { calls.push(tool); return { items: [] }; } };
+    };
+    const reading = say({ type: `${id}.get`, id, from: NOW, to: NOW + DAY });
+    await started.promise;
+    inside[id].invalidate(app);
+    resume.resolve();
+    await reading;
+    assert.equal(sent.find((frame) => frame.id === id).type, "error");
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("Home signals unverified Calendar reads and keeps good cards from other providers", async () => {
   let withMail = false;
   const provider = homeReadProvider((tool, args) => {
@@ -4794,6 +5670,9 @@ test("an empty Home feed and calendar show read errors rather than claiming ther
     await say({ type: "calendar.get", id: "failed-calendar", from, to: from + 86_400_000 });
     const calendar = sent.find((frame) => frame.id === "failed-calendar");
     assert.equal(calendar?.type, "error");
+    assert.equal(calendar.checks.length, 1);
+    assert.deepEqual(calendar.checks[0], { slug: "googlecalendar", key: readKey("googlecalendar", "ca-cal"), status: "failed", checked_at: calendar.checks[0].checked_at });
+    assert.ok(calendar.checks[0].checked_at >= from && calendar.checks[0].checked_at <= Date.now());
     assert.doesNotMatch(calendar.error, /fixture permission error|unrecognized/i);
   } finally {
     provider.restore();
@@ -4802,6 +5681,7 @@ test("an empty Home feed and calendar show read errors rather than claiming ther
 
 
 test("Home names Gmail when its provider rejects the read and logs only status and class", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const provider = homeReadProvider((tool) => {
     assert.equal(tool, "GMAIL_FETCH_EMAILS");
     return Response.json({ error: { message: "private fixture sam@example.test" } }, { status: 403 });
@@ -4812,7 +5692,8 @@ test("Home names Gmail when its provider rejects the read and logs only status a
   await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
   await say({ type: "feed.get", id: "gmail-trouble", kinds: ["reply"] });
   assert.deepEqual(sent.find((frame) => frame.id === "gmail-trouble"),
-    { type: "error", id: "gmail-trouble", error: "Couldn't check Gmail. Try again." });
+    { type: "error", id: "gmail-trouble", error: "Couldn't check Gmail. Try again.",
+      checks: ["ca-first", "ca-second"].map((id) => ({ slug: "gmail", key: readKey("gmail", id), status: "failed", checked_at: NOW })) });
   const events = logs.mock.calls.map((entry) => JSON.parse(String(entry.arguments[0])));
   assert.ok(events.some((event) => event.event === "feed_failed" && event.app === "gmail"
     && event.status === 403 && event.error_class === "ComposioError"));
@@ -5047,6 +5928,225 @@ function outlookHome(t: TestContext) {
   };
   return { ...h, env: (h.instance as any).env as Partial<typeof env>, fixture, connectMail, finishMail };
 }
+
+test("Managed Outlook removal: the URL, verified browser callback and Home list identify the same grant, never a provider ID", async (t) => {
+  const { fixture, sent, instance, work, sql, say, connectMail, stored } = outlookHome(t);
+  await connectMail();
+  const link = sent.at(-1);
+  const response = await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=fixture-return&app=outlook&attempt=${fixture.attempt}&connected_account_id=ca_fixture&status=success`),
+    { HOME: { idFromName: () => "owner", get: () => instance } } as never);
+  assert.match(await response.text(), /connection verified/i);
+  while (work.length) await work.shift();
+  const [{ id }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const key = accountKey(JSON.stringify(["outlook", id]));
+  assert.equal(link.connection_key, key);
+  const status = { name: "Outlook", slug: "outlook", status: "connected", accounts: [{ status: "connected", key }] };
+  assert.deepEqual(sent.findLast((frame) => frame.type === "apps").apps.at(-1), status);
+  await say({ type: "apps.list", id: "list" });
+  assert.deepEqual(sent.at(-1)?.apps.at(-1), status);
+  await say({ type: "apps.remove", id: "one", slug: "outlook", key });
+  assert.deepEqual(sent.at(-1)?.removed, { slug: "outlook", key });
+  assert.deepEqual(sent.at(-1)?.apps.map(({ slug }: { slug: string }) => slug), ["gmail"]);
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.equal(sql.exec("SELECT id FROM outlook_mail_links").toArray().length, 0);
+  assert.equal(stored.has("outlookMailNamespaceTouched"), false);
+  assert.doesNotMatch(JSON.stringify(sent), new RegExp(`ca_fixture|ca_gmail|${id}|${fixture.attempt}|oauth-generation`));
+});
+
+test("Managed Outlook removal: a replaced grant, changed broker proof, project or owner never authorizes a delete", async (t) => {
+  const { fixture, sent, sql, say, connectMail, finishMail, stored, env } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const old = sql.exec("SELECT id FROM outlook_mail_links").toArray()[0].id;
+  await connectMail();
+  await finishMail();
+  const current = sql.exec("SELECT id FROM outlook_mail_links").toArray()[0].id;
+  assert.notEqual(old, current);
+  const enrolled = stored.get("outlookMailNamespaceTouched");
+  const remove = async (id: unknown) => {
+    await say({ type: "apps.remove", id: "bad", slug: "outlook", key: accountKey(JSON.stringify(["outlook", id])) });
+    assert.equal(sent.at(-1)?.type, "error");
+    assert.deepEqual(fixture.removed, []);
+    assert.deepEqual(sql.exec("SELECT id FROM outlook_mail_links").toArray().map((row) => row.id), [current]);
+  };
+  await remove(old);
+  await remove("ca_fixture");
+  fixture.proof = { generation: "reauthorized" };
+  await remove(current);
+  fixture.proof = {};
+  fixture.row = { user_id: "foreign" };
+  await remove(current);
+  fixture.row = {};
+  stored.set("outlookMailNamespaceTouched", "not-the-enrolled-project");
+  await remove(current);
+  stored.set("outlookMailNamespaceTouched", enrolled);
+  fixture.attest = async () => { env.OUTLOOK_MAIL = "off"; };
+  await remove(current);
+  env.OUTLOOK_MAIL = "on";
+  fixture.attest = async () => {};
+  await say({ type: "apps.remove", id: "ok", slug: "outlook", key: accountKey(JSON.stringify(["outlook", current])) });
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+});
+
+test("Managed Outlook removal: only the selected grant disappears, including on a second socket", async (t) => {
+  const { fixture, sent, sql, say, connectMail, finishMail, stored, env, connect } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const link = JSON.parse(String(sql.exec("SELECT value FROM outlook_mail_links").toArray()[0].value));
+  const keep = { ...link, account: "ca_keep", id: "keep-link", attempt: "keep-attempt" };
+  sql.exec("INSERT INTO outlook_mail_links(account, id, value) VALUES (?, ?, ?)", keep.account, keep.id, JSON.stringify(keep));
+  const broker = env.OUTLOOK_MAIL_BROKER!;
+  const verify = broker.outlookMailGrant;
+  t.mock.method(broker, "outlookMailGrant", (request: OutlookGrantRequest) => request.account === keep.account ? Promise.resolve({
+    ...keep, requestedScopes: outlookScopes, grantedScopes: ["Mail.Read"],
+  }) : verify(request));
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/connected_accounts") && url.searchParams.get("user_ids") === isolatedOutlookUser) {
+      const keepRow = { id: keep.account, user_id: isolatedOutlookUser, status: "ACTIVE", toolkit: { slug: "outlook" },
+        auth_config: { id: "ac_fixture", auth_scheme: "OAUTH2", is_composio_managed: true, is_disabled: false } };
+      if (url.searchParams.get("connected_account_ids") === keep.account) return Response.json({ items: [keepRow] });
+      if (!url.searchParams.has("connected_account_ids")) {
+        const other = await (await original(input, init)).json() as { items: unknown[] };
+        return Response.json({ items: [keepRow, ...other.items] });
+      }
+    }
+    return original(input, init);
+  });
+  const other = connect();
+  other.ws.serializeAttachment({ home: "owner", scanProgress: true });
+  const key = accountKey(JSON.stringify(["outlook", link.id]));
+  const kept = [{ status: "connected", key: accountKey(JSON.stringify(["outlook", keep.id])) }];
+  await say({ type: "apps.remove", id: "one", slug: "outlook", key });
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.deepEqual(sql.exec("SELECT id FROM outlook_mail_links").toArray().map((row) => row.id), [keep.id]);
+  assert.ok(stored.has("outlookMailNamespaceTouched"));
+  assert.deepEqual(sent.at(-1)?.apps.at(-1).accounts, kept);
+  assert.deepEqual(other.sent.at(-1)?.apps.at(-1).accounts, kept);
+  assert.deepEqual(other.sent.at(-1)?.removed, { slug: "outlook", key });
+});
+
+test("Managed Outlook removal: a failed readback keeps the enrolled project and never reports success", async (t) => {
+  const { fixture, sent, sql, say, connectMail, finishMail, stored } = outlookHome(t);
+  await connectMail();
+  await finishMail();
+  const [{ id }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (fixture.removed.length && new URL(input).searchParams.get("user_ids") === isolatedOutlookUser) return new Response(null, { status: 503 });
+    return original(input, init);
+  });
+  await say({ type: "apps.remove", id: "one", slug: "outlook", key: accountKey(JSON.stringify(["outlook", id])) });
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.match(sent.at(-1)?.error, /confirm removal/i);
+  assert.ok(stored.has("outlookMailNamespaceTouched"));
+  assert.ok(!sent.some((frame) => frame.removed));
+});
+
+test("Managed Outlook removal: a transient grant check never drops a linked mailbox from inventory", async (t) => {
+  const { sent, say, connectMail, finishMail, fixture } = outlookHome(t);
+  await connectMail();
+  const key = sent.at(-1)?.connection_key;
+  await finishMail();
+  fixture.attest = async () => { throw new Error("unavailable"); };
+  await say({ type: "apps.list", id: "unverified" });
+  assert.deepEqual(sent.at(-1)?.apps.at(-1), { slug: "outlook", name: "Outlook", status: "error", accounts: [{ key, status: "error" }] });
+  assert.equal(sent.at(-1)?.removals, undefined);
+  fixture.attest = async () => {};
+  await say({ type: "apps.list", id: "restored" });
+  assert.deepEqual(sent.at(-1)?.apps.at(-1).accounts, [{ key, status: "connected" }]);
+});
+
+test("Managed Outlook: an incomplete generic inventory cannot publish an Outlook-only replacement", async (t) => {
+  const { sent, connectMail, finishMail } = outlookHome(t);
+  await connectMail();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/connected_accounts") && url.searchParams.get("user_ids") === "owner") {
+      return Response.json({ items: [], total_pages: 2 });
+    }
+    return original(input, init);
+  });
+  await finishMail();
+  assert.ok(!sent.some((frame) => frame.type === "apps"));
+});
+
+test("Managed Outlook removal: only full isolated readback retires the link after an uncertain response", async (t) => {
+  const { fixture, sent, sql, say, connectMail, finishMail, stored } = outlookHome(t);
+  await connectMail();
+  const removed = { slug: "outlook", key: sent.at(-1)?.connection_key };
+  await finishMail();
+  const original = globalThis.fetch;
+  let partial = true;
+  let failGeneric = false;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (fixture.removed.length && url.pathname.endsWith("/connected_accounts")) {
+      if (failGeneric && url.searchParams.get("user_ids") === "owner") return new Response(null, { status: 503 });
+      if (url.searchParams.get("user_ids") === isolatedOutlookUser && !url.searchParams.has("toolkit_slugs")) {
+        return Response.json({ items: [], total_items: partial ? 1 : 0 });
+      }
+    }
+    return original(input, init);
+  });
+  await say({ type: "apps.remove", id: "delete", ...removed });
+  assert.match(sent.at(-1)?.error, /confirm removal/i);
+  await say({ type: "apps.list", id: "partial" });
+  assert.equal(sent.at(-1)?.removals, undefined);
+  assert.equal(sql.exec("SELECT id FROM outlook_mail_links").toArray().length, 1);
+  assert.ok(stored.has("outlookMailNamespaceTouched"));
+  partial = false;
+  failGeneric = true;
+  await say({ type: "apps.list", id: "failed" });
+  assert.equal(sent.at(-1)?.type, "error");
+  failGeneric = false;
+  await say({ type: "apps.list", id: "complete" });
+  assert.deepEqual(sent.at(-1)?.removals, [removed]);
+  assert.equal(sql.exec("SELECT id FROM outlook_mail_links").toArray().length, 0);
+  assert.equal(stored.has("outlookMailNamespaceTouched"), false);
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.doesNotMatch(JSON.stringify(sent), /ca_fixture|ca_gmail/);
+});
+
+test("Managed Outlook removal: restart after link retirement completes cleanup from persisted absence", async (t) => {
+  const { instance, ws, sent, fixture, connectMail, finishMail, say, stored, sql } = outlookHome(t);
+  await connectMail();
+  const removed = { slug: "outlook", key: sent.at(-1)?.connection_key };
+  await finishMail();
+  const [{ id }] = sql.exec("SELECT id FROM outlook_mail_links").toArray();
+  const { ctx, env, mailConnectScan } = instance as any;
+  t.mock.method(mailConnectScan, "clear", async () => { throw new Error("restart during cleanup"); });
+  await say({ type: "apps.remove", id: "one", ...removed });
+  assert.equal(sent.at(-1)?.type, "error");
+  assert.equal(sql.exec("SELECT id FROM outlook_mail_links").toArray().length, 0);
+  const resumed = new Home(ctx, env) as any;
+  const cleanup = t.mock.method(resumed, "connectionRemoved");
+  for (const request of ["recovered", "again"]) {
+    await resumed.window(ws, { type: "apps.list", id: request, removal_history: true });
+    assert.deepEqual(sent.at(-1)?.removals, [removed]);
+  }
+  assert.deepEqual(cleanup.mock.calls.map((call) => call.arguments), [["outlook", id]]);
+  assert.equal(stored.has("outlookMailNamespaceTouched"), false);
+  assert.deepEqual(fixture.removed, ["ca_fixture"]);
+  assert.doesNotMatch(JSON.stringify(sent), new RegExp(`ca_fixture|${id}`));
+});
+
+test("Managed Outlook removal: an unconfirmed delete suspends mail reads but keeps the row's status and key", async (t) => {
+  const { sent, say, connectMail, finishMail, instance } = outlookHome(t);
+  await connectMail();
+  const key = sent.at(-1)?.connection_key;
+  await finishMail();
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) =>
+    init?.method === "DELETE" ? new Response(null, { status: 500 }) : original(input, init));
+  await say({ type: "apps.remove", id: "one", slug: "outlook", key });
+  assert.equal(sent.at(-1)?.type, "error");
+  await say({ type: "apps.list", id: "list", removal_history: true });
+  assert.deepEqual(sent.at(-1)?.apps.at(-1), { slug: "outlook", name: "Outlook", status: "connected", accounts: [{ key, status: "connected", removal: "unconfirmed" }] });
+  assert.deepEqual(await (instance as any).outlookSources("owner"), []);
+});
 
 test("Outlook mail advertises its hello capability only with flag, isolated credentials, config and broker", async (t) => {
   const { env, sent, say } = outlookHome(t);

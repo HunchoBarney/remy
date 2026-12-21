@@ -14,7 +14,7 @@ final class HomeLink {
     /// Home's requests the brain answers. Anything else stays on the Mac.
     private static let toBrain: Set<String> = [
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
-        "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
+        "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
@@ -432,6 +432,8 @@ final class HomeLink {
         }
         if handleEventKit(type, id, message) { return }
         switch type {
+        case "apps.disconnect":
+            window.send(["type": "error", "id": id, "error": "Choose one account in Settings to remove."])
         case "hello":
             hello()
         case "pause":

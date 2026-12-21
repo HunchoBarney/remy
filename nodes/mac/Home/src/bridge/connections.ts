@@ -1,0 +1,126 @@
+import type { RemyState } from "./client"
+import type { CalEvent, ConnectedApp, FeedItem, Inbound, SourceCheck, Suggestion } from "./types"
+
+export type Attempt = { phase: "opening" | "browser" | "unverified" | "reading"; key?: string; name?: string; startedEmpty?: boolean; id: string }
+export type Check = Omit<SourceCheck, "status"> & { channel: "calendar" | "feed"; status: SourceCheck["status"] | "unchecked" }
+export type Removal = { slug: string; key: string }
+
+export const feedSources = new Set(["gmail", "googlecalendar", "outlook", "slack", "github", "linear"])
+
+export function active(app?: ConnectedApp) {
+  if (!app || app.status !== "connected") return []
+  return app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? [app.account ?? ""]
+}
+
+export function added(app: ConnectedApp, before?: ConnectedApp) {
+  const previous = new Set(active(before))
+  return active(app).find(key => !previous.has(key))
+}
+
+export function retainedApps(apps: ConnectedApp[], keys: Set<string>) {
+  return apps.flatMap(app => {
+    if (!app.accounts?.some(a => keys.has(a.key))) return [app]
+    const accounts = app.accounts.filter(a => !keys.has(a.key))
+    if (!accounts.length) return []
+    const current = accounts.find(a => a.status === "connected") ?? accounts[0]
+    return [{ ...app, accounts, status: current.status, account: current.account, stopped_at: current.stopped_at,
+      lost: app.lost?.filter(entry => accounts.some(a => a.status !== "connected" && a.account === entry.account)) }]
+  })
+}
+
+export function readChecks(state: RemyState, channel: Check["channel"], checks: SourceCheck[], partial: string[] = []) {
+  const updates: Omit<Check, "channel">[] = [...checks]
+  const scoped = channel === "calendar" ? ["googlecalendar"] : state.features.includes("mail.outlook.v1") ? ["gmail", "outlook"] : ["gmail"]
+  for (const slug of scoped) {
+    if (partial.includes(slug)) continue
+    for (const account of state.apps.find(a => a.slug === slug)?.accounts ?? []) {
+      if (account.status === "connected" && !account.removal && !checks.some(c => c.slug === slug && (!c.key || c.key === account.key))) {
+        updates.push({ slug, key: account.key, checked_at: Date.now(), status: "unchecked" })
+      }
+    }
+  }
+  for (const slug of partial) {
+    if (!checks.some(c => c.slug === slug && c.status !== "ok")) updates.push({ slug, status: "partial", checked_at: Date.now() })
+  }
+  return [
+    ...state.checks.filter(c => c.channel !== channel),
+    ...updates.map(check => {
+      const prior = state.checks.find(c => c.slug === check.slug && c.key === check.key && c.channel === channel)
+      const last_success = check.status === "ok" ? check.checked_at : check.last_success ?? prior?.last_success
+      return { ...check, channel, last_success }
+    }),
+  ]
+}
+
+export function accountRows(state: RemyState) {
+  return state.apps.flatMap(app => (app.accounts?.length ? app.accounts : [{ ...app, key: undefined }]).map(account => {
+    const matching = state.checks.filter(c => c.slug === app.slug && (!c.key || c.key === account.key))
+    const issue = matching.find(c => c.status !== "ok")
+    const channel = app.slug === "googlecalendar" ? "calendar" : "feed"
+    const check = issue ?? matching.find(c => c.channel === channel && c.key === account.key)
+    const stale = state.stale.apps !== undefined || state.stale[channel] !== undefined || state.connection !== "online" || state.paused
+    const failed = state.errors["load-apps"] || state.errors[`load-${channel}`] || (feedSources.has(app.slug) && state.errors["load-feed"])
+    const healthy = account.status === "connected" && !("removal" in account && account.removal) && !stale && !failed && !state.connectingApps[app.slug] && check?.status === "ok"
+    return { app, account, check, healthy, label: account.account ? `${app.name} · ${account.account}` : app.name }
+  }))
+}
+
+export function issues(state: RemyState) {
+  const result = new Map<string, { label: string; channel: Check["channel"]; last?: number; status: Check["status"] }>()
+  for (const check of state.checks) {
+    if (check.status === "ok") continue
+    const app = state.apps.find(a => a.slug === check.slug)
+    const account = app?.accounts?.find(a => a.key === check.key)
+    const name = app?.name ?? check.slug
+    const label = account?.account ? `${name} · ${account.account}` : name
+    result.set(`${check.channel}:${check.key ?? check.slug}`, { label, channel: check.channel, last: check.last_success, status: check.status })
+  }
+  for (const channel of ["feed", "calendar"] as const) {
+    if (!state.errors[`load-${channel}`] || [...result.values()].some(c => c.channel === channel)) continue
+    const sources = accountRows(state).filter(({ app, account }) => account.status === "connected" && !("removal" in account && account.removal) && (channel === "calendar" ? app.slug === "googlecalendar" : feedSources.has(app.slug)))
+    for (const { app, account, label, check } of sources) {
+      result.set(`${channel}:${account.key ?? app.slug}`, { label, channel, last: check?.last_success, status: "failed" })
+    }
+    if (!sources.length) result.set(channel, { label: channel === "calendar" ? "Calendar" : "Inbox", channel, status: "failed" })
+  }
+  return result
+}
+
+export function belongsTo(item: FeedItem | Suggestion, removal: Removal) {
+  if (item.connection_key) return item.connection_key === removal.key
+  if ("app" in item) return item.app === removal.slug
+  return item.draft?.app === removal.slug || item.source?.some(m => m.app === removal.slug)
+}
+
+export function cleanBrief(suggestion: Suggestion, keys: Set<string>, slug?: string) {
+  if (!suggestion.items) return suggestion
+  const items = suggestion.items.filter(item => item.connection_key ? !keys.has(item.connection_key) : item.app !== slug)
+  if (items.length === suggestion.items.length && slug !== "googlecalendar" && slug !== "outlook") return suggestion
+  return { ...suggestion, items: items.map(item => item.due_at ? { ...item, why: item.why?.split(", when you also have ")[0] } : item) }
+}
+
+export function withoutPrep(event: CalEvent, slug: string) {
+  return event.prep?.some(item => item.app === slug) ? { ...event, prep: event.prep.filter(item => item.app !== slug) } : event
+}
+
+export function withoutRemoved(message: Inbound, keys: Set<string>, noGmail = false): Inbound | undefined {
+  if (!keys.size) return message
+  const keep = (item: { connection_key?: string }) => !item.connection_key || !keys.has(item.connection_key)
+  switch (message.type) {
+    case "suggestion": return keep(message.suggestion) ? { ...message, suggestion: cleanBrief(message.suggestion, keys) } : undefined
+    case "scan": return keep(message) ? message : undefined
+    case "feed.detail": return keep(message.item) ? message : undefined
+    case "suggestions": return { ...message, suggestions: message.suggestions?.filter(keep).map(s => cleanBrief(s, keys)) }
+    case "feed": return { ...message, items: message.items?.filter(keep), checks: message.checks?.filter(c => !c.key || !keys.has(c.key)) }
+    case "calendar": {
+      const gone = new Set(message.calendars?.filter(c => !keep(c)).map(c => c.id))
+      const events = message.events?.filter(e => !gone.has(e.calendar))
+      return { ...message, calendars: message.calendars?.filter(keep), events: noGmail ? events?.map(e => withoutPrep(e, "gmail")) : events, checks: message.checks?.filter(c => !c.key || !keys.has(c.key)) }
+    }
+    case "tasks": {
+      const gone = new Set(message.lists?.filter(l => !keep(l)).map(l => l.id))
+      return { ...message, lists: message.lists?.filter(keep), tasks: message.tasks?.filter(t => !gone.has(t.list)) }
+    }
+    default: return message
+  }
+}
