@@ -227,8 +227,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         Task { [weak self, weak webView] in
             guard let self, let webView, self.webView === webView else { return }
             let stopped = await codeHost.shutdown()
-            guard self.webView === webView, savedHomeKey() == key else { return }
-            if stopped { try? codeHost.install(on: webView, account: account) }
+            guard self.webView === webView else { return }
+            if stopped, savedHomeKey() == key { try? codeHost.install(on: webView, account: account) }
             webView.load(URLRequest(url: url))
         }
     }
