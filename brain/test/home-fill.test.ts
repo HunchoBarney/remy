@@ -206,10 +206,12 @@ test("any listed mail opens, muted senders stop mattering, and a removed mailbox
   await settle();
   assert.equal(sent.find(({ type, id }) => type === "feed.detail" && id === "open")?.item.thread[0].text, "Can you confirm the start date by Friday?");
   await say({ type: "feed.act", id: "mute", item: asked.id, action: "mute" });
+  await settle();
   await say({ type: "feed.get", id: "muted", mail: true });
   await settle();
   assert.deepEqual(rows().map((row) => row.matters), [false, false]);
   await say({ type: "feed.act", id: "later", item: asked.id, action: "snooze", until: Date.now() + DAY });
+  await settle();
   await say({ type: "feed.detail", id: "snoozed", item: asked.id });
   await settle();
   assert.equal(sent.find(({ type, id }) => type === "feed.detail" && id === "snoozed")?.item.title, "Contract question");
