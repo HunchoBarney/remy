@@ -533,6 +533,7 @@ test("the generic connector cannot start WHOOP or dispatch a WHOOP tool", async 
   const apps = new ComposioApps("fixture", "owner", { get: async () => "test", put: async () => {} },
     async () => { dispatches++; return new Response(null, { status: 500 }); });
   assert.ok("refused" in await apps.connect(" WHOOP "));
+  assert.ok("refused" in await apps.connect("whoop", undefined, "attempt", "slug"));
   assert.equal(await apps.appOf("WHOOP_GET_RECOVERY"), undefined);
   await assert.rejects(apps.execute("WHOOP_GET_RECOVERY", {}));
   assert.equal((await apps.run({ tool: "WHOOP_GET_RECOVERY", arguments: {} })).ok, false);
@@ -562,7 +563,7 @@ test("a WHOOP toolkit returned by Composio stays out of the catalog, connections
       results: [{ primary_tool_slugs: ["WHOOP_LIST_SLEEP", "GMAIL_FETCH_EMAILS"] }],
       toolkit_connection_statuses: [{ toolkit: "whoop", has_active_connection: false }],
     });
-    if (path.endsWith("/connected_accounts")) return Response.json({ items: kits.map((toolkit) => ({ toolkit, id: toolkit.slug, status: "ACTIVE" })) });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: kits.map((toolkit) => ({ toolkit, id: toolkit.slug, user_id: "owner", status: "ACTIVE" })) });
     assert.ok(path.endsWith("/toolkits"));
     return Response.json({ items: kits });
   };
@@ -573,6 +574,9 @@ test("a WHOOP toolkit returned by Composio stays out of the catalog, connections
   assert.deepEqual((await apps.connected()).map((app) => app.slug), ["gmail"]);
   assert.deepEqual((await apps.list()).map((app) => app.slug), ["gmail"]);
   assert.deepEqual(await apps.activeAccounts(), [{ app: "gmail", id: "gmail" }]);
+  assert.deepEqual((await apps.list("accounts")).map((app) => app.slug), ["gmail"]);
+  assert.deepEqual((await apps.list("home")).map((app) => app.slug), ["gmail"]);
+  assert.deepEqual((await apps.removalInventory()).apps.map((app) => app.slug), ["gmail"]);
   const tools = await apps.find("fixture");
   assert.match(tools, /GMAIL_FETCH_EMAILS/);
   assert.doesNotMatch(tools, /whoop/i);
