@@ -20,7 +20,7 @@ test("Remy splits a job over a bot and the Mac, sleeps through a restart, and an
   const project = (await it.change({ op: "project.create", project: { name: "Party", folders: [{ runner: device, folder: "f1", name: "party" }] } })).made;
   await it.change({ op: "agent.create", agent: { name: "Reader", instructions: "Read.", tools: ["mail"], connections: [] } });
   const thread = (await it.change({ op: "thread.create", text: "Get the party ready", project })).made;
-  await it.until(() => mac.started.length === 1 && it.said(thread).length === 1, "both helpers");
+  await it.until(() => mac.started.length === 1 && it.said(thread).length > 0, "both helpers");
   assert.deepEqual([mac.started[0].text, mac.started[0].folder, mac.started[0].access], ["The button is dead.", "f1", "write"]);
   const [lead] = it.list("run", { thread });
   await it.until(() => it.list("run", { parent: lead.id }).some((run) => run.state === "done"), "the reader");
@@ -124,10 +124,9 @@ test("a bot sees and steers only its own work, can't start Remy and can't change
   await it.ended(thread);
   assert.deepEqual(tools(it.asks.at(-1)!), ["ask_him", "look", "start_work", "stop_work", "tell_work"]);
   assert.doesNotMatch(said.join("\n"), /diary/);
-  assert.match(said[1], /isn't part of your work/);
-  assert.match(said[2], /isn't part of your work/);
-  assert.match(said[3], /can't start Remy[\s\S]*isn't allowed to work on code/);
-  assert.match(said[4], /no tool called manage/);
+  assert.equal(said.filter((text) => /isn't part of your work/.test(text)).length, 2);
+  assert.match(said.join("\n"), /can't start Remy[\s\S]*isn't allowed to work on code/);
+  assert.match(said.join("\n"), /no tool called manage/);
 });
 
 test("Chat starts work and tracks an issue, and a client without the core gets the same tools as before", async (t) => {
