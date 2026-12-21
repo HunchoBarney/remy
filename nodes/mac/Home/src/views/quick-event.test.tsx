@@ -228,6 +228,34 @@ it("does not send a preview with a title the writer would clip", async () => {
   expect(document.body.textContent).toContain("200")
 })
 
+it("does not send an event that starts in or spans the repeated fall-back hour", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { enter, confirm, creates } = await open()
+    enter("Guitar lesson Friday at 3 for 3 hours")
+    const set = (name: string, value: string) => act(() => {
+      const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`)!
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    set("Date", "2026-11-01")
+    for (const [time, duration] of [["01:30", "30"], ["00:45", "30"], ["00:30", "180"]]) {
+      set("Time", time)
+      set("Duration", duration)
+      act(() => confirm.click())
+      expect(confirm.disabled).toBe(true)
+      expect(document.body.textContent).toContain("repeated hour")
+    }
+    expect(creates()).toHaveLength(0)
+    set("Time", "02:30")
+    set("Duration", "30")
+    act(() => confirm.click())
+    expect(creates()[0].event).toMatchObject({ start: Date.parse("2026-11-01T02:30:00-08:00"), end: Date.parse("2026-11-01T03:00:00-08:00") })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
 it("preserves the chosen date, time and duration when correcting a title", async () => {
   const { enter, confirm, creates } = await open()
   enter("Gitar lesson Friday at 3")
