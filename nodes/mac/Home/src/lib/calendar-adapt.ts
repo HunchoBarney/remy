@@ -1,6 +1,7 @@
 import type { AgendaItem, CalEvent, CalendarSource, EventDeletion, NewEvent } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
 import type { RemyState } from "@/bridge/client"
+import { cardRef } from "@/lib/card-apply"
 
 type ColorName = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"
 
@@ -29,6 +30,12 @@ export function conferenceProvider(url: string) {
 
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
 
+export function calendarAdd(event: NewEvent, epoch?: string) {
+  const local = event.calendar.startsWith("mac:") || event.calendar === "remy"
+  const key = `manual:${cardRef(event.calendar)}:${event.start}:${cardRef(event.title.trim().toLowerCase())}`
+  return { type: "calendar.create", event, dedupe: true, epoch, ...(!local && { key, recheck: true as const }) } as const
+}
+
 export function todaySchedule({ calendar, connection, errors, stale }: RemyState, now: number) {
   const start = new Date(now).setHours(0, 0, 0, 0)
   const end = new Date(now).setHours(24, 0, 0, 0)
@@ -37,6 +44,7 @@ export function todaySchedule({ calendar, connection, errors, stale }: RemyState
     stale.calendar === undefined && !errors["load-calendar"]
   const holdIssue = !calendar?.checkedAt || now - calendar.checkedAt >= 5 * 60_000
     ? "Refresh today before holding time."
+    : calendar.conflicting ? "Calendar views disagree. Refresh before holding time."
     : !Array.isArray(calendar.incomplete) ? "Today’s coverage isn’t confirmed."
     : calendar.incomplete.length ? `Couldn’t check all events in ${calendar.incomplete.join(", ")}.` : undefined
   const sources = covered ? calendar.calendars.filter(c => c.shown) : []

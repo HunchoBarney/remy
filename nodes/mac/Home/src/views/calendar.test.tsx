@@ -154,7 +154,7 @@ it.each(["ok", "calendar"] as const)("only a matching verified %s confirms the a
   act(() => button("Hold")!.click())
   const { id, event } = creates()[0]
   expect(event).toMatchObject({ start: at(13, 45), end: at(15, 45), calendar: "work" })
-  const made = { verified: true, undo: false, activity: "receipt" }
+  const made = { verified: true, undo: false, activity: "receipt", request: id }
   push({ type: "ok", id: "unrelated", made })
   expect(toast.success).not.toHaveBeenCalled()
   await act(async () => {
@@ -188,7 +188,7 @@ it("requests deduplication and never claims an existing event as a new Hold", as
   push({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
   act(() => button("Hold")!.click())
   expect(creates()[0]).toMatchObject({ dedupe: true, epoch: "first" })
-  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: true, existing: true, undo: false } }) })
+  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: true, existing: true, undo: false, request: creates()[0].id } }) })
   expect(toast).toHaveBeenCalledWith(expect.stringContaining("already exists"))
   expect(toast.success).not.toHaveBeenCalled()
 })
@@ -227,6 +227,36 @@ it("uses one operation identity across windows for the same destination and inte
   expect(keys[0]).toEqual(keys[1])
 })
 
+it("keeps the same cloud claim across a timeout and a completed account lookup", async () => {
+  const { button, creates, push, answer, reads } = open([])
+  act(() => button("Hold")!.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  expect(creates()).toHaveLength(1)
+  push({ type: "settings", settings: { account_key: "resolved", hotkey: "", apps: [] } })
+  answer(reads().at(-1)!, [])
+  act(() => button("Hold")!.click())
+  expect(creates()[1].key).toBe(creates()[0].key)
+  expect(creates()[1]).toMatchObject({ recheck: true })
+})
+
+it.each([undefined, "previous"])("does not claim a historical cloud receipt (%s)", async request => {
+  const { button, creates, push, reads } = open([])
+  act(() => button("Hold")!.click())
+  await act(async () => push({ ...reads()[0], type: "calendar", id: creates()[0].id, events: [], calendars: [work],
+    made: { activity: "old", verified: true, undo: false, request } }))
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("Not confirmed"))
+})
+
+it("uses the synchronous Mac duplicate check instead of replaying yesterday's receipt", () => {
+  const { button, creates, client, push, reads } = open([])
+  act(() => client.refreshCalendar())
+  push({ ...reads().at(-1)!, type: "calendar", events: [], calendars: [{ ...work, id: "mac:home", source: "mac" }], incomplete: [] })
+  act(() => button("Hold")!.click())
+  expect(creates()[0].dedupe).toBe(true)
+  expect(creates()[0].key).toBeUndefined()
+})
+
 it("requires an explicit current coverage check, not an old Brain or truncated source", () => {
   const { client, reads, push, button, el, answer } = open([])
   expect(reads()[0]).toMatchObject({ check_today: true })
@@ -253,6 +283,45 @@ it("a newly visible conflict invalidates the earlier Hold even if it came from t
   answer(reads().at(-1)!, [review])
   expect(button("Hold")).toBeUndefined()
   expect(reads().at(-1)!.from).toBe(at(0))
+  answer(reads().at(-1)!, [])
+  expect(button("Hold")).toBeUndefined()
+  expect(button("Refresh")).toBeDefined()
+})
+
+it("retains a grid-first conflict across a slow checked response and navigation", () => {
+  const { client, button, answer, reads } = open([])
+  act(() => client.refreshCalendar())
+  const older = reads().at(-1)!
+  act(() => client.browseCalendar(at(-24), at(144)))
+  answer(reads().at(-1)!, [review])
+  act(() => button("Next week")!.click())
+  answer(older, [])
+  expect(button("Hold")).toBeUndefined()
+  act(() => client.refreshCalendar())
+  answer(reads().at(-2)!, [review])
+  expect(button("Join")).toBeDefined()
+  expect(button("Hold")).toBeDefined()
+})
+
+it("does not renew coverage with an unrelated same-range reply", () => {
+  const { button, reads, answer } = open([])
+  act(() => vi.advanceTimersByTime(305_000))
+  answer({ ...reads()[0], id: "unrelated" }, [])
+  expect(button("Hold")).toBeUndefined()
+})
+
+it("refreshes but never announces a late calendar success after a timeout", async () => {
+  const { button, creates, push, reads, answer } = open([])
+  act(() => button("Hold")!.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  answer(reads().at(-1)!, [])
+  const count = reads().length
+  const { id } = creates()[0]
+  push({ ...reads()[0], type: "calendar", id, events: [], calendars: [work], made: { activity: "late", verified: true, undo: false, request: id } })
+  expect(reads()).toHaveLength(count + 1)
+  expect(creates()).toHaveLength(1)
+  expect(button("Hold")).toBeUndefined()
+  expect(toast.success).not.toHaveBeenCalled()
 })
 
 it("keeps card receipts but checks both ranges when a card creates an event elsewhere", async () => {

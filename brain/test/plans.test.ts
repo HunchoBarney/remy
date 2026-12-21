@@ -609,6 +609,26 @@ test("a failed prep search is tried again after an hour, not on every calendar r
   assert.equal(searches(), 2);
 });
 
+test("Home can RSVP to an invite seen only by the checked today read", async () => {
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "meeting", summary: "Planning", start: { dateTime: new Date(NOW).toISOString() },
+      end: { dateTime: new Date(NOW + HOUR).toISOString() }, attendees: [{ email: "me@example.com", self: true, responseStatus: "needsAction" },
+        { email: "organizer@example.com", organizer: true, responseStatus: "accepted" }] }] },
+    GOOGLECALENDAR_PATCH_EVENT: { response_data: { id: "meeting", attendees: [{ self: true, responseStatus: "accepted" }] } },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { say, sent } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "calendar.get", id: "today", from: NOW, to: NOW + DAY, check_today: true });
+    const [event] = sent.pop().events;
+    await say({ type: "event.rsvp", id: "answer", event: event.id, answer: "yes" });
+    const answer = sent.find((reply) => reply.id === "answer");
+    assert.equal(answer.type, "calendar", answer.error);
+    assert.deepEqual(fake.executed.find((call) => call.tool_slug === "GOOGLECALENDAR_PATCH_EVENT")?.arguments,
+      { calendar_id: "me@example.com", event_id: "meeting", rsvp_response: "accepted" });
+  });
+});
+
 test("an RSVP tap answers the invite in Google Calendar or Outlook as the person, refreshes the calendar, and clears the feed's invite", async (t) => {
   t.mock.method(Date, "now", () => NOW);
   const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
@@ -913,6 +933,38 @@ test("KAR-319: with no calendar app connected a voice add goes to the Mac's Cale
   assert.equal(await say(addEvent, { title: "Haircut", start: "2026-11-27T15:00:00-08:00" }), 'Added "Haircut" to your calendar for Fri 3 pm.');
   assert.equal(fake.executed.filter((call) => call.tool_slug === "GOOGLECALENDAR_CREATE_EVENT").length, 1);
   assert.equal(sent.length, 2);
+});
+
+test("an explicit Hold rechecks a verified claim after deletion without replaying the previous receipt", async () => {
+  const { sent, say } = home();
+  const event = { calendar: "remy", title: "Focus", start: FRIDAY, end: FRIDAY + HOUR };
+  const hold = { type: "calendar.create", event, dedupe: true, key: "manual:focus", recheck: true };
+  await say({ type: "calendar.get", id: "week", from: NOW, to: NOW + 7 * DAY });
+  await say({ ...hold, id: "first" });
+  const first = sent.find((reply) => reply.id === "first").made;
+  await say({ ...hold, id: "repeat" });
+  const repeat = sent.find((reply) => reply.id === "repeat").made;
+  assert.equal(repeat.existing, true);
+  await say({ type: "activity.undo", id: "delete", activities: [first.activity] });
+  assert.deepEqual(sent.find((reply) => reply.id === "delete").undone, [first.activity]);
+  await say({ ...hold, id: "again" });
+  const again = sent.find((reply) => reply.id === "again");
+  assert.notEqual(again.made.activity, first.activity);
+  assert.equal(again.made.request, "again");
+  assert.equal(again.made.verified, true);
+  assert.equal(again.events.filter((row: { title: string }) => row.title === "Focus").length, 1);
+});
+
+test("a new tap cannot override a pending or unverified calendar claim", async () => {
+  const { sent, say, sql } = home();
+  const event = { calendar: "remy", title: "Focus", start: FRIDAY, end: FRIDAY + HOUR };
+  for (const key of ["pending", "unverified"]) {
+    const receipt = key === "pending" ? key : JSON.stringify({ verified: false, activity: "old", undo: false });
+    sql.exec("INSERT INTO card_receipts (key, at, receipt) VALUES (?, ?, ?)", key, Date.now(), receipt);
+    await say({ type: "calendar.create", id: key, event, dedupe: true, key, recheck: true });
+    assert.equal(sent.find((reply) => reply.id === key).type, "error");
+  }
+  assert.equal(sql.exec("SELECT id FROM remy_events").toArray().length, 0);
 });
 
 test("a card's yes adds to Remy's calendar once, and its Undo takes back exactly what it added within a day", async () => {

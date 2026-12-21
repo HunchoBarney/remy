@@ -552,7 +552,7 @@ export class Calendar {
         onFresh ? (read) => { page = read; } : undefined, incomplete && (() => incomplete.add(calendar.source)));
       return google ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
     };
-    if (incomplete) return load();
+    if (incomplete) return this.cache.read(`${eventKey(calendar.source, google)}${id}:today:${from}`, load, 0);
     return this.cache.read(`${eventKey(calendar.source, google)}${id}:${from}:${to}`, load, FEED_CACHE_MS, () => {
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();

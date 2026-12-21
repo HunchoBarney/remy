@@ -482,17 +482,18 @@ export class MockBrain implements Bridge {
   private cardMade = new Map<string, string>()
 
   /** A card's calendar add, answered the way each half answers it: the Mac with its event id, the brain with an activity id. */
-  private cardEvent(id: string, fields: NewEvent) {
+  private cardEvent(id: string, fields: NewEvent, recheck = false) {
     const d = this.data
     const mac = fields.calendar.startsWith("mac:")
-    const same = d.events.find((e) => e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
-    if (same) return this.emit({ type: "ok", id, made: { ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
+    const same = d.events.find((e) => e.calendar === fields.calendar && e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
+    const receipt = recheck ? { request: id } : {}
+    if (same) return this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
     const event: CalEvent = { ...fields, id: `${mac ? "mac:" : ""}ev-${clock()}-${Math.random().toString(36).slice(2, 6)}` }
     d.events = [...d.events, event]
     const activity = `a-${event.id}`
     this.cardMade.set(activity, event.id)
     this.addActivity({ id: activity, at: clock(), app: mac ? "Calendar" : "Remy", text: `Added “${event.title}”`, undoable: false, verified: true })
-    this.emit({ type: "ok", id, made: { ...(mac ? { id: event.id } : {}), activity, verified: true, undo: true } }, 220)
+    this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: event.id } : {}), activity, verified: true, undo: !recheck } }, 220)
     this.emitCalendar(undefined, 0)
   }
 
@@ -1027,7 +1028,7 @@ export class MockBrain implements Bridge {
         d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
         return this.emitCalendar(message.id, 80)
       case "calendar.create": {
-        if (message.dedupe) return this.cardEvent(message.id, message.event)
+        if (message.dedupe) return this.cardEvent(message.id, message.event, message.recheck)
         const event: CalEvent = { ...message.event, id: `${message.event.calendar.startsWith("mac:") ? "mac:" : ""}ev-${clock()}` }
         d.events = [...d.events, event]
         this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: false, verified: true })

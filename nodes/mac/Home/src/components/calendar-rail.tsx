@@ -8,9 +8,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { clock as timeOf, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
-import { focusGaps, href, todaySchedule } from "@/lib/calendar-adapt"
-import { cardRef, pickCalendar } from "@/lib/card-apply"
-import { homeKey } from "@/bridge/snapshot"
+import { calendarAdd, focusGaps, href, todaySchedule } from "@/lib/calendar-adapt"
+import { pickCalendar } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { PressRow, RowActions } from "./press-row"
@@ -54,8 +53,7 @@ export function CalendarRail() {
     if (!calendar || client.state.writing.hold || pickCalendar(current.sources)?.id !== calendar.id ||
         !focusGaps(current).some(gap => gap.start === start && gap.end === end)) return
     const event = { calendar: calendar.id, title: "Focus", start, end }
-    const key = `focus:${cardRef(settings?.account_key || homeKey() || "")}:${cardRef(calendar.id)}:${start}:${end}`
-    const result = await client.write({ type: "calendar.create", event, dedupe: true, key, epoch: settings?.epoch }, "hold", "ok")
+    const result = await client.write(calendarAdd(event, settings?.epoch), "hold", "ok")
     if (settings?.epoch !== client.state.settings?.epoch) return
     if (result?.made?.verified === true && !result.made.existing) {
       toast.success(`Held ${timeOf(start)} for ${span(start, end)} · ${destination}`)

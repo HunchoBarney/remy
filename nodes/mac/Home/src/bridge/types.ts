@@ -203,7 +203,7 @@ export type BrainOut =
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
-  | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string }
+  | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string; recheck?: true }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.update"; id: string; event: CalEvent }
   | { type: "calendar.delete"; id: string; event: EventDeletion }
@@ -278,4 +278,4 @@ export interface CardTask { title: string; due?: number; due_all_day?: boolean; 
 export interface CardStep { id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean; events?: CardEvent[]; task?: CardTask; sources?: { url: string }[] }
 export interface TypedCard { version: 1; type: CardType; title: string; subtitle?: string; facts: CardFact[]; steps: CardStep[]; sources: string[]; ends_at: number }
 /** What one add made: its activity id (and the Mac's item id); `existing` when an identical item was already there, so nothing was added. */
-export interface CardMade { id?: string; activity?: string; existing?: boolean; verified?: boolean; undo: boolean }
+export interface CardMade { id?: string; activity?: string; existing?: boolean; verified?: boolean; undo: boolean; request?: string }
