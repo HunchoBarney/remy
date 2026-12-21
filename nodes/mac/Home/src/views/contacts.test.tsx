@@ -43,7 +43,7 @@ function open() {
   const push = (message: Inbound) => act(() => emit(message))
   const container = document.createElement("div")
   const root = createRoot(container)
-  const opened = vi.fn()
+  const opened = vi.fn((id: string) => client.contacts.select(id))
   client.start()
   push({ type: "connection", state: "online" })
   const feed = { type: "feed" as const, id: sent.find(m => m.type === "feed.get")!.id, contacts: [work], items: [] }

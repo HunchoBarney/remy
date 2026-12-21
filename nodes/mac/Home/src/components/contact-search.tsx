@@ -12,15 +12,15 @@ export function useDirectory() {
   return { ...data, people, contacts }
 }
 
-export function ContactSearch({ query, openContacts, fallback }: { query: string; openContacts?: () => void; fallback?: ReactNode }) {
-  const { people, contacts } = useDirectory()
+export function ContactSearch({ query, openContacts, fallback }: { query: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
+  const { people } = useDirectory()
   if (!query.trim()) return null
   const matches = findContacts(people, query).slice(0, 6)
   if (!openContacts || !matches.length) return fallback ?? null
   return (<>
     <CommandGroup heading="Contacts">
       {matches.map((person, index) => (
-        <CommandItem key={person.id} value={`contact ${index} ${query}`} onSelect={() => { contacts.select(person.id); openContacts() }}>
+        <CommandItem key={person.id} value={`contact ${index} ${query}`} onSelect={() => openContacts(person.id)}>
           <UserRound aria-hidden />
           <span className="truncate">{person.name}</span>
           <span className="ml-auto truncate text-meta text-muted-foreground">{person.subtitle}</span>

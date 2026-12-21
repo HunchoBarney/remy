@@ -407,7 +407,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               ))}
             </CommandGroup>
           )}
-          {query.trim() && <ContactSearch query={query} openContacts={contacts && (() => run(() => setView(contacts.view)))} />}
+          {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
           <CommandGroup heading="Go to">
             {nav.map(({ view: v, label, icon: Icon }, i) => (
               <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>

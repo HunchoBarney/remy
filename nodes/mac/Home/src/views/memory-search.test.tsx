@@ -314,6 +314,24 @@ describe("⌘K search", () => {
     expect(sent.some((m) => m.type === "request" || m.type === "feed.send")).toBe(false)
   })
 
+  it("lists contact matches after Memory, Chat and Inbox, keeps Ask last and selects no contact for a reset Home", () => {
+    const { el, push, sent, client, receive } = mount(<Shell native={false} />)
+    push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+    push({ type: "feed", id: sent.find((m) => m.type === "feed.get")!.id, contacts: [{ app: "gmail", id: "1", name: "Checkout Desk", handle: "desk@example.com", title: "Order", at: 1 }], items: [{ id: "i", title: "Checkout review", app: "slack", kind: "mention", at: 4 }] })
+    push({ type: "turn", turn: { id: "t", conversation: "c", who: "you", text: "Checkout timeline", at: 3 } })
+    const groups = () => [...document.querySelectorAll<HTMLElement>("[cmdk-group]")].filter((group) => group.querySelector("[cmdk-item]")).map((group) => group.querySelector("[cmdk-group-heading]")?.textContent)
+    palette("checkout")
+    expect(groups()).toEqual(["Memory", "Chat", "Inbox", "Contacts", "Ask"])
+    const input = document.querySelector<HTMLInputElement>("[cmdk-input]")!
+    type(input, "desk")
+    expect(groups()).toEqual(["Contacts", "Ask"])
+    const contact = document.querySelector<HTMLElement>("[cmdk-item]")!
+    expect(contact.textContent).toContain("Checkout Desk")
+    act(() => { receive({ type: "snapshot.clear" }); contact.click() })
+    expect(client.contacts.snapshot().focus).toBeUndefined()
+    expect(el.querySelector("[data-shell]")?.getAttribute("data-shell")).toBe("home")
+  })
+
   it("clears a dismissed search and only asks on an intentional selection", () => {
     const { sent } = mount(<Shell native={false} />)
     palette("checkout")
