@@ -19,6 +19,7 @@ const link = z.discriminatedUnion("kind", [
     state: z.enum(["draft", "open", "merged", "closed"]).optional(), checks: z.enum(["pending", "passing", "failing"]).optional(), head: z.string().regex(/^[0-9a-f]{7,64}$/).optional() }),
   z.strictObject({ kind: z.literal("url"), url, title: line(300).optional() }),
 ]);
+const about = z.strictObject({ kind: z.enum(["mail", "event", "thread", "issue", "agent"]), id: line(800), label: z.string().trim().max(500), account: line(200).optional() });
 const issue = z.strictObject({
   title: line(300),
   body: z.string().max(64_000).optional(),
@@ -42,7 +43,7 @@ const agent = z.strictObject({
   effort: effort.optional(),
   project: id.optional(),
   runner: id.optional(),
-  schedule: z.strictObject({ minute: z.number().int().min(0).max(1439), days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(), time_zone: line(80) }).optional(),
+  schedule: z.strictObject({ minute: z.number().int().min(0).max(1439), days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(), time_zone: line(80).refine((zone) => { try { return Boolean(new Intl.DateTimeFormat("en-US", { timeZone: zone })); } catch { return false; } }) }).optional(),
   ask_first: on.optional(),
 });
 const project = z.strictObject({
@@ -58,7 +59,7 @@ const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
 
 const command = z.union([
   z.discriminatedUnion("op", [
-    z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
+    z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
       base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
     z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
     z.strictObject({ op: z.literal("thread.delete"), thread: id }),
@@ -88,7 +89,7 @@ const query = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("sync"), revision: count }),
   z.strictObject({
     op: z.literal("list"), kind, state: z.array(line(20)).max(10).optional(), project: z.string().max(80).optional(), agent: id.optional(), thread: id.optional(),
-    parent: id.optional(), issue: id.optional(), ready: on.optional(), archived: on.optional(), text: line(200).optional(), cursor: line(200).optional(), limit: count.max(200).optional(),
+    parent: id.optional(), issue: id.optional(), ready: on.optional(), archived: on.optional(), about: line(800).optional(), text: line(200).optional(), cursor: line(200).optional(), limit: count.max(200).optional(),
   }),
   z.strictObject({ op: z.literal("read"), kind, id }),
   z.strictObject({ op: z.literal("events"), log: id, run: id.optional(), before: count.optional(), after: count.optional(), limit: count.max(200).optional() }),

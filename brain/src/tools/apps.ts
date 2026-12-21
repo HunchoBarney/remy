@@ -118,6 +118,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         task: { type: "string", description: "For find: what to do, such as \"read my latest emails from Priya\"." },
         tool: { type: "string", description: "For run and scan: the tool's name from find, such as GMAIL_FETCH_EMAILS. For bulk: the tool that changes one item (or a batch of them), such as TODOIST_CLOSE_TASK_V1." },
         arguments: { type: "object", description: "For run and scan: the tool's arguments (for scan, the largest page size it allows). For bulk: the arguments every item shares, such as { rsvp_response: \"accepted\", calendar_id: \"primary\" }." },
+        ...(apps.route ? { account: { type: "string", description: "For run, when he has more than one account in that app: the one to use, as connected names it." } } : {}),
         page_arg: { type: "string", description: "For scan: the argument that takes the next page, from the tool's schema: page_token, pageToken, cursor, after, page or offset." },
         where: { type: "array", items: { type: "object", properties: { path: { type: "string" }, op: { type: "string", enum: ["eq", "ne", "lt", "lte", "gt", "gte", "contains", "exists"] }, value: {} }, required: ["path"] }, description: "For scan and bulk: keep only items where every condition holds, on dotted paths through lists, such as { path: \"due.date\", op: \"lt\", value: \"2026-11-26\" } or { path: \"sender\", op: \"contains\", value: \"doordash\" }." },
         group_by: { type: "string", description: "For scan: a dotted path to count the matches by, such as sender or state.name." },
@@ -199,6 +200,8 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
       }
       case "run": {
         const action: AppAction = { tool: String(args.tool ?? ""), arguments: stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector") };
+        const account = await apps.route?.(action.tool, action.arguments, typeof args.account === "string" ? args.account : undefined);
+        if (account) action.account = account;
         if (mail) {
           const outlook = mail.app === "outlook";
           if (outlook && action.tool === "OUTLOOK_GET_MESSAGE" && action.arguments.message_id === mail.message) {
