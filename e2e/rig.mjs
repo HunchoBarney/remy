@@ -5,10 +5,11 @@ import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { install, repo, startCloud } from "./lib/cloud.mjs"
+import { install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
 import { Mac } from "./lib/mac.mjs"
 import { makeModel } from "./lib/model.mjs"
+import { makeLive, makeTwilio } from "./lib/phone.mjs"
 import { makeServices } from "./lib/services.mjs"
 
 const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
@@ -21,16 +22,30 @@ export function buildHome() {
   return out
 }
 
+async function startPhone(brain, options, log) {
+  const require = wranglerRequire()
+  const { WebSocketServer, WebSocket } = require("ws")
+  const { fetch } = require("miniflare")
+  const live = makeLive({ WebSocketServer })
+  await live.ready
+  const twilio = makeTwilio({ brain: () => brain, WebSocket, log, ...options })
+  return {
+    live, twilio, brainVars: { PHONE: "on", TWILIO_ACCOUNT_SID: twilio.account.sid, TWILIO_AUTH_TOKEN: twilio.account.token, TWILIO_NUMBER: twilio.account.number, PHONE_SECRET: "rig-phone-secret-".repeat(3) },
+    liveSocket: () => fetch(live.url() + "/v1/live/sessions", { headers: { upgrade: "websocket" } }),
+  }
+}
+
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, phone: phoneOptions, brainVars, keysVars } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
-  const services = await makeServices({ model, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...brainVars }, keysVars })
+  const phone = phoneOptions && await startPhone(cloudURL, phoneOptions === true ? {} : phoneOptions, log)
+  const services = await makeServices({ model, phone, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...phone?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, ...(phone ? { brainTier: "developer" } : {}) })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
@@ -49,16 +64,22 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     if (made.status !== 201) throw new Error("no invite: " + made.text)
     return made.json
   }
+  /** The phone line is the owner's alone, so a rig with a phone signs in as him. */
+  const ownerCode = async () => {
+    const made = await cloud.admin("/admin/owner-code", { method: "POST", body: {} })
+    if (!made.json?.code) throw new Error("no owner code: " + made.text)
+    return { code: made.json.code, account: { id: "owner" } }
+  }
   let mac = makeMac("mac", { port })
   const rig = {
-    dir, cloud, services, model, opened, invite, makeMac, get mac() { return mac }, get url() { return mac.url },
+    dir, cloud, services, model, opened, invite, phone, makeMac, get mac() { return mac }, get url() { return mac.url },
     onOpen: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     fault: (match, options) => { const one = { match, ...options }; services.faults.push(one); return () => services.faults.splice(services.faults.indexOf(one), 1) },
     async restart() { await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
-    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save() },
+    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save(); phone?.live.stop() },
   }
   if (signIn && !mac.saved.signedIn) {
-    const { code: ticket, account } = await invite()
+    const { code: ticket, account } = await (phone ? ownerCode() : invite())
     await mac.signIn(ticket)
     rig.account = account.id
   } else rig.account = mac.saved.accountID
