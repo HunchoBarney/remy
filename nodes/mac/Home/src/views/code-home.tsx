@@ -52,7 +52,10 @@ function Row({ thread, name, openCode, client = codeClient }: Props & { thread: 
       }}>
         <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><CodeXml className="size-4 text-muted-foreground" /></span>
         <div className="min-w-0 flex-1">
-          <p className="flex items-baseline gap-1.5 text-small text-muted-foreground"><span className="truncate">{meta}</span></p>
+          <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
+            <span className="truncate">{name}</span><span className="text-faint">·</span>
+            <span className="truncate">{label}{client.getSnapshot().offline && " · Offline"}</span>
+          </p>
           <p className="mt-0.5 truncate text-body font-medium">{thread.title}</p>
         </div>
         {sectionFor(thread) !== "ready" && thread.status !== "stopping" &&
