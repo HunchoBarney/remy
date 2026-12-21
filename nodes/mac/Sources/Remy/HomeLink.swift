@@ -184,9 +184,9 @@ final class HomeLink {
 
     // MARK: from the Mac
 
-    private func retireConfirmations() {
+    private func clearConfirmations(stopped: Bool) {
         for (id, card) in confirmations {
-            retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            if stopped { retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue }
             window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
         }
         confirmations.removeAll()
@@ -195,7 +195,7 @@ final class HomeLink {
     func connected(_ up: Bool) {
         if !up {
             features = nil
-            retireConfirmations()
+            clearConfirmations(stopped: false)
             typed = typed.filter { $0.value != .mailOffer }
         }
         if up { retryAt = nil }
@@ -499,7 +499,7 @@ final class HomeLink {
             typed[request] = .home
             answer?(request, yes)
         case "stop":
-            if brain.appOnly, message["run"] as? String == nil { retireConfirmations() }
+            if brain.appOnly, message["run"] as? String == nil { clearConfirmations(stopped: true) }
             stop?(message["run"] as? String)
             ok(id)
         case "voice.start":

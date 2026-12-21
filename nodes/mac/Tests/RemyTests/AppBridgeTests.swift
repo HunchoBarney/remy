@@ -146,7 +146,12 @@ final class AppBridgeTests: XCTestCase {
         for id in ["a", "b"] {
             let card: JSONValue = .object(["type": .string("confirm"), "id": .string(id), "prompt": .string("Delete?"), "expires_at": .number(expires)])
             home.fromBrain(card)
-            if id == "a" { home.window.onMessage?(["type": "stop", "run": "other"]) }
+            if id == "a" {
+                home.window.onMessage?(["type": "stop", "run": "other"])
+                home.connected(false)
+                home.connected(true)
+                home.fromBrain(card)
+            }
             else {
                 home.window.onMessage?(["type": "stop"])
                 home.fromBrain(card)

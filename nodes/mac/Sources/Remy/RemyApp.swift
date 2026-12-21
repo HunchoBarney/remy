@@ -27,6 +27,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
         if CommandLine.arguments.contains("--onboarding-shots") || CommandLine.arguments.contains("--onboarding-film") { OnboardingHarness.run(CommandLine.arguments) }
+        if Bundle.main.bundleIdentifier == "dev.remy.app-only-check", CommandLine.arguments.contains("--offscreen") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let delegate = RemyApp()
+            app.delegate = delegate
+            withExtendedLifetime(delegate) { app.run() }
+            return
+        }
         #endif
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
