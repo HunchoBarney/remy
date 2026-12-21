@@ -6,7 +6,7 @@ import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
+import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
@@ -3574,7 +3574,11 @@ export class Home extends DurableObject<Env> {
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
-        return this.local(action, { home, apps: apps as unknown as ComposioApps, signal }) ?? apps.run(action, signal);
+        const by = { agent: job.agent.id, name: job.agent.name, thread: job.run.thread, why: job.run.title };
+        const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by) }) ?? apps.run(action, signal));
+        const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);
+        if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
+        return result;
       },
       wait: (work) => this.ctx.waitUntil(work),
       wake: (at) => {
@@ -3588,6 +3592,15 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  /** An agent's change in one of his apps, done or not, for What Remy did. */
+  private agentDid(id: string, action: AppAction, app: App, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: { agent: string; name: string; thread: string; why: string }): void {
+    this.agentActivity({ id, at: Date.now(), ...receipt(action, app, result) }, by);
+  }
+
+  private agentActivity(item: ActivityItem, { agent, thread }: { agent: string; thread: string }): void {
+    for (const ws of this.coreSockets()) this.pushToSocket(ws, JSON.stringify({ type: "activity", item: { ...item, agent, thread } }));
+  }
+
   private runnerSocket(runner: string): WebSocket | undefined {
     return this.ctx.getWebSockets().find((ws) => this.reachable(ws) && attached(ws).runner === runner);
   }
@@ -3596,14 +3609,12 @@ export class Home extends DurableObject<Env> {
     return !(ws.readyState >= 2) && !this.droppedSockets.has(ws) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws);
   }
 
+  private coreSockets(): WebSocket[] {
+    return this.wiped ? [] : this.ctx.getWebSockets().filter((ws) => attached(ws).core && this.mayApprove(ws) && this.reachable(ws));
+  }
+
   private *coreWindows(): Iterable<CoreWindow> {
-    if (this.wiped) return;
-    for (const ws of this.ctx.getWebSockets()) {
-      const { core, coreLogs = [] } = attached(ws);
-      if (core && this.mayApprove(ws) && this.reachable(ws)) {
-        yield { logs: coreLogs, send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
-      }
-    }
+    for (const ws of this.coreSockets()) yield { logs: attached(ws).coreLogs ?? [], send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
   }
 
   private async coreMessage(ws: WebSocket, message: CoreInbound): Promise<void> {
