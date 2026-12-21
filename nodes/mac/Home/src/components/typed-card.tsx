@@ -7,6 +7,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
 import { afterUndo, applyCard, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { openDetail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -32,7 +33,7 @@ export function appliedLine(applied: Applied): string {
     .filter(Boolean).join(" · ") || "Nothing was added"
 }
 
-function Facts({ card }: { card: TypedCard }) {
+function Facts({ card, suggestion }: { card: TypedCard; suggestion: string }) {
   return (
     <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-0.5 text-small">
       {card.facts.slice(0, 6).map((fact, n) => (
@@ -41,7 +42,7 @@ function Facts({ card }: { card: TypedCard }) {
           <dd className="min-w-0 wrap-anywhere text-pretty">
             {fact.quote ? (
               <Tooltip>
-                <TooltipTrigger asChild><span className="cursor-default underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2">{fact.value}</span></TooltipTrigger>
+                <TooltipTrigger className="relative z-[2] text-left underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2" onClick={() => openDetail({ kind: "suggestion", id: suggestion })}>{fact.value}</TooltipTrigger>
                 <TooltipContent className="max-w-72 text-pretty">From the email: “{fact.quote}”</TooltipContent>
               </Tooltip>
             ) : fact.url ? (
@@ -111,7 +112,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
         <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{label}<span className="text-faint">·</span><Mail className="size-3 shrink-0" aria-hidden />{appName(app)}</p>
         <p className="mt-1.5 pr-14 text-body font-medium wrap-anywhere text-pretty">{card.title}</p>
         {card.subtitle && <p className="mt-0.5 text-small text-muted-foreground wrap-anywhere text-pretty">{card.subtitle}</p>}
-        <Facts card={card} />
+        <Facts card={card} suggestion={s.id} />
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {applied ? (
             <ul className="grid gap-1 @[640px]/home:grid-cols-2" aria-label="What Remy added">

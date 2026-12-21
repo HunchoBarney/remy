@@ -6,6 +6,7 @@ import { QRCodeSVG } from "qrcode.react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppLogo } from "@/components/app-logo"
+import { StuckRunActions } from "@/components/cards"
 import { CuaCursor } from "@/components/cua-cursor"
 import { InlineError } from "@/components/inline-error"
 import { DeviceShape } from "@/components/device-shape"
@@ -155,13 +156,7 @@ export function RunLine({ run }: { run: Run }) {
         {!run.stuck && <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
       </div>
       {reason && <p className="mt-1 ml-6 line-clamp-3 text-small text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
-      {run.stuck && (
-        <div className="mt-2 ml-6 flex flex-wrap gap-1.5">
-          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
-          <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask("Try another way: " + run.title)}>Try another way</Button>
-          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
-        </div>
-      )}
+      {run.stuck && <StuckRunActions run={run} className="ml-6" />}
       <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
     </div>
   )

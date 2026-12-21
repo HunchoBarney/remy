@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
-import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
@@ -22,6 +22,7 @@ import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
@@ -35,21 +36,41 @@ const later = {
 }
 const CalendarView = lazy(later.calendar)
 const DevicesView = lazy(later.devices)
-const Memory = lazy(later.memory)
+const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
+const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
+const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
+const contacts = Object.values(import.meta.glob<{ ContactsView: ComponentType }>("./views/contacts.tsx")).at(0)
+const Memory = lazy<ComponentType<{ openCode?: () => void; target?: { id: string } }>>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
+const Code = code && lazy(async () => ({ default: (await code()).CodeView }))
+const Bots = bots && lazy(async () => ({ default: (await bots()).BotsView }))
+const Contacts = contacts && lazy(async () => ({ default: (await contacts()).ContactsView }))
+const ChatView: ComponentType<{ openCode: () => void }> = Chat
 
-export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "devices" | "memory" | "activity" | "settings"
+export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
 
 const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "home", label: "Home", icon: House },
+  { view: "chat", label: "Chat", icon: MessageCircle },
+  { view: "code", label: "Code", icon: CodeXml },
+  { view: "memory", label: "Notes & Memory", icon: NotebookText },
   { view: "calendar", label: "Calendar", icon: CalendarDays },
+  { view: "bots", label: "Bots", icon: Bot },
+  { view: "contacts", label: "Contacts", icon: BookUser },
   { view: "tasks", label: "Tasks", icon: ListChecks },
   { view: "inbox", label: "Inbox", icon: Inbox },
-  { view: "chat", label: "Chat", icon: MessageCircle },
-  { view: "devices", label: "Devices", icon: MonitorSmartphone },
-  { view: "memory", label: "Memory", icon: NotebookText },
   { view: "activity", label: "Activity", icon: History },
+  { view: "devices", label: "Devices", icon: MonitorSmartphone },
   { view: "settings", label: "Settings", icon: Settings2 },
 ]
+
+function Unavailable({ name, back }: { name: string; back: () => void }) {
+  return (
+    <div className="flex flex-1 flex-col items-start gap-2 px-5 py-4 text-body">
+      <p>{name} isn’t available in this build.</p>
+      <Button size="sm" variant="secondary" onClick={back}>Back to Home</Button>
+    </div>
+  )
+}
 
 function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
   const { connection } = useRemyState()
@@ -101,7 +122,7 @@ function useSidebar() {
     try { localStorage.setItem(STORED, pref ? "expanded" : "collapsed") } catch { /* private mode */ }
     setPref(!pref)
   }
-  return { collapsed, toggle }
+  return { collapsed, toggle, narrow, setPeek }
 }
 
 /** Labels leave before the sidebar narrows and come back once it has opened, so no text is squeezed. */
@@ -115,10 +136,9 @@ function useMotions(reduce: boolean) {
 
 function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (view: View) => void; openApps: () => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
-  const { tasks, feed, confirms } = useRemyState()
+  const { feed, confirms, stale } = useRemyState()
   const m = useMotions(Boolean(useReducedMotionConfig()))
-  const end = new Date(); end.setHours(23, 59, 59, 999)
-  const badge: Partial<Record<View, number>> = { tasks: tasks?.tasks.filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).length, inbox: feed.length + confirms.length }
+  const decisions = confirms.length + (stale.feed === undefined ? feed.filter(f => !f.bundle && f.kind !== "waiting" && f.kind !== "promised" && f.kind !== "due" && f.reply_expected !== false).length : 0)
   const label = { initial: false as const, animate: { opacity: collapsed ? 0 : 1 }, transition: collapsed ? m.hide : m.show }
   return (
     <motion.aside
@@ -129,22 +149,27 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       className="relative flex shrink-0 flex-col overflow-hidden"
     >
       <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
-      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px]">
+      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px] [@media(max-height:600px)]:hidden">
         <RemyMark size={26} className="shrink-0" />
         <motion.span {...label} className="font-heading text-[15px] font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
       </div>
-      <nav className="flex flex-col gap-0.5 px-2" aria-label="Sections">
+      <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Sections">
         {nav.map(({ view: v, label: name, icon: Icon }, i) => {
-          const count = badge[v]
+          const count = v === "inbox" ? decisions : 0
+          const shortcut = i < 9 ? `⌘${i + 1}` : ""
           const item = (
             <button
               key={v}
               onClick={() => go(v)}
               aria-current={view === v ? "page" : undefined}
-              aria-label={collapsed && count ? `${name}, ${count}` : name}
-              title={collapsed ? undefined : `${name} (⌘${i + 1})`}
+              aria-label={name}
+              data-decisions={count || undefined}
+              aria-description={count ? `${count} decisions` : undefined}
+              title={collapsed ? undefined : shortcut ? `${name} (${shortcut})` : name}
               className={cn(
                 "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors duration-150 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                "shrink-0",
+                (v === "activity" || v === "tasks") && "mt-2",
                 view === v && "text-sidebar-foreground"
               )}
             >
@@ -155,7 +180,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               {count ? <motion.span initial={false} animate={{ opacity: collapsed ? 1 : 0, scale: collapsed ? 1 : 0.5 }} transition={collapsed ? m.show : m.hide} className="absolute top-[7px] left-[25px] size-[7px] rounded-full bg-coral shadow-[0_0_0_1.5px_var(--sidebar)]" aria-hidden /> : null}
             </button>
           )
-          return collapsed ? <Tip key={v} label={`${name}${count ? ` · ${count}` : ""}  ⌘${i + 1}`}>{item}</Tip> : item
+          return collapsed ? <Tip key={v} label={`${name}${count ? ` · ${count}` : ""}  ${shortcut}`}>{item}</Tip> : item
         })}
       </nav>
       <div className="mt-auto p-2">
@@ -169,16 +194,18 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
   )
 }
 
-const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks: "Tasks", inbox: "Inbox", chat: "Chat", devices: "Devices", memory: "Memory", activity: "Activity", settings: "Settings" }
+const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
 
-export function Shell({ native }: { native: boolean }) {
+export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
   const client = useClient()
   const { learning, link, quick, settings, paused, appOnly } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
+  const sidebar = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
   const openSettings = (section?: SettingsSection) => {
+    sidebar.setPeek(false)
     if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
     setView("settings")
   }
@@ -187,9 +214,21 @@ export function Shell({ native }: { native: boolean }) {
   const [palette, setPalette] = useState(false)
   const [feedback, setFeedback] = useState(false)
   const [query, setQuery] = useState("")
-  const sidebar = useSidebar()
+  const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
+  const sidebarButton = useRef<HTMLButtonElement>(null)
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
+
+  useLayoutEffect(() => {
+    sidebar.setPeek(false)
+  }, [view, nativeViewRevision, palette, sidebar.setPeek])
+
+  useLayoutEffect(() => {
+    if (!overlay || !root) return
+    const trigger = sidebarButton.current
+    root.querySelector<HTMLElement>("aside nav [aria-current=page]")?.focus()
+    return () => trigger?.focus({ preventScroll: true })
+  }, [overlay, root])
 
   useEffect(() => {
     const load = () => Object.values(later).forEach((view) => void view())
@@ -207,7 +246,7 @@ export function Shell({ native }: { native: boolean }) {
       const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; offer?: string; revision?: number }>
       if (detail?.type !== "navigate") return
       if (detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
-      else if (detail.view === "home" || detail.view === "chat" || detail.view === "activity") setView(detail.view)
+      else if (nav.some(item => item.view === detail.view)) setView(detail.view)
       else return
       if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
       setNativeViewRevision(detail.revision)
@@ -222,13 +261,17 @@ export function Shell({ native }: { native: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && sidebar.narrow && !sidebar.collapsed && !palette && (!e.defaultPrevented || e.target === sidebarButton.current)) {
+        sidebar.toggle()
+        return
+      }
       if (!e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented || e.isComposing) return
       const inDialog = Boolean((e.target as Element | null)?.closest?.("[role=dialog],[role=alertdialog]"))
       if (e.key === "k" && !e.ctrlKey && (palette || !inDialog)) { e.preventDefault(); setPalette((o) => !o); return }
       if (inDialog) return
       if (e.ctrlKey && e.code === "KeyS") { e.preventDefault(); sidebar.toggle(); return }
       const n = Number(e.key)
-      if (!e.ctrlKey && n >= 1 && n <= nav.length) { e.preventDefault(); setView(nav[n - 1].view) }
+      if (!e.ctrlKey && n >= 1 && n <= 9) { e.preventDefault(); if (sidebar.narrow && !sidebar.collapsed) sidebar.toggle(); setView(nav[n - 1].view) }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
@@ -251,11 +294,14 @@ export function Shell({ native }: { native: boolean }) {
   }, [link])
 
   const run = (fn: () => void) => { setPalette(false); setQuery(""); fn() }
+  const openCode = () => setView("code")
+  const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
 
   return (
-    <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
+    <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
       {dither && <HomeDither />}
-      <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
+      {overlay && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={sidebar.toggle} />}
+      <Sidebar view={view} go={(to) => { if (sidebar.narrow && !sidebar.collapsed) sidebar.toggle(); setView(to) }} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
           <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
@@ -265,11 +311,11 @@ export function Shell({ native }: { native: boolean }) {
       )}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
+          <Button ref={sidebarButton} variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
         </TooltipTrigger>
         <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
       </Tooltip>
-      <main className="relative isolate flex min-w-0 flex-1 flex-col">
+      <main inert={overlay} className="relative isolate flex min-w-0 flex-1 flex-col">
         <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
@@ -283,13 +329,16 @@ export function Shell({ native }: { native: boolean }) {
               key={view}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
+              {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
-              {view === "chat" && <Chat />}
+              {view === "chat" && <ChatView openCode={openCode} />}
+              {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
+              {view === "bots" && <Suspense>{Bots ? <Bots openCode={openCode} openChat={() => setView("chat")} /> : unavailable}</Suspense>}
+              {view === "contacts" && <Suspense>{Contacts ? <Contacts /> : unavailable}</Suspense>}
               {view === "devices" && <Suspense><DevicesView /></Suspense>}
-              {view === "memory" && <Suspense><Memory /></Suspense>}
+              {view === "memory" && <Suspense><Memory openCode={openCode} /></Suspense>}
               {view === "activity" && <Activity />}
               {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
             </div>
@@ -307,7 +356,7 @@ export function Shell({ native }: { native: boolean }) {
           <CommandGroup heading="Go to">
             {nav.map(({ view: v, label, icon: Icon }, i) => (
               <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>
-                <Icon /> {label} <CommandShortcut>⌘{i + 1}</CommandShortcut>
+                <Icon /> {label} {i < 9 && <CommandShortcut>⌘{i + 1}</CommandShortcut>}
               </CommandItem>
             ))}
           </CommandGroup>

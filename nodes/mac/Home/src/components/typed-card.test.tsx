@@ -42,6 +42,15 @@ async function written(s: Suggestion, exact: boolean) {
 }
 
 describe("a typed card shows what its yes writes (KAR-376)", () => {
+  it("keeps quoted facts above the detail target and shows their source on focus", async () => {
+    const s = mockCardOffers(0)[0]
+    const el = mount(s)
+    const fact = el.querySelector<HTMLElement>("dd [data-slot=tooltip-trigger]")!
+    expect(fact.classList.contains("relative") && fact.classList.contains("z-[2]")).toBe(true)
+    await act(async () => fact.focus())
+    expect(document.querySelector("[role=tooltip]")?.textContent).toContain(s.card!.facts.find(f => f.quote)!.quote)
+  })
+
   it("lists every title and location exactly as the yes sends them, with amounts and links left out and with them included", async () => {
     let ticked = 0
     for (const s of mockCardOffers(0)) {
