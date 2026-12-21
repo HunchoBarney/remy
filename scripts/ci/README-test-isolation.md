@@ -13,6 +13,9 @@ It also checks Swift filenames ending in `Test` or `Tests`; JavaScript/TypeScrip
 with a `test`, `tests`, `spec` or `e2e` component separated by `.`, `_` or `-`;
 and `conftest.py` or Python filenames with one of those components at the start
 or end. Add a new test to Git before running the check locally.
+Third-party sources vendored verbatim under `vendor/` are skipped: their tests
+belong to the upstream project, and Remy changes them only through a reviewed
+patch series.
 
 Use a unique preferences suite and temporary directory, and inject them into
 production helpers. When a path-shaped value is only fixture data, add an
