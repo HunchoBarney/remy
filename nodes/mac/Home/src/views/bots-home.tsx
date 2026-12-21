@@ -5,6 +5,7 @@ import { PressRow, RowActions } from "@/components/press-row"
 import { isNative } from "@/bridge/native"
 import type { BotRun } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
+import { useShown } from "@/hooks/use-awake"
 
 const avatars = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 export const botAvatar = (n: number) => avatars[`../assets/bots/${n}.svg`]
@@ -26,8 +27,10 @@ export function useBotWork(view?: RefObject<HTMLElement | null>) {
   const { connection, features, bots } = useRemyState()
   const online = connection === "online" && features.includes("bots.v1")
   const running = bots?.history.some((r) => r.state === "running" || r.usage === "pending")
+  const shown = useShown()
   const entered = useRef(false)
   const reopened = useRef<boolean>(undefined)
+  const missed = useRef(false)
   useEffect(() => {
     if (!view) return
     const generation = client.state.homeGeneration
@@ -52,9 +55,12 @@ export function useBotWork(view?: RefObject<HTMLElement | null>) {
   }, [client, online, view])
   useEffect(() => {
     if (!online || !running) return
+    if (!shown) return void (missed.current = true)
+    if (missed.current) void client.bots()
+    missed.current = false
     const handle = setInterval(() => void client.bots(), 2500)
     return () => clearInterval(handle)
-  }, [client, online, running])
+  }, [client, online, running, shown])
   return online
 }
 

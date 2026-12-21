@@ -1,0 +1,5 @@
+{
+  "_note": "Checked by npm run bench:load -- --guard in CI (bench/load.mjs). initialJsGzipBytes: the JS index.html loads before first paint, gzip. hiddenJsWakeupsPerSec: timers, animation frames and idle callbacks Home runs per second while the window is hidden. Reduce Motion idle must run no animation frames and no endless animations.",
+  "initialJsGzipBytes": 420000,
+  "hiddenJsWakeupsPerSec": 0.5
+}

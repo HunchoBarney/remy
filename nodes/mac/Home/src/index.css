@@ -442,6 +442,22 @@
   will-change: background-position;
 }
 
+@keyframes text-shimmer {
+  from { background-position: 100% center; }
+  to { background-position: 0% center; }
+}
+
+.text-shimmer {
+  background-position: 100% center;
+  animation: text-shimmer 2s linear infinite;
+}
+
+/* Endless shimmers repaint every frame: they hold still while the window is hidden or in the background (use-awake.ts). */
+:root[data-asleep] .agent-progress-loading-text,
+:root[data-asleep] .text-shimmer {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [class*="animate-in"], [class*="animate-out"] {
     --tw-enter-scale: 1 !important;

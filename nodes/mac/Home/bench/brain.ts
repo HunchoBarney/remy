@@ -1,4 +1,5 @@
 import { MockBrain } from "@/bridge/mock"
+import { previewNotes } from "@/bridge/preview-notes"
 import type { Inbound, Outbound } from "@/bridge/types"
 
 /**
@@ -34,9 +35,14 @@ const deliver = (message: Inbound) => {
 }
 brain.subscribe(deliver)
 
+// bench/load.mjs also opens Notes, which the Mac serves over its own handler; the open benchmark leaves it out.
+const notes = (window as unknown as { __benchNotes?: boolean }).__benchNotes ? previewNotes() : undefined
+if (notes) brain.data.settings.notes_session = "bench"
+
 window.remyHomeKey = "bench-home"
 window.webkit = {
   messageHandlers: {
+    ...(notes && { remyNotes: { postMessage: ({ request }: { request: Parameters<typeof notes>[0] }) => notes(request) } }),
     remy: {
       postMessage(message: unknown) {
         const m = message as Outbound & { id?: string }
