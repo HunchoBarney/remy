@@ -108,8 +108,8 @@ function fixture(t: TestContext, enabled = true, clarification = false) {
     while (work.length) await Promise.all(work.splice(0));
   };
   const access = () => home as any;
-  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false, appOnly }: {
-    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean; appOnly?: boolean;
+  const connect = async (token: string, { offered = true, keyed = true, kind = "windows", capabilities = [], tools, runs = false, appOnly, hello }: {
+    offered?: boolean; keyed?: boolean; kind?: string; capabilities?: readonly string[]; tools?: NodeTool[]; runs?: boolean; appOnly?: boolean; hello?: Record<string, unknown>;
   } = {}) => {
     const response = await home.fetch(new Request("https://home.test", { headers: {
       Upgrade: "websocket", "x-remy-billing": token, "x-remy-home": hooks.bound,
@@ -118,7 +118,7 @@ function fixture(t: TestContext, enabled = true, clarification = false) {
     assert.equal(response.status, 101);
     const socket = sockets.at(-1)!;
     const advertised = [...(offered ? [CAP] : []), ...capabilities];
-    await frame(socket, "hello", { device: { kind, name: kind }, tools, runs, appOnly, ...(advertised.length ? { capabilities: advertised } : {}) });
+    await frame(socket, "hello", hello ?? { device: { kind, name: kind }, tools, runs, appOnly, ...(advertised.length ? { capabilities: advertised } : {}) });
     return socket;
   };
   const restart = () => { home = new Home(ctx as never, env as never); };
@@ -5958,8 +5958,8 @@ test("KAR-556: app-only reconnect keeps typed receipts and Stop without re-enabl
   assert.ok(!ws.last("call") && !next.last("call"));
 });
 
-function droppedMac(t: TestContext) {
-  const f = fixture(t);
+function droppedMac(t: TestContext, receipts = true) {
+  const f = fixture(t, receipts);
   const held = Promise.withResolvers<string>();
   const asked = Promise.withResolvers<void>();
   f.hooks.model = async (req) => {
@@ -5980,7 +5980,7 @@ function droppedMac(t: TestContext) {
     f.access().dropped(ws);
   };
   const said = () => f.access().transcript.page({ limit: 20 }).turns.filter((turn: any) => turn.who === "remy").map((turn: any) => turn.text);
-  return { ...f, held, mac, request, ask, drop, said };
+  return { ...f, held, asked: asked.promise, mac, request, ask, drop, said };
 }
 
 test("an answer that finished while the Mac was offline is given once to that Mac when it asks", async (t) => {
@@ -6053,6 +6053,80 @@ for (const how of ["its receipt", "Stop everything"]) test(`Stop from the new co
   await frame(again, "request.status", { request });
   assert.equal(receipt(again).stop_requested, true);
   assert.equal(again.last("reply"), undefined);
+});
+
+/** What the shipped 0.2.0 Mac app says when it connects (nodes/mac at mac-v0.2.0, BrainLink.hello). */
+const MAC_0_2_0 = { device: "mac", appOnly: true, runs: true, time_zone: "America/Los_Angeles", remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
+  capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress"] };
+
+function plainMac(t: TestContext) {
+  const f = droppedMac(t, false);
+  const mac = (token = "mac-1") => f.connect(token, { hello: MAC_0_2_0 });
+  const id = crypto.randomUUID().toUpperCase();
+  const ask = async (ws: Socket) => {
+    await f.frame(ws, "request", { id, text: "Plan tomorrow", via: "typed", receipt: true });
+    await f.asked;
+  };
+  return { ...f, mac, id, ask };
+}
+
+test("the 0.2.0 Mac app, without receipts, finds the answer in Chat after a drop, whenever it was finished", async (t) => {
+  for (const when of ["before", "after"]) await t.test(`finished ${when} it reconnected`, async (t) => {
+    const { frame, drain, held, mac, ask, id, drop, said } = plainMac(t);
+    const ws = await mac();
+    assert.ok(!ws.last("features")!.types.includes(CAP));
+    await ask(ws);
+    assert.deepEqual(ws.last("ok"), { type: "ok", id });
+    drop(ws);
+    if (when === "before") { held.resolve("Lunch with Jordan at noon."); await drain(); }
+    const back = await mac();
+    if (when === "after") {
+      held.resolve("Lunch with Jordan at noon.");
+      await drain();
+      assert.equal(back.last("turn")!.turn.text, "Lunch with Jordan at noon.");
+      assert.deepEqual(back.sent.filter((message) => message.type === "reply").map((message) => [message.id, message.text]), [[id, "Lunch with Jordan at noon."]]);
+    }
+    await frame(back, "history.get", { id: "load", limit: 20 });
+    await drain();
+    assert.deepEqual(back.last("history")!.turns.map((turn: any) => turn.text), ["Plan tomorrow", "Lunch with Jordan at noon."]);
+    assert.deepEqual(said(), ["Lunch with Jordan at noon."]);
+  });
+});
+
+test("without receipts, a Mac that asks for a request's answer after a drop hears it, that it still runs, or that it is unknown", async (t) => {
+  const { frame, drain, held, mac, ask, id, drop } = plainMac(t);
+  const ws = await mac();
+  assert.ok(ws.last("features")!.types.includes("request.resume.v1"));
+  await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.resume", { id });
+  assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id, state: "running" });
+  const other = await mac("mac-2");
+  await frame(other, "request.resume", { id });
+  assert.deepEqual(other.last("request.resumed"), { type: "request.resumed", id, state: "unknown" });
+  drop(back);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  await frame(other, "request.resume", { id });
+  assert.equal(other.last("reply"), undefined);
+  const again = await mac();
+  await frame(again, "request.resume", { id });
+  assert.deepEqual(again.sent.slice(-2).map((message) => [message.type, message.text ?? message.turn.text]), [["turn", "Lunch with Jordan at noon."], ["reply", "Lunch with Jordan at noon."]]);
+});
+
+test("without receipts, Stop from the new connection stops a request that outlived the old one", async (t) => {
+  for (const fields of [{}, { run: true }]) await t.test("run" in fields ? "by its id" : "everything", async (t) => {
+    const { frame, drain, mac, ask, id, drop } = plainMac(t);
+    const ws = await mac();
+    await ask(ws);
+    drop(ws);
+    const back = await mac();
+    await frame(back, "stop", "run" in fields ? { run: id } : {});
+    await drain();
+    assert.equal(back.last("reply")!.id, id);
+    assert.equal(back.last("reply")!.text, "Okay, I stopped.");
+  });
 });
 
 test("a run its connection ended never says he stopped it", async (t) => {

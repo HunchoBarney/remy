@@ -230,6 +230,7 @@ const RECEIPT_FRAMES = new Set<string>(["request.reserve", "request.status", "re
 type Inbound =
   | ReceiptMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; appOnly?: boolean; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
+  | { type: "request.resume"; id: string }
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "clarification.retire"; clarification: unknown }
   | { type: "request"; id: string; text: string; clarification?: unknown; voice_confirmation?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
@@ -1354,8 +1355,8 @@ export class Home extends DurableObject<Env> {
   /** APNs, for an iPhone whose socket has closed (src/push.ts). */
   private push = new Push(this.env);
   private alone = ALONE_MS;
-  /** Replies to requests under a receipt that their install hasn't said it got, for when it asks after a dropped connection. In memory only: the receipts keep no words. */
-  private readonly unheard = new Map<string, { node: string; conn?: string; at: number; deletions: number; asks: boolean; frames: string[] }>();
+  /** Replies their install may have missed, by install and request (or a receipt's run), for when it asks after a dropped connection. In memory only: the receipts keep no words. */
+  private readonly unheard = new Map<string, { conn?: string; at: number; deletions: number; asks: boolean; frames: string[] }>();
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -2943,21 +2944,27 @@ export class Home extends DurableObject<Env> {
   private replyKept(ws: WebSocket, id: string, reply: Record<string, unknown>, turn?: object): void {
     const { node } = attached(ws);
     const frame = JSON.stringify({ type: "reply", id, ...reply });
-    if (isReceiptRun(id) && node && !this.wiped && this.outlives(ws)) {
+    if (node && !this.wiped && this.outlives(ws)) {
       const now = Date.now();
-      for (const [run, kept] of this.unheard) if (now - kept.at > ALONE_MS || this.unheard.size >= UNHEARD_REPLIES) this.unheard.delete(run);
-      this.unheard.set(id, { node, conn: attached(this.reach(ws) ?? ws).conn, at: now, deletions: this.deletions, asks: reply.state === "confirm", frames: [...(turn ? [JSON.stringify({ type: "turn", turn })] : []), frame] });
+      for (const [key, kept] of this.unheard) if (now - kept.at > ALONE_MS || this.unheard.size >= UNHEARD_REPLIES) this.unheard.delete(key);
+      this.unheard.set(`${node}:${id}`, { conn: attached(this.reach(ws) ?? ws).conn, at: now, deletions: this.deletions, asks: reply.state === "confirm", frames: [...(turn ? [JSON.stringify({ type: "turn", turn })] : []), frame] });
     }
     ws.send(frame);
   }
 
-  /** Answers a status from a newer connection than the reply went to with that reply, which the install may have missed: the run as accepted, so the install knows whose reply it is, then the reply. False when there is none to give. */
-  private retell(ws: WebSocket, install: string, request: string, status: ReceiptView): boolean {
-    const { run } = status;
-    const kept = run ? this.unheard.get(run) : undefined;
-    if (!run || !kept || kept.node !== install || kept.conn === attached(ws).conn || kept.deletions !== this.deletions || Date.now() - kept.at > ALONE_MS
-      || status.stop_requested || status.outcome === "stopped" || (kept.asks ? this.pendingRun?.id !== run : status.state === "accepted")) return false;
-    for (const frame of [JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }), ...kept.frames]) ws.send(frame);
+  /** The frames of a reply this install may have missed: none when it went to this connection, when what was said has been deleted since, or when it asks something no longer waiting. */
+  private missed(ws: WebSocket, node: string, id: string): string[] | undefined {
+    const kept = this.unheard.get(`${node}:${id}`);
+    if (!kept || kept.conn === attached(ws).conn || kept.deletions !== this.deletions || Date.now() - kept.at > ALONE_MS
+      || (kept.asks && this.pendingRun?.id !== id)) return;
+    return kept.frames;
+  }
+
+  /** Answers a receipt's status with the reply the install missed: the run as accepted, so the install knows whose reply it is, then the reply. False when there is none to give. */
+  private retell(ws: WebSocket, install: string, request: string, { run, state, outcome, stop_requested }: ReceiptView): boolean {
+    const frames = run && !stop_requested && outcome !== "stopped" ? this.missed(ws, install, run) : undefined;
+    if (!frames || (state === "accepted" && this.pendingRun?.id !== run)) return false;
+    for (const frame of [JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }), ...frames]) ws.send(frame);
     return true;
   }
 
@@ -2979,7 +2986,7 @@ export class Home extends DurableObject<Env> {
     const status = reserved?.state === "reserved" ? reserved
       : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run));
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
-    if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(status.run);
+    if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(`${install}:${status.run}`);
     if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
     ws.send(JSON.stringify({ type: "request.receipt", ...(typeof message.id === "string" && message.id.length <= 80 ? { id: message.id } : {}), request, ...status }));
   }
@@ -3150,7 +3157,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -3177,6 +3184,15 @@ export class Home extends DurableObject<Env> {
         }
         this.calls.delete(message.id);
         call.resolve(message);
+        break;
+      }
+      case "request.resume": {
+        const { node } = attached(ws);
+        if (!node || !this.outlives(ws) || typeof message.id !== "string" || !isRequestId(message.id) || isReceiptRun(message.id) || !(await this.allow("window")) || !(await this.admitted(ws, true)) || ws.readyState >= 2) break;
+        const frames = this.missed(ws, node, message.id);
+        if (frames) for (const frame of frames) ws.send(frame);
+        else ws.send(JSON.stringify({ type: "request.resumed", id: message.id,
+          state: this.runs.get(message.id)?.node === node || [...this.localWork].some((work) => work.node === node && work.run === message.id) ? "running" : "unknown" }));
         break;
       }
       case "request.reserve":
