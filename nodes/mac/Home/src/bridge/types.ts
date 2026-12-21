@@ -62,7 +62,7 @@ export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: {
 /** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
-export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean }
+export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
 export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
 export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low"; subtasks?: { title: string; done?: boolean }[]; links?: { title: string; url: string; app: string }[]; source?: Message }
@@ -203,7 +203,7 @@ export type BrainOut =
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
-  | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string; recheck?: true }
+  | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string; recheck?: true; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.update"; id: string; event: CalEvent }
   | { type: "calendar.delete"; id: string; event: EventDeletion }

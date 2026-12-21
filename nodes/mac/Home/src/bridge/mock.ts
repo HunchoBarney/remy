@@ -493,7 +493,7 @@ export class MockBrain implements Bridge {
     const activity = `a-${event.id}`
     this.cardMade.set(activity, event.id)
     this.addActivity({ id: activity, at: clock(), app: mac ? "Calendar" : "Remy", text: `Added “${event.title}”`, undoable: false, verified: true })
-    this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: event.id } : {}), activity, verified: true, undo: !recheck } }, 220)
+    this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: event.id } : {}), activity, verified: true, undo: !recheck || fields.calendar === "remy" } }, 220)
     this.emitCalendar(undefined, 0)
   }
 
@@ -512,7 +512,8 @@ export class MockBrain implements Bridge {
 
   private emitCalendar(id?: string, delay = 260, checkToday = false) {
     const { from, to } = this.calRange
-    this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }) }, delay)
+    const calendars = checkToday ? this.data.calendars.map(c => ({ ...c, manual: true })) : this.data.calendars
+    this.emit({ type: "calendar", id, from, to, calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }) }, delay)
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"

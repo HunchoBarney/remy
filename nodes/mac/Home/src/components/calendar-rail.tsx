@@ -41,7 +41,7 @@ export function CalendarRail() {
   const next = ready ? schedule.event : undefined
   const gaps = focusGaps(schedule)
   const calendar = pickCalendar(sources)
-  const destination = calendar && [calendar.name, calendar.account].filter(Boolean).join(" · ")
+  const destination = calendar && (calendar.id !== "remy" || calendar.manual) && [calendar.name, calendar.account].filter(Boolean).join(" · ")
   const end = new Date(now); end.setHours(23, 59, 59, 999)
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const due = (tasks?.tasks ?? []).filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).sort((a, b) => a.due! - b.due!)
@@ -50,7 +50,8 @@ export function CalendarRail() {
   const tasksError = errors["load-tasks"]
   const hold = async ({ start, end }: typeof gaps[number]) => {
     const current = todaySchedule(client.state, clock())
-    if (!calendar || client.state.writing.hold || pickCalendar(current.sources)?.id !== calendar.id ||
+    const selected = pickCalendar(current.sources)
+    if (!calendar || client.state.writing.hold || selected?.id !== calendar.id || (selected.id === "remy" && !selected.manual) ||
         !focusGaps(current).some(gap => gap.start === start && gap.end === end)) return
     const event = { calendar: calendar.id, title: "Focus", start, end }
     const result = await client.write(calendarAdd(event, settings?.epoch), "hold", "ok")

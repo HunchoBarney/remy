@@ -31,9 +31,9 @@ export function conferenceProvider(url: string) {
 export const href = (link: string) => (/^https?:/.test(link) ? link : `https://${link}`)
 
 export function calendarAdd(event: NewEvent, epoch?: string) {
-  const local = event.calendar.startsWith("mac:") || event.calendar === "remy"
   const key = `manual:${cardRef(event.calendar)}:${event.start}:${cardRef(event.title.trim().toLowerCase())}`
-  return { type: "calendar.create", event, dedupe: true, epoch, ...(!local && { key, recheck: true as const }) } as const
+  return { type: "calendar.create", event, dedupe: true, epoch,
+    ...(!event.calendar.startsWith("mac:") && { key, recheck: true as const, manual_key: key }) } as const
 }
 
 export function todaySchedule({ calendar, connection, errors, stale }: RemyState, now: number) {

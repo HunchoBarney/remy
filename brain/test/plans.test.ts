@@ -216,7 +216,7 @@ test("calendar.get checks today's calendar list and events afresh only on explic
     assert.deepEqual(sent.pop(), { ...first, id: "cached" });
     changed = false;
     await say({ ...request, id: "again", check_today: true });
-    assert.deepEqual(sent.pop(), { ...first, id: "again", incomplete: [] });
+    assert.deepEqual(sent.pop(), { ...first, id: "again", incomplete: [], calendars: first.calendars.map((c: object) => ({ ...c, manual: true })) });
     assert.equal(fake.executed.length, 7);
   });
 });
@@ -996,7 +996,7 @@ test("manual Hold checks a full second, refuses partial duplicate evidence and n
 test("an explicit Hold rechecks a verified claim after deletion without replaying the previous receipt", async () => {
   const { sent, say } = home();
   const event = { calendar: "remy", title: "Focus", start: FRIDAY, end: FRIDAY + HOUR };
-  const hold = { type: "calendar.create", event, dedupe: true, key: "manual:focus", recheck: true };
+  const hold = { type: "calendar.create", event, dedupe: true, key: "manual:focus", manual_key: "manual:focus", recheck: true };
   await say({ type: "calendar.get", id: "week", from: NOW, to: NOW + 7 * DAY });
   await say({ ...hold, id: "first" });
   const first = sent.find((reply) => reply.id === "first").made;
@@ -1011,6 +1011,10 @@ test("an explicit Hold rechecks a verified claim after deletion without replayin
   assert.equal(again.made.request, "again");
   assert.equal(again.made.verified, true);
   assert.equal(again.events.filter((row: { title: string }) => row.title === "Focus").length, 1);
+  await say({ type: "calendar.delete", id: "remove", event: again.events[0] });
+  assert.ok(sent.some(reply => reply.type === "confirm"));
+  await say({ type: "calendar.get", id: "still-held", from: NOW, to: NOW + 7 * DAY });
+  assert.equal(sent.find(reply => reply.id === "still-held").events.length, 1);
 });
 
 test("a new tap cannot override a pending or unverified calendar claim", async () => {
@@ -1022,6 +1026,39 @@ test("a new tap cannot override a pending or unverified calendar claim", async (
     await say({ type: "calendar.create", id: key, event, dedupe: true, key, recheck: true });
     assert.equal(sent.find((reply) => reply.id === key).type, "error");
   }
+  assert.equal(sql.exec("SELECT id FROM remy_events").toArray().length, 0);
+});
+
+test("manual quick-add keeps ordinary Delete confirmation and permits only unchanged-row Undo", async () => {
+  const { sent, say, sql } = home();
+  const event = { calendar: "remy", title: "Guitar", start: FRIDAY, end: FRIDAY + HOUR };
+  const add = { type: "calendar.create", event, dedupe: true, manual_key: "manual:guitar", recheck: true };
+  await say({ type: "calendar.get", id: "week", from: NOW, to: NOW + 7 * DAY });
+  await say({ ...add, id: "first" });
+  const first = sent.find((reply) => reply.id === "first");
+  assert.equal(first.made.undo, true);
+  assert.equal(first.made.request, "first");
+  assert.equal(sql.exec("SELECT by_remy FROM remy_events").toArray()[0].by_remy, 0);
+  await say({ ...add, id: "again" });
+  assert.equal(sent.find((reply) => reply.id === "again").made.existing, true);
+  await say({ type: "calendar.delete", id: "delete", event: first.events[0] });
+  assert.ok(sent.some((reply) => reply.type === "confirm"));
+  assert.equal(sql.exec("SELECT id FROM remy_events").toArray().length, 1);
+  await say({ type: "activity.undo", id: "undo", activities: [first.made.activity] });
+  assert.deepEqual(sent.find((reply) => reply.id === "undo").undone, [first.made.activity]);
+  await say({ ...add, id: "rebook" });
+  const rebook = sent.find((reply) => reply.id === "rebook");
+  await say({ type: "calendar.update", id: "edit", event: { ...rebook.events[0], notes: "Changed" } });
+  await say({ type: "activity.undo", id: "refuse", activities: [rebook.made.activity] });
+  assert.deepEqual(sent.find((reply) => reply.id === "refuse").failed, [rebook.made.activity]);
+});
+
+test("a different Home attempt cannot evade a pending manual claim", async () => {
+  const { sent, say, sql } = home();
+  const event = { calendar: "remy", title: "Guitar", start: FRIDAY, end: FRIDAY + HOUR };
+  sql.exec("INSERT INTO card_receipts (key, at, receipt) VALUES (?, ?, 'pending')", "manual:guitar", Date.now());
+  await say({ type: "calendar.create", id: "retry", event, dedupe: true, manual_key: "manual:guitar", key: "new-window", recheck: true });
+  assert.equal(sent.find((reply) => reply.id === "retry").type, "error");
   assert.equal(sql.exec("SELECT id FROM remy_events").toArray().length, 0);
 });
 

@@ -259,6 +259,18 @@ it("uses the synchronous Mac duplicate check instead of replaying yesterday's re
   expect(creates()[0].key).toBeUndefined()
 })
 
+it("only enables a Remy Hold when it will keep ordinary Delete confirmation", () => {
+  const { button, creates, client, push, reads } = open([])
+  for (const manual of [false, true]) {
+    act(() => client.refreshCalendar())
+    const source = { ...work, id: "remy", source: "remy", manual }
+    push({ ...reads().at(-1)!, type: "calendar", events: [], calendars: [source], incomplete: [] })
+    if (!manual) expect(button("Hold")).toBeUndefined()
+  }
+  act(() => button("Hold")!.click())
+  expect(creates()[0]).toMatchObject({ event: { calendar: "remy", title: "Focus" }, manual_key: expect.stringMatching(/^manual:/), recheck: true })
+})
+
 it("requires an explicit current coverage check, not an old Brain or truncated source", () => {
   const { client, reads, push, button, el, answer } = open([])
   expect(reads()[0]).toMatchObject({ check_today: true })

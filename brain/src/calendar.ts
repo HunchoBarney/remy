@@ -696,7 +696,7 @@ export class Calendar {
       && (!ref || Boolean(found.notes?.includes(ref)));
     if (made.calendar === REMY) {
       claim?.();
-      if (byRemy && this.own(made.start, made.start + 1).some(same)) return already(REMY);
+      if ((byRemy || strict) && this.own(made.start, made.start + 1).some(same)) return already(REMY);
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, place, link, notes, by_remy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, made.title, made.start, made.end, made.all_day ? 1 : 0, made.place ?? null, made.link ?? null, made.notes ?? null, byRemy ? 1 : 0);
@@ -710,7 +710,7 @@ export class Calendar {
     const calendar = route ? made.calendar.slice(googleScope(route).length) : native(made.calendar);
     const execute = route?.run ?? run!;
     let partial = false;
-    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + (claim ? 1000 : 1), timeZone,
+    const there = byRemy || strict ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + (claim ? 1000 : 1), timeZone,
       undefined, claim && (() => { partial = true; })).catch(() => {
       if (strict) throw new Refusal("Remy couldn't check that calendar for a copy, so it didn't add this.");
       return [];

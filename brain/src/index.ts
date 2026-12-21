@@ -238,7 +238,7 @@ type Inbound =
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
   | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true }
-  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean }
+  | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
@@ -3596,12 +3596,15 @@ export class Home extends DurableObject<Env> {
         const checkToday = message.check_today === true;
         const calendar = await this.calendar.get(apps, run, from, to, timeZone, true, google, undefined, checkToday);
         if (!checkToday) await this.ctx.storage.put("calendarRange", { from, to });
+        if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
       case "calendar.create":
       case "calendar.update": {
         const card = message.type === "calendar.create" && message.dedupe === true;
-        const key = card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined;
+        const manual = card && message.recheck === true && typeof message.manual_key === "string" && message.manual_key.startsWith("manual:")
+          ? message.manual_key.slice(0, 200) : undefined;
+        const key = manual ?? (card && typeof message.key === "string" ? message.key.slice(0, 200) : undefined);
         const recheck = key && message.recheck === true;
         const prior = key ? this.undos.receipt(key) : undefined;
         if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your calendar before adding it again.");
@@ -3615,7 +3618,7 @@ export class Home extends DurableObject<Env> {
         if (key && !recheck) this.undos.claim(key);
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google);
+          ? await this.calendar.create(apps, run, message.event, timeZone, card && !manual, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google);
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
