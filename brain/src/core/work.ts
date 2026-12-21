@@ -266,7 +266,7 @@ export class Work {
     const settled = store.set("request", request, { state, answers, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
-    if (run?.state === "needs_you" && !run.stopping && !store.list("request", { state: ["open"], thread: run.thread }).objects.some((other) => other.run === run.id)) {
+    if (run?.state === "needs_you" && !run.stopping && !store.all("request", { state: ["open"], thread: run.thread }).some((other) => other.run === run.id)) {
       this.moveRun(run.id, "running");
     }
     return settled;
@@ -364,6 +364,7 @@ export class Work {
       store.setBlockers(held, blocked_by, blocked.blocked_by);
       this.ready(store.set("issue", blocked, { blocked_by }));
     }
+    for (const thread of store.all("thread", { issue: name })) store.set("thread", thread, { issue: undefined });
     for (const child of store.all("issue", { parent: name })) store.set("issue", child, { parent: undefined });
     store.setBody(name, "");
     store.dropLog(name);

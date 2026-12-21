@@ -9,7 +9,7 @@ import { RunnerStandIn } from "./runner-standin.ts";
 const MAC = "dev_mac";
 
 /** A brain that can restart and a Mac that can drop off, with every message between them put in a queue the test runs. */
-function pair(standIn = new RunnerStandIn()) {
+function pair(standIn = new RunnerStandIn(), clock?: () => number) {
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
   const transaction = <T>(work: () => T): T => {
@@ -28,7 +28,7 @@ function pair(standIn = new RunnerStandIn()) {
       return true;
     },
   };
-  const make = () => new Core(sql, transaction, () => [{ logs: [], send: (message) => void heard.push(message) }], devices);
+  const make = () => new Core(sql, transaction, () => [{ logs: [], send: (message) => void heard.push(message) }], devices, clock);
   const it = {
     core: make(), mac: standIn, heard, wire,
     connect() {
@@ -114,6 +114,22 @@ test("only what fits runs at once, one at a time in a thread, and each waiting r
   it.mac.report(it.mac.started[0].run, { type: "state", state: "done" });
   it.run();
   assert.deepEqual(it.mac.started.map((command) => command.text), ["one", "two", "three", "then this"]);
+});
+
+test("runs asked for in the same moment start in the order they were asked for", () => {
+  const it = pair(new RunnerStandIn("Studio Mac", 1), () => 1_800_000_000_000);
+  it.connect();
+  it.run();
+  it.drop();
+  const words = Array.from({ length: 12 }, (_, i) => `job ${i}`);
+  for (const text of words) start(it, text);
+  it.connect();
+  for (const _ of words) {
+    it.run();
+    it.mac.report(it.mac.started.at(-1)!.run, { type: "state", state: "done" });
+  }
+  it.run();
+  assert.deepEqual(it.mac.started.map((command) => command.text), words);
 });
 
 test("work goes on while the link is down, and a reconnect brings every report exactly once", () => {

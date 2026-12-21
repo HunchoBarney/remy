@@ -14,11 +14,11 @@ const OPEN_THREADS = 60;
 export interface Window { logs: readonly string[]; send(message: CoreOutbound): void }
 export type CoreAnswer = Omit<Extract<CoreOutbound, { type: "core" }>, "type" | "id">;
 
-/** A part of the brain that runs or asks things, told after a change is saved. Any of these may come twice for the same thing. */
+/** A part of the brain that runs or asks things, told after a change is saved. */
 export interface Listener {
-  /** A request left `open`: answered, expired or withdrawn. */
+  /** A request left `open`: answered, expired or withdrawn. Once for each. */
   settled?(request: Request): void;
-  /** Stop was pressed on a run that had started. Confirm with `moveRun(run, "stopped")` once it really has. */
+  /** Stop was pressed on a run that had started. May come again before it ends. Confirm with `moveRun(run, "stopped")` once it really has. */
   stopping?(run: Run): void;
 }
 

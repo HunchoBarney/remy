@@ -213,7 +213,7 @@ export type CoreChange =
 export type CoreQuery =
   /** Everything a window opens with, in one read. */
   | { op: "open" }
-  /** What changed after `revision`; `reset` in the answer means it is too old, so open again. */
+  /** What changed after `revision`, the last one from `open`, `sync` or `core.changed`; `reset` in the answer means it is too old, so open again. */
   | { op: "sync"; revision: number }
   /** Newest first. A `project` of "" is work with no project. */
   | { op: "list"; kind: CoreKind; state?: string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string; ready?: true; archived?: true; text?: string; cursor?: string; limit?: number }
@@ -251,7 +251,7 @@ export type CoreCommand =
   | { op: "project.update"; project: string; expect?: number; set: Patch<ProjectDraft & { archived: true }> }
   | { op: "project.delete"; project: string };
 
-/** Client → brain. `key` names one press: sending it again returns the first answer and changes nothing more. */
+/** Client → brain. `key` names one press: sending it again returns what the first made and changes nothing more. */
 export type CoreInbound =
   | { type: "core.get"; id: string; query: CoreQuery }
   | { type: "core.change"; id: string; key: string; command: CoreCommand }

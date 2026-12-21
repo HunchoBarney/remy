@@ -56,6 +56,7 @@ function columns(kind: CoreKind, object: any): (string | number | null)[] {
  */
 export class CoreStore {
   revision: number;
+  private added = 0;
   private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean };
 
   constructor(private readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
@@ -108,8 +109,10 @@ export class CoreStore {
     return found;
   }
 
+  /** No two get the same `created_at`, so what was asked for first is always first in line. */
   add<K extends CoreKind>(kind: K, object: New<K>): CoreObjects[K] {
-    return this.write(kind, { ...object, revision: 0, created_at: this.now, updated_at: this.now } as CoreObjects[K]);
+    this.added = Math.max(this.now, this.added + 1);
+    return this.write(kind, { ...object, revision: 0, created_at: this.added, updated_at: this.added } as CoreObjects[K]);
   }
 
   /** Saves `object` changed by `set`; a field set to undefined is cleared. */
