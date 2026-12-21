@@ -58,14 +58,6 @@ const fixtures = {
     source: "Could we find 30 minutes next week to go over the sample covers? Monday afternoon or Thursday morning would be ideal on my end.",
     mail_actions: [{ kind: "availability", label: "Find times" }, { kind: "draft_reply", label: "Draft reply" }],
   },
-  info: {
-    name: "Informational",
-    from: "Maple Library",
-    title: "New Saturday hours",
-    detail: "The library now opens at 10 am on Saturdays.",
-    source: "Starting Dec 5, our Saturday hours are 10 am–4 pm. Weekday and Sunday hours are unchanged.",
-    mail_actions: [],
-  },
 } satisfies Record<string, Pick<Suggestion, "title" | "detail" | "mail_actions" | "mail_facts" | "why"> & { name: string; from: string; source: string }>
 
 const fallback = {
@@ -80,7 +72,9 @@ const fallback = {
   ],
 }
 
-export const mailScenes = [["cards", "Typed cards"], ["all", "All mail"], ...Object.entries(fixtures).map(([id, { name }]) => [id, name]), ["travel-fallback", fallback.name]]
+export const mailScenes = [["cards", "Typed cards"], ["all", "All mail"], ...Object.entries(fixtures).map(([id, { name }]) => [id, name]), ["info", "Informational"], ["travel-fallback", fallback.name]]
+
+export const mockMailUpdates = (scene: string) => scene === "info" || scene === "all" ? ["The west entrance closes Thursday for painting; use the east entrance."] : []
 
 export function mockMailOffers(scene: string, at: number): Suggestion[] {
   if (scene === "cards") return mockCardOffers(at)

@@ -56,7 +56,7 @@ test("a cached Gmail result is retired even if it was ready before a connected s
   assert.equal(warm.items.length, 1);
   assert.equal(await feed.scanMail([first], undefined, true), false);
   const request = inbox(feed, [first, second]);
-  feed.invalidateGmail(first.key);
+  feed.removeConnection("gmail", first.key);
   slow.resolve();
   const reply = await request;
   assert.deepEqual(reply.items.map(item => item.id), [`gmail:${second.key}:question`]);
@@ -106,7 +106,7 @@ test("a late Gmail detail cannot refill the cache or return a disconnected subje
     await slow.promise;
     return { messages: [] };
   });
-  feed.invalidateGmail(source.key);
+  feed.removeConnection("gmail", source.key);
   slow.resolve();
   await assert.rejects(detail, /item has gone/);
   assert.deepEqual(sql.exec("SELECT key FROM feed_cache").toArray(), []);
