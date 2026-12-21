@@ -111,7 +111,9 @@ for f in "${codex_keep[@]}"; do
     cp -p "$codex_dir/$f" "$next/codex/$f"
 done
 (cd "$next/codex" && sha256 -c "$codex_dir/.kept.sha256" >/dev/null) || { echo "build-code-server: the staged Codex does not match its package" >&2; exit 1; }
-[ "$("$next/codex/bin/codex" --version)" = "codex-cli $CODEX_VERSION" ] || { echo "build-code-server: the staged Codex is not $CODEX_VERSION" >&2; exit 1; }
+# A scratch home, so the build never reads or writes the build machine's ~/.codex.
+mkdir -p "$work/codex-home"
+[ "$(HOME="$work/codex-home" CODEX_HOME="$work/codex-home" "$next/codex/bin/codex" --version)" = "codex-cli $CODEX_VERSION" ] || { echo "build-code-server: the staged Codex is not $CODEX_VERSION" >&2; exit 1; }
 # The helper as Swift spawns it: hello finds the staged Codex (signed out, not unavailable), then shutdown, exit 0.
 "$NODE" "$MAC/CodeServer/test/smoke-helper.mjs" "$next/remy-code-server" --codex
 # A read-only turn on the staged Codex against a local stand-in model, with no account or network.
