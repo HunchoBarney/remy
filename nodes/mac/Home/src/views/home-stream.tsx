@@ -8,6 +8,7 @@ import { PressRow } from "@/components/press-row"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
 import { Button } from "@/components/ui/button"
+import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
@@ -19,7 +20,7 @@ type Tracked = { id: string; title: string; detail: string; at: number; item?: s
 function Checks() {
   const client = useClient()
   const state = useRemyState()
-  const { apps, errors, partial, connection, stale } = state
+  const { apps, errors, partial, reading, scan, connection, stale } = state
   if (connection !== "online") return null
   const missed = [...issues(state).values()]
   const checks = [
@@ -28,7 +29,10 @@ function Checks() {
     { key: "apps", name: "Connected apps", retry: () => client.loadApps() },
     { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed(false, true) },
   ] as const
-  return checks.map(({ key, name, retry }) => {
+  const opening = reading.filter(slug => scan?.state !== "running" || scan.source !== slug)
+  return <>{opening.length > 0 && (
+    <p role="status" className="px-3 text-small text-muted-foreground"><TextShimmer as="span" duration={1.6}>{`Reading ${opening.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ")}`}</TextShimmer></p>
+  )}{checks.map(({ key, name, retry }) => {
     const found = missed.filter(read => read.channel === key)
     const failed = errors[`load-${key}`] || (key === "feed" && partial.length)
     if (!failed && !found.length) return null
@@ -41,7 +45,7 @@ function Checks() {
         <Button size="xs" variant="ghost" aria-label={`Retry ${key}`} onClick={retry}><RotateCw /> Retry</Button>
       </div>
     )
-  })
+  })}</>
 }
 
 function WaitingOn({ go }: { go: Navigate }) {
