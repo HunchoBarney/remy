@@ -32,14 +32,15 @@ final class AppVoiceTests: XCTestCase {
         }
     }
 
-    private struct Rig {
+    @MainActor
+    private final class Rig {
         let brain = BrainLink()
         let engine = Engine()
         let talk: AppVoice
         let sent = Box()
         final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = [] }
 
-        @MainActor init(offer: Bool = true) {
+        init(offer: Bool = true) {
             let engine = engine, sent = sent
             brain.offerVoice = offer
             talk = AppVoice(brain: brain) { engine }
@@ -51,7 +52,7 @@ final class AppVoiceTests: XCTestCase {
             brain.onReply = { id, text, state, _, quiet, brain in talk.replied(id, text: text, state: state, quiet: quiet, brain: brain) }
         }
 
-        @MainActor func connect(voice: Bool = true, receipts: Bool = false) {
+        func connect(voice: Bool = true, receipts: Bool = false) {
             brain.handle(.object(["type": .string("ready")]))
             let types = ["app-only.v1"] + (voice ? [AppVoice.capability] : [])
                 + (receipts ? [BrainLink.receiptsCapability, BrainLink.pipelineCapability] : [])
@@ -60,7 +61,7 @@ final class AppVoiceTests: XCTestCase {
     }
 
     private func delta(_ text: String, _ start: Int, _ end: Int) -> LiveTranscriptDelta { .init(text: text, startMs: start, endMs: end) }
-    private let final = SpeechTrust.final(quiet: true, confirmation: nil)
+    private let clear = SpeechTrust.final(quiet: true, confirmation: nil)
 
     func testOnlyAMacThatOffersSpeechAndABrainThatTakesItCanTalk() async {
         for (offer, takes) in [(false, true), (true, false), (true, true)] {
@@ -76,7 +77,7 @@ final class AppVoiceTests: XCTestCase {
             XCTAssertEqual(reason == nil, offer && takes)
             XCTAssertEqual(rig.engine.armed, offer && takes)
             rig.sent.frames = []
-            rig.brain.request(id: "said", text: "hello", speech: final)
+            rig.brain.request(id: "said", text: "hello", speech: clear)
             XCTAssertEqual(rig.sent.frames.compactMap { $0["via"] as? String }, offer && takes ? ["voice"] : [])
         }
     }
@@ -119,7 +120,7 @@ final class AppVoiceTests: XCTestCase {
         rig.engine.onHeard?(delta("Email Sam", 0, 600))
         XCTAssertEqual(rig.talk.shown.partial, "Email Sam")
         rig.engine.onDelegated?()
-        rig.engine.onRequest?("d1", "Email Sam", "someone else talking", final)
+        rig.engine.onRequest?("d1", "Email Sam", "someone else talking", clear)
         XCTAssertEqual(rig.talk.shown, .init(phase: .thinking))
         let request = try XCTUnwrap(rig.sent.frames.last)
         XCTAssertEqual(request["via"] as? String, "voice")
@@ -139,7 +140,7 @@ final class AppVoiceTests: XCTestCase {
         let rig = Rig()
         rig.connect()
         _ = await rig.talk.start()
-        rig.engine.onRequest?("d1", "Research desks", "", final)
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
         rig.talk.stop()
         XCTAssertFalse(rig.engine.armed)
         XCTAssertEqual(rig.talk.shown, .init())

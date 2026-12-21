@@ -58,7 +58,7 @@ final class Voice {
     var onDisarmed: (() -> Void)?
     /// Off for the app's talk button (`AppVoice`): no wake engine runs, and the microphone closes with the conversation.
     var wakes = true
-    var instructions = Voice.instructions
+    var instructions: String = Voice.instructions
     /// His words and Live's as they're transcribed, and each time Live hands words over as a request.
     var onHeard: ((LiveTranscriptDelta) -> Void)?
     var onSpoke: ((LiveTranscriptDelta) -> Void)?
