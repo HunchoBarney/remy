@@ -284,13 +284,15 @@ export class Runners {
         }
         if (report.result.kind === "pull_request" && url && run.issue && store.get("issue", run.issue)) {
           work.link(run.issue, { kind: "pull_request", url, title, ...(pull_request as PullRequest | undefined) });
+          work.follow(run.issue);
         }
         return;
       }
       case "workspace": {
         const { type: _, ...workspace } = report;
-        if (store.all("run", { thread: run.thread }).some((other) => other.runner !== run.runner && other.started_at && other.created_at > run.created_at)) return;
-        return void store.set("thread", store.need("thread", run.thread), { workspace: { runner: run.runner!, ...workspace } });
+        const thread = store.need("thread", run.thread);
+        if (store.all("run", { thread: thread.id }).some((other) => other.runner !== run.runner && other.created_at > run.created_at && (other.started_at || (other.sent && other.runner === thread.workspace?.runner)))) return;
+        return void store.set("thread", thread, { workspace: { runner: run.runner!, ...workspace } });
       }
       case "usage": return void store.set("run", run, { usage: report.usage });
     }
