@@ -285,6 +285,8 @@ test("a run comes with its repository's setup and checks, and deleting its threa
   it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
   it.run();
   it.drop();
+  it.change({ op: "thread.send", thread, text: "And the docs" });
+  it.change({ op: "run.stop", thread });
   it.change({ op: "thread.delete", thread });
   it.connect();
   it.run();
