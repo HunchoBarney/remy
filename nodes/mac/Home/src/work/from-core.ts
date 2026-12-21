@@ -1,0 +1,125 @@
+import type { ActivityItem, ConnectedApp, Task, TaskList } from "@/bridge/types"
+import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import { accessOf, kindOf, roleOf } from "./agents"
+import type { Agent, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
+
+export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
+/** What a run is doing this moment, which the brain sends and never stores. */
+export interface Live { log: string; step?: string; text?: string; at: number }
+
+const states: Record<CoreIssueState, IssueState> = { backlog: "backlog", todo: "todo", in_progress: "doing", in_review: "review", done: "done", canceled: "canceled" }
+export const coreState = Object.fromEntries(Object.entries(states).map(([core, state]) => [state, core])) as Record<IssueState, CoreIssueState>
+export const corePriority: IssuePriority[] = ["none", "low", "medium", "high", "urgent"]
+export const active = (run: Run) => run.state === "queued" || run.state === "running" || run.state === "needs_you"
+
+export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, path: p.folders[0]?.name, branch: p.repos[0]?.default_branch ?? "main" })
+
+export function agent(a: CoreAgent, from: Lookup): Agent {
+  const kind = kindOf(a)
+  return {
+    id: a.id, name: a.name, face: kind === "lead" ? -1 : a.avatar % 6, kind, role: roleOf(kind, from.get("project", a.project)?.name), instructions: a.instructions,
+    project: a.project, schedule: a.schedule, runner: a.runner && from.get("runner", a.runner)?.name, paused: a.paused,
+  }
+}
+
+const number = (url = "") => Number(/\/(?:pull|merge_requests)\/(\d+)/.exec(url)?.[1] ?? 0)
+function pull(result: Result): Pull {
+  const { state = "open", checks } = result.pull_request ?? {}
+  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
+}
+const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
+
+export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean): Thread {
+  const run = newest(runs.filter(active)) ?? newest(runs)
+  const going = run && active(run)
+  const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
+  const made = newest(results.filter((r) => r.kind === "pull_request"))
+  const diff = newest(results.filter((r) => r.kind === "diff" && r.stats))?.stats
+  const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? live.get(run.id)?.step : run.reason
+  return {
+    id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step, started_at: going ? run.started_at ?? run.created_at : undefined,
+    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, pull: made && pull(made), added: diff?.added, removed: diff?.removed,
+    runner: runner?.kind === "brain" ? undefined : runner?.name, ...(unread && { unread }),
+  }
+}
+
+const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
+export const request = (r: CoreRequest & { yes?: string }, from: Lookup): Request => ({
+  id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
+  title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
+})
+
+export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({
+  id: i.id, key: i.project || i.source ? i.id : "", title: i.title, body: body ?? (i.excerpt || undefined), state: states[i.state], priority: corePriority.indexOf(i.priority), labels: i.labels,
+  assignee: i.assignee === "me" ? "me" : i.assignee?.agent ?? (i.project ? undefined : "me"), project: i.project, parent: i.parent, blocked_by: i.blocked_by.length ? i.blocked_by : undefined,
+  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"),
+  comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" && body.from !== "other" ? [{ id: i.id + ":" + seq, by: body.from === "me" ? "me" : body.agent ?? "remy", at, text: body.text }] : [])),
+})
+
+export const connections = (apps: ConnectedApp[], agents: CoreAgent[]): Connection[] => apps.flatMap((app) => {
+  const accounts = app.accounts?.length ? app.accounts : [{ key: undefined, account: app.account, status: app.status }]
+  return accounts.map((a): Connection => {
+    const made: Connection = { id: a.key ? app.slug + ":" + a.key : app.slug, slug: app.slug, account_key: a.key, app: app.name, account: a.account ?? "", status: a.status, allowed: {} }
+    for (const agent of agents) { const access = accessOf(agent.connections, made); if (access) made.allowed[agent.id] = access }
+    return made
+  })
+})
+
+/** His own to-do apps keep their to-dos; here they sit beside Remy's. */
+export const TASK = "task:"
+export const task = (t: Task, lists: TaskList[]): Issue => ({
+  id: TASK + t.id, key: "", title: t.title, body: t.notes, state: t.done ? "done" : "todo", priority: { high: 3, medium: 2, low: 1 }[t.priority as "high"] ?? 0,
+  labels: [], assignee: "me", threads: [], due: t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy",
+})
+export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, undo: a.undoable, undone: a.undone })
+
+/** A log as a conversation: his words, theirs, and the work between them folded into one line. */
+export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>): Entry[] {
+  const out: Entry[] = []
+  const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
+  for (const { log, seq, at, run, body } of events) {
+    const id = log + ":" + seq
+    const by = from.get("run", run)?.agent ?? agentName
+    const last = out.at(-1)
+    switch (body.type) {
+      case "message":
+        out.push(body.from === "me" ? { id, at, kind: "you", text: body.text } : body.from === "other" ? { id, at, kind: "other", name: body.name ?? "Someone else", text: body.text } : { id, at, kind: "say", agent: body.agent ?? by, text: body.text })
+        break
+      case "step": {
+        const key = run + ":" + body.step
+        const item = { text: body.title, output: body.detail, failed: body.state === "failed" || undefined }
+        const seen = steps.get(key)
+        if (seen) seen.entry.items[seen.at] = { ...item, output: item.output ?? seen.entry.items[seen.at].output }
+        else {
+          const entry = last?.kind === "steps" && last.agent === by ? last : { id, at, kind: "steps" as const, agent: by, label: "", items: [] }
+          if (entry !== last) out.push(entry)
+          steps.set(key, { entry, at: entry.items.push(item) - 1 })
+        }
+        break
+      }
+      case "child":
+        if (last?.kind === "team") last.threads.push(body.thread)
+        else out.push({ id, at, kind: "team", text: "", threads: [body.thread] })
+        break
+      case "request": {
+        const title = from.get("request", body.request)?.title
+        if (body.state === "open") out.push({ id, at, kind: "request", request: body.request })
+        else if (title) out.push({ id, at, kind: "notice", text: ({ approved: "You said yes: ", declined: "You said no: ", answered: "You answered: ", expired: "No answer in time: ", canceled: "No longer needed: " })[body.state] + title })
+        break
+      }
+      case "result": {
+        const result = from.get("result", body.result)
+        if (result && result.kind !== "diff") out.push({ id, at, kind: "made", title: result.title, text: result.summary, url: result.url })
+        break
+      }
+      case "run":
+        if (body.state === "failed" || body.state === "stopped") out.push({ id, at, kind: "notice", text: body.reason ?? (body.state === "failed" ? "It couldn’t finish" : "Stopped") })
+        break
+      case "changed":
+        out.push({ id, at, kind: "notice", text: body.what })
+    }
+  }
+  for (const entry of out) if (entry.kind === "steps") entry.label = entry.items.length === 1 ? entry.items[0].text : entry.items.length + " steps"
+  for (const [run, { text, at }] of live) if (text) out.push({ id: "live:" + run, at, kind: "say", agent: from.get("run", run)?.agent ?? agentName, text })
+  return out
+}

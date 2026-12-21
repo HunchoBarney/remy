@@ -34,7 +34,7 @@ it("shows a change at once and keeps it while other updates arrive", async () =>
 
 it("puts a request back and says why when the answer didn't go through", async () => {
   const { store, waiting, error } = setup()
-  const sent = store.run({ type: "request.answer", request: "r1", answer: "yes" })
+  const sent = store.run({ type: "request.answer", request: "r1", yes: true })
   expect(store.read().requests).toEqual([])
   waiting[0].fail(new Error("Remy is offline. Nothing was sent."))
   expect(await sent).toBeUndefined()

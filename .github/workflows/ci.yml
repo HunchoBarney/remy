@@ -66,6 +66,8 @@ jobs:
               - '.github/workflows/ci.yml'
             home:
               - 'nodes/mac/Home/**'
+              - 'brain/src/core/**'
+              - 'brain/src/core-contract.ts'
               - '.github/workflows/ci.yml'
             mac-evals:
               - 'nodes/mac/evals/**'

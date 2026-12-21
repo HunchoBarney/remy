@@ -1,0 +1,414 @@
+import type { RemyClient } from "@/bridge/client"
+import type { Bridge, Inbound, Outbound } from "@/bridge/types"
+import type { CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Result, Run } from "../../../../../brain/src/core-contract"
+import { grant, regrant, toolsFor } from "./agents"
+import { Copy } from "./copy"
+import * as from from "./from-core"
+import { emptyWork, type Answer, type Command, type Entry, type IssuePatch, type Work, type Workspace } from "./model"
+import type { WorkSource } from "./store"
+
+export const CORE = "core.v1"
+type Reply = Extract<CoreOutbound, { type: "core" }>
+type Failure = Extract<CoreOutbound, { type: "error" }>
+type Sent = CoreInbound extends infer M ? M extends CoreInbound ? Omit<M, "id"> : never : never
+interface Waiting { message: CoreInbound; done: (reply: Reply) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+
+export class Refused extends Error {
+  constructor(message: string, readonly code?: Failure["code"]) { super(message) }
+}
+const OFFLINE = "Remy is offline. Nothing was sent."
+const UNSURE = "Remy didn’t confirm that. Check before you try again."
+const ANSWER_MS = 20_000
+const RETRY_MS = 2_000
+/** Steps and words arrive many times a second; the screen follows ten. */
+const LIVE_MS = 100
+const MAX_LOGS = 8
+/** A diff past this is one to read in his editor. */
+const MAX_PATCH = 2_000_000
+const uuid = () => crypto.randomUUID()
+
+/**
+ * The shared core over the app's bridge: one copy that opens once, catches up after a drop, and sends each press with a
+ * key so a lost connection never does it twice. What the core doesn't keep yet, the app's client still supplies.
+ */
+export class CoreSource implements WorkSource {
+  private copy = new Copy()
+  private lives = new Map<string, from.Live>()
+  private bodies = new Map<string, string>()
+  private waiting = new Map<string, Waiting>()
+  /** How many screens show each log, newest last. */
+  private shown = new Map<string, number>()
+  private catching = new Set<string>()
+  private listeners = new Set<() => void>()
+  private made?: Work
+  private talks = new Map<string, Entry[] | undefined>()
+  private ready = false
+  private loaded = false
+  private starting = 0
+  private revision?: number
+  /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
+  private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
+  private home: number
+  private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
+  private seen: Seen
+
+  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "completeTask">) {
+    this.home = client.state.homeGeneration
+    this.seen = new Seen()
+  }
+
+  /** Listens until the returned call. The client says when the brain is there and whether it has the core. */
+  start(): () => void {
+    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => this.follow())]
+    this.follow()
+    return () => {
+      off.forEach((stop) => stop())
+      this.timers.forEach(clearTimeout)
+      this.drop(() => true, OFFLINE)
+      this.ready = this.loaded = false
+      this.starting++
+    }
+  }
+
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+
+  read = (): Work => {
+    if (this.made) return this.made
+    const { copy, client: { state } } = this
+    if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, offline: state.connection === "offline", loading: true }
+    const group = <T extends { thread: string }>(rows: T[]) => rows.reduce((map, row) => map.set(row.thread, [...(map.get(row.thread) ?? []), row]), new Map<string, T[]>())
+    const runs = group(copy.all("run")), results = group(copy.all("result"))
+    const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
+    return this.made = {
+      agents: agents.map((a) => from.agent(a, copy)),
+      projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(from.project),
+      threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
+        .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at))),
+      requests: copy.all("request").filter((r) => r.state === "open").sort((a, b) => b.created_at - a.created_at).map((r) => from.request(r, copy)),
+      issues: [
+        ...copy.all("issue").sort((a, b) => b.updated_at - a.updated_at).map((i) => from.issue(i, this.bodies.get(i.id + ":" + i.body_at), copy.logs.get(i.id)?.events)),
+        ...(state.tasks?.tasks.map((t) => from.task(t, state.tasks!.lists)) ?? []),
+      ],
+      connections: from.connections(state.apps, agents),
+      did: state.activity.map(from.did).sort((a, b) => b.at - a.at),
+      offline: state.connection !== "online",
+    }
+  }
+
+  entries = (thread: string): Entry[] | undefined => {
+    if (this.talks.has(thread)) return this.talks.get(thread)
+    const log = this.copy.logs.get(thread)
+    const made = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread))
+    this.talks.set(thread, made)
+    return made
+  }
+
+  open = (log: string) => {
+    if (log.startsWith(from.TASK)) return () => {}
+    this.shown.set(log, (this.shown.get(log) ?? 0) + 1)
+    this.look(log)
+    if (this.loaded) void this.load(log)
+    return () => {
+      const left = (this.shown.get(log) ?? 1) - 1
+      if (left) return void this.shown.set(log, left)
+      this.look(log)
+      this.shown.delete(log)
+      this.copy.logs.delete(log)
+      this.talks.delete(log)
+      if (this.loaded) void this.watch()
+    }
+  }
+
+  earlier = (log: string) => {
+    const held = this.copy.logs.get(log)
+    if (!held?.more) return undefined
+    return async () => {
+      const reply = await this.get({ op: "events", log, before: held.events[0].seq })
+      this.copy.prepend(log, reply.events ?? [], reply.more ?? false)
+      this.changed()
+    }
+  }
+
+  workspace = async (thread: string): Promise<Workspace> => {
+    const diff = this.copy.all("result").filter((r) => r.thread === thread && r.kind === "diff").reduce<Result | undefined>((best, r) => (best && best.updated_at > r.updated_at ? best : r), undefined)
+    if (!diff?.full) return {}
+    let patch = ""
+    for (let offset: number | undefined = 0; offset !== undefined && patch.length < MAX_PATCH;) {
+      const part: Reply = await this.ask({ type: "core.fetch", result: diff.id, ...(offset && { offset }) })
+      patch += part.text ?? ""
+      offset = part.next
+    }
+    return { patch }
+  }
+
+  run = async (command: Command): Promise<Answer> => {
+    const { copy } = this
+    switch (command.type) {
+      case "thread.start": {
+        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue })
+        return { id: made }
+      }
+      case "thread.say": await this.change({ op: "thread.send", thread: command.thread, text: command.text }); return {}
+      case "stop": {
+        const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
+        return { unconfirmed: [...new Set(unconfirmed.map((run) => copy.get("run", run)?.thread ?? run))] }
+      }
+      case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes } : { answers: command.answers }) }); return {}
+      case "issue.create": {
+        const { made } = await this.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } })
+        return { id: made }
+      }
+      case "issue.update": return this.updateIssue(command.issue, command.patch)
+      case "issue.comment": await this.change({ op: "issue.comment", issue: command.issue, text: command.text }); return {}
+      case "agent.create": {
+        const { name, instructions, face, kind, project, schedule, connections } = command.agent
+        const grants = this.read().connections.flatMap((c) => (connections[c.id] ? [grant(c, connections[c.id])] : []))
+        const { made } = await this.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants.length), connections: grants, project, schedule } })
+        return { id: made }
+      }
+      case "agent.update": {
+        const { patch } = command
+        await this.change({ op: "agent.update", agent: command.agent, set: {
+          ...("name" in patch && { name: patch.name }), ...("instructions" in patch && { instructions: patch.instructions }), ...("face" in patch && { avatar: patch.face }),
+          ...("schedule" in patch && { schedule: patch.schedule ?? null }), ...("project" in patch && { project: patch.project ?? null }), ...("paused" in patch && { paused: patch.paused || null }),
+        } })
+        return {}
+      }
+      case "connection.allow": {
+        const allow = () => {
+          const agent = copy.get("agent", command.agent)
+          const all = this.read().connections
+          const connection = all.find((c) => c.id === command.connection)
+          if (!agent || !connection) throw new Refused("That account is no longer connected.")
+          return this.change({ op: "agent.update", agent: agent.id, expect: agent.revision, set: { connections: regrant(agent.connections, all, connection, command.access) } })
+        }
+        // The list is replaced whole, so a change made meanwhile is read before this one is added to it.
+        await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict") return allow(); throw error })
+        return {}
+      }
+      case "did.undo":
+        if (!(await this.client.undo(command.did, this.client.state.activity.find((a) => a.id === command.did)?.run))) throw new Refused(this.client.state.errors["undo-" + command.did] ?? "Couldn’t undo that.")
+        return {}
+    }
+  }
+
+  private issuePatch(all: IssuePatch) {
+    const { state, priority, assignee, ...patch } = all
+    return {
+      ...patch, ...(state && { state: from.coreState[state] }), ...(priority !== undefined && { priority: from.corePriority[priority] }),
+      ...("assignee" in all && { assignee: assignee === "me" ? "me" as const : assignee === undefined ? undefined : { agent: assignee } }),
+    }
+  }
+
+  private async updateIssue(id: string, patch: IssuePatch): Promise<Answer> {
+    if (id.startsWith(from.TASK)) {
+      const task = id.slice(from.TASK.length)
+      if (Object.keys(patch).join() !== "state" || !["todo", "done"].includes(patch.state!)) throw new Refused("Change this one in the app it came from.")
+      this.client.completeTask(task, patch.state === "done")
+      return {}
+    }
+    const { copy } = this
+    const issue = copy.get("issue", id)
+    if (!issue) throw new Refused("That issue is gone.")
+    const { assignee } = patch
+    const now = issue.assignee === "me" ? "me" : issue.assignee?.agent
+    const busy = copy.all("thread").some((t) => (t.issue === id || issue.links.some((l) => l.kind === "thread" && l.id === t.id)) && t.active)
+    const blocked = issue.blocked_by.some((b) => { const state = copy.get("issue", b)?.state; return state && state !== "done" && state !== "canceled" })
+    const open = !["done", "canceled"].includes(from.coreState[patch.state ?? "todo"]) && (patch.state || !["done", "canceled"].includes(issue.state))
+    let started: string | undefined
+    // Giving it to a bot starts the bot. That comes first: if it can't start, the issue stays as it was.
+    if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
+      const { body = "" } = await this.get({ op: "read", kind: "issue", id })
+      started = (await this.change({ op: "thread.create", agent: assignee, issue: id, text: [issue.title, body].filter(Boolean).join("\n\n") })).made
+    }
+    await this.change({ op: "issue.update", issue: id, set: cleared(this.issuePatch(patch)) })
+    return { id: started }
+  }
+
+  // The connection.
+
+  private follow() {
+    const { state } = this.client
+    if (state.homeGeneration !== this.home) {
+      this.home = state.homeGeneration
+      this.drop(() => true, "That was for another home.")
+      this.copy = new Copy()
+      this.lives.clear()
+      this.bodies.clear()
+      this.shown.clear()
+      this.revision = undefined
+      this.ready = this.loaded = false
+    }
+    const ready = state.connection === "online" && state.features.includes(CORE)
+    if (ready !== this.ready) {
+      this.ready = ready
+      if (ready) void this.begin()
+      else {
+        this.starting++
+        this.loaded = false
+        this.lives.clear()
+        clearTimeout(this.timers.get("retry"))
+        this.drop(({ message }) => message.type !== "core.change", OFFLINE)
+      }
+    }
+    this.changed()
+  }
+
+  /** Opens, or catches up from where the last connection ended, then sends again what never got an answer. */
+  private async begin() {
+    const turn = ++this.starting
+    this.early = []
+    try {
+      let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
+      const fresh = !reply || reply.reset
+      if (!reply || reply.reset) {
+        reply = await this.get({ op: "open" })
+        this.copy.clear()
+      }
+      if (turn !== this.starting) return
+      this.copy.apply(reply.changes)
+      this.revision = reply.revision
+      this.loaded = true
+      for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
+      this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
+      this.changed()
+      for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
+      for (const log of this.shown.keys()) void this.load(log)
+      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
+    } catch {
+      if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
+    }
+  }
+
+  private async list(query: CoreQuery) {
+    this.copy.apply((await this.get(query)).changes)
+    this.changed()
+  }
+
+  private async watch() {
+    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS) }).catch(() => undefined)
+  }
+
+  /** Shows one log: watched first, so nothing falls between the read and the next event. */
+  private async load(log: string) {
+    const kind = log.startsWith("thr_") ? "thread" : "issue"
+    void this.watch()
+    try {
+      if (this.copy.logs.has(log)) {
+        await this.catchUp(log)
+        if (kind === "thread") return
+      }
+      const [reply] = await Promise.all([
+        this.get({ op: "read", kind, id: log }),
+        kind === "thread" && this.get({ op: "list", kind: "request", thread: log, limit: 100 }).then((r) => this.copy.apply(r.changes)),
+      ])
+      this.copy.apply(reply.changes)
+      const issue = this.copy.get("issue", log)
+      if (issue && reply.body !== undefined) this.bodies.set(log + ":" + issue.body_at, reply.body)
+      if (this.shown.has(log) && !this.copy.logs.has(log)) this.copy.logs.set(log, { events: reply.events ?? [], more: reply.more ?? false })
+      this.changed()
+    } catch { /* The next connection loads what is on screen again. */ }
+  }
+
+  private async catchUp(log: string) {
+    if (this.catching.has(log)) return
+    this.catching.add(log)
+    try {
+      for (let more = true; more && this.copy.logs.has(log);) {
+        const reply = await this.get({ op: "events", log, after: this.copy.logs.get(log)!.events.at(-1)?.seq ?? 0, limit: 200 })
+        this.copy.append(reply.events)
+        more = Boolean(reply.more)
+      }
+      this.changed()
+    } finally { this.catching.delete(log) }
+  }
+
+  private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
+    this.copy.apply(changes)
+    for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
+    for (const { run, body } of events) if (run && body.type === "message") { const now = this.lives.get(run); if (now?.text) this.lives.set(run, { ...now, text: undefined }) }
+    for (const log of this.copy.append(events)) void this.catchUp(log).catch(() => undefined)
+    for (const log of new Set(events.map((e) => e.log))) if (this.shown.has(log)) this.look(log)
+    this.changed()
+  }
+
+  private receive(raw: Inbound) {
+    const message = raw as unknown as CoreOutbound
+    switch (message.type) {
+      case "core.changed":
+        if (!this.loaded) return void this.early.push(message)
+        this.revision = Math.max(this.revision ?? 0, message.revision)
+        return this.take(message)
+      case "core.live": {
+        const now = this.lives.get(message.run)
+        this.lives.set(message.run, { log: message.log, at: now?.at ?? Date.now(), step: message.step ?? now?.step, text: message.text === undefined ? now?.text : (now?.text ?? "") + message.text })
+        if (!this.timers.has("live")) this.timers.set("live", setTimeout(() => { this.timers.delete("live"); this.changed() }, LIVE_MS))
+        return
+      }
+      case "core":
+      case "error": {
+        const waiting = this.waiting.get(message.id)
+        if (!waiting) return
+        this.waiting.delete(message.id)
+        clearTimeout(waiting.timer)
+        if (message.type === "core") return waiting.done(message)
+        if (message.current) this.take({ changes: [message.current] })
+        waiting.fail(new Refused(message.error || "That didn’t go through. Try again.", message.code))
+      }
+    }
+  }
+
+  private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
+  private async change(command: CoreCommand) {
+    if (!this.loaded) throw new Refused(OFFLINE)
+    const reply = await this.ask({ type: "core.change", key: uuid(), command: JSON.parse(JSON.stringify(command)) as CoreCommand })
+    this.take(reply)
+    return reply
+  }
+  private ask(sent: Sent) {
+    if (!this.ready) return Promise.reject(new Refused(OFFLINE))
+    return new Promise<Reply>((done, fail) => {
+      const message = { ...sent, id: "core-" + uuid() } as CoreInbound
+      const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, ANSWER_MS)
+      this.waiting.set(message.id, { message, done, fail, timer })
+      this.post(message)
+    })
+  }
+  private post(message: CoreInbound) { this.bridge.send(message as unknown as Outbound) }
+  private drop(which: (waiting: Waiting) => boolean, why: string) {
+    for (const [id, waiting] of this.waiting) if (which(waiting)) {
+      this.waiting.delete(id)
+      clearTimeout(waiting.timer)
+      waiting.fail(new Refused(why))
+    }
+  }
+
+  private look(log: string) {
+    const thread = this.copy.get("thread", log)
+    if (thread) this.seen.look(log, thread.last_at)
+  }
+  private changed() {
+    this.made = undefined
+    this.talks.clear()
+    this.listeners.forEach((l) => l())
+  }
+}
+
+/** A field he emptied is cleared, not left as it was. */
+const cleared = <T extends object>(fields: T) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value ?? null])) as { [K in keyof T]: T[K] | null }
+
+/** Which conversations have something he hasn't looked at on this Mac. Everything before the first open counts as seen. */
+class Seen {
+  private at: Record<string, number> = {}
+  private since = 0
+  constructor() {
+    try { const kept = JSON.parse(localStorage.getItem("remy.seen") ?? "null"); if (kept) ({ at: this.at, since: this.since } = kept) } catch { /* Nothing kept yet. */ }
+  }
+  begin(times: number[]) { if (!this.since) { this.since = Math.max(1, ...times); this.keep() } }
+  unread = (id: string, at: number) => at > (this.at[id] ?? this.since)
+  look(id: string, at: number) { if (this.unread(id, at)) { this.at[id] = at; this.keep() } }
+  private keep() {
+    const latest = Object.entries(this.at).sort((a, b) => b[1] - a[1]).slice(0, 300)
+    try { localStorage.setItem("remy.seen", JSON.stringify({ at: Object.fromEntries(latest), since: this.since })) } catch { /* Kept for this window only. */ }
+  }
+}

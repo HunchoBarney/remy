@@ -10,6 +10,8 @@ export interface WorkSource {
   entries(thread: string): Entry[] | undefined
   /** The thread is on screen: load it and keep it current until the returned call. */
   open(thread: string): () => void
+  /** Loads what came before the first entry; undefined when there is nothing before it. */
+  earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string): Promise<Workspace>
 }
 
