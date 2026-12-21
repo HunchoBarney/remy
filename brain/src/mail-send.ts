@@ -1,0 +1,130 @@
+import { Refusal } from "./calendar.ts";
+import { same } from "./feed.ts";
+import { gmailLabels } from "./gmail-metadata.ts";
+import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
+import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, threadId, threadMessages } from "./mail-read.ts";
+
+const RECIPIENTS_MAX = 100;
+/** Leaves room for everything else about a message in one answer to the Mac. */
+const TEXT_BYTES = 500_000;
+const FILES_MAX = 100;
+const FILES_MAX_BYTES = 20 * 1024 * 1024;
+/** How far before a send Gmail's copy may be stamped, for clocks that disagree. */
+const SLACK_MS = 2 * 60_000;
+type Raw = Record<string, any>;
+
+function emails(value: unknown, what: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((one) => typeof one !== "string")) throw new Refusal(`Check the ${what} addresses`);
+  return [...new Set((value as string[]).filter((one) => one.trim()).map((one) => {
+    const found = addresses(one);
+    if (found.length !== 1) throw new Refusal(`"${one.trim().slice(0, 80)}" isn't an email address`);
+    return found[0].email;
+  }))];
+}
+
+function uploads(value: unknown): MailUpload[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > FILES_MAX) throw new Refusal("Those files can't be sent");
+  const files = value.map((file): MailUpload => {
+    if (typeof file?.key !== "string" || !file.key || file.key.length > 1024 || typeof file.name !== "string" || !/^[\w.+-]+\/[\w.+-]+$/.test(file.mime) || !Number.isSafeInteger(file.size) || file.size < 0) throw new Refusal("Those files can't be sent");
+    return { key: file.key, name: file.name.slice(0, 255), mime: file.mime, size: file.size };
+  });
+  if (files.reduce((sum, file) => sum + file.size, 0) > FILES_MAX_BYTES) throw new Refusal("Those files are over Gmail's 20 MB limit");
+  return files;
+}
+
+/** What Home sent, checked field by field: a draft may be unfinished, a message on its way out may not. */
+export function composeOf(value: unknown, draft = false): MailCompose {
+  const from = (value ?? {}) as Partial<MailCompose>;
+  if (typeof from.key !== "string" || !/^[\w-]{8,100}$/.test(from.key) || typeof from.account !== "string") throw new Refusal("That message couldn't be read");
+  if (typeof from.subject !== "string" || typeof from.text !== "string") throw new Refusal("That message couldn't be read");
+  if (jsonBytes(from.text) > TEXT_BYTES) throw new Refusal("That message is too long");
+  for (const id of [from.thread, from.forward]) if (id !== undefined && !gmailId(id)) throw new Refusal("That conversation is gone");
+  if (from.draft !== undefined && (typeof from.draft !== "string" || !/^[\w-]{1,128}$/.test(from.draft))) throw new Refusal("That draft is gone");
+  const to = emails(from.to, "To");
+  const cc = emails(from.cc, "Cc").filter((one) => !to.includes(one));
+  const bcc = emails(from.bcc, "Bcc").filter((one) => !to.includes(one) && !cc.includes(one));
+  const files = uploads(from.files);
+  const subject = from.subject.replace(/[\p{Cc}]+/gu, " ").trim().slice(0, 900);
+  if (!draft) {
+    if (!to.length) throw new Refusal("Add someone to send it to");
+    if (to.length + cc.length + bcc.length > RECIPIENTS_MAX) throw new Refusal(`Send to at most ${RECIPIENTS_MAX} people at once`);
+    if (!from.forward && !files.length && !from.text.trim() && (from.thread || !subject)) throw new Refusal("There's nothing to send yet");
+    if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
+  }
+  return { key: from.key, account: from.account, to, subject, text: from.text, ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
+    ...(from.thread ? { thread: from.thread } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}) };
+}
+
+const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};
+const people = ({ to, cc = [], bcc = [] }: MailCompose) => {
+  const [recipient_email, ...extra_recipients] = to;
+  return { ...(recipient_email ? { recipient_email } : {}), ...(extra_recipients.length ? { extra_recipients } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}) };
+};
+
+/** The one call that sends it. Returns the conversation it's in, when Gmail says. */
+export async function deliver(run: MailRun, mail: MailCompose, timezone?: string): Promise<string | undefined> {
+  const said = { is_html: false, include_signature: true, ...attachment(mail.files) };
+  const sent = await (mail.forward
+    ? run("GMAIL_FORWARD_MESSAGE", { message_id: mail.forward, recipients: mail.to, ...(mail.cc ? { cc: mail.cc } : {}), ...(mail.bcc ? { bcc: mail.bcc } : {}), ...(mail.text.trim() ? { additional_text: mail.text } : {}), include_signature: true })
+    : mail.thread
+      ? run("GMAIL_REPLY_TO_THREAD", { thread_id: mail.thread, ...people(mail), message_body: mail.text, ...(timezone ? { timezone } : {}), ...said })
+      : run("GMAIL_SEND_EMAIL", { ...people(mail), subject: mail.subject, body: mail.text, ...said })) as Raw | undefined;
+  const thread = threadId(sent ?? {}) ?? mail.thread;
+  return gmailId(thread) ? thread : undefined;
+}
+
+const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts. */
+export async function sentCopy(run: MailRun, mail: MailCompose, since: number): Promise<{ thread?: string } | undefined> {
+  const recent = (raw: Raw) => gmailLabels(raw).has("SENT") && messageAt(raw) >= since - SLACK_MS;
+  if (mail.thread && !mail.forward) {
+    const found = (await threadMessages(run, mail.thread)).some((raw) => recent(raw) && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text)));
+    return found ? { thread: mail.thread } : undefined;
+  }
+  const about = plain(mail.forward ? await mailSubject(run, mail.forward) : mail.subject);
+  const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent to:${mail.to[0]}`, max_results: 20, include_payload: false, verbose: true }) as Raw | null;
+  if (!Array.isArray(data?.messages)) {
+    if ((data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return undefined;
+    throw new Error("Gmail did not list his sent mail");
+  }
+  const found = data.messages.find((raw: Raw) => raw && messageId(raw) && recent(raw) && plain(String(raw.subject ?? "")) === about
+    && (!mail.forward || /^\s*fwd?\s*:/i.test(String(raw.subject))) && (!mail.text.trim() || same(raw.messageText, mail.text)));
+  return found ? { ...(threadId(found) ? { thread: threadId(found) } : {}) } : undefined;
+}
+
+/** Saves what he has so far in Gmail's own Drafts; returns its draft id. */
+export async function saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
+  const said = { ...people(mail), body: mail.text, is_html: false, include_signature: false, ...attachment(mail.files) };
+  const saved = await (mail.draft
+    ? run("GMAIL_UPDATE_DRAFT", { draft_id: mail.draft, ...said, cc: mail.cc ?? [], bcc: mail.bcc ?? [], ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })
+    : run("GMAIL_CREATE_EMAIL_DRAFT", { ...said, ...(mail.thread ? { thread_id: mail.thread } : { subject: mail.subject }) })) as Raw | undefined;
+  const id = [saved?.id, saved?.draft_id, saved?.draftId, saved?.draft?.id, saved?.response_data?.id, mail.draft].find((value) => typeof value === "string" && value);
+  if (!id) throw new Error("Gmail did not name the draft");
+  return id;
+}
+
+const LABELS: Record<string, { add?: string[]; remove?: string[] }> = {
+  archive: { remove: ["INBOX"] }, inbox: { add: ["INBOX"] }, read: { remove: ["UNREAD"] }, unread: { add: ["UNREAD"] }, star: { add: ["STARRED"] }, unstar: { remove: ["STARRED"] },
+  spam: { add: ["SPAM"], remove: ["INBOX"] }, not_spam: { add: ["INBOX"], remove: ["SPAM"] }, untrash: { add: ["INBOX"] },
+};
+
+export function changeOf(value: unknown): MailChange {
+  if (typeof value === "string" && (value === "trash" || Object.hasOwn(LABELS, value))) return value as MailChange;
+  const { label, on } = (value ?? {}) as { label?: unknown; on?: unknown };
+  if (typeof label === "string" && /^Label_[\w-]{1,200}$/.test(label) && typeof on === "boolean") return { label, on };
+  throw new Refusal("Mail can't do that yet");
+}
+
+/** One change to one whole conversation. Doing it twice does nothing more, so it's safe to try again. */
+export async function changeThread(run: MailRun, thread: string, change: MailChange): Promise<void> {
+  if (change === "trash") {
+    await run("GMAIL_MOVE_THREAD_TO_TRASH", { thread_id: thread });
+    return;
+  }
+  if (change === "untrash") await run("GMAIL_UNTRASH_THREAD", { thread_id: thread });
+  const { add, remove } = typeof change === "string" ? LABELS[change] : change.on ? { add: [change.label], remove: undefined } : { add: undefined, remove: [change.label] };
+  await run("GMAIL_MODIFY_THREAD_LABELS", { thread_id: thread, ...(add ? { add_label_ids: add } : {}), ...(remove ? { remove_label_ids: remove } : {}) });
+}
