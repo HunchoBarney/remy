@@ -9,7 +9,7 @@
 // Needs git and network access to github.com. Never touches anything outside
 // vendor/t3code and vendor/t3code-patches.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -195,18 +195,22 @@ if (check) {
     );
   const expected = new Set(walk(out));
   const repoRoot = resolve(vendorRoot, "..");
-  const tracked = new Set(
-    git(repoRoot, "ls-files", "-z", "--", "vendor/t3code")
+  const tracked = new Map(
+    git(repoRoot, "ls-files", "-s", "-z", "--", "vendor/t3code")
       .split("\0")
       .filter(Boolean)
-      .map((f) => f.slice("vendor/t3code/".length)),
+      .map((entry) => {
+        const [meta, f] = entry.split("\t");
+        return [f.slice("vendor/t3code/".length), meta.split(" ")[0]];
+      }),
   );
   const problems = [];
   for (const f of expected) {
     if (!tracked.has(f)) problems.push(`missing: ${f}`);
     else if (!readFileSync(join(out, f)).equals(readFileSync(join(vendorDir, f)))) problems.push(`changed: ${f}`);
+    else if ((statSync(join(out, f)).mode & 0o100 ? "100755" : "100644") !== tracked.get(f)) problems.push(`mode: ${f}`);
   }
-  for (const f of tracked) if (!expected.has(f)) problems.push(`extra: ${f}`);
+  for (const f of tracked.keys()) if (!expected.has(f)) problems.push(`extra: ${f}`);
   if (problems.length > 0) {
     console.error(problems.slice(0, 50).join("\n"));
     console.error(`vendor/t3code differs from ${targetTag} plus the patch series in ${problems.length} file(s)`);
