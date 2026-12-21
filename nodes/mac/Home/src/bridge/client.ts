@@ -368,7 +368,7 @@ export class RemyClient {
     this.sentReplies.clear()
     this.unsureReplies.clear()
     this.set({
-      homeGeneration: this.state.homeGeneration + 1, sent: {}, composerDraft: "", confirms: [], runs: [],
+      homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], partial: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
@@ -531,6 +531,7 @@ export class RemyClient {
         }
         if (response && response.type !== "error" && response.type !== reply) return
         if (response?.type === "memory" && message.type === "memory.forget" && typeof response.forgotten !== "number") return
+        if (response?.type === "memory" && message.type === "memory.remember" && !response.remembered) return
         if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
         clearTimeout(timer)
         this.writes.delete(id)
@@ -725,6 +726,15 @@ export class RemyClient {
     const revision = prompt === undefined ? this.composerDraftRevision : undefined
     const text = (prompt ?? this.state.composerDraft).trim()
     if (!text) return
+    if (/^(?:find|search|show|where|what|look up|open)\b/i.test(text) &&
+        (/\b(?:my|the|that|saved|in) notes?\b/i.test(text) || (/\bsaved\b/i.test(text) && /\blinks?\b/i.test(text)))) {
+      const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+      const query = words.filter(w => !/^(?:find|for|search|show|please|where|what|look|up|open|my|i|is|was|did|that|this|the|a|me|saved|in|with|about|from|on|of|notes?|links?)$/.test(w)).join(" ")
+      if (!window.dispatchEvent(new CustomEvent("remy:find-note", { detail: query, cancelable: true }))) {
+        if (revision === this.composerDraftRevision) this.setComposerDraft("")
+        return
+      }
+    }
     const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
     if (result && revision === this.composerDraftRevision) this.setComposerDraft("")
   }
@@ -1148,13 +1158,13 @@ export class RemyClient {
           if (!pending || message.id !== this.search?.id) return
           return this.set({ memorySearch: { query: this.search.query, facts: list(message.facts, []) } })
         }
-        const forgotten = typeof message.forgotten === "number"
-        const query = forgotten ? this.search?.query : undefined
-        if (forgotten) {
+        const changed = typeof message.forgotten === "number" || Boolean(message.remembered)
+        const query = changed ? this.search?.query : undefined
+        if (changed) {
           this.cancelReads("load-memory", "memory-search")
           this.search = undefined
         }
-        this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: s.loaded.memory || Array.isArray(message.facts) }, ...(forgotten ? { memorySearch: null } : {}) })
+        this.set({ facts: list(message.facts, s.facts), learning: message.learning ?? s.learning, loaded: { ...s.loaded, memory: s.loaded.memory || Array.isArray(message.facts) }, ...(changed ? { memorySearch: null } : {}) })
         if (query) this.searchMemory(query)
         return
       }

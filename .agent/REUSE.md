@@ -5,3 +5,11 @@ The Day strip reuses Home’s existing DayTimeline, CalendarCN (MIT), react-day-
 The only added UI source is the free [React Bits Counter](https://github.com/DavidHDev/react-bits/tree/c58b18c20c0ef0e22a22b01fec3ae2ff59f5d5e3/src/ts-default/Components/Counter), pinned to `c58b18c20c0ef0e22a22b01fec3ae2ff59f5d5e3`. The original TSX and CSS in `nodes/mac/Home/src/vendor/react-bits/` render the changing minutes until an event or departure. No introductory animation, blur, bounce or stagger; reduced motion renders plain digits. The owner specifically requested React Bits. Its [MIT + Commons Clause terms](../nodes/mac/Home/public/third-party/react-bits-LICENSE.md) travel with the application. It is not a standalone component distribution. No Pro assets or new package dependencies.
 
 The calendar and weather fields come from the existing client snapshot. No provider, account setup, health import, health bridge message or polling is needed. The separate `day-strip` Vite mode is a synthetic gallery fixture, not the production build.
+
+# Home · Notes & Memory (KAR-557)
+
+- CodeMirror 6: `@codemirror/view` 6.44.3, `state` 6.7.6, `commands` 6.11.2, `language` 6.13.1, `lang-markdown` 6.5.3 and `@lezer/markdown` 1.8.3 (MIT). Markdown parsing, editable text, keymaps, undo, inline task and image widgets. No HTML renderer or remote embeds.
+- `d3-force` 3.0.1 (ISC) for local graph layout. Existing `radix-ui` tabs and dialogs, cmdk search, Lucide and Home's shared dither. No new overlay, network service or animation package.
+- Runtime notices and transitive licenses ship in `nodes/mac/Home/public/notes-notices.txt`.
+
+The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`, `&state=offline` and `&reduce` for alternate states; switch appearance under Settings. The preview store lasts only until reload. Native documents never enter preview storage or the saved Home snapshot.

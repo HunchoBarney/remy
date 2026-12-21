@@ -469,7 +469,8 @@ export class MockBrain implements Bridge {
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private data = seed(clock())
   /** The brain prefetches weather after ready; the preview starts it as the page loads. */
-  private prefetched = import.meta.env.MODE === "day-strip" ? null : brainWeather(this.data.place).catch(() => null)
+  private gallery = typeof location !== "undefined" && new URLSearchParams(location.search).get("gallery") === "notes"
+  private prefetched = this.gallery || import.meta.env.MODE === "day-strip" ? null : brainWeather(this.data.place).catch(() => null)
   private learning = true
   private hidden = new Set<string>()
   private parked = new Map<string, Suggestion>()
@@ -710,6 +711,7 @@ export class MockBrain implements Bridge {
   }
 
   private async locate() {
+    if (this.gallery) return
     let place = this.data.place
     if (import.meta.env.MODE === "day-strip") {
       this.emit({ type: "place", ...place }, 0)
@@ -752,7 +754,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
+        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
         this.later(() => this.emit({ type: "settings", settings: d.settings }, 0), 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -1170,6 +1172,12 @@ export class MockBrain implements Bridge {
           }
           return this.emit({ type: "memory", id: message.id, facts: q ? d.facts.filter((f) => f.text.toLowerCase().includes(q)) : d.facts, learning: this.learning }, q ? 180 : 420)
         }
+      case "memory.remember": {
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Memory is offline." })
+        const remembered = `fact-${Date.now()}`
+        d.facts = [{ id: remembered, source: "saved", fromNote: true, kind: "note", text: message.text, at: clock() }, ...d.facts.filter(f => f.text !== message.text)]
+        return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning, remembered }, 260)
+      }
       case "memory.update":
         d.facts = d.facts.map((f) => (f.id === message.fact ? { ...f, text: message.text, at: clock() } : f))
         return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning }, 260)
