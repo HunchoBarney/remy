@@ -17,6 +17,8 @@ import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
+import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
+import type { CoreInbound, CoreOutbound } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -124,6 +126,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
+  /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`; unset is off. */
+  CORE?: string;
   /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
   BOT_SCHEDULES?: string;
   /** "off" refuses speech from an app-only Mac, whatever it offers (src/app-voice.ts). */
@@ -232,6 +236,7 @@ type Inbound =
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }
   | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean }
+  | CoreInbound
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: unknown }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
@@ -304,7 +309,8 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; bots?: boolean; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; appVoice?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+/** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows. */
+interface Attachment { device: string; bots?: boolean; core?: boolean; coreLogs?: string[]; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; appVoice?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -659,7 +665,7 @@ const CALLS_REFUSED = {
   service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
 };
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
-const RATES = { window: { burst: 60, perMinute: 60 }, request: { burst: 10, perMinute: 12 } };
+const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, request: { burst: 10, perMinute: 12 } };
 /** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
@@ -1285,6 +1291,7 @@ export class Home extends DurableObject<Env> {
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
+  private shared?: Core;
   private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
@@ -2294,6 +2301,7 @@ export class Home extends DurableObject<Env> {
     const audit = connectorRemoval("admin.account.revoke");
     this.wiped = true;
     this.bots.wipe();
+    this.shared = undefined;
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -2973,6 +2981,7 @@ export class Home extends DurableObject<Env> {
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
+          core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           localSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY),
@@ -3013,7 +3022,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -3294,6 +3303,15 @@ export class Home extends DurableObject<Env> {
       case "screen.stop":
         if (this.screensMode() !== "off") this.screenStop(ws, message);
         break;
+      case "core.get":
+      case "core.change":
+      case "core.watch":
+        if (!(await this.allow("core"))) {
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST, code: "limit" }));
+          break;
+        }
+        await this.coreMessage(ws, message);
+        break;
       case "history.get":
       case "history.delete":
       case "apps.list":
@@ -3365,6 +3383,45 @@ export class Home extends DurableObject<Env> {
         this.ctx.waitUntil(ingress.admission ? handled.finally(ingress.admission.finish) : handled);
         break;
     }
+  }
+
+  /** The shared threads, runs, issues and agents, whose tables are made the first time a client that negotiated them needs them. */
+  private core(): Core {
+    return this.shared ??= new Core(this.ctx.storage.sql, (work) => this.ctx.storage.transactionSync(work), () => this.coreWindows());
+  }
+
+  private *coreWindows(): Iterable<CoreWindow> {
+    if (this.wiped) return;
+    for (const ws of this.ctx.getWebSockets()) {
+      const { core, coreLogs = [] } = attached(ws);
+      if (core && this.mayApprove(ws) && !(ws.readyState >= 2) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws)) {
+        yield { logs: coreLogs, send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
+      }
+    }
+  }
+
+  private async coreMessage(ws: WebSocket, message: CoreInbound): Promise<void> {
+    const { core, node } = attached(ws);
+    const refuse = (error: string) => ws.send(JSON.stringify({ type: "error", id: message.id, error, code: "refused" }));
+    if (!core || !node || this.wiped || this.env.CORE !== "on") return refuse("Update Remy to use this.");
+    if (!this.mayApprove(ws)) {
+      console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
+      return refuse("device_key_required");
+    }
+    if (message.type === "core.change" && message.command?.op === "request.answer" && !(await this.admitted(ws, true))) return refuse("Remy couldn't check this device. Try again in a moment.");
+    if (this.wiped || ws.readyState >= 2) return;
+    const started = Date.now();
+    let reply: CoreOutbound;
+    try {
+      reply = this.core().handle(message, node);
+    } catch (error) {
+      console.error(JSON.stringify({ event: "core_failed", type: message.type, error: error instanceof Error ? error.name : "error" }));
+      reply = { type: "error", id: message.id, error: "Remy hit an error on its side, and nothing was changed. Try again.", code: "refused" };
+    }
+    if (message.type === "core.watch" && reply.type === "core") ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+    const ms = Date.now() - started;
+    if (ms > 100) console.warn(JSON.stringify({ event: "core_slow", type: message.type, ms }));
+    ws.send(JSON.stringify(reply));
   }
 
   /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
@@ -3653,14 +3710,23 @@ export class Home extends DurableObject<Env> {
         }
       }
       case "feed.get": {
-        const feed = await feedForWindow(message.kinds, true, message.retry === true, attached(ws).kind === "mac" && message.contacts === true);
+        const contacts = attached(ws).kind === "mac" && message.contacts === true;
+        const push = async () => {
+          const feed = await feedForWindow(message.kinds, false, false, contacts);
+          this.pushToSocket(ws, JSON.stringify({ type: "feed", ...feed, updates_for: attached(ws).updateInventory }));
+          return feed;
+        };
+        const draftWaiting = (feed: Awaited<ReturnType<typeof feedForWindow>>) => {
+          const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft && !feed.waitingOn?.some((caseRow) => caseRow.item === item.id)).map((item) => this.feed.item(item.id, true))
+            .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
+          if (!waiting.length) return;
+          this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => { if (drafted) await push(); })
+            .catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
+        };
+        const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts);
         send({ type: "feed", id: message.id, ...feed });
-        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft && !feed.waitingOn?.some((caseRow) => caseRow.item === item.id)).map((item) => this.feed.item(item.id, true))
-          .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
-        if (!waiting.length) return;
-        this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => {
-          if (drafted) send({ type: "feed", ...(await feedForWindow(message.kinds)), updates_for: attached(ws).updateInventory });
-        }).catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
+        draftWaiting(feed);
+        if (feed.reading && !message.kinds?.length) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => late && draftWaiting(late)));
         return;
       }
       case "feed.act": {
@@ -5155,6 +5221,26 @@ export class Home extends DurableObject<Env> {
     return { ...item, reply_expected, ...(reply_expected === false ? { draft: undefined } : {}) };
   }
 
+  private readonly lateFeeds = new WeakSet<WebSocket>();
+
+  /** Sends the window its feed again as each slow app's read lands, so a read longer than FEED_WAIT_MS still reaches Home. */
+  private async lateFeed<T extends { reading?: string[] }>(ws: WebSocket, push: () => Promise<T>): Promise<T | undefined> {
+    if (this.lateFeeds.has(ws)) return;
+    this.lateFeeds.add(ws);
+    try {
+      for (;;) {
+        await this.feed.landed();
+        if (this.wiped || ws.readyState >= 2) return;
+        const feed = await push();
+        if (!feed.reading) return feed;
+      }
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "feed_late_failed", ...feedFailure(error) }));
+    } finally {
+      this.lateFeeds.delete(ws);
+    }
+  }
+
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
     const current = this.feed.current();
@@ -5179,7 +5265,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false): Promise<{ items: unknown[]; at: number; partial?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false): Promise<{ items: unknown[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal) throw error;
@@ -5190,6 +5276,7 @@ export class Home extends DurableObject<Env> {
       console.error(JSON.stringify({ event: "feed_assembly_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't load the feed. Try again.");
     });
+    const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
     if (calendarUnavailable) {
       partial.push("googlecalendar");
       failed.push("googlecalendar");
@@ -5207,7 +5294,7 @@ export class Home extends DurableObject<Env> {
       const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
     }
-    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(checks.length ? { checks } : {}),
+    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
       ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 
