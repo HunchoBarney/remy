@@ -60,7 +60,7 @@ final class ClaudeTerminalTests: XCTestCase {
         return pane
     }
 
-    private func started(in directory: URL) async throws -> [String] {
+    private static func started(in directory: URL) async throws -> [String] {
         let file = directory.appending(path: "started")
         for _ in 0..<200 where !FileManager.default.fileExists(atPath: file.path) {
             try await Task.sleep(for: .milliseconds(25))
@@ -68,7 +68,7 @@ final class ClaudeTerminalTests: XCTestCase {
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
     }
 
-    private func gone(_ pid: pid_t) async throws -> Bool {
+    private static func gone(_ pid: pid_t) async throws -> Bool {
         for _ in 0..<200 {
             if kill(pid, 0) == -1, errno == ESRCH { return true }
             try await Task.sleep(for: .milliseconds(25))
@@ -110,7 +110,7 @@ final class ClaudeTerminalTests: XCTestCase {
         _ = try standIn()
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
-        let lines = try await started(in: copy)
+        let lines = try await Self.started(in: copy)
         XCTAssertTrue(lines.contains("args=0"), "no flags, prompt or -p")
         XCTAssertTrue(lines.contains("pwd=\(copy.path)"))
         XCTAssertTrue(lines.contains("tty=yes"), "a real terminal, so its own prompts work")
@@ -127,7 +127,7 @@ final class ClaudeTerminalTests: XCTestCase {
         _ = try standIn()
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
-        _ = try await started(in: copy)
+        _ = try await Self.started(in: copy)
         let pid = try XCTUnwrap(pane.pid)
         let grandchild = try XCTUnwrap(pid_t(String(contentsOf: copy.appending(path: "grandchild"), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)))
@@ -135,7 +135,7 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertTrue(stopped)
         XCTAssertNil(pane.pid)
         XCTAssertTrue(ClaudeTerminalPane.reap(pid), "already collected")
-        let grandchildGone = try await gone(grandchild)
+        let grandchildGone = try await Self.gone(grandchild)
         XCTAssertTrue(grandchildGone)
         let again = await pane.stop()
         XCTAssertTrue(again, "nothing running is a confirmed Stop")
@@ -145,7 +145,7 @@ final class ClaudeTerminalTests: XCTestCase {
         _ = try standIn(trap: "HUP TERM")
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
-        _ = try await started(in: copy)
+        _ = try await Self.started(in: copy)
         let pid = try XCTUnwrap(pane.pid)
         let clock = ContinuousClock()
         let began = clock.now
@@ -161,7 +161,7 @@ final class ClaudeTerminalTests: XCTestCase {
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
-        _ = try await started(in: copy)
+        _ = try await Self.started(in: copy)
         let pid = pane.pid
         try pane.presentOfficialCLI(in: copy)
         XCTAssertEqual(pane.pid, pid, "the same copy brings the running terminal forward")
@@ -169,7 +169,7 @@ final class ClaudeTerminalTests: XCTestCase {
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
         try pane.presentOfficialCLI(in: other)
-        _ = try await started(in: other)
+        _ = try await Self.started(in: other)
         let second = await pane.stop()
         XCTAssertTrue(second)
     }
@@ -178,7 +178,7 @@ final class ClaudeTerminalTests: XCTestCase {
         _ = try standIn(exitAtOnce: true)
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
-        _ = try await started(in: copy)
+        _ = try await Self.started(in: copy)
         for _ in 0..<200 where pane.pid != nil { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertNil(pane.pid)
         let other = root.appending(path: "other")
