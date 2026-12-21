@@ -8,6 +8,7 @@ import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
 import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
 import { bundledCodex, t3Environment } from "../src/t3server.ts";
+import { Turn } from "../src/turns.ts";
 
 test("splits lines across chunks and keeps a trailing partial line", () => {
   const splitter = new LineSplitter(64);
@@ -193,4 +194,59 @@ test("only T3's thread-not-found reply counts as an unknown thread for Forget", 
   assert.equal(isUnknownThread(reply({ message: notFound.replace(threadId, "00000000-0000-4000-8000-000000000001") }), threadId), false);
   assert.equal(isUnknownThread(new Error("socket closed"), threadId), false);
   assert.equal(isUnknownThread(undefined, threadId), false);
+});
+
+test("a Read-only turn declines each non-question request once, across replays and status updates, and still asks its questions", () => {
+  const run = { id: "run-1", userMessageId: "message-1", status: "running", ordinal: 1 };
+  const projection = (status) => ({
+    runs: [run],
+    turnItems: [
+      { type: "approval_request", id: "item-1", runId: run.id, requestId: "request-command", requestKind: "command", prompt: "touch x" },
+      { type: "user_input_request", id: "item-2", runId: run.id, requestId: "request-question", questions: [{ question: "Which file?" }] },
+    ],
+    runtimeRequests: [
+      { id: "request-command", kind: "command", status },
+      { id: "request-question", kind: "user_input", status: "pending" },
+    ],
+    messages: [],
+    checkpoints: [],
+  });
+  const session = (readOnly) => {
+    const events = [];
+    const declined = [];
+    let counter = 0;
+    const turn = new Turn({
+      turnId: "turn-1",
+      threadId: "thread-1",
+      messageId: run.userMessageId,
+      cwd: "/w",
+      emit: (event, params) => events.push({ event, ...params }),
+      nextApprovalId: () => `approval-${++counter}`,
+      onComplete: async () => {},
+      readOnly,
+      decline: (requestId) => declined.push(requestId),
+    });
+    turn.applySnapshot(projection("pending"));
+    turn.applySnapshot(projection("pending"));
+    turn.applyEvent({ type: "runtime-request.updated", runId: run.id, payload: { id: "request-command", kind: "command", status: "pending" } });
+    turn.applyEvent({ type: "runtime-request.updated", runId: run.id, payload: { id: "request-command", kind: "command", status: "resolved" } });
+    turn.applySnapshot(projection("resolved"));
+    return { turn, events, declined };
+  };
+
+  const readOnly = session(true);
+  assert.deepEqual(readOnly.declined, ["request-command"]);
+  assert.deepEqual(
+    readOnly.events.map(({ event, kind }) => [event, kind]),
+    [["turn.approval", "question"]],
+  );
+  assert.equal(readOnly.events[0].reason, "Which file?");
+  assert.equal(readOnly.turn.pendingApprovals, 1);
+
+  const edit = session(false);
+  assert.deepEqual(edit.declined, []);
+  assert.deepEqual(
+    edit.events.map(({ event, kind }) => [event, kind]),
+    [["turn.approval", "command"], ["turn.approval", "question"], ["turn.resolved", undefined]],
+  );
 });
