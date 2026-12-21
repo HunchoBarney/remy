@@ -229,7 +229,7 @@ async function ciPlan({ event, full, draft, branch }) {
   const compared = event === "pull_request" || event === "merge_group"
   const base = compared ? git(["rev-parse", "HEAD^1"]).trim() : undefined
   const touched = compared ? affected(filesOf(base), files) : Object.keys(checks)
-  const include = [], rows = []
+  const include = [], here = [], rows = []
   await Promise.all(Object.entries(checks).map(async ([id, check]) => {
     const hash = inputHash(check, files)
     let verdict
@@ -241,7 +241,8 @@ async function ciPlan({ event, full, draft, branch }) {
       if (run) verdict = `already passed on these files in [run ${run}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run})`
       else {
         verdict = "**runs**"
-        include.push({ id, runner: RUNNERS[check.os ?? "linux"], node: check.node ?? "", python: check.python ?? false, cache: check.buildCache ? join(check.cwd, ".build") : "",
+        if (check.inPlan) here.push(id)
+        else include.push({ id, runner: RUNNERS[check.os ?? "linux"], node: check.node ?? "", python: check.python ?? false, cache: check.buildCache ? join(check.cwd, ".build") : "",
           history: check.base ? 0 : 1, base: check.base ? base : "", record: check.base ? "" : recordName(id, hash) })
       }
     }
@@ -251,7 +252,10 @@ async function ciPlan({ event, full, draft, branch }) {
   console.log(summary)
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n")
   appendFileSync(process.env.GITHUB_OUTPUT, `include=${JSON.stringify(include)}\nany=${include.length > 0}\n`)
-  return 0
+  // Too quick to be worth a runner of its own, of which GitHub gives this repository 20 at once.
+  let failed = 0
+  for (const id of here) failed ||= await ciRun(id)
+  return failed
 }
 
 /**

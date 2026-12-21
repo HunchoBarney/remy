@@ -52,7 +52,7 @@ export const checks = {
   },
   "test-isolation": {
     inputs: ["", "!vendor/t3code/", "!vendor/t3code-patches/"],
-    python: true, node: NODE, cores: 1,
+    inPlan: true, cores: 1,
     steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs"]],
   },
   remycode: {

@@ -49,7 +49,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
           filter: blob:none
-          sparse-checkout: scripts
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/vendor/t3code/
       - id: plan
         run: scripts/check --ci-plan
         env:

@@ -43,6 +43,7 @@ and nothing else.
 | `install` | Runs only when one of its `lock` files, or Node, changed |
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
+| `inPlan` | Quick enough that CI runs it while planning, without a runner of its own |
 | `os`, `needs` | Where it can run. `os: "macos"` uses a Mac runner, which is the scarce kind: put work on Linux if it can run there. |
 | `afterMerge` | Why this can wait for main instead of running on each pull request |
 | `base` | It compares with the base commit, so results are never reused |
