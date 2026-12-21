@@ -48,7 +48,8 @@ function rendered(step: GitHubStep): Response {
   }
   if ("create" in step) {
     return page(`<h1>Connect GitHub to Remy</h1><p>GitHub will make a private app that only you can use. Then you sign in and choose which repositories Remy may work in.</p>
-<ul><li>Read and change code, and open pull requests, as you</li><li>Read checks and reviews, and run failed jobs again</li><li>Read and update issues</li></ul>
+<ul><li>Read and change code, and open pull requests, as you</li><li>Read checks and reviews</li><li>Read and update issues</li></ul>
+<p>The app will also be able to change GitHub Actions and workflow files, the files that decide what GitHub runs for you. Remy uses that only when a task asks for it.</p>
 <form method=post action="https://github.com/settings/apps/new?state=${encodeURIComponent(step.create.state)}"><input type=hidden name=manifest value="${escape(step.create.manifest)}"><button>Continue on GitHub</button></form>
 <p class=more>On GitHub, choose Create GitHub App. You can keep the name it suggests.</p>`, 200, step.cookie);
   }

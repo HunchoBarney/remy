@@ -360,6 +360,23 @@ test("a Mac gets a token for one repository with the coding permissions only, as
   assert.equal(f.github.audit().filter(({ outcome }) => outcome === "minted").length, 3);
 });
 
+test("only a token asked for that task can change Actions or workflow files", async () => {
+  const f = setup();
+  await f.connect();
+  const levels = async (extra: object = {}) => {
+    const { workflows, actions } = f.hub.tokens.get((await f.token("octo-owner/first", extra)).token)!.permissions!;
+    return { workflows, actions };
+  };
+  const ordinary = { workflows: undefined, actions: "read" };
+  assert.deepEqual(await levels(), ordinary);
+  assert.deepEqual(await levels({ needs: [] }), ordinary);
+  assert.deepEqual(await levels({ needs: ["workflows"] }), { workflows: "write", actions: "read" });
+  assert.deepEqual(await levels({ needs: ["rerun"] }), { workflows: undefined, actions: "write" });
+  assert.deepEqual(await levels({ needs: ["workflows", "rerun"] }), { workflows: "write", actions: "write" });
+  assert.deepEqual(await levels(), ordinary, "a wider token is never handed out for an ordinary ask");
+  assert.deepEqual(await levels({ refused: true }), ordinary);
+});
+
 test("two asks at once share one token, and another Mac gets its own", async () => {
   const f = setup();
   await f.connect();

@@ -149,6 +149,8 @@ test("connecting from the Mac ends connected, moves GitHub to the App once, and 
   await f.say(mac, hello);
   assert.equal((await f.say(mac, { type: "github.status" })).state, "needs_app");
   const { first, page, done } = await signIn(f, mac);
+  assert.match(page, /will also be able to change GitHub Actions and workflow files.*only when a task asks for it/);
+  assert.ok(page.indexOf("workflow files") < page.indexOf("Continue on GitHub"), "said before he goes on");
   assert.match(first.headers.get("content-security-policy")!, /default-src 'none'.*form-action https:\/\/github\.com/);
   assert.match(first.headers.get("set-cookie")!, /^__Host-.*Secure; HttpOnly; SameSite=Lax/);
   assert.equal(/ghu_|ghr_|clientsecret|webhooksecret/.test(page + await done.text()), false);

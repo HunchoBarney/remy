@@ -44,7 +44,8 @@ Checked against GitHub's "Permissions required for GitHub Apps" (REST API versio
 | Workflows | write | none | only to push changes to `.github/workflows` |
 
 The last column is what the Mac gets by default. It gets `actions: write` or `workflows: write` only for a request that
-says it needs them. No administration, secrets, webhooks, members or organization permission is asked for.
+says it needs them. The page he sees before creating the app says this in plain words.
+No administration, secrets, webhooks, members or organization permission is asked for.
 
 Events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`,
 `issue_comment`, `check_run`, `status`. GitHub always sends `installation`, `installation_repositories` and
