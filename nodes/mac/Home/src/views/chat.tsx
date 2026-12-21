@@ -34,8 +34,9 @@ function Working({ run, named }: { run: Run; named: boolean }) {
       <div className="min-w-0 flex-1 text-[13px] leading-[22px]">
         {named && <p className="truncate font-medium" title={run.title}>{run.title}</p>}
         {run.steps?.map((step, i) => <p key={i} className="text-muted-foreground wrap-anywhere">{step}</p>)}
+        {run.partial && <div className="mt-px mb-1.5" inert><Prose text={run.partial} /></div>}
         <div className="flex items-start gap-2">
-          <p className="min-w-0 flex-1 wrap-anywhere" aria-live="polite">{run.stuck ?? <TextShimmer as="span" duration={1.6}>{run.step ?? "Thinking"}</TextShimmer>}</p>
+          <p className="min-w-0 flex-1 wrap-anywhere" aria-live="polite">{run.stuck ?? <TextShimmer as="span" duration={1.6}>{run.step ?? (run.partial ? "Writing" : "Thinking")}</TextShimmer>}</p>
           {!run.stuck && <Button size="xs" variant="outline" disabled={writing[target]} onClick={() => void client.stopRun(run.id)} className="shrink-0 rounded-full active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
         </div>
         {run.stuck && <StuckRunActions run={run} className="" />}
@@ -69,7 +70,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
   const client = useClient()
   const { turns, runs, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
   const working = runs.filter((run) => run.state === "running").reverse()
-  const progress = working.map((run) => run.id + (run.steps?.length ?? 0) + (run.stuck ?? run.step ?? "")).join()
+  const progress = working.map((run) => run.id + (run.steps?.length ?? 0) + (run.stuck ?? run.step ?? "") + (run.partial?.length ?? 0)).join()
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
   const firstMessage = useRef<HTMLLIElement>(null)

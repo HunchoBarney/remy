@@ -1561,7 +1561,9 @@ export class RemyClient {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
         const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
-        return this.set({ turns: [...rest, message.turn] })
+        const said = message.turn.markdown ?? message.turn.text
+        const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
+        return this.set({ turns: [...rest, message.turn], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false
@@ -1590,12 +1592,15 @@ export class RemyClient {
       case "run": {
         const { type: _type, ...source } = message
         const prior = s.runs.find((r) => r.id === source.id)
-        const step = source.step && stepWords(source.step)
+        const named = source.step && stepWords(source.step)
+        const step = prior?.partial && !prior.step && named === prior.steps?.at(-1) ? undefined : named
         const steps = [...(prior?.steps ?? []), ...(step && prior?.step && prior.step !== step ? [prior.step] : [])].slice(-RUN_STEPS)
-        const run = this.withReviewReceipt({ ...source, ...(step && { step }), ...(steps.length && { steps }) })
+        const run = this.withReviewReceipt({ ...source, step, ...(steps.length && { steps }), ...(source.state === "running" && prior?.partial && { partial: prior.partial }) })
         const exists = prior !== undefined
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
+      case "reply.partial":
+        return this.set({ runs: s.runs.map((run) => run.id === message.id && run.state === "running" ? { ...run, partial: message.text, step: undefined, ...(run.step && { steps: [...(run.steps ?? []), run.step].slice(-RUN_STEPS) }) } : run) })
       case "run.reviewed": {
         if (this.reviewRequests.get(message.id) !== message.run) return
         this.reviewRequests.delete(message.id)

@@ -55,7 +55,7 @@ export interface Fact { id: string; kind: FactKind; text: string; at: number; so
 /** breakdown: a bulk change's biggest groups with their counts, such as a Gmail cleanup's senders. */
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number; breakdown?: { label: string; count: number }[] }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
-export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; /** The steps before this one, oldest first. Kept by Home; the Mac sends only the current step. */ steps?: string[]; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
+export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; /** The steps before this one, oldest first. Kept by Home; the Mac sends only the current step. */ steps?: string[]; /** The answer as far as it is written, in Markdown. It may end in the middle of a mark, or start over. */ partial?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; run?: string; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
@@ -144,6 +144,7 @@ export type BrainIn =
   | ({ type: "confirm" } & Confirm)
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
+  | { type: "reply.partial"; id: string; text: string }
   | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[] }
