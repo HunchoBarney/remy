@@ -17,6 +17,8 @@ let package = Package(
         .package(url: "https://github.com/jaywcjlove/PermissionFlow", exact: "2.11.4"),
         // Reads a message Messages stored only as an archived attributed string (MessagesReadback). MIT.
         .package(url: "https://github.com/mattt/Madrid", exact: "0.6.0"),
+        // Code's Claude Code terminal: the person's own CLI in a PTY (Sources/Remy/ClaudeTerminal.swift). MIT.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.21.0"),
     ],
     targets: [
         .target(name: "RemyBuddy", path: "Sources/RemyBuddy"),
@@ -31,6 +33,7 @@ let package = Package(
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "PermissionFlow", package: "PermissionFlow"),
                 .product(name: "TypedStream", package: "Madrid"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             path: "Sources/Remy",
             swiftSettings: [.swiftLanguageMode(.v5)]
