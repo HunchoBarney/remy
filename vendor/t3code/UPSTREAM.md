@@ -82,3 +82,6 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0014-Sign-in-URL-no-login_hint-or-id_token_hint-so-no-ide.patch`
 - `0015-Entry-the-shipped-helper-runs-the-adapter-by-default.patch`
 - `0016-Memory-the-helper-keeps-a-1-MiB-young-generation-ins.patch`
+- `0017-Agent-tools-a-task-can-use-only-the-T3-tools-Remy-s-.patch`
+- `0018-Child-sandbox-a-run-started-by-a-task-keeps-the-task.patch`
+- `0019-Sign-in-page-say-to-go-back-to-Remy-with-no-link-to-.patch`

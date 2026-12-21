@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 22:52:23 +0000
+Subject: [PATCH 19/19] Sign-in page: say to go back to Remy, with no link to
+ upstream's web app
+
+
+diff --git a/apps/server/src/provider/CodexAuthCallbackPage.ts b/apps/server/src/provider/CodexAuthCallbackPage.ts
+index 7f9c7d0..9120645 100644
+--- a/apps/server/src/provider/CodexAuthCallbackPage.ts
++++ b/apps/server/src/provider/CodexAuthCallbackPage.ts
+@@ -20,8 +20,8 @@ export function codexAuthCallbackPage(
+   const description = success
+     ? destination
+       ? `Returning to ${REMY_PRODUCT_NAME}. You're ready to continue.`
+-      : `Return to ${REMY_PRODUCT_NAME} to continue. You can close this tab.`
+-    : `Return to ${REMY_PRODUCT_NAME} and try signing in again.`;
++      : `Go back to ${REMY_PRODUCT_NAME}. You can close this tab.`
++    : `Go back to ${REMY_PRODUCT_NAME} and try signing in again.`;
+   return `<!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · ${REMY_PRODUCT_NAME}</title>
+diff --git a/apps/server/src/provider/CodexManagedRuntime.test.ts b/apps/server/src/provider/CodexManagedRuntime.test.ts
+index 38c8bec..a06be53 100644
+--- a/apps/server/src/provider/CodexManagedRuntime.test.ts
++++ b/apps/server/src/provider/CodexManagedRuntime.test.ts
+@@ -252,6 +252,23 @@ it.live.each([
+           assert.strictEqual(ambient.CODEX_HOME, "/user/.codex");
+         }).pipe(Effect.scoped);
+         assert.strictEqual(leases, 0);
++        // The browser ends on a page of its own, with no link to a web app Remy does not serve.
++        yield* runtime.auth.controller.start("owner", Effect.void, "chatgpt");
++        const waiting = yield* runtime.auth.controller.subscribe("owner").pipe(
++          Stream.filter((state) => state.authorizationUrl !== null),
++          Stream.runHead,
++          Effect.map(Option.getOrThrow),
++        );
++        const authorize = new URL(waiting.authorizationUrl!).searchParams;
++        const callback = new URL(authorize.get("redirect_uri")!);
++        callback.searchParams.set("state", authorize.get("state")!);
++        callback.searchParams.set("error", "access_denied");
++        const page = yield* Effect.promise(() =>
++          fetch(callback).then((response) => response.text()),
++        );
++        assert.include(page, "Go back to Remy and try signing in again.");
++        assert.notInclude(page, "href=");
++        assert.notInclude(page, "http-equiv");
+         yield* runtime.auth.controller.logout(Effect.void);
+         assert.equal(
+           yield* fs.readFileString(path.join(sharedHome, "auth.json")),
+diff --git a/apps/server/src/provider/CodexManagedRuntime.ts b/apps/server/src/provider/CodexManagedRuntime.ts
+index bb456d7..411326a 100644
+--- a/apps/server/src/provider/CodexManagedRuntime.ts
++++ b/apps/server/src/provider/CodexManagedRuntime.ts
+@@ -5,7 +5,6 @@ import * as FileSystem from "effect/FileSystem";
+ import * as Path from "effect/Path";
+ import * as Schema from "effect/Schema";
+ import * as ServerConfig from "../config.ts";
+-import { resolveLocalOrigin } from "../startupAccess.ts";
+ import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
+ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+ import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
+@@ -48,13 +47,8 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
+   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+   const environmentId = yield* environmentIdentity.getEnvironmentId;
+   const invocation = yield* resolveSelfInvocation();
+-  const auth = yield* makeCodexChatGptAuth({
+-    instanceId: options.instanceId,
+-    defaultReturnUrl: new URL(
+-      "/welcome",
+-      config.devUrl ?? resolveLocalOrigin(config.host, config.port),
+-    ).toString(),
+-  });
++  // Remy serves no web app to return to, so the sign-in page itself says to go back to Remy.
++  const auth = yield* makeCodexChatGptAuth({ instanceId: options.instanceId });
+   const homeLayout = yield* resolveManagedCodexHomeLayout(
+     config.stateDir,
+     options.instanceId,
+diff --git a/apps/server/src/remy/signInPage.test.ts b/apps/server/src/remy/signInPage.test.ts
+new file mode 100644
+index 0000000..8844ad0
+--- /dev/null
++++ b/apps/server/src/remy/signInPage.test.ts
+@@ -0,0 +1,20 @@
++import { assert, it } from "@effect/vitest";
++
++import { codexAuthCallbackPage } from "../provider/CodexAuthCallbackPage.ts";
++
++it("the sign-in page says how it went and to go back to Remy, and leads nowhere else", () => {
++  const signedIn = codexAuthCallbackPage(true, undefined, "nonce");
++  assert.include(
++    signedIn,
++    "<h1>You&#39;re signed in</h1><p>Go back to Remy. You can close this tab.</p>",
++  );
++  const failed = codexAuthCallbackPage(false, undefined, "nonce");
++  assert.include(
++    failed,
++    "<h1>Sign-in couldn&#39;t finish</h1><p>Go back to Remy and try signing in again.</p>",
++  );
++  for (const page of [signedIn, failed]) {
++    assert.notInclude(page, "href=");
++    assert.notInclude(page, "http-equiv");
++  }
++});

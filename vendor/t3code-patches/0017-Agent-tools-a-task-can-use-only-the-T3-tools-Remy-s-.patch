@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 22:52:22 +0000
+Subject: [PATCH 17/19] Agent tools: a task can use only the T3 tools Remy's
+ policy names, today none
+
+
+diff --git a/apps/server/src/mcp/McpHttpServer.test.ts b/apps/server/src/mcp/McpHttpServer.test.ts
+index 9cbb408..7e89731 100644
+--- a/apps/server/src/mcp/McpHttpServer.test.ts
++++ b/apps/server/src/mcp/McpHttpServer.test.ts
+@@ -1468,6 +1468,106 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
+   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+ );
+ 
++it.effect.each([
++  { agentTools: undefined, tools: ["delegate_task", "create_threads"], started: 4 },
++  { agentTools: [], tools: [], started: 0 },
++  // `tool_call` opens no tool the list leaves out.
++  { agentTools: ["delegate_task", "tool_call"], tools: ["delegate_task"], started: 2 },
++])(
++  "a running task's own access lists and calls only the tools the policy names ($agentTools)",
++  ({ agentTools, tools, started }) =>
++    Effect.scoped(
++      Effect.gen(function* () {
++        const registryContext = yield* Layer.build(layerSessionRegistry);
++        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
++        const issued = yield* registry.issue({
++          threadId: ThreadId.make("thread-running-task"),
++          providerInstanceId: ProviderInstanceId.make("codex"),
++          capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
++        });
++        const success = Schema.Struct({ ok: Schema.Boolean });
++        const StartToolkit = Toolkit.make(
++          Tool.make("delegate_task", { description: "Starts a child run.", success }),
++          Tool.make("create_threads", { description: "Starts new threads.", success }),
++        );
++        let runs = 0;
++        const start = McpToolAccess.reads(() => Effect.sync(() => ({ ok: ++runs > 0 })));
++        const layerServer = McpHttpServer.layerMcpTransport(
++          Layer.merge(
++            McpHttpServer.toolkitRegistration(
++              StartToolkit,
++              McpToolAccess.toLayer(StartToolkit, { delegate_task: start, create_threads: start }),
++            ),
++            McpHttpServer.layerToolSearch,
++          ),
++        ).pipe(
++          Layer.provide(
++            ServerSettings.layerTest(
++              {},
++              {
++                organization: "Test",
++                lockedSettings: [],
++                limits: agentTools === undefined ? {} : { agentTools },
++              },
++            ),
++          ),
++          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
++          Layer.provide(Layer.succeedContext(registryContext)),
++        );
++        yield* HttpRouter.serve(layerServer, { disableListenLog: true, disableLogger: true }).pipe(
++          Layer.build,
++        );
++        const httpClient = (yield* HttpClient.HttpClient).pipe(
++          HttpClient.mapRequest(
++            HttpClientRequest.setHeader("authorization", issued.config.authorizationHeader),
++          ),
++        );
++        const accept = "application/json, text/event-stream";
++        const initialize = yield* httpClient.post("/mcp", {
++          headers: { accept },
++          body: HttpBody.text(
++            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex","version":"1.0.0"}}}`,
++            "application/json",
++          ),
++        });
++        const rpc = (method: string, params: object) =>
++          httpClient
++            .post("/mcp", {
++              headers: {
++                accept,
++                "mcp-session-id": initialize.headers["mcp-session-id"]!,
++                "mcp-protocol-version": "2025-06-18",
++              },
++              body: HttpBody.text(
++                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
++                "application/json",
++              ),
++            })
++            .pipe(Effect.flatMap((response) => response.json));
++        const list = (yield* rpc("tools/list", {})) as {
++          readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
++        };
++        expect(list.result.tools.map(({ name }) => name)).toEqual(tools);
++        for (const name of ["delegate_task", "create_threads"]) {
++          const direct = yield* rpc("tools/call", { name, arguments: {} });
++          const proxied = yield* rpc("tools/call", {
++            name: "tool_call",
++            arguments: { name, arguments: {} },
++          });
++          if (tools.includes(name)) {
++            expect(direct).toMatchObject({ result: { structuredContent: { ok: true } } });
++          } else {
++            expect(direct).toMatchObject({
++              error: { code: -32602, message: `Tool '${name}' not found` },
++            });
++            expect(proxied).not.toHaveProperty("result.structuredContent");
++          }
++        }
++        expect(runs).toBe(started);
++      }),
++    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
++);
++
+ it.effect(
+   "lists watch tools only to threads that are not delegated children, and forge tools only where the project has a forge",
+   () =>
+diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
+index bc419f7..e5d8b23 100644
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -1728,6 +1728,24 @@ export const layerInProcessMcpServer = McpServer.middleware<{
+   { global: true },
+ ).pipe(Layer.provideMerge(McpServer.McpServer.layer));
+ 
++/**
++ * Holds every caller to the policy's `limits.agentTools`. A tool it leaves out is unlisted and
++ * calls to it fail as unknown, including calls made through `tool_call`. Anything else the server
++ * offers, such as events, is not a tool the policy named, so it is refused too.
++ */
++const layerAgentToolLimit = McpServer.visibility(
++  Effect.map(ServerSettings.ServerSettingsService, ({ managedPolicy }) => {
++    const agentTools = managedPolicy?.limits?.agentTools;
++    const allowed = agentTools === undefined ? undefined : new Set(agentTools);
++    return ({ method, target }: McpServer.MiddlewareOptions) =>
++      Effect.succeed(
++        allowed === undefined ||
++          ((method === "tools/list" || method === "tools/call") && allowed.has(target)),
++      );
++  }),
++  { global: true },
++);
++
+ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
+   McpServer.layerHttp({
+     name: REMY_PRODUCT_NAME,
+@@ -1735,7 +1753,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
+     path: MCP_HTTP_PATH,
+     protocols: mcpProtocols,
+     allowSessionTermination: true,
+-    registrations,
++    registrations: Layer.merge(registrations, layerAgentToolLimit),
+   }).pipe(Layer.provide(layerMcpAuthMiddleware));
+ 
+ /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
+diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
+index 76d10c2..4c84276 100644
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.test.ts
+@@ -2223,6 +2223,48 @@ it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP cre
+   }),
+ );
+ 
++it.effect("a policy that allows no T3 tool leaves a task without any T3 MCP credential", () =>
++  Effect.gen(function* () {
++    const run = Effect.fn(function* (agentTools: ReadonlyArray<string>) {
++      const state = yield* Ref.make(emptyState);
++      const mcpConfigs = yield* Ref.make<
++        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
++      >([]);
++      return yield* Effect.gen(function* () {
++        const eventSink = yield* EventSink.EventSinkV2;
++        const idAllocator = yield* IdAllocator.IdAllocatorV2;
++        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
++        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
++        const now = yield* DateTime.now;
++        const threadId = ThreadId.make("thread-provider-session-manager-agent-tools");
++        const providerSessionId = yield* idAllocator.allocate.providerSession({
++          providerInstanceId: modelSelection.instanceId,
++          threadId,
++        });
++        yield* eventSink.write({
++          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
++        });
++        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
++        return [(yield* Ref.get(mcpConfigs)).at(-1), yield* mcpSessions.read(threadId)];
++      }).pipe(
++        Effect.provide(
++          layerTest({
++            state,
++            idleTimeoutMs: 1_000,
++            mcpConfigs,
++            serverSettingsLayer: ServerSettings.layerTest(
++              {},
++              { organization: "Test", lockedSettings: [], limits: { agentTools } },
++            ),
++          }),
++        ),
++      );
++    });
++    assert.deepEqual(yield* run([]), [undefined, undefined]);
++    for (const config of yield* run(["t3_thread_read"])) assert.isDefined(config);
++  }),
++);
++
+ it.effect.each([
+   { name: "default load key", normalizeThreadLoadModelSelection: undefined },
+   {
+diff --git a/apps/server/src/orchestration-v2/ProviderSessionManager.ts b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+index 03f69e0..f442220 100644
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+@@ -839,6 +839,9 @@ export const layerWithOptions = (
+                 mcpGateway.value.signInRequired(threadId, server),
+             };
+       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
++      // A policy that allows no T3 tool leaves nothing to call, so its threads get no credential.
++      const agentToolsOff =
++        Option.getOrUndefined(serverSettings)?.managedPolicy?.limits?.agentTools?.length === 0;
+       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
+       const prepareMcpSession = (
+         threadId: ThreadId,
+@@ -847,6 +850,7 @@ export const layerWithOptions = (
+         mcpPrepareLock.withLock(
+           threadId,
+           Effect.gen(function* () {
++            if (agentToolsOff) return { mcpCredentialId: undefined, issued: false };
+             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+             const {
+               mcpProject,
+diff --git a/apps/server/src/policy/ManagedPolicy.test.ts b/apps/server/src/policy/ManagedPolicy.test.ts
+index 3e6b68b..963d85f 100644
+--- a/apps/server/src/policy/ManagedPolicy.test.ts
++++ b/apps/server/src/policy/ManagedPolicy.test.ts
+@@ -620,6 +620,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.layer", (it) => {
+       assert.strictEqual(limits?.maxRuntimeMode, "approval-required");
+       assert.deepEqual(limits?.clients, ["desktop"]);
+       assert.strictEqual(limits?.connect, false);
++      assert.deepEqual(limits?.agentTools, []);
+       assert.deepEqual(limits?.providers?.allowedDrivers, [ProviderDriverKind.make("codex")]);
+       assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
+       assert.isDefined(
+diff --git a/apps/server/src/policy/ManagedPolicy.ts b/apps/server/src/policy/ManagedPolicy.ts
+index 92033d7..e68e4bf 100644
+--- a/apps/server/src/policy/ManagedPolicy.ts
++++ b/apps/server/src/policy/ManagedPolicy.ts
+@@ -151,6 +151,7 @@ function summarizeLimits(
+     previewTunnel,
+     worktreeLayoutCommands,
+     linkedEnvironments,
++    agentTools,
+     providers,
+     updates,
+   } = document.limits ?? {};
+@@ -165,6 +166,7 @@ function summarizeLimits(
+     ...(previewTunnel === undefined ? {} : { previewTunnel }),
+     ...(worktreeLayoutCommands === undefined ? {} : { worktreeLayoutCommands }),
+     ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
++    ...(agentTools === undefined ? {} : { agentTools }),
+     ...(providers?.allowedDrivers === undefined && Object.keys(lockedInstanceFields).length === 0
+       ? {}
+       : {
+diff --git a/apps/server/src/policy/fixtures/current.json b/apps/server/src/policy/fixtures/current.json
+index 667b5e2..a043a4b 100644
+--- a/apps/server/src/policy/fixtures/current.json
++++ b/apps/server/src/policy/fixtures/current.json
+@@ -158,6 +158,7 @@
+     "previewTunnel": false,
+     "worktreeLayoutCommands": false,
+     "linkedEnvironments": false,
++    "agentTools": ["t3_thread_read"],
+     "providers": {
+       "allowedDrivers": [
+         "codex",
+diff --git a/apps/server/src/policy/remyPolicy.ts b/apps/server/src/policy/remyPolicy.ts
+index 6fd2b29..8b8f90a 100644
+--- a/apps/server/src/policy/remyPolicy.ts
++++ b/apps/server/src/policy/remyPolicy.ts
+@@ -2,6 +2,16 @@ import { ProviderDriverKind, type ManagedPolicyDocument } from "@t3tools/contrac
+ 
+ const locked = (value: unknown) => ({ value, locked: true });
+ 
++/**
++ * The T3 tools a Code task may use: none. A tool not named here can be neither listed nor called,
++ * by any task or client, and while the list is empty a task gets no T3 tool access at all.
++ *
++ * Before naming a tool that starts or steers work (`delegate_task`, `create_threads`,
++ * `t3_thread_send` and the like), Remy must show the runs it makes. Their sandbox, Stop and idle
++ * exit already hold: see `remy/runSandbox.ts` and the adapter's stray runs.
++ */
++export const REMY_AGENT_TOOLS: ReadonlyArray<string> = [];
++
+ /**
+  * Remy's built-in policy. The helper always runs under it and reads no policy file, so nothing on
+  * the machine (including another T3 Code install's policy) can widen it.
+@@ -37,6 +47,7 @@ export const REMY_POLICY: ManagedPolicyDocument = {
+     previewTunnel: false,
+     worktreeLayoutCommands: false,
+     linkedEnvironments: false,
++    agentTools: REMY_AGENT_TOOLS,
+     providers: { allowedDrivers: [ProviderDriverKind.make("codex")] },
+     updates: { mode: "off" },
+   },
+diff --git a/packages/contracts/src/managedPolicy.ts b/packages/contracts/src/managedPolicy.ts
+index 991528c..a61b0ec 100644
+--- a/packages/contracts/src/managedPolicy.ts
++++ b/packages/contracts/src/managedPolicy.ts
+@@ -87,6 +87,8 @@ export const ManagedPolicyLimits = Schema.Struct({
+   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
+   /** `false` turns links to other environments off, existing ones included; they can still be unlinked. */
+   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
++  /** The only T3 MCP tools agents and MCP clients can list or call. Empty means none at all. */
++  agentTools: Schema.optionalKey(Schema.Array(Schema.String)),
+   providers: Schema.optionalKey(ManagedProviderLimits),
+   updates: Schema.optionalKey(ManagedUpdatesPolicy),
+ });
+@@ -104,6 +106,7 @@ export const ManagedPolicySummaryLimits = Schema.Struct({
+   previewTunnel: Schema.optionalKey(Schema.Boolean),
+   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
+   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
++  agentTools: Schema.optionalKey(Schema.Array(Schema.String)),
+   providers: Schema.optionalKey(
+     Schema.Struct({
+       /** Absent means every driver is allowed. */
