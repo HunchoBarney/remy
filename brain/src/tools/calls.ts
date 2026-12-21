@@ -51,7 +51,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
           return "Stopped before calling.";
         }
         const line = `${call.who} at ${shown(call.number)}, to ${call.purpose}`;
-        turn.actions.push(`call_for_him: ${call.state === "starting" ? "calling" : "waiting for his yes to call"} ${call.who}`);
+        turn.actions.push(`${call.state === "starting" ? "Calling" : "Waiting for your yes to call"} ${call.who}`);
         return call.state === "starting" ? `Calling ${line}. It rings in a few seconds, and he can stop it in the app. What they say comes to this thread when the call ends.`
           : `Not dialed yet: it needs his tap in the Remy app, where it shows ${line}.${call.consent === "needed" ? " He also has to confirm they agreed to calls from his AI assistant." : ""}${call.warning ? ` Tell him why: ${call.warning}` : ""}`;
       },
@@ -71,7 +71,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         if (turn.canDispatch?.() === false) return "Stopped before calling.";
         const { refused } = await calls.callHim(String(args.about ?? ""), at);
         if (refused) return `Not calling him: ${refused}`;
-        turn.actions.push(`call_him: ${at ? "set" : "done"}`);
+        turn.actions.push(at ? "Set a time to call you" : "Calling you");
         return at ? "Set. Remy will call him then." : "Calling him now.";
       },
     })] : []),

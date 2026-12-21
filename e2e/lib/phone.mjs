@@ -289,3 +289,21 @@ export function makeLive({ WebSocketServer, port = 0 }) {
     stop: () => { for (const ws of server.clients) ws.terminate(); server.close() },
   })
 }
+
+/** What the model does for a call to a store: finds it, calls, then takes each step once the words it waits for are in what it was given. */
+export function storeModel(rig, steps) {
+  rig.model.override = (body) => {
+    const tools = (body.tools ?? []).map((tool) => tool.name)
+    if (tools.includes("press_keys")) {
+      const ready = steps[0] && (!steps[0].after || steps[0].after.test(JSON.stringify(body.input)))
+      return ready ? steps.shift() : { tool: "stay_quiet", args: {} }
+    }
+    const items = Array.isArray(body.input) ? body.input : []
+    const last = items.findLastIndex((item) => item.role === "user")
+    const said = JSON.stringify(items[last] ?? "")
+    if (!tools.includes("call_for_him") || !/Call Cole Hardware/.test(said)) return
+    const result = items.slice(last + 1).find((item) => item.type === "function_call_output")
+    return result ? "Calling Cole Hardware now, and I'll report back here."
+      : { tool: "call_for_him", args: { who: "Cole Hardware, 4th Street", kind: "business", number: "(415) 736-2150", source_url: "https://www.colehardware.example/locations", purpose: "ask if you have a DeWalt 20V charger in stock", find_out: "In stock? Price? Can they hold one?", may_share: "" } }
+  }
+}

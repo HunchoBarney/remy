@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, afterEach, before, test } from "node:test"
+import { storeModel } from "../lib/phone.mjs"
 import { startRig } from "../rig.mjs"
 
 const HIM = "+14157362199", STORE = "+14157362150", PIN = "482913"
@@ -184,28 +185,11 @@ test("when the voice can't start he's told in words, and the call ends", async (
   assert.match(call.said, /lost my voice connection/)
 })
 
-/** What the model does for a call to a store: finds it, calls, then takes each step once the words it waits for are in what it was given. */
-function storeModel(steps) {
-  rig.model.override = (body) => {
-    const tools = (body.tools ?? []).map((tool) => tool.name)
-    if (tools.includes("press_keys")) {
-      const ready = steps[0] && (!steps[0].after || steps[0].after.test(JSON.stringify(body.input)))
-      return ready ? steps.shift() : { tool: "stay_quiet", args: {} }
-    }
-    const items = Array.isArray(body.input) ? body.input : []
-    const last = items.findLastIndex((item) => item.role === "user")
-    const said = JSON.stringify(items[last] ?? "")
-    if (!tools.includes("call_for_him") || !/Call Cole Hardware/.test(said)) return
-    const result = items.slice(last + 1).find((item) => item.type === "function_call_output")
-    return result ? "Calling Cole Hardware now, and I'll report back here."
-      : { tool: "call_for_him", args: { who: "Cole Hardware, 4th Street", kind: "business", number: "(415) 736-2150", source_url: "https://www.colehardware.example/locations", purpose: "ask if you have a DeWalt 20V charger in stock", find_out: "In stock? Price? Can they hold one?", may_share: "" } }
-  }
-}
 const typed = (text) => rig.mac.receive({ type: "request", id: "typed-" + Math.random(), text })
 const isOpen = () => { const hour = Number(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hourCycle: "h23" })); return hour >= 9 && hour < 20 }
 
 test("he asks for a store to be called: he sees it first, it says what it is, works the menu, and reports back", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
-  storeModel([
+  storeModel(rig, [
     { after: /tools press 2/, tool: "press_keys", args: { digits: "2" } },
     { after: /seventy nine dollars/, tool: "finish", args: { outcome: "answered", summary: "They have three DeWalt 20V chargers at $79 and will hold one until 6 PM under Sam.", follow_ups: ["Pick it up before 6 PM"] } },
   ])
@@ -232,7 +216,7 @@ test("he asks for a store to be called: he sees it first, it says what it is, wo
 })
 
 test("someone who says no is let go, nothing they said is kept, and Remy won't call them again", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
-  storeModel([{ after: /take us off your list/, tool: "finish", args: { outcome: "declined", summary: "", follow_ups: [] } }])
+  storeModel(rig, [{ after: /take us off your list/, tool: "finish", args: { outcome: "declined", summary: "", follow_ups: [] } }])
   const since = rig.mac.frames.length
   const starting = live.next(30_000)
   typed("Call Cole Hardware on 4th and see if they have a DeWalt 20V charger")
