@@ -312,6 +312,30 @@ it("keeps Unmute pending for its feed or error after the mute list", () => {
   expect(client.state.errors).toEqual({ settings: "Could not reload" })
 })
 
+it.each(["write", "send"] as const)("shows or rechecks a feed action that succeeds after its timeout (%s)", async (via) => {
+  const { client, read, receive, sent } = open()
+  const next = { ...question, id: "next" }
+  receive({ type: "feed", items: [question, next] })
+  const done = (item: string) => via === "write"
+    ? void client.write({ type: "feed.act", item, action: "done" }, `feed-${item}`, "feed")
+    : void client.send({ type: "feed.act", item, action: "rsvp", answer: "yes" }, `feed-${item}`)
+  done(question.id)
+  const slow = read("feed.act")
+  vi.advanceTimersByTime(16_000)
+  receive({ type: "feed", id: slow, items: [next] })
+  expect(client.state.feed).toEqual([next])
+  done(next.id)
+  const later = read("feed.act")
+  vi.advanceTimersByTime(16_000)
+  const third = { ...question, id: "third" }
+  receive({ type: "feed", items: [next, third] })
+  const reads = sent.filter((m) => m.type === "feed.get").length
+  receive({ type: "feed", id: later, items: [] })
+  expect(client.state.feed).toEqual([next, third])
+  expect(sent.filter((m) => m.type === "feed.get")).toHaveLength(reads + 1)
+  expect(sent.filter((m) => m.type === "feed.act")).toHaveLength(2)
+})
+
 it("shows or rechecks a task creation that succeeds after its 15-second timeout", () => {
   const { client, read, receive, sent } = open()
   const task = { id: "new", title: "Call", done: false, list: "todoist" }

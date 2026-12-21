@@ -504,7 +504,7 @@ export class RemyClient {
         }
         if (response?.type === "error") this.reviewRequests.delete(id)
         const timedOutSend = !response && message.type === "feed.send"
-        if (!timedOutSend) this.feedWrites.delete(id)
+        if (response) this.feedWrites.delete(id)
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
           ? SEND_UNCONFIRMED
@@ -606,7 +606,6 @@ export class RemyClient {
         setTimeout(() => {
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
-          this.feedWrites.delete(id)
           if (target.startsWith("load-")) this.requested.delete(id)
           if (!this.pending.delete(id)) return
           this.release(target)
@@ -882,7 +881,6 @@ export class RemyClient {
     if (load && (mac ? this.macReads[mac]?.id !== id : target !== `load-${load}`)) return
     if (message.type === "feed" && id && target !== "load-feed") {
       if (!this.feedWrites.delete(id)) return
-      if (!target && !this.writes.has(id)) message = { type: "feed", id, sent: message.sent, failed: message.failed }
     }
     if (!this.acceptReplacement(message, id, load, mac)) {
       if (id && !load && this.requested.has(id) && this.state.connection === "online") {
