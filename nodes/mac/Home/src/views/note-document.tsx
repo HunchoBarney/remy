@@ -17,10 +17,12 @@ function Revisions({ book, note, restore }: { book: Notebook; note: Note; restor
   const [selected, setSelected] = useState(0)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
+    if (!book.current()) return
     void book.request({ op: "history", id: note.id }).then(result => {
+      if (!book.current()) return
       if ("notes" in result) setHistory(result.notes.filter(n => n.version < note.version))
       else setFailed(true)
-    }).catch(() => setFailed(true))
+    }).catch(() => { if (book.current()) setFailed(true) })
   }, [book, note.id, note.version])
   const version = history?.[selected]
   return <>
@@ -63,16 +65,18 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
   const available = connection === "online" && features.includes("memory.remember")
   const linked = trashed ? [] : backlinks(note, notes.filter(n => !n.trashed))
   const remember = async () => {
-    if (!normalized || normalized.length > 500 || !available || writing.remember) return
+    if (!book.current() || !normalized || normalized.length > 500 || !available || writing.remember) return
     const result = await client.write({ type: "memory.remember", text: normalized, session: book.session }, "remember", "memory")
-    if (result?.remembered) {
+    if (book.current() && result?.remembered) {
       setDialog(null)
       toast.success("Saved to Memory")
     }
   }
   const download = async () => {
+    if (!book.current()) return
     setExporting(true)
     const result = await book.request({ op: "export", markdown: markdown(note) }).catch(() => null)
+    if (!book.current()) return
     if (!result || "error" in result) toast.error("Couldn’t export this note")
     setExporting(false)
   }
@@ -99,6 +103,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
       {saveError && <div role="alert" className="flex flex-wrap items-center gap-1 text-xs">
         {saving === "conflict" ? <>A newer version exists.<Button size="xs" onClick={async () => {
           const copy = await book.recover(id)
+          if (!book.current()) return
           if (copy) openNote(copy)
           else toast.error("Couldn’t recover these edits")
         }}>Keep both</Button></> : <>

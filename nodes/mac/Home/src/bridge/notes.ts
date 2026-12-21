@@ -55,7 +55,14 @@ export class Notebook {
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
   private writes = new Map<string, Promise<void>>()
   private originals = new Map<string, Note>()
-  constructor(readonly session: string, readonly request: NotesBridge) {}
+  constructor(readonly session: string, readonly request: NotesBridge, readonly current = () => true) {}
+  retire() {
+    this.timers.forEach(timer => clearTimeout(timer))
+    this.timers.clear()
+    this.originals.clear()
+    this.snapshot = { notes: [], status: "initial", saves: {} }
+    if (window.remyFlushNotes === this.flush) delete window.remyFlushNotes
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
@@ -66,9 +73,11 @@ export class Notebook {
     this.listeners.forEach(fn => fn())
   }
   async load() {
+    if (!this.current()) return
     if (this.snapshot.status !== "initial" && this.snapshot.status !== "error") return
     this.update({ status: "loading" })
     const result = await this.request({ op: "list" }).catch(() => null)
+    if (!this.current()) return
     if (!result || !("notes" in result)) return this.update({ status: "error" })
     this.update({ status: "ready", notes: result.notes })
   }
@@ -85,6 +94,7 @@ export class Notebook {
     this.change({ ...note, ...patch, editedAt: Date.now() })
   }
   private change(note: Note) {
+    if (!this.current()) return
     const { id } = note
     clearTimeout(this.timers.get(id))
     const conflict = this.snapshot.saves[id] === "conflict"
@@ -104,9 +114,10 @@ export class Notebook {
   }
   private async drain(id: string) {
     this.update({ saves: { ...this.snapshot.saves, [id]: "saving" } })
-    while (true) {
+    while (this.current()) {
       const draft = this.snapshot.notes.find(n => n.id === id)!
       const result = await this.request({ op: "save", note: draft }).catch(() => null)
+      if (!this.current()) return
       const saves = { ...this.snapshot.saves }
       if (!result || !("note" in result) || result.note.id !== id || result.note.version !== draft.version + 1) {
         saves[id] = result && "error" in result ? result.error : "unavailable"
@@ -125,9 +136,9 @@ export class Notebook {
   }
   async recover(id: string) {
     const draft = this.snapshot.notes.find(n => n.id === id)
-    if (!draft || this.snapshot.saves[id] !== "conflict") return
+    if (!this.current() || !draft || this.snapshot.saves[id] !== "conflict") return
     const latest = await this.request({ op: "history", id }).catch(() => null)
-    if (!latest || !("notes" in latest) || !latest.notes[0] || !this.snapshot.notes.includes(draft)) return
+    if (!this.current() || !latest || !("notes" in latest) || !latest.notes[0] || !this.snapshot.notes.includes(draft)) return
     this.originals.set(id, latest.notes[0])
     this.discard(id)
     const copy = { ...draft, id: crypto.randomUUID(), trashed: false, version: 0 }
@@ -144,6 +155,7 @@ export class Notebook {
     this.update({ saves, notes: this.snapshot.notes.flatMap(n => n.id !== id ? [n] : original ? [original] : []) })
   }
   flush = async () => {
+    if (!this.current()) return true
     await Promise.all(Object.keys(this.snapshot.saves).filter(id => this.snapshot.saves[id] === "saving").map(id => this.save(id)))
     return !Object.keys(this.snapshot.saves).length
   }
@@ -151,21 +163,34 @@ export class Notebook {
 
 const books = new WeakMap<RemyClient, Notebook>()
 
+function sessionFor(client: RemyClient) {
+  return isNative() ? client.state.settings?.notes_session ?? "" : "preview"
+}
+
 export function useNotebook() {
   const client = useClient()
-  const { settings } = useRemyState()
-  const session = isNative() ? settings?.notes_session ?? "" : "preview"
+  const { homeGeneration } = useRemyState()
+  const session = sessionFor(client)
   let book = books.get(client)
-  if (!book || book.session !== session) {
-    book = new Notebook(session, isNative() ? macBridge(session) : previewNotes())
+  if (!book?.current()) {
+    book = new Notebook(session, isNative() ? macBridge(session) : previewNotes(),
+      () => client.state.homeGeneration === homeGeneration && sessionFor(client) === session)
     books.set(client, book)
   }
   const snapshot = useSyncExternalStore(book.subscribe, book.get)
   useEffect(() => {
-    if (!session) return
-    if (isNative()) window.remyFlushNotes = book.flush
+    if (!session || !book.current()) return
+    if (book.get().status === "initial") {
+      const stop = client.subscribe(() => {
+        if (book.current()) return
+        stop()
+        if (books.get(client) === book) books.delete(client)
+        book.retire()
+      })
+      if (isNative()) window.remyFlushNotes = book.flush
+    }
     void book.load()
     return () => { void book.flush() }
-  }, [book, session])
+  }, [book, client, session])
   return { book, ...snapshot }
 }

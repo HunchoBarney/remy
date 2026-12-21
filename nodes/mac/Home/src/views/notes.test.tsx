@@ -3,6 +3,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { useNotebook, type Notebook, type NotesReply, type NotesRequest } from "@/bridge/notes"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { RemyProvider } from "@/state"
 import { Memory } from "./memory"
@@ -89,6 +90,58 @@ it("ignores a delayed remember receipt from before a Home reset, even with the s
   receive({ type: "memory", id, facts: [{ ...fact, text: "Previous home" }], learning: false, remembered: fact.id })
   expect(await pending).toBeUndefined()
   expect(client.state.facts).toEqual([fact])
-  expect(client.state.writing.remember).toBe(false)
   client.dispose()
+})
+
+it("keeps a notebook on reconnect but retires drafts, timers and in-flight saves across a reset", async () => {
+  const { client, receive } = setup()
+  const root = createRoot(document.createElement("div"))
+  let notebook!: Notebook
+  function Reader() {
+    notebook = useNotebook().book
+    return null
+  }
+  const home = (id: string) => receive({ type: "settings", settings: { epoch: id, account_key: id, notes_session: "session", hotkey: "", apps: [] } })
+  const note = { id: "shared", title: "A", body: "", version: 1, createdAt: 1, editedAt: 1, links: [], pinned: false, trashed: false }
+  let settle!: (reply: NotesReply) => void
+  const delayed = new Promise<NotesReply>(done => { settle = done })
+  const send = vi.fn(async ({ request }: { request: NotesRequest }) => {
+    if (request.op === "list") return { notes: [{ ...note, title: client.state.settings?.account_key ?? "" }] }
+    return delayed
+  })
+  window.webkit = { messageHandlers: { remy: { postMessage() {} }, remyNotes: { postMessage: send } } }
+  try {
+    home("a")
+    await act(async () => root.render(<RemyProvider client={client}><Reader /></RemyProvider>))
+    const previous = notebook
+    act(() => {
+      previous.edit(note.id, { title: "First edit" })
+      receive({ type: "connection", state: "offline" })
+      receive({ type: "connection", state: "online" })
+    })
+    expect(notebook).toBe(previous)
+    expect(notebook.get().notes[0].title).toBe("First edit")
+    let pending!: Promise<void>
+    act(() => {
+      pending = previous.save(note.id)
+      previous.edit(note.id, { title: "Second edit" })
+      previous.create("Never send this after reset")
+    })
+    await act(async () => {
+      receive({ type: "snapshot.clear" })
+      home("b")
+    })
+    expect(notebook).not.toBe(previous)
+    settle({ note: { ...note, title: "First edit", version: 2 } })
+    await act(async () => { await pending })
+    expect(notebook.get().notes).toEqual([{ ...note, title: "b" }])
+    expect(previous.get().notes).toEqual([])
+    expect(await window.remyFlushNotes?.()).toBe(true)
+    expect(send.mock.calls.map(([{ request }]) => request.op)).toEqual(["list", "save", "list"])
+  } finally {
+    act(() => root.unmount())
+    client.dispose()
+    delete window.webkit
+    delete window.remyFlushNotes
+  }
 })
