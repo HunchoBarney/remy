@@ -64,14 +64,24 @@ it("revokes drafts, data, late replies and delayed decisions on Home identity ch
   const pending = client.send({ type: "refresh" })
   home.state.homeGeneration++
   changed()
-  deliver(state(5))
-  await expect(pending).rejects.toThrow()
   client.receive(state(6))
   expect(client.getSnapshot().open).toBeUndefined()
   expect(client.getSnapshot().threads).toEqual([])
   await expect(client.send({ type: "answer", threadId: "a", approvalId: "req", allow: true })).rejects.toThrow()
   expect(post).toHaveBeenCalledTimes(2)
+  const replacement = state(0)
+  replacement.threads[0].title = "Another Home"
+  post.mockResolvedValueOnce(replacement)
+  await client.send({ type: "refresh" })
+  deliver(state(5))
+  await expect(pending).rejects.toThrow()
+  expect(client.getSnapshot().threads[0].title).toBe("Another Home")
+  expect(client.getSnapshot().revision).toBe(0)
   detach()
+  const other = { ...home }
+  const unbind = client.bindHome(other)
+  expect(client.getSnapshot().threads).toEqual([])
+  unbind()
 })
 
 it("leaves only the displayed turn stoppable from Home when a reply is lost", async () => {

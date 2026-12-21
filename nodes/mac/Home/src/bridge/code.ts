@@ -43,6 +43,7 @@ export type CodeClient = {
 
 type Request = { command: CodeCommand; revision: number; turnId?: string }
 type Post = (request: Request) => Promise<CodeSnapshot & { rejection?: string }>
+type Home = { state: object; subscribe(listener: () => void): () => void }
 
 function nativePost(request: Request) {
   const handlers = window.webkit?.messageHandlers as { remyCode?: { postMessage: Post } } | undefined
@@ -59,22 +60,26 @@ export class LocalCode implements CodeClient {
   private listeners = new Set<() => void>()
   private nonce = 0
   private post: Post
-  private retired = false
+  private home?: Home
+  private generation?: unknown
+  private awaitingRefresh = false
 
   constructor(post: Post = nativePost) {
     this.post = post
   }
 
   getSnapshot = () => this.state
-  bindHome(home: { state: object; subscribe(listener: () => void): () => void }) {
-    const generation = () => "homeGeneration" in home.state ? home.state.homeGeneration : undefined
-    const initial = generation()
-    return home.subscribe(() => {
-      if (!this.retired && generation() !== initial) {
-        this.retired = true
-        this.update(disconnected)
-      }
-    })
+  bindHome(home: Home) {
+    const sync = () => {
+      const generation = "homeGeneration" in home.state ? home.state.homeGeneration : undefined
+      if (home === this.home && generation === this.generation) return
+      this.home = home
+      this.generation = generation
+      this.awaitingRefresh = true
+      this.update(disconnected)
+    }
+    sync()
+    return home.subscribe(sync)
   }
 
   subscribe = (listener: () => void) => {
@@ -90,12 +95,10 @@ export class LocalCode implements CodeClient {
   }
 
   openThread(threadId: string) {
-    if (this.retired) return
     this.update({ ...this.state, open: { threadId, nonce: ++this.nonce } })
   }
 
   openDraft(draft: string) {
-    if (this.retired) return
     this.update({ ...this.state, open: { draft, nonce: ++this.nonce } })
   }
 
@@ -104,11 +107,12 @@ export class LocalCode implements CodeClient {
   }
 
   receive(snapshot: CodeSnapshot) {
-    if (!this.retired && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
+    if (!this.awaitingRefresh && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
   }
 
   send = async (command: CodeCommand) => {
-    if (this.retired) throw new Error("Reopen Remy to use Code.")
+    const { home, generation } = this
+    const current = () => home === this.home && generation === this.generation
     const { revision, threads } = this.state
     const thread = "threadId" in command ? threads.find(t => t.id === command.threadId) : undefined
     const turnId = thread?.turnId
@@ -124,13 +128,14 @@ export class LocalCode implements CodeClient {
         }),
       ])
     } catch (error) {
-      if (this.state.revision === revision && !this.state.offline) this.update({ ...this.state, offline: true })
+      if (current() && this.state.revision === revision && !this.state.offline) this.update({ ...this.state, offline: true })
       throw error
     } finally {
       clearTimeout(timer)
     }
-    if (this.retired) throw new Error("Reopen Remy to use Code.")
+    if (!current()) throw new Error("Home changed.")
     const { rejection, ...snapshot } = result
+    if (command.type === "refresh" && !rejection) this.awaitingRefresh = false
     this.receive(snapshot)
     if (rejection) throw new Error(rejection)
   }

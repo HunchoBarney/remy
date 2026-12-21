@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore } from "react"
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { CodeXml } from "lucide-react"
 import { toast } from "sonner"
 import { codeClient, type CodeThread } from "@/bridge/code"
@@ -19,7 +19,12 @@ function sectionFor({ status }: CodeThread): Section {
 
 function Row({ thread, name, openCode, client = codeClient }: Props & { thread: CodeThread; name: string }) {
   const pending = useRef(false)
+  const mounted = useRef(false)
   const [busy, setBusy] = useState(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   async function stop() {
     if (pending.current || !client.getSnapshot().threads.some(t => t.id === thread.id && t.turnId === thread.turnId)) return
     pending.current = true
@@ -27,7 +32,7 @@ function Row({ thread, name, openCode, client = codeClient }: Props & { thread: 
     try {
       await client.send({ type: "stop", threadId: thread.id })
     } catch {
-      if (client.getSnapshot().threads.some(t => t.id === thread.id && t.turnId === thread.turnId)) {
+      if (mounted.current && client.getSnapshot().threads.some(t => t.id === thread.id && t.turnId === thread.turnId)) {
         toast.error("Stop not confirmed. Check Code.")
       }
     } finally {

@@ -1,4 +1,4 @@
-import { lazy, StrictMode, Suspense, useEffect, useMemo, useState } from "react"
+import { lazy, StrictMode, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { ThemeProvider } from "next-themes"
 import { MotionConfig } from "motion/react"
@@ -31,7 +31,7 @@ function useClientFor(make: () => RemyClient, deps: unknown[]) {
 
 function NativeApp() {
   const client = useClientFor(() => new RemyClient(nativeBridge()), [])
-  useEffect(() => codeClient.bindHome(client), [client])
+  useLayoutEffect(() => codeClient.bindHome(client), [client])
   return (
     <RemyProvider client={client}>
       <MotionConfig reducedMotion="user">
