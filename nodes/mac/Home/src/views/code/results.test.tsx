@@ -150,6 +150,33 @@ it("pushes before opening the pull request, with his title and words, and stops 
   ])
 })
 
+it("says a pull request's title is too long before pushing, and keeps his words", async () => {
+  mount("PullRequest", { changes: committed })
+  await act(async () => {})
+  const [title, body] = [v.el.querySelector<HTMLInputElement>("form input")!, v.el.querySelector<HTMLTextAreaElement>("form textarea")!]
+  title.setAttribute("aria-label", "Title")
+  body.setAttribute("aria-label", "Description")
+  await v.type("Title", "a".repeat(1_030))
+  await v.type("Description", "Mine")
+  await v.click("Open pull request")
+  expect(v.asked()).toEqual([])
+  expect(v.text()).toContain("The title is about 6 characters too long. Shorten it and try again.")
+  expect([title.value.length, body.value]).toEqual([1_030, "Mine"])
+  await v.type("Title", "a".repeat(1_024))
+  await v.click("Open pull request")
+  expect(v.asked().map(c => c.type)).toEqual(["push", "openPullRequest"])
+  expect(v.text()).not.toContain("too long")
+})
+
+it("says why a commit didn't go in the pane he made it from, once", async () => {
+  mount("Changes")
+  await v.type("Commit message", "a".repeat(16_385))
+  await v.click("Commit 3 files")
+  expect(v.asked()).toEqual([])
+  expect(v.text()).toContain("The commit message is about 1 character too long.")
+  expect(v.field("Commit message").value).toHaveLength(16_385)
+})
+
 it("shows checks and open comments, and turns on fixing", async () => {
   mount("PullRequest", { changes: pushed, watching: { autoFix: false }, pullRequest: pr({ checks: failing, unresolved: 1 }), comments: [
     { id: "1", author: "sam", body: "Use formatMoney", path: "src/cart.ts", line: 14, url: "javascript:alert(1)", resolved: false, at: "2026-12-21T00:00:00Z" },

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DiffView } from "./diff-view"
 import { count, isActive, shortCommit, useActions, useDraft, useFolder, useKeepFocus, useOffline, useRequest, useThread } from "./parts"
+import { WorkError } from "./work-error"
 import "./harness.css"
 
 const Patch = lazy(() => import("./changes"))
@@ -64,7 +65,7 @@ function FileChange({ client, threadId, file, chosen, choose }: {
 /** Everything a task changed since its base, and committing it. */
 export function Changes(props: { client: CodeClient; threadId: string }) {
   const thread = useThread(props.client, props.threadId)
-  return thread?.readOnly ? <Compare {...props} /> : <Files {...props} />
+  return thread?.readOnly ? <Compare {...props} /> : <><WorkError {...props} /><Files {...props} /></>
 }
 
 /** A task from before the harness: its private copy can still be compared. */

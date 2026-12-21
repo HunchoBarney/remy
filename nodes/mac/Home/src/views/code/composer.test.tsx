@@ -55,6 +55,30 @@ it("gives back a message that didn't go, ahead of what he typed since", async ()
   expect(v.client.kept?.drafts["thread:cart"]).toBe("Lost one\n\nNew one")
 })
 
+it("says a message is too long before sending it, and keeps all of it", async () => {
+  mount(running)
+  const long = "é".repeat(16_384)
+  await v.type("Message", long + "abc")
+  await v.click("Steer")
+  expect(v.asked()).toEqual([])
+  expect(v.text()).toContain("This message is about 3 characters too long. Shorten it and try again.")
+  expect(v.field("Message").value).toBe(long + "abc")
+  await v.type("Message", long)
+  await v.click("Steer")
+  expect(v.asked()).toEqual([{ type: "message", threadId: "cart", text: long, delivery: "steer" }])
+  expect(v.text()).not.toContain("too long")
+})
+
+it("keeps an answer that is too long", async () => {
+  mount({ status: "waiting", approval: { id: "q", kind: "question", detail: "" }, questions: [
+    { id: "a", header: "", question: "Why?", options: [], multiple: false, freeText: true }] })
+  await v.type("Answer", "a".repeat(8_193))
+  await v.click("Answer")
+  expect(v.asked()).toEqual([])
+  expect(v.text()).toContain("This answer is about 1 character too long.")
+  expect(v.field("Answer").value).toHaveLength(8_193)
+})
+
 it("removes one queued message and keeps the rest", async () => {
   mount({ ...running, queue: [{ turnId: "t2", text: "Second" }, { turnId: "t3", text: "Third" }] })
   await v.click("Remove “Third”")

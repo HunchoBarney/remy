@@ -63,6 +63,17 @@ it("opens one side pane at a time, and Escape returns to what opened it", async 
   expect(document.activeElement?.getAttribute("data-pane")).toBe("Changes")
 })
 
+it("says why work was refused once: in the open pane, or by the task without one", async () => {
+  mount()
+  await v.click("Commit")
+  v.on("commit", () => { throw new Error("Git refused the commit.") })
+  await v.click("Commit 3 files")
+  const alerts = () => [...v.el.querySelectorAll("[role=alert]")].filter(p => p.textContent === "Git refused the commit.")
+  expect(alerts().map(p => p.closest("aside")?.getAttribute("aria-label"))).toEqual(["Changes"])
+  await v.click("Back to task")
+  expect(alerts()).toHaveLength(1)
+})
+
 it("keeps the keyboard's place when a control goes away", async () => {
   mount()
   await v.click("New task")

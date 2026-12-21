@@ -40,7 +40,8 @@ export function NextStepBar({ client, threadId, pane, show }: {
   })
   const step = thread.readOnly ? undefined : nextStep(thread, folder, github)
   const busy = actions.pending(key) || Boolean(thread.busy)
-  const error = actions.error(key) ?? actions.error(`${threadId}:watch`) ?? actions.error("github")
+  // Those panes say it themselves.
+  const error = (pane === "Changes" || pane === "Pull request" ? undefined : actions.error(key)) ?? actions.error(`${threadId}:watch`) ?? actions.error("github")
   const act = (opener: HTMLElement) => {
     if (step?.kind === "show") show(step.pane, opener)
     else if (step?.kind === "push") void actions.run(key, { type: "push", threadId })

@@ -71,6 +71,15 @@ it("starts once for a double press and gives the words back when it fails", asyn
   expect(started).not.toHaveBeenCalled()
 })
 
+it("keeps a first message that is too long, and says so", async () => {
+  mount()
+  await v.type("Task", "a".repeat(33_768))
+  await v.click("Start")
+  expect(v.asked()).toEqual([])
+  expect(v.text()).toContain("This message is about 1,000 characters too long.")
+  expect(v.field("Task").value).toHaveLength(33_768)
+})
+
 it("says how many files are uncommitted and includes them only when he ticks it, for that project", async () => {
   mount({ folders: [store, notes] })
   expect(v.text()).toContain("3 edited · 1 new")

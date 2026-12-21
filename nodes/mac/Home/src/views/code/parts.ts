@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react"
 import type { CodeClient, CodeCommand, CodeFolder, CodeKept, CodeSnapshot, CodeThread } from "@/bridge/code"
+import { tooLong } from "./limits"
 
 /** Reads one stable part of the snapshot, so a task that streams doesn't redraw the others. */
 export function useCode<T>(client: CodeClient, read: (state: CodeSnapshot) => T): T {
@@ -43,9 +44,17 @@ class Actions extends Store {
     while (this.running.has(key)) await new Promise<void>(done => { const stop = this.subscribe(() => { stop(); done() }) })
   }
   dismiss = (key: string) => { if (this.errors.delete(key)) this.changed() }
+  /** Whether the Mac can take a command as long as this. If not, says why under `key`. */
+  fits = (key: string, command: CodeCommand) => {
+    const reason = tooLong(command)
+    if (!reason) return true
+    this.errors.set(key, reason)
+    this.changed()
+    return false
+  }
   /** One action at a time per key; a second press while it is under way does nothing. */
   run = async (key: string, command: CodeCommand) => {
-    if (this.running.has(key)) return false
+    if (this.running.has(key) || !this.fits(key, command)) return false
     this.running.add(key)
     this.errors.delete(key)
     this.changed()

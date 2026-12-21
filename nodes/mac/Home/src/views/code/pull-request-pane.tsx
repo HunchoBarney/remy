@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch"
 import { ago } from "@/lib/format"
 import { Prose } from "./conversation"
 import { count, isActive, shortCommit, useActions, useCode, useDraft, useFolder, useKeepFocus, useOffline, useRequest, useThread, webLink } from "./parts"
+import { WorkError } from "./work-error"
 import "./harness.css"
 
 const states = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" }
@@ -85,8 +86,10 @@ function OpenForm({ client, thread }: { client: CodeClient; thread: CodeThread }
   const busy = actions.pending(key) || Boolean(thread.busy)
   const { changes } = thread
   const submit = async () => {
+    const open = { type: "openPullRequest" as const, threadId: thread.id, title: title.trim(), body, ...(draft && { draft }) }
+    if (!actions.fits(key, open)) return
     if (!changes?.pushed && !await actions.run(key, { type: "push", threadId: thread.id })) return
-    void actions.run(key, { type: "openPullRequest", threadId: thread.id, title: title.trim(), body, ...(draft && { draft }) })
+    void actions.run(key, open)
   }
   return (
     <form className="space-y-3" onSubmit={e => { e.preventDefault(); void submit() }}>
@@ -122,7 +125,7 @@ export function PullRequest(props: { client: CodeClient; threadId: string }) {
   const box = useRef<HTMLDivElement>(null)
   useThread(props.client, props.threadId)
   useKeepFocus(box, "[role=switch], a, button")
-  return <div ref={box}><Contents {...props} /></div>
+  return <div ref={box}><WorkError {...props} /><Contents {...props} /></div>
 }
 
 function Contents({ client, threadId }: { client: CodeClient; threadId: string }) {
