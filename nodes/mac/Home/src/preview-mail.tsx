@@ -8,12 +8,13 @@ import { type DeskScene, deskScenes, withMailDesk } from "@/bridge/mock-mail-des
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
 import { useClientFor } from "@/lib/use-client-for"
+import { Shell } from "@/shell"
 import { RemyProvider } from "@/state"
 import { MailSide, MailView } from "@/views/mail"
 
 const mock = new MockBrain()
 
-/** Mail by itself in a frame the size the app gives it: ?desk=busy, and any other scene by name. */
+/** Mail by itself in a frame the size the app gives it: ?desk=busy, and any other scene by name. With &shell, Home around it as it is today. */
 export default function MailPreview() {
   const params = new URLSearchParams(location.search)
   const [scene, setScene] = useState<DeskScene>(deskScenes.some(([id]) => id === params.get("desk")) ? params.get("desk") as DeskScene : "busy")
@@ -25,6 +26,7 @@ export default function MailPreview() {
     return new RemyClient(withMailDesk(withContactFixtures(mock), scene))
   }, [scene])
   const dither = useDither()
+  if (params.has("shell")) return <MotionConfig reducedMotion="user"><RemyProvider client={client}><div className="h-dvh"><Shell native={false} /></div></RemyProvider></MotionConfig>
   return (
     <MotionConfig reducedMotion="user">
       <RemyProvider client={client}>

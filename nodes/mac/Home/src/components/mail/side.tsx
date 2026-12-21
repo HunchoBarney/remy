@@ -131,7 +131,7 @@ export function MailSide() {
       {shown.map((account) => {
         const own = account.labels.filter((label) => label.kind === "user")
         return own.length > 0 && (
-          <section key={account.key} aria-label={"Labels in " + (account.address ?? "Gmail")}>
+          <section key={account.key} className="@max-[120px]/side:hidden" aria-label={"Labels in " + (account.address ?? "Gmail")}>
             <Heading><span className="truncate">{shown.length > 1 ? account.address : "Labels"}</span></Heading>
             <Labels account={account} branches={tree(own)} />
           </section>
