@@ -274,7 +274,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         alert.informativeText = "Remy keeps the task until it confirms it stopped. Try stopping it again, or cancel and keep Remy as it is."
         alert.addButton(withTitle: "Try Again")
         alert.addButton(withTitle: "Cancel")
-        if let window, window.isVisible { return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn }
+        if let window, window.isVisible {
+            show()
+            return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
+        }
         NSApp.activate()
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -282,7 +285,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// Stops every Code session, offering Try Again until it's confirmed or declined.
     private func stopCodeForExit() async -> Bool {
         while true {
-            if await codeHost.shutdown() { return true }
+            if await codeHost.shutdown(), !codeHost.installed { return true }
             let again = if let retryStop { await retryStop() } else { await askToRetryStop() }
             guard again else { return false }
         }
@@ -383,15 +386,21 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
                                 return stopped
                             }, reply: { done.resume(returning: $0) })
         }
-        if ready { return nil }
+        if ready {
+            signOutHolds += 1
+            return nil
+        }
         return codeRefused ? "Code couldn’t confirm its task stopped, so you’re still signed in."
             : "Notes is still open, so you’re still signed in."
     }
 
     func signOutFinished() {
-        guard !leaving else { return }
+        guard signOutHolds > 0 else { return }
+        signOutHolds -= 1
         unsealExit()
     }
+
+    private var signOutHolds = 0
 
     /// Set from the moment quit or removal starts until it finishes or is cancelled.
     private(set) var leaving = false
@@ -413,7 +422,13 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
                         stop: { [weak self] in await self?.stopCodeForExit() ?? false }, reply: done)
     }
 
+    /// Each exit under way holds the seals; they lift only when the last one
+    /// is cancelled or finished, so one exit never opens another's.
+    private var exitHolds = 0
+
     private func sealExit() {
+        exitHolds += 1
+        guard exitHolds == 1 else { return }
         sealNotes(true)
         codeHost.seal()
     }
@@ -421,6 +436,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// Quit, removal or sign-out didn't happen: Notes opens again and Code
     /// reconnects for whoever is signed in, kept sessions included.
     private func unsealExit() {
+        guard exitHolds > 0 else { return }
+        exitHolds -= 1
+        guard exitHolds == 0 else { return }
         sealNotes(false)
         codeHost.unseal()
         codeAccountChanged()

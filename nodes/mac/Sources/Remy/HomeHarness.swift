@@ -153,8 +153,10 @@ enum HomeHarness {
                         let decision = window.requestQuit { answers.append($0) }
                         for _ in 0..<50 where answers.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
                         guard decision == .terminateLater, answers == [true], !window.codeHost.installed, window.codeHost.sealed,
+                              window.notesSealed, (web.window?.firstResponder as? NSView)?.isDescendant(of: web) != true,
                               window.requestQuit({ _ in }) == .terminateCancel else { exit(14) }
                         window.resumeAfterQuitCheck()
+                        guard !window.notesSealed, !window.codeHost.sealed else { exit(14) }
                         print("code attempt=\(attempt) quit=\(answers)")
                     }
                     await post(home, ["type": "request", "id": "test\(attempt)", "text": "open Safari"])

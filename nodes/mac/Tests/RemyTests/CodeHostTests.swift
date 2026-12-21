@@ -282,6 +282,31 @@ final class CodeHostTests: XCTestCase {
         XCTAssertEqual(answers, [true])
         XCTAssertEqual(events, ["notes", "stop sealed"])
     }
+
+    @MainActor func testOverlappingExitsKeepTheSealUntilTheLastEnds() async throws {
+        let (window, tally, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = window.codeHost
+        try host.attach(to: WKWebView(), account: UUID())
+        let ready = await window.prepareSignOut()
+        XCTAssertNil(ready)
+        XCTAssertTrue(host.sealed)
+        window.closeBeforeRemoval { tally.removed += 1 }
+        for _ in 0..<100 where tally.removed == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tally.removed, 1)
+        XCTAssertTrue(host.sealed, "a finished removal leaves sign-out's seal on")
+        var answers: [Bool] = []
+        window.closeNotes = { $0(false) }
+        _ = window.requestQuit { answers.append($0) }
+        XCTAssertEqual(answers, [false])
+        XCTAssertTrue(host.sealed, "a cancelled quit leaves sign-out's seal on")
+        window.signOutFinished()
+        XCTAssertFalse(host.sealed)
+        window.signOutFinished()
+        XCTAssertFalse(host.sealed)
+        try host.attach(to: WKWebView(), account: UUID())
+        await stops(host)
+    }
 }
 
 @MainActor private final class Tally {
