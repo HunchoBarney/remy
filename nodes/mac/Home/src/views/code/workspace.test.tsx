@@ -299,6 +299,16 @@ describe("Code workspace", () => {
     expect(v.send).toHaveBeenLastCalledWith({ type: "disconnect" })
   })
 
+  it("lets a sign-in abandoned in the browser start again after Refresh", async () => {
+    const v = mount({ codex: "signedOut" })
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    await v.click("Refresh")
+    expect(document.body.textContent).not.toContain("Finish signing in")
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
+  })
+
   it("keeps ChatGPT connected while a task runs", async () => {
     const v = mount({ threads: [{ ...thread, status: "running" }], codexAccount: "ChatGPT Plus" })
     await v.click("Engine")

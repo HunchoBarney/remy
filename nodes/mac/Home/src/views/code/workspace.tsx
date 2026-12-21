@@ -181,7 +181,10 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
       text: draft.text.trim(), ...(draft.attached && { context: draft.selection }) })
   }
   const choose = () => void run({ type: "chooseFolder" }, "choose")
-  const refresh = () => void run({ type: "refresh" }, "refresh")
+  const refresh = () => {
+    setSigningIn(false)
+    void run({ type: "refresh" }, "refresh")
+  }
   const select = (folderId: string, threadId?: string) => {
     if (!threadId && client.handoff && (target.handoff != null || folderId === client.handoff.folderId)) {
       if (target.folderId !== folderId) edit({ selection: "", attached: false })

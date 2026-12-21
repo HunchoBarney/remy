@@ -55,7 +55,8 @@ export function createCodeFixture(scenario: Scenario = "approval") {
   let state: CodeSnapshot = {
     revision: 1, modes: ["ask", "edit"],
     codex: scenario === "limit" || scenario === "missing" || scenario === "signedOut" ? scenario : "ready",
-    codexAccount: ["limit", "missing", "signedOut"].includes(scenario) ? undefined : "ChatGPT Plus",
+    codexAccount: ["limit", "missing", "signedOut"].includes(scenario) ? undefined
+      : scenario === "long" ? "karanvir.kang+remy-work-projects@outlook.com · ChatGPT Business" : "ChatGPT Plus",
     claude: "unavailable", offline: scenario === "offline",
     open: scenario === "handoff" ? { nonce: 1, draft: "Review the shipping estimate on the checkout page." } : undefined,
     folders: scenario === "empty" ? [] : [atlas, store],
