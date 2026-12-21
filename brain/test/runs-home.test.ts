@@ -300,6 +300,8 @@ test("app-only.tools.v1: the brain never sends a call outside the allowlist, wha
     for (const tool of ["messages_send", "computer", "open_app", "open_url", "clipboard_read", "run_shortcut", "phone_read", "tv_status", "get_window_state", "type_focused", "set_timer"]) {
       assert.deepEqual(await link.call(tool, {}), { ok: false, error: "Device control is unavailable in app-only mode." }, tool);
     }
+    (fixture.home as any).env.APP_TOOLS = "off";
+    assert.equal((await link.call("calendar_events", {})).ok, false, "switching it off stops a Mac that is already connected");
     link.close();
     assert.deepEqual(calls(fixture.sent), []);
   } finally { await fixture.done(); }
