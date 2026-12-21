@@ -7351,7 +7351,7 @@ export class Home extends DurableObject<Env> {
     /** Sends the answer as it is written, at most ten times a second, while nothing could still change or hide what it says. */
     const partial = { text: "", at: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
     const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
-    const words = !attached(ws).partials || mailScope || passportPrivate ? undefined : (text: string) => {
+    const words = via !== "typed" || !attached(ws).partials || mailScope || passportPrivate ? undefined : (text: string) => {
       partial.text = unfinished(text);
       partial.timer ??= setTimeout(() => {
         partial.timer = undefined;

@@ -206,7 +206,7 @@ const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(val
 /** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
 let streams = true;
 
-/** Reads a streamed answer to its end, telling `words` the whole text so far each time it grows, and returns it as if it had come whole. */
+/** Reads a streamed answer to its end, telling `words` the whole message so far each time it grows, and returns it as if it had come whole. */
 async function whole(reply: Response, words: (text: string) => void): Promise<Response> {
   const reader = reply.body!.pipeThrough(new TextDecoderStream()).getReader();
   let left = "", said = "";
@@ -219,8 +219,9 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
     for (const event of events) {
       const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
       if (!data || data === "[DONE]") continue;
-      const { type, delta, response } = JSON.parse(data) as { type: string; delta?: string; response?: unknown };
+      const { type, delta, item, response } = JSON.parse(data) as { type: string; delta?: string; item?: { type?: string }; response?: unknown };
       if (type === "response.output_text.delta") said += delta ?? "";
+      else if (type === "response.output_item.added" && item?.type === "message") said = "";
       else if (/^response\.(completed|incomplete|failed)$/.test(type)) {
         if (said !== before) words(said);
         void reader.cancel().catch(() => {});

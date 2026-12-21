@@ -289,6 +289,21 @@ function refusedResponsesField(request: Record<string, unknown>): string | undef
   return undefined;
 }
 
+/** Everything `stream` said before it ended or broke, read piece by piece: in workerd, `Response.text()` on one half of a tee holds the other half back until the end. */
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {}
+  return text;
+}
+
 /** The whole response, as JSON, from the last event of a streamed one; "" when it was cut off before that. */
 function finalResponse(events: string): string {
   for (const event of events.split(/\r?\n\r?\n/).reverse()) {
@@ -1011,9 +1026,9 @@ export function createApp(deps: Deps) {
       headers: { authorization: `Bearer ${config.openAIKey}`, "content-type": "application/json" },
       body: JSON.stringify(request),
     });
-    if (reply.ok && reply.body && request.stream === true) {
+    if (reply.ok && reply.body && reply.headers.get("content-type")?.startsWith("text/event-stream")) {
       const [answer, copy] = reply.body.tee();
-      c.set("streamed", new Response(copy).text().catch(() => "").then((events) => meter(c, finalResponse(events))));
+      c.set("streamed", readAll(copy).then((events) => meter(c, finalResponse(events))));
       return c.body(answer, 200, { "content-type": "text/event-stream" });
     }
     const text = await reply.text();

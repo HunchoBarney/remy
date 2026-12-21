@@ -41,6 +41,18 @@ test("while Remy works, the conversation shows it and offers Stop", { todo: "Onl
   } finally { rig.model.thinks = 900 }
 })
 
+test("the words of an answer reach the page as they are written, then its turn replaces them", async () => {
+  const from = rig.mac.pageFrames.length
+  const { turn } = await me.ask("Plan tomorrow")
+  const frames = rig.mac.pageFrames.slice(from).filter(({ to }) => to === "page").map(({ message }) => message)
+  const asked = rig.mac.pageFrames.slice(from).find(({ to, message }) => to === "mac" && message.type === "request").message.id
+  const words = frames.filter(({ type }) => type === "reply.partial")
+  assert.ok(words.length > 2, words.length + " partial frames")
+  assert.deepEqual([...new Set(words.map(({ id }) => id))], [asked])
+  for (const { text } of words) assert.ok((turn.markdown ?? turn.text).startsWith(text), text)
+  assert.ok(frames.findLastIndex(({ type }) => type === "reply.partial") < frames.findIndex((one) => one.turn?.id === turn.id))
+})
+
 test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brain stops a Mac's request as soon as its connection closes" }, async () => {
   rig.model.thinks = 4_000
   try {
