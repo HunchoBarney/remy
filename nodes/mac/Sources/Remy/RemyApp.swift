@@ -66,7 +66,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var recoveryItem = menuItem("Sign In…", #selector(recoverSignIn))
     private lazy var feedback = FeedbackWindow()
     private var started = false
-    private lazy var brain = BrainLink(tools: appOnly ? nil : tools)
+    private lazy var brain = BrainLink(tools: appOnly ? nil : tools, chatTools: appOnly ? ChatTools() : nil)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     /// The window's talk button, nil while it's switched off (`AppVoice.key`).
     private lazy var talk: AppVoice? = AppVoice.offered() ? AppVoice(brain: brain, engine: { [unowned self] in self.voice }) : nil

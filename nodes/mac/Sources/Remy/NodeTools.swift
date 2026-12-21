@@ -279,7 +279,7 @@ final class NodeTools {
             case "now_playing": return await nowPlaying()
             case "dark_mode": return await darkMode(args["on"]?.bool ?? true)
             case "new_note": return await newNote(title: args["title"]?.string ?? "", body: args["body"]?.string ?? "")
-            case "new_event": return await newEvent(args)
+            case "new_event": return await CalendarTool.add(args, integrations)
             case "scroll_page":
                 return try await scrollPage(args["direction"]?.string ?? "down", amount: args["amount"]?.string ?? "screen", pane: args["pane"]?.string)
             case "scroll_until":
@@ -2937,7 +2937,7 @@ final class NodeTools {
         return .failed("Neither Spotify nor Music is open.")
     }
 
-    // MARK: settings, notes, calendar
+    // MARK: settings, notes
 
     private func darkMode(_ on: Bool) async -> NodeResult {
         let now = await integrations.script("""
@@ -2973,21 +2973,5 @@ final class NodeTools {
     private static func escape(_ text: String) -> String {
         text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-    }
-
-    private func newEvent(_ args: [String: JSONValue]) async -> NodeResult {
-        let iso = ISO8601DateFormatter()
-        guard let title = args["title"]?.string, let start = args["start"]?.string.flatMap(iso.date(from:)),
-              let end = args["end"]?.string.flatMap(iso.date(from:)), end > start else {
-            return .failed("An event needs a title and a start before its end, in ISO 8601.")
-        }
-        let allDay = args["all_day"]?.bool ?? false
-        let event = AppIntegrations.NewEvent(title: title, start: start, end: end, allDay: allDay, place: args["place"]?.string, notes: args["notes"]?.string)
-        switch await integrations.addEvent(event) {
-        case .saved: return NodeResult(text: "Added \(title) to the calendar, \(CalendarTool.when(start, allDay: allDay)).")
-        case .exists: return NodeResult(text: "\(title) is already on the calendar, \(CalendarTool.when(start, allDay: allDay)).")
-        case .denied: return .failed("Remy isn't allowed to use Calendar.")
-        case .failed: return .failed("Calendar didn't save the event.")
-        }
     }
 }

@@ -37,6 +37,15 @@ A device that is signed in to a home adds another device to it. The device being
 - Macs that send `consent_tier: "spoken" | "tap"` on every tool result carrying a consent question advertise `consent.tiers.v1` in `hello.capabilities`. If such a Mac omits the tier, the question requires a tap. Macs without the capability use the legacy question policy.
 - The brain answers `ready`, then pushes `features`, `quick`, `place` and `weather`. A node that has no use for them can ignore them.
 
+### Chat's own Mac tools (`app-only.tools.v1`)
+
+A Mac that says `appOnly: true` gets no device tools. It may offer `app-only.tools.v1` in `hello.capabilities` and list in `tools` the ones it runs without voice or Mac control. The brain keeps only the names on its own list (`brain/src/app-tools.ts`): `calendar_events`, `new_event`, `move_event`, `delete_event`, `reminders`, `add_reminder`, `complete_reminder`, `mail_inbox`, `mail_search`, `mail_read`, `mail_draft`, `mail_reply`, `mail_send`, `messages_read`. It echoes the capability in that socket's `features.types` when at least one is left.
+
+- The Mac runs a `call` only after that echo on that connection, and only for a name on its own copy of the list. Without the capability, without `appOnly`, or with the brain's `APP_TOOLS=off`, nothing changes: no tools reach Chat, and every `call` is refused.
+- `mail_send`, `move_event` and `delete_event` always answer with a `consent` and tier `tap`. Only a tap on that card in the Mac's window releases the step, once; a typed or spoken yes doesn't. The brain treats every app-only question as `tap`, whatever tier it carries.
+- These calls never come from or go to another device.
+- Sending a text isn't offered. The only send the Mac can confirm is the hands-free one (KAR-479).
+
 ## Messages
 
 | Direction | Message |
