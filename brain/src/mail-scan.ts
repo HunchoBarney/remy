@@ -7,6 +7,8 @@ const DAY = 86_400_000;
 const PAGE = 50;
 const RECENT_PAGES = 40;
 const OLDER_PAGES = 10;
+/** A connect scan with more than one page of mail reads this many equal stretches of the window at once. */
+const STRETCHES = 5;
 const BOOKING_SEARCH = "subject:flight subject:itinerary subject:reservation subject:booking";
 
 type GmailRow = Record<string, any>;
@@ -63,8 +65,24 @@ export async function scanHomeMail(run: ScanRead, now: number,
   };
 
   const olderFrom = Math.floor((now - MAIL_HISTORY_DAYS * DAY) / 1000);
+  const from = cutoff / 1000, until = Math.ceil(now / 1000) + 1;
+  const window = (after: number, before: number) => `after:${after} before:${before} {in:inbox in:sent category:primary category:updates ${BOOKING_SEARCH}}`;
+  const readRecent = (progress: (read: number) => void) => read(window(from, until), RECENT_PAGES, progress);
+  const readAtOnce = async (progress: (read: number) => void) => {
+    const first = await read(window(from, until), 1, progress);
+    if (first.stopped !== "limit") return first;
+    const size = (until - from) / STRETCHES;
+    const counts = Array<number>(STRETCHES).fill(0);
+    const stretches = await Promise.all(counts.map((_, n) => read(window(from + Math.floor(n * size), n === STRETCHES - 1 ? until : from + Math.floor((n + 1) * size) + 1),
+      RECENT_PAGES / STRETCHES, (count) => {
+        counts[n] = count;
+        progress(Math.max(first.scanned, counts.reduce((sum, one) => sum + one, 0)));
+      })));
+    const items = [...new Map([first, ...stretches].flatMap((one) => one.items).map((row) => [id(row), row])).values()];
+    return { ...first, items, scanned: items.length, pages: stretches.reduce((sum, { pages }) => sum + pages, first.pages), partial: stretches.some(({ partial }) => partial) };
+  };
   const [recent, older] = await Promise.all([
-    read(`after:${cutoff / 1000} before:${Math.ceil(now / 1000) + 1} {in:inbox in:sent category:primary category:updates ${BOOKING_SEARCH}}`, RECENT_PAGES, (count) => {
+    (options.recentOnly ? readAtOnce : readRecent)((count) => {
       recentCount = count;
       options.progress?.(recentCount + olderCount);
     }),

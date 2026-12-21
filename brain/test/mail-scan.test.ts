@@ -89,6 +89,34 @@ test("the 14-day mail read follows cursors after empty pages and reports a repea
   assert.deepEqual(calls.filter(([, token]) => token).map(([, token]) => token), ["second"]);
 });
 
+test("a busy mailbox's first scan reads the whole window in stretches at once, misses nothing and reports as it goes", async () => {
+  const all = Array.from({ length: 430 }, (_, n) => message("m" + n, "Note " + n, n * 14 / 430, "lee@example.test"));
+  const at = (row: { messageTimestamp: string }) => Date.parse(row.messageTimestamp) / 1000;
+  let running = 0, most = 0, requests = 0;
+  const counts: number[] = [];
+  const run = (rows: typeof all) => async (_tool: string, args: Record<string, unknown>) => {
+    requests++;
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running--;
+    const [, after, before] = /^after:(\d+) before:(\d+) /.exec(String(args.query))!.map(Number);
+    const found = rows.filter((row) => at(row) >= after && at(row) < before);
+    const from = Number(args.page_token ?? 0);
+    return { messages: found.slice(from, from + 50), ...(found.length > from + 50 ? { nextPageToken: String(from + 50) } : {}), resultSizeEstimate: found.length };
+  };
+  const found = await scanHomeMail(run(all), NOW, { recentOnly: true, progress: (read) => counts.push(read) });
+  assert.deepEqual(new Set(found.messages.map(({ messageId }) => messageId)), new Set(all.map(({ messageId }) => messageId)));
+  assert.equal(found.partial, false);
+  assert.equal(found.read, 430);
+  assert.equal(most, 5);
+  assert.equal(counts[0], 50);
+  assert.ok(counts.at(-1)! >= 430);
+  assert.deepEqual(counts, counts.toSorted((a, b) => a - b));
+  requests = 0;
+  const quiet = await scanHomeMail(run(all.slice(0, 20)), NOW, { recentOnly: true });
+  assert.deepEqual([quiet.read, quiet.partial, requests], [20, false, 1]);
+});
+
 test("the connect window preserves older evidence without opening the hosted path during overlap", async () => {
   const feed = new Feed(memorySql(), () => {}, () => NOW);
   const older = message("future", "Hotel booking", 20, "no-reply@hotel.test");

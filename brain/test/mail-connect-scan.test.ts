@@ -30,6 +30,21 @@ test("a connect scan joins duplicates, publishes useful counts, and remains quer
   assert.equal(frames[1].connected_at, 95);
 });
 
+test("a running scan says how much it has read, and nothing after it settles", async () => {
+  const scan = new MailConnectScan(store());
+  const frames: MailScanFrame[] = [];
+  let late = (_read: number) => {};
+  const { work } = scan.start("gmail", 1, async (_signal, _cancel, progress) => {
+    late = progress;
+    for (const read of [50, 50, 120, 90]) progress(read);
+    assert.equal((await scan.status())?.read, 120);
+    return { read: 118, found: 1, incomplete: false };
+  }, (frame) => frames.push(frame));
+  await work;
+  late(500);
+  assert.deepEqual(frames.map(({ state, read }) => [state, read]), [["running", 0], ["running", 50], ["running", 120], ["done", 118]]);
+});
+
 test("a scan distinguishes a partial result, a first-read failure, and an empty successful mailbox", async () => {
   const scan = new MailConnectScan(store());
   const run = async (read: number, incomplete: boolean) => {
