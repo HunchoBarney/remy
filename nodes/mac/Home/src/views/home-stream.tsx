@@ -1,4 +1,4 @@
-import { Suspense } from "react"
+import { Suspense, type ReactNode } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
@@ -8,6 +8,7 @@ import { PressRow } from "@/components/press-row"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
 import { Button } from "@/components/ui/button"
+import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
@@ -19,7 +20,7 @@ type Tracked = { id: string; title: string; detail: string; at: number; item?: s
 function Checks() {
   const client = useClient()
   const state = useRemyState()
-  const { apps, errors, partial, connection, stale } = state
+  const { apps, errors, partial, reading, scan, connection, stale } = state
   if (connection !== "online") return null
   const missed = [...issues(state).values()]
   const checks = [
@@ -28,7 +29,10 @@ function Checks() {
     { key: "apps", name: "Connected apps", retry: () => client.loadApps() },
     { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed(false, true) },
   ] as const
-  return checks.map(({ key, name, retry }) => {
+  const opening = reading.filter(slug => scan?.state !== "running" || scan.source !== slug)
+  return <>{opening.length > 0 && (
+    <p role="status" className="px-3 text-small text-muted-foreground"><TextShimmer as="span" duration={1.6}>{`Reading ${opening.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ")}`}</TextShimmer></p>
+  )}{checks.map(({ key, name, retry }) => {
     const found = missed.filter(read => read.channel === key)
     const failed = errors[`load-${key}`] || (key === "feed" && partial.length)
     if (!failed && !found.length) return null
@@ -41,7 +45,7 @@ function Checks() {
         <Button size="xs" variant="ghost" aria-label={`Retry ${key}`} onClick={retry}><RotateCw /> Retry</Button>
       </div>
     )
-  })
+  })}</>
 }
 
 function WaitingOn({ go }: { go: Navigate }) {
@@ -70,14 +74,16 @@ function WaitingOn({ go }: { go: Navigate }) {
   )
 }
 
-export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number }) {
+/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, working }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; working?: ReactNode }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
-  const slot = (section: CodeSlot["section"]) => CodeHome ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
-  const ready = done.length || CodeHome ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
-  const decisions = BotApprovals || CodeHome ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
+  const own = working !== undefined
+  const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
+  const ready = done.length || (CodeHome && !own) ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
+  const asks = (BotApprovals || CodeHome) && !own ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
   return (
     <>
       <div className="day-decisions">
@@ -86,16 +92,17 @@ export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Naviga
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={decisions} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={decisions ?? asks} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
-        {(live.length > 0 || CodeHome || BotWork) && (
-          <Section title="Working on" className="day-optional" action={live.length > 1
+        {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
+          <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1
             ? <Button size="xs" variant="ghost" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>{CodeHome || BotWork ? "Stop Remy runs" : "Stop all"}</Button>
             : <Button size="xs" variant="ghost" onClick={() => go("activity")}>Activity <ChevronRight /></Button>}>
             <div className="day-slot">
               {errors["stop-all"] && <p role="alert" className="px-3 text-small text-destructive">{errors["stop-all"]}</p>}
               {slot("working")}
-              {BotWork && <Suspense><BotWork openBots={() => go("bots")} /></Suspense>}
+              {working}
+              {BotWork && !own && <Suspense><BotWork openBots={() => go("bots")} /></Suspense>}
               {live.map(run => <RunCard key={run.id} run={run} dense color={agentColors[(run.slot ?? runs.indexOf(run)) % agentColors.length]} />)}
             </div>
           </Section>

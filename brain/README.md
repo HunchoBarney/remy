@@ -100,6 +100,8 @@ No supported provider evidence for those proofs is wired here. Before enabling, 
 
 ## Home window
 
+Shared threads, runs, issues and agents (`core.v1`, src/core/) are off until `CORE` is `on`, and then only for clients that ask for them. [docs/core-protocol.md](../docs/core-protocol.md) has the messages.
+
 The Mac's Home window shares the node's socket. Besides `request` (which now takes `via: "voice" | "typed"`), it sends these, and every answer carries the request's `id`:
 
 - **Chat transcript** (src/transcript.ts). Every turn, said or answered, is kept in the home's SQLite until the person deletes it, and pushed as `{type:"turn", turn}`. A `Turn` is `{id, conversation, at, who: "you"|"remy", via?, text, actions?: {summary}[]}`. A gap of more than an hour starts a new conversation. `history.get {before?, limit?, conversation?}` pages backward with no age limit and answers `history {turns, more}`. `history.delete {turns?, conversation?}` answers `history.deleted {turns}`. It also deletes the Supermemory exchange each turn was learned into, and the model's own one-hour chat if the turns were in it. A forget deletes the turns that mention what was forgotten, and "forget everything" deletes all of them. Both are pushed as `history.deleted`.

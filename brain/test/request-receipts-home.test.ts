@@ -2331,10 +2331,10 @@ for (const [action, busy] of [["reminders", false], ["reminders", true], ["add_t
         arguments: JSON.stringify({ ...(action === "reminders" ? { action: "add" } : {}), title: "milk", final: true }) }], models());
     };
     const start = async () => {
+      if (busy) t.mock.timers.enable({ apis: ["setTimeout"] });
       await frame(ws, "request", spokenAnswer("follow", undefined, action === "add_task" ? "Please add milk to my tasks" : "Please remind me to get milk"));
       await planning.promise;
       if (busy) {
-        t.mock.timers.enable({ apis: ["setTimeout"] });
         resume.resolve();
         await held.promise;
         await new Promise<void>((done) => setImmediate(done));

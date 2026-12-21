@@ -28,11 +28,11 @@ export function retainedApps(apps: ConnectedApp[], keys: Set<string>) {
   })
 }
 
-export function readChecks(state: RemyState, channel: Check["channel"], checks: SourceCheck[], partial: string[] = []) {
-  const updates: Omit<Check, "channel">[] = [...checks]
+export function readChecks(state: RemyState, channel: Check["channel"], checks: SourceCheck[], partial: string[] = [], reading: string[] = []) {
+  const updates: Omit<Check, "channel">[] = checks.filter(c => !reading.includes(c.slug))
   const scoped = channel === "calendar" ? ["googlecalendar"] : state.features.includes("mail.outlook.v1") ? ["gmail", "outlook"] : ["gmail"]
   for (const slug of scoped) {
-    if (partial.includes(slug)) continue
+    if (partial.includes(slug) || reading.includes(slug)) continue
     for (const account of state.apps.find(a => a.slug === slug)?.accounts ?? []) {
       if (account.status === "connected" && !account.removal && !checks.some(c => c.slug === slug && (!c.key || c.key === account.key))) {
         updates.push({ slug, key: account.key, checked_at: Date.now(), status: "unchecked" })
@@ -43,7 +43,7 @@ export function readChecks(state: RemyState, channel: Check["channel"], checks: 
     if (!checks.some(c => c.slug === slug && c.status !== "ok")) updates.push({ slug, status: "partial", checked_at: Date.now() })
   }
   return [
-    ...state.checks.filter(c => c.channel !== channel),
+    ...state.checks.filter(c => c.channel !== channel || (reading.includes(c.slug) && c.status === "ok")),
     ...updates.map(check => {
       const prior = state.checks.find(c => c.slug === check.slug && c.key === check.key && c.channel === channel)
       const last_success = check.status === "ok" ? check.checked_at : check.last_success ?? prior?.last_success

@@ -86,4 +86,6 @@ BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
+# The Mail view (src/mail-desk.ts): his Gmail inside Home. Unset is off, and Home shows nothing of it.
+# MAIL_VIEW = "on"
 # Outlook mail is off. No broker is bound. See README.md ("Outlook mail grant") for the pre-provisioning requirements.

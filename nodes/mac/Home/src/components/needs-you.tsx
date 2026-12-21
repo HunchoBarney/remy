@@ -373,7 +373,7 @@ export function NeedsYou(props: NeedsYouProps) {
 function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
-  const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale } = state
+  const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
   const { feed, count: inboxCount } = inboxItems(state)
   const incomplete = issues(state)
   const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
@@ -445,7 +445,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
         <Approvals />
         {connection === "offline" && empty ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
-        ) : !loaded.feed || checkingApps ? (
+        ) : !loaded.feed || checkingApps || (empty && reading.length > 0) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
         ) : empty && (incomplete.size || errors["load-apps"]) ? null : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (

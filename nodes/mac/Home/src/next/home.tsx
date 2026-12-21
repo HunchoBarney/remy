@@ -1,0 +1,101 @@
+import { ArrowRight, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
+import { useState, type ReactNode } from "react"
+import { Button } from "@/components/ui/button"
+import { TextShimmer } from "@/components/ui/text-shimmer"
+import { Home } from "@/views/home"
+import type { View } from "@/shell"
+import { useWork } from "@/work/store"
+import { live } from "@/work/model"
+import { Ask } from "./ask"
+import { Issues, matching } from "./code/issues"
+import { agentOf, Dot, Face, lasted, useMinute } from "./bits"
+import { DidRow, DidView } from "./did"
+import { RequestCard } from "./request"
+import { threadPlace, useAreaPlace, type Place, type Route } from "./route"
+import { Side, SideGroup, SideItem, ThreadTree } from "./side"
+import { ThreadView } from "./thread"
+
+export function HomeSide({ route }: { route: Route }) {
+  const work = useWork()
+  const place = useAreaPlace(route, "home")
+  const [query, setQuery] = useState("")
+  const [finding, setFinding] = useState(false)
+  const q = query.trim().toLowerCase()
+  const chats = work.threads.filter((t) => !t.project && (!q || (t.title + " " + agentOf(work, t.agent)?.name).toLowerCase().includes(q)))
+  const today = work.did.filter((d) => d.at > new Date().setHours(0, 0, 0, 0)).length
+  return (
+    <Side label="Home">
+      <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
+      <SideItem icon={BellDot} label="Needs you" count={work.requests.length} strong={work.requests.length > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
+      <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
+      <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
+      <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
+        {finding && <input autoFocus type="search" aria-label="Find a chat" placeholder="Find a chat" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setFinding(false); setQuery("") } if (e.key === "Enter" && chats[0]) route.go(threadPlace(chats[0])) }} className="mb-1 h-7 w-full rounded-lg bg-foreground/[0.05] px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" />}
+        <ThreadTree threads={chats} place={place} route={route} />
+        {!chats.length && <p className="px-2.5 py-1 text-small text-sidebar-foreground/55">{q ? "No matches" : "No chats yet"}</p>}
+      </SideGroup>
+    </Side>
+  )
+}
+
+function NewChat({ route }: { route: Route }) {
+  const work = useWork()
+  const active = work.threads.filter((t) => !t.parent && live(t.state)).slice(0, 5)
+  return (
+    <div className="flex h-full flex-col items-center overflow-y-auto px-6 pt-[13vh] pb-8">
+      <div className="w-full max-w-[640px]">
+        <h2 className="mb-4 text-center text-display font-semibold">What needs doing?</h2>
+        <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} />
+        {active.length > 0 && <section aria-label="Working now" className="mt-8">
+          <h3 className="mb-1 px-2.5 text-small font-semibold">Working now</h3>
+          {active.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, t.agent)} size={20} /><span className="min-w-0 shrink truncate font-medium">{t.title}</span><span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.step}</span><Dot state={t.state!} /></button>)}
+        </section>}
+      </div>
+    </div>
+  )
+}
+
+function NeedsPage({ route }: { route: Route }) {
+  const work = useWork()
+  return (
+    <div className="h-full overflow-y-auto px-6 pb-10"><div className="mx-auto max-w-[680px] space-y-2.5">
+      {work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
+      {!work.requests.length && <p className="text-body text-muted-foreground">Nothing needs you</p>}
+    </div></div>
+  )
+}
+
+/** Where a link from one of today's screens leads now. */
+export const placeFor = (view: View): Place => ({ home: { area: "home" }, chat: { area: "home", page: "new" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
+
+export function HomeArea({ route, preview, container }: { route: Route; preview?: ReactNode; container: HTMLElement | null }) {
+  const work = useWork()
+  const now = useMinute()
+  const place = useAreaPlace(route, "home")
+  if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
+  if (place.page === "new") return <NewChat route={route} />
+  if (place.page === "needs") return <NeedsPage route={route} />
+  if (place.page === "todos") return <Issues todos route={route} container={container} />
+  if (place.page === "did") return <DidView route={route} />
+  const running = work.threads.filter((t) => t.state === "running")
+  return (
+    <div className="home-wide"><div>
+      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+        decisions={work.requests.length ? <div className="space-y-2 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
+        working={running.length ? running.map((t) => (
+          <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
+            <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
+            <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><TextShimmer as="span" duration={2} className="block truncate text-small">{t.step ?? "Working"}</TextShimmer></span>
+            {t.started_at && <span className="shrink-0 text-small text-faint tabular">{lasted(t.started_at, now)}</span>}
+          </button>
+        )) : null} /></div>
+      <aside aria-label="Remy’s work" className="home-aside min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-4 pb-6">
+        <section aria-label="What Remy did">
+          <h3 className="mb-1 flex items-center justify-between pl-2 text-small font-semibold">What Remy did <Button size="xs" variant="ghost" className="font-normal text-muted-foreground" onClick={() => route.go({ area: "home", page: "did" })}>All <ArrowRight /></Button></h3>
+          {work.did.slice(0, 8).map((d) => <DidRow key={d.id} did={d} route={route} />)}
+          {!work.did.length && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}
+        </section>
+      </aside>
+    </div></div>
+  )
+}
