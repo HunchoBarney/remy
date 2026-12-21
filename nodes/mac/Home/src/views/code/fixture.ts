@@ -35,7 +35,7 @@ const task: CodeThread = {
     { kind: "assistant", text: "An empty list throws inside reduce. I added a zero total for empty carts and a regression test." },
     { kind: "tool", text: "Edited src/cart.ts, tests/cart.ts" },
   ],
-  approval: { id: "cart-1", kind: "command", detail: "npm ci --ignore-scripts\nNetwork access to download test dependencies" },
+  approval: { id: "cart-1", kind: "command", detail: "Allow this command once. It will run outside the sandbox, with your files and network access.\n/Projects/Store\nnpm ci --ignore-scripts\nNetwork access to download test dependencies" },
   diff: patch, context: "Checkout review · Keep the footer visible when the cart is empty.",
 }
 
