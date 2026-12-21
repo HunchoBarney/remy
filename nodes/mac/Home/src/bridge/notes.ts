@@ -81,7 +81,7 @@ export class Notebook {
   edit(id: string, patch: Partial<Pick<Note, "title" | "body" | "pinned" | "trashed" | "links">>) {
     const note = this.snapshot.notes.find(n => n.id === id)
     if (!note) return
-    if (!this.originals.has(id)) this.originals.set(id, note)
+    if (note.version > 0 && !this.originals.has(id)) this.originals.set(id, note)
     this.change({ ...note, ...patch, editedAt: Date.now() })
   }
   private change(note: Note) {

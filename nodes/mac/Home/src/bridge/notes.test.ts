@@ -49,6 +49,21 @@ describe("Mac notebook", () => {
     expect(book.get().notes[0].version).toBe(2)
   })
 
+  it("does not show a never-saved note as saved after discarding failed edits", async () => {
+    const book = new Notebook("owner", async r => r.op === "save" ? { error: "unavailable" } : { notes: [original] })
+    await book.load()
+    const id = book.create("Copied fact")
+    book.edit(id, { title: "Draft title" })
+    expect(await book.flush()).toBe(false)
+    book.discard(id)
+    expect(book.get().notes).toEqual([original])
+    book.edit(original.id, { title: "Unsaved title" })
+    expect(await book.flush()).toBe(false)
+    book.discard(original.id)
+    expect(book.get().notes).toEqual([original])
+    expect(await book.flush()).toBe(true)
+  })
+
   it("keeps both versions after another writer wins instead of overwriting it", async () => {
     const newer = { ...original, version: 2, body: "Other writer" }
     const book = new Notebook("a", async request => {
