@@ -149,6 +149,21 @@ test("Stop everything and sign-out retire the node's pending approvals, includin
   assert.equal(work.length, 0);
 });
 
+test("only the requesting node and connection can approve a pending read after restart", async () => {
+  const { change, store, sql, ctx, work } = fixture();
+  ctx.conn = "original";
+  change({ op: "run", bot: "planner", version: 1 });
+  const command = { op: "approve", run: store.snapshot().history[0].id };
+  const restored = new Bots(sql);
+  assert.throws(() => restored.change(command, { ...ctx, node: "other-mac" }));
+  assert.throws(() => restored.change(command, { ...ctx, conn: "replacement" }));
+  assert.equal(restored.snapshot().history[0].state, "waiting");
+  assert.equal(work.length, 0);
+  restored.change(command, ctx);
+  await Promise.all(work);
+  assert.equal(restored.snapshot().history[0].state, "done");
+});
+
 test("stop, sign-out, pause, and worker recovery do not replay or accept late results", async () => {
   for (const mode of ["stop", "signOut", "pause", "restart"]) {
     const { ctx, sql, store, change, work } = fixture();
