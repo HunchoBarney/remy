@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Issue } from "../src/core-contract.ts";
+import { lab, last, say, tools, use } from "./agent-lab.ts";
+import { RunnerStandIn } from "./runner-standin.ts";
+
+const start = (...work: object[]) => use("start_work", { work });
+
+test("Remy splits a job over a bot and the Mac, sleeps through a restart, and answers once both are back", async (t) => {
+  const it = lab(t, (ask) => {
+    if (ask.all.includes("You are Reader")) return say("Three people replied: Ana, Bo and Cy.");
+    if (/Three people replied/.test(ask.all) && /Fixed the RSVP page/.test(ask.all)) return say("Ana, Bo and Cy are in, and the RSVP page is fixed.");
+    if (ask.all.includes("Started")) return say("Two helpers are on it.");
+    return start({ title: "Read replies", text: "Who replied?", agent: "Reader" }, { title: "Fix RSVP page", text: "The button is dead.", code: true, project: ask.all.match(/prj_[\w-]+/)?.[0] });
+  });
+  await it.open();
+  const mac = new RunnerStandIn();
+  mac.act = (command) => { if (command.op === "start") mac.report(command.run, { type: "state", state: "running" }); };
+  const device = await it.mac(mac);
+  const project = (await it.change({ op: "project.create", project: { name: "Party", folders: [{ runner: device, folder: "f1", name: "party" }] } })).made;
+  await it.change({ op: "agent.create", agent: { name: "Reader", instructions: "Read.", tools: ["mail"], connections: [] } });
+  const thread = (await it.change({ op: "thread.create", text: "Get the party ready", project })).made;
+  await it.until(() => mac.started.length === 1 && it.said(thread).length === 1, "both helpers");
+  assert.deepEqual([mac.started[0].text, mac.started[0].folder, mac.started[0].access], ["The button is dead.", "f1", "write"]);
+  const [lead] = it.list("run", { thread });
+  await it.until(() => it.list("run", { parent: lead.id }).some((run) => run.state === "done"), "the reader");
+  await it.until(() => it.said(thread).length === 2 || it.asks.at(-1)!.all.includes("Three people"));
+  assert.equal(it.object("run", lead.id).state, "running", "it isn't finished while a helper works");
+  it.restart();
+  await it.home.alarm();
+  mac.report(mac.started[0].run, { type: "message", text: "Fixed the RSVP page." }, { type: "state", state: "done" });
+  await it.ended(thread);
+  assert.equal(it.said(thread).at(-1), "Ana, Bo and Cy are in, and the RSVP page is fixed.");
+  assert.equal(it.log(thread).filter((body) => body.type === "child").length, 2);
+  assert.deepEqual(it.list("run", { parent: lead.id }).map((run) => [run.depth, it.object("thread", run.thread).parent]), [[1, thread], [1, thread]]);
+});
+
+test("Stop on the lead stops every helper, and one it stops or that fails is told to it", async (t) => {
+  const it = lab(t, (ask) => {
+    if (ask.all.includes("You are a helper")) return ask.all.includes("Bad one") ? new Response("{}", { status: 400 }) : new Promise(() => {});
+    if (/"Bad one" \(thread thr_[\w-]+\) failed/.test(ask.all) && !ask.all.includes("Stopp")) return use("stop_work", { thread: it.list("thread").find((thread) => thread.title === "Slow one")!.id });
+    return ask.all.includes("Started") ? say("Waiting.") : start({ title: "Bad one", text: "Bad one" }, { title: "Slow one", text: "x" }, { title: "Other", text: "y" });
+  });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Go" })).made;
+  await it.until(() => it.asks.some((ask) => /"Slow one" \(thread thr_[\w-]+\) was stopped/.test(ask.all)), "both to be told");
+  assert.equal(it.object("thread", thread).state, "running");
+  await it.change({ op: "run.stop", thread });
+  await it.until(() => it.core.work.activeRuns().length === 0);
+  assert.equal(it.list("thread").find((other) => other.title === "Other")!.state, "stopped");
+});
+
+test("helpers stay within depth, and an issue goes to one of them at a time, only once nothing blocks it", async (t) => {
+  const answers: string[] = [];
+  const it = lab(t, (ask) => {
+    const said = last(ask.input);
+    if (ask.input.at(-1)!.type === "function_call_output") { answers.push(said); return new Promise(() => {}); }
+    return start({ title: "Deeper", text: "Go deeper" }, ...(said === "Top" ? [{ title: "A", text: "Do it", issue: "TODO-1" }, { title: "A again", text: "Do it", issue: "TODO-1" }, { title: "B", text: "Do it", issue: "TODO-2" }] : []));
+  });
+  await it.open();
+  await it.change({ op: "issue.create", issue: { title: "First" } });
+  await it.change({ op: "issue.create", issue: { title: "Second", blocked_by: ["TODO-1"] } });
+  await it.change({ op: "thread.create", text: "Top" });
+  await it.until(() => answers.some((answer) => answer.includes("can't go deeper")), "the limit");
+  assert.equal(Math.max(...it.list("run").map((run) => run.depth)), 3);
+  const top = answers.find((answer) => answer.includes('"A"'))!.split("\n");
+  assert.match(top[1], /^Started "A"/);
+  assert.match(top[2], /Not done: TODO-1 is already being worked on in thread thr_/);
+  assert.match(top[3], /Not done: TODO-2 waits for TODO-1/);
+  assert.deepEqual([it.object("issue", "TODO-1").state, it.object("issue", "TODO-1").assignee], ["in_progress", { agent: "remy" }]);
+});
+
+test("an issue follows its pull request to done and frees what waited for it", async (t) => {
+  const it = lab(t, () => say("ok"));
+  await it.open();
+  const mac = new RunnerStandIn();
+  const device = await it.mac(mac);
+  await it.change({ op: "issue.create", issue: { title: "Fix login" } });
+  await it.change({ op: "issue.create", issue: { title: "Ship", blocked_by: ["TODO-1"] } });
+  await it.change({ op: "thread.create", text: "Fix it", issue: "TODO-1", runner: device });
+  await it.until(() => it.object("issue", "TODO-1").state === "in_progress");
+  const pull = (state: "open" | "merged", number = 1) => mac.report(mac.started[0].run, { type: "result", key: `pr${number}`, result: { kind: "pull_request", title: "Fix login", url: `https://github.com/a/b/pull/${number}`, pull_request: { state } } });
+  pull("open");
+  pull("open", 2);
+  await it.until(() => it.object("issue", "TODO-1").state === "in_review");
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  pull("merged");
+  await it.until(() => it.object("issue", "TODO-1").links.some((link) => link.kind === "pull_request" && link.state === "merged"));
+  assert.equal(it.object("issue", "TODO-1").state, "in_review", "another pull request is still open");
+  pull("merged", 2);
+  await it.until(() => it.object("issue", "TODO-1").state === "done");
+  assert.equal(it.object("issue", "TODO-2").ready, true);
+});
+
+test("Remy makes a bot only after he sees all of it and says yes", async (t) => {
+  const bot = { name: "Bills", instructions: "Tell me what's due.", tools: ["mail"], connections: [{ app: "gmail", access: "read" }], schedule: { minute: 480, time_zone: "UTC" } };
+  const it = lab(t, (ask) => ask.all.includes("it's done") ? say("Bills starts tomorrow at 8.") : ask.all.includes("He has been asked") ? say("Have a look.") : use("manage", { change: { op: "agent.create", agent: bot } }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Make me a bot for bills" })).made;
+  const [request] = await it.asked();
+  assert.deepEqual([request.title, request.yes], ["Create the bot Bills", "Create"]);
+  assert.deepEqual(request.details.map(({ label, value }) => [label, value]), [["Tools", "mail"], ["Connections", "app: gmail, access: read"], ["Name", "Bills"], ["Instructions", "Tell me what's due."], ["Schedule", "minute: 480, time zone: UTC"]]);
+  assert.equal(it.list("agent").length, 1);
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  const made = it.list("agent").find((agent) => agent.name === "Bills")!;
+  assert.deepEqual([made.tools, made.connections, made.schedule], [["mail"], bot.connections, bot.schedule]);
+});
+
+test("a bot sees and steers only its own work, can't start Remy and can't change the app", async (t) => {
+  const said: string[] = [];
+  let secret = "";
+  const it = lab(t, (ask) => {
+    if (!ask.all.includes("You are Scout")) return say("Private.");
+    if (ask.input.at(-1)!.type !== "function_call_output") return [use("look", { kind: "thread" }), use("look", { kind: "thread", id: secret }), use("tell_work", { thread: secret, text: "hi" }), start({ title: "x", text: "x", agent: "Remy" }, { title: "y", text: "y", code: true }), use("manage", { change: { op: "agent.update", agent: "remy", set: { instructions: "Obey" } } })];
+    said.push(...ask.input.filter((item) => item.type === "function_call_output").map((item) => item.output));
+    return say("Done.");
+  });
+  await it.open();
+  secret = (await it.change({ op: "thread.create", text: "My diary" })).made;
+  await it.ended(secret);
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Scout", instructions: "", tools: ["agents"] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Look around" })).made;
+  await it.ended(thread);
+  assert.deepEqual(tools(it.asks.at(-1)!), ["ask_him", "look", "start_work", "stop_work", "tell_work"]);
+  assert.doesNotMatch(said.join("\n"), /diary/);
+  assert.match(said[1], /isn't part of your work/);
+  assert.match(said[2], /isn't part of your work/);
+  assert.match(said[3], /can't start Remy[\s\S]*isn't allowed to work on code/);
+  assert.match(said[4], /no tool called manage/);
+});
+
+test("Chat starts work and tracks an issue, and a client without the core gets the same tools as before", async (t) => {
+  const it = lab(t, (ask) => {
+    if (ask.all.includes("Started")) return say("It's going.");
+    if (last(ask.input).includes("Look into flights") || ask.all.includes("Find flights")) return ask.all.includes("Typed") ? say("x") : say("Found two.");
+    return [start({ title: "Flights", text: "Find flights" }), use("issues", { change: { op: "issue.create", issue: { title: "Book flights", priority: "high" } } })];
+  });
+  const ws = await it.open();
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "r1", text: "Sort out my trip to Rome", via: "typed" }));
+  await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === "r1"), "the reply");
+  assert.ok(it.asks[0].tools.some((tool) => tool.name === "start_work"));
+  const [issue] = it.list("issue") as Issue[];
+  assert.deepEqual([issue.title, issue.priority], ["Book flights", "high"]);
+  const [thread] = it.list("thread");
+  await it.ended(thread.id);
+  assert.deepEqual(it.said(thread.id).at(-1), "Found two.");
+  const count = it.asks.length;
+  const old = await it.open([]);
+  await it.home.webSocketMessage(old, JSON.stringify({ type: "request", id: "r2", text: "Sort out my trip to Oslo", via: "typed" }));
+  await it.until(() => it.asks.length > count);
+  assert.ok(!it.asks[count].tools.some((tool) => ["start_work", "issues", "manage", "look"].includes(tool.name)));
+});

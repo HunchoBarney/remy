@@ -1,0 +1,209 @@
+import { tool, type Tool } from "@openai/agents";
+import { z } from "zod";
+import { object } from "../agent.ts";
+import type { Agent, CoreCommand, CoreKind, Run, Runner, Thread } from "../core-contract.ts";
+import type { Ask } from "../core/agents.ts";
+import { apply, changeSchema } from "../core/commands.ts";
+import type { Core } from "../core/core.ts";
+import { may } from "../core/grants.ts";
+import { MAX_DEPTH } from "../core/runners.ts";
+import { CoreError } from "../core/store.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT } from "../core/work.ts";
+import { untrusted } from "../untrusted.ts";
+
+/** An action on Remy's own record that waits for his yes; its arguments are the CoreCommand. */
+export const REMY_CORE = "REMY_CORE";
+/** Helpers one piece of work may have going, and may start in all. */
+const MAX_GOING = 24;
+const MAX_STARTED = 200;
+
+/** Who is asking: an agent, in one of its runs. Chat has no run: what it starts stands on its own. */
+export interface Asker { agent: Agent; run?: Run; readOnly?: boolean }
+
+/** For Chat, which doesn't hear back from what it starts. */
+export const CHAT_WORK_GUIDE = `Work: for anything longer than a quick answer, or work on code, use start_work. Each piece goes on in its own thread, which he can open, even with the app closed, and what it needs from him waits in Needs you. It doesn't report back here, so say what you started and go on. Use look to answer how work, issues or bots are doing, tell_work and stop_work to steer or end one, issues for things to track, and manage for bots, projects and threads.`;
+export const WORK_GUIDE = `Work: you can hand work to others and follow it. Split a job into parts that don't depend on each other and start them all at once with start_work, each with everything it needs to know, because a helper sees only what you write. Use code: true for work on a repository, which runs on his computer in its own copy. Helpers work while you do: their results come to you by themselves, so don't check on them in a loop. End your turn when there's nothing left but waiting, and give him the whole answer once they are done. Steer one with tell_work, end one with stop_work. Track work that lasts as issues: link work to its issue, break big issues into smaller ones with blocked_by, and start every ready issue at once.`;
+
+const NOTHING = "Nothing found.";
+const schema = (ops: string[]) => ({ anyOf: ops.map((op) => { const { $schema: _, ...rest } = z.toJSONSchema(changeSchema(op), { unrepresentable: "any" }) as Record<string, unknown>; return rest; }) });
+const ISSUE_OPS = ["issue.create", "issue.update", "issue.comment", "issue.delete"];
+const APP_OPS = ["agent.create", "agent.update", "agent.delete", "project.create", "project.update", "project.delete", "thread.update", "thread.delete"];
+
+/** The details he sees before a bot or something he can't get back changes. */
+function shown(value: unknown): string {
+  return typeof value === "string" ? value : Array.isArray(value) ? value.map(shown).join(", ") : value && typeof value === "object" ? Object.entries(value).map(([key, part]) => `${key.replaceAll("_", " ")}: ${shown(part)}`).join(", ") : String(value ?? "none");
+}
+
+/** Whether `command` needs his yes: whatever can't be undone, and any bot's instructions or reach. */
+function question(core: Core, command: CoreCommand): Ask | undefined {
+  const { store } = core;
+  const action = { tool: REMY_CORE, arguments: command as unknown as Record<string, unknown> };
+  const list = (set: object) => Object.entries(set).map(([key, value]) => ({ label: (key.charAt(0).toUpperCase() + key.slice(1)).replaceAll("_", " "), value: shown(value) }));
+  switch (command.op) {
+    case "agent.create": return { title: `Create the bot ${command.agent.name}`, details: list({ tools: [], connections: [], ...command.agent }), yes: "Create", action };
+    case "agent.update": {
+      const { name } = store.need("agent", command.agent);
+      return Object.keys(command.set).some((key) => key !== "paused" && key !== "avatar") ? { title: `Change the bot ${name}`, details: list(command.set), yes: "Change", action } : undefined;
+    }
+    case "agent.delete": return { title: `Delete the bot ${store.need("agent", command.agent).name}`, details: [], yes: "Delete", action };
+    case "project.delete": return { title: `Delete the project ${store.need("project", command.project).name}`, details: [], yes: "Delete", action };
+    case "issue.delete": return { title: `Delete ${command.issue}: ${store.need("issue", command.issue).title}`, details: [], yes: "Delete", action };
+    case "thread.delete": return { title: `Delete the thread ${store.need("thread", command.thread).title}`, details: [], yes: "Delete", action };
+    default: return undefined;
+  }
+}
+
+/** Runs an action on the record that he said yes to, if this agent still may. */
+export function actOnCore(core: Core, asker: Asker, command: CoreCommand): { ok: boolean; text: string } {
+  if (asker.readOnly || !may(asker.agent, command.op.startsWith("issue.") ? "issues" : "app")) return { ok: false, text: `${asker.agent.name} isn't allowed to do that any more.` };
+  try {
+    const { made } = core.change((work) => apply(work, command, asker.run, "agent")).value;
+    return { ok: true, text: made ? `Done: ${made}` : "Done." };
+  } catch (error) {
+    if (!(error instanceof CoreError)) throw error;
+    return { ok: false, text: error.message };
+  }
+}
+
+/** Everything a person can do in the app with threads, issues, bots and projects, cut to what `asker` may do. Answering a request is his alone. */
+export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): Tool[] {
+  const { agent, run, readOnly = false } = asker;
+  const { store } = core;
+  const all = may(agent, "app");
+  /** A bot that can't use the whole app reaches only its own threads and those of the work it is part of. */
+  const own = (thread: Thread) => all || thread.agent === agent.id || thread.id === run?.thread || (run !== undefined && store.all("run", { thread: thread.id }).some((other) => other.root === run.root));
+  const reach = (id: unknown): Thread => {
+    const thread = store.need("thread", String(id ?? ""));
+    if (!own(thread)) throw new CoreError("refused", "That thread isn't part of your work.");
+    return thread;
+  };
+  const guarded = (work: (args: any) => string) => async (args: any) => {
+    try { return work(args ?? {}); } catch (error) {
+      if (!(error instanceof CoreError)) throw error;
+      return `Not done: ${error.message}`;
+    }
+  };
+  const change = (ops: string[]) => guarded((args) => {
+    const parsed = ops.includes(args.change?.op) ? changeSchema(args.change.op).safeParse(args.change) : undefined;
+    if (!parsed?.success) return `Not done: ${parsed ? z.prettifyError(parsed.error).slice(0, 600) : `op must be one of ${ops.join(", ")}`}.`;
+    const command = parsed.data as unknown as CoreCommand;
+    if (command.op === "agent.create" && store.all("agent").some((other) => other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
+    const asked = question(core, command);
+    if (asked) return ask(asked);
+    const { ok, text } = actOnCore(core, asker, command);
+    return ok ? text : `Not done: ${text}`;
+  });
+
+  const brief = (kind: CoreKind, object: any): Record<string, unknown> => {
+    const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, ...rest } = object;
+    return kind === "thread" ? { ...rest, workspace: undefined } : rest;
+  };
+  const look = guarded(({ kind, id, text, state, ready, project }) => {
+    if (!["thread", "issue", "agent", "project", "runner", "request"].includes(kind)) return "Not done: kind must be thread, issue, agent, project, runner or request.";
+    if (id !== undefined) {
+      const object = store.need(kind as CoreKind, String(id));
+      const found: Record<string, unknown> = brief(kind, object);
+      if (kind === "thread") {
+        reach(id);
+        found.runs = store.list("run", { thread: String(id), limit: 5 }).objects.map((run) => brief("run", run));
+        found.results = store.list("result", { thread: String(id), limit: 10 }).objects.map((result) => brief("result", result));
+        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${body.from === "me" ? "He" : body.name ?? "Agent"}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
+      } else if (kind === "issue") {
+        Object.assign(found, { body: store.body(String(id)), inside: store.all("issue", { parent: String(id) }).map(({ id, title, state }) => ({ id, title, state })),
+          comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${body.from === "me" ? "He" : "Agent"}: ${body.text}`] : [])) });
+      }
+      return untrusted("Remy", JSON.stringify(found));
+    }
+    const objects = store.list(kind as CoreKind, { text: text && String(text), state: Array.isArray(state) && state.length ? state.map(String) : undefined, ready: ready === true || undefined, project: project && String(project), limit: 40,
+      ...(kind === "thread" || kind === "project" ? { archived: false } : {}) }).objects.filter((object) => kind !== "thread" || own(object as Thread));
+    return objects.length ? untrusted("Remy", objects.map((object) => JSON.stringify(brief(kind, object))).join("\n")) : NOTHING;
+  });
+
+  /** The device for a coding task: the one named, else one that has the project, else one that can code. */
+  const device = (named: unknown, project?: string): Runner => {
+    const devices = store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.engines.length > 0);
+    const wanted = String(named ?? "").trim().toLowerCase();
+    const folders = project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
+    const found = wanted ? devices.find((runner) => runner.id === named || runner.name.toLowerCase() === wanted)
+      : [...devices].sort((a, b) => Number(folders.includes(b.id)) - Number(folders.includes(a.id)) || Number(b.online) - Number(a.online))[0];
+    if (!found) throw new CoreError("refused", wanted ? "There's no device called that which can code." : "None of his computers is set up for coding yet. He can do that in the app on his Mac.");
+    return found;
+  };
+
+  const startOne = (args: any): string => {
+    const text = String(args.text ?? "").trim(), title = String(args.title ?? "").trim().slice(0, 200);
+    if (!text || !title) throw new CoreError("invalid", "Give it a title and say what to do in text.");
+    const wanted = String(args.agent ?? "").trim().toLowerCase();
+    const who = !wanted ? agent : store.all("agent").find((other) => other.id === args.agent || other.name.toLowerCase() === wanted);
+    if (!who) throw new CoreError("not_found", `There's no bot called ${args.agent}.`);
+    if (who.id !== agent.id && who.id === REMY_AGENT) throw new CoreError("refused", "A bot can't start Remy, which may use more than the bot may.");
+    if (args.code === true && (!may(agent, "code") || !may(who, "code"))) throw new CoreError("refused", `${may(agent, "code") ? who.name : agent.name} isn't allowed to work on code.`);
+    const issue = args.issue ? store.need("issue", String(args.issue)) : undefined;
+    const busy = issue && store.all("run", { issue: issue.id }).find((other) => isActive(other) && other.id !== run?.id);
+    if (busy) throw new CoreError("conflict", `${issue!.id} is already being worked on in thread ${busy.thread}.`);
+    if (issue?.blocked_by.some((id) => !["done", "canceled"].includes(store.need("issue", id).state))) throw new CoreError("refused", `${issue.id} waits for ${issue.blocked_by.join(", ")}.`);
+    if (run) {
+      if (run.depth + 1 > MAX_DEPTH) throw new CoreError("limit", "Helpers can't go deeper than this. Do this part yourself.");
+      const tree = core.work.under(run.root);
+      if (tree.filter(isActive).length >= MAX_GOING) throw new CoreError("limit", `${MAX_GOING} helpers are already going. Wait for one to finish.`);
+      if (tree.length >= MAX_STARTED) throw new CoreError("limit", `This work already started ${MAX_STARTED} helpers. Finish with what you have.`);
+    }
+    const project = args.project ? store.need("project", String(args.project)).id : issue?.project ?? (run && store.need("thread", run.thread).project) ?? who.project;
+    const runner = args.code === true ? device(args.runner, project).id : BRAIN_RUNNER;
+    const made = core.change((work) => {
+      const thread = work.createThread({ title, agent: who.id, project, issue: issue?.id, parent: run?.thread, runner, read_only: readOnly || args.read_only === true || undefined, base: args.base ? String(args.base).slice(0, 200) : undefined });
+      work.say(thread.id, text, "agent", run);
+      return work.startRun(thread.id, { title, text, parent: run?.id, issue: issue?.id, runner });
+    }).value;
+    const now = store.need("run", made.id);
+    return `Started "${title}" as thread ${made.thread}${now.state === "queued" && now.reason ? `. ${now.reason}` : "."}`;
+  };
+
+  const string = (description: string) => ({ type: "string", description });
+  const helpers = may(agent, "agents") || all;
+  const codes = may(agent, "code");
+  const issues = may(agent, "issues") || all;
+  const make = (name: string, description: string, parameters: any, execute: (args: any) => Promise<string>) => tool({ name, description, parameters, strict: false, execute });
+  return [
+    ...(helpers || codes || issues ? [make("look", "Read Remy's own record: threads, issues, bots (agent), projects, devices that run code (runner) and what waits for him (request). With id, one of them in full; without, a list, newest first.", object({
+      kind: { type: "string", enum: ["thread", "issue", "agent", "project", "runner", "request"] }, id: string("Read this one in full, such as REMY-12."),
+      text: string("Only those with these words in the title."), state: { type: "array", items: { type: "string" }, description: "Only those in these states, such as todo or running." },
+      ready: { type: "boolean", description: "Issues that can start now: nothing blocks them." }, project: string("Only this project's id."),
+    }, ["kind"]), look)] : []),
+    ...(helpers || codes ? [
+      make("start_work", `Hand over one or more pieces of work. Each gets its own thread and starts at once${run ? ", and its result comes back to you when it ends" : ""}.`, object({
+        work: { type: "array", minItems: 1, maxItems: 20, items: object({
+          title: string("A few words he will recognise."), text: string("Everything it needs: the goal, what you know, limits, and what to answer with."),
+          agent: string("A bot's name or id. Leave it off for yourself."), issue: string("The issue this is for."), project: string("The project's id."),
+          ...(codes ? { code: { type: "boolean", description: "Work on a repository, on his computer." }, runner: string("Only when he named the device for the code."), base: string("The branch to start from, when it isn't the usual one.") } : {}),
+          read_only: { type: "boolean", description: "It may look but change nothing." },
+        }, ["title", "text"]) },
+      }, ["work"]), async (args) => {
+        const parts = Array.isArray(args.work) ? args.work.slice(0, 20) : [];
+        const said: string[] = [];
+        for (const part of parts) said.push(await guarded(startOne)(part));
+        return said.join("\n") || "Not done: say what to start.";
+      }),
+      make("tell_work", "Say something to work in another thread: a correction, an answer or a follow-up.", object({ thread: string("The thread's id."), text: string("What to say.") }, ["thread", "text"]), guarded(({ thread, text }) => {
+        const { id } = reach(thread);
+        if (id === run?.thread) throw new CoreError("invalid", "That's this thread. Just do it.");
+        const said = String(text ?? "").trim();
+        if (!said) throw new CoreError("invalid", "Say something.");
+        core.change((work) => {
+          const going = work.activeRuns(id).find((other) => !other.stopping);
+          work.say(id, said, "agent", run);
+          if (going) work.steer(going, said);
+          else work.startRun(id, { text: said, ...(run && run.depth + 1 <= MAX_DEPTH ? { parent: run.id } : {}) });
+        });
+        return "Told it.";
+      })),
+      make("stop_work", "Stop the work in a thread and everything it started.", object({ thread: string("The thread's id."), ...(all ? { all: { type: "boolean", description: "Stop all work everywhere. Only when he asked for that." } } : {}) }), guarded(({ thread, all: everything }) => {
+        const others = (runs: Run[]) => runs.filter((other) => other.id !== run?.id).map((other) => other.id);
+        const waiting = core.change((work) => work.stopRuns(others(all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root) : store.all("run", { thread: reach(thread).id })))).value;
+        return waiting.length ? `Stopping. ${waiting.length} still ${waiting.length === 1 ? "has" : "have"} to confirm.` : "Stopped.";
+      })),
+    ] : []),
+    ...(issues && !readOnly ? [make("issues", "Create or change an issue or to-do. An issue's state follows its work: it moves to in_progress when work on it starts, in_review with an open pull request, and done when that merges. Close others yourself when they are really done. due is epoch milliseconds.", object({ change: schema(ISSUE_OPS) }, ["change"]), change(ISSUE_OPS))] : []),
+    ...(all && !readOnly ? [make("manage", "Change the app for him: create, edit, pause or delete a bot, project or thread. A bot can use only the tools and connections you list, so list what its job needs and nothing more. He sees a new or changed bot before it is saved. Bot schedules use minutes after midnight.", object({ change: schema(APP_OPS) }, ["change"]), change(APP_OPS))] : []),
+  ];
+}

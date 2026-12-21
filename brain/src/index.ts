@@ -21,7 +21,7 @@ import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
-import type { CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
+import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -55,6 +55,8 @@ import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
 import { memoryTools } from "./tools/memory.ts";
+import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
+import { REMY_AGENT } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
@@ -3440,6 +3442,11 @@ export class Home extends DurableObject<Env> {
     return seat;
   }
 
+  /** Remy itself, asked in Chat or by voice. */
+  private remy(): Asker {
+    return { agent: this.core().store.need("agent", REMY_AGENT) };
+  }
+
   /** What the shared core's agents get from this home: the same model client, memory, apps, calendar and tasks as Chat. */
   private agentHome(): AgentHome {
     const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
@@ -3476,9 +3483,11 @@ export class Home extends DurableObject<Env> {
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => !readOnly || name === "recall") : []),
           ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
+          ...workTools(this.core(), job, ask),
         ];
       },
       act: async (job, action, signal) => {
+        if (action.tool === REMY_CORE) return actOnCore(this.core(), job, action.arguments as unknown as CoreCommand);
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
@@ -5077,6 +5086,7 @@ export class Home extends DurableObject<Env> {
   /** Runs an approved action the home does itself rather than an app; undefined for an app's own action. */
   private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string; unsure?: boolean }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
+    if (action.tool === REMY_CORE) return Promise.resolve(this.env.CORE === "on" ? actOnCore(this.core(), this.remy(), action.arguments as unknown as CoreCommand) : { ok: false, text: "That isn't available." });
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
@@ -5087,7 +5097,7 @@ export class Home extends DurableObject<Env> {
 
   /** Whether an approved action's receipt comes from the home rather than from the app's answer. */
   private receipted(action: AppAction): boolean {
-    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_UNDO || action.tool === REMY_UNSUBSCRIBE;
+    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_CORE || action.tool === REMY_UNDO || action.tool === REMY_UNSUBSCRIBE;
   }
 
   /** Gmail inbox metadata, reusing a recent read of the same scope and account when available. */
@@ -6976,6 +6986,9 @@ export class Home extends DurableObject<Env> {
       pushed?.(item.undoable ? { ...item, run: id } : item);
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
+    const own = attached(ws).core && this.env.CORE === "on" && this.mayApprove(ws) ? workTools(this.core(), this.remy(),
+      ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy")) : [];
+    if (own.length) await this.takeSeat(ws);
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
@@ -7222,7 +7235,7 @@ export class Home extends DurableObject<Env> {
     const context = mailScope ? [] : history;
     const runAgent = async (input: AgentInputItem[], request: string) => {
       const client = clientFor("agent");
-      const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup);
+      const agent = buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup, own);
       turn.abort.signal.throwIfAborted();
       const check = windowCheck(clientFor("judge"), this.env.MODEL, turn, goal(context, request));
       const attempt = (agent: Agent, asked: AgentInputItem[]) =>
@@ -7244,7 +7257,7 @@ export class Home extends DurableObject<Env> {
       }
       if (turn.screenFailed && turn.finalText === undefined && !turn.uncertain && !turn.macProof.write) {
         turn.screenless = true;
-        answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup),
+        answer = await attempt(buildAgent(client, this.env.MODEL, turn, this.env, timeZone, memory, cloud, plans, cleanup, own),
           [...input, system(screenlessNote(turn, turn.screenFailed))]);
       }
       if (answer === undefined && turn.macProof.write && !turn.uncertain) return MAC_UNCONFIRMED;

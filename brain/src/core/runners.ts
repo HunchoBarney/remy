@@ -283,6 +283,7 @@ export class Runners {
         }
         if (report.result.kind === "pull_request" && url && run.issue && store.get("issue", run.issue)) {
           work.link(run.issue, { kind: "pull_request", url, title, ...(pull_request as PullRequest | undefined) });
+          work.follow(run.issue);
         }
         return;
       }
