@@ -312,6 +312,24 @@ it("keeps Unmute pending for its feed or error after the mute list", () => {
   expect(client.state.errors).toEqual({ settings: "Could not reload" })
 })
 
+it("shows or rechecks a task creation that succeeds after its 15-second timeout", () => {
+  const { client, read, receive, sent } = open()
+  const task = { id: "new", title: "Call", done: false, list: "todoist" }
+  const add = () => client.send({ type: "tasks.create", task: { title: "Call", list: "todoist" } }, "tasks-add")
+  const slow = add()
+  vi.advanceTimersByTime(16_000)
+  receive({ type: "tasks", id: slow, tasks: [task], lists: [] })
+  expect(client.state.tasks?.tasks).toEqual([task])
+  const later = add()
+  vi.advanceTimersByTime(16_000)
+  client.refreshTasks()
+  const refresh = read("tasks.get")
+  receive({ type: "tasks", id: refresh, tasks: [task], lists: [] })
+  receive({ type: "tasks", id: later, tasks: [task, { ...task, id: "second" }], lists: [] })
+  expect(read("tasks.get")).not.toBe(refresh)
+  expect(sent.filter((m) => m.type === "tasks.create")).toHaveLength(2)
+})
+
 it("retires suggestion and task changes before a new Home reuses their targets", async () => {
   const { client, read, receive } = open()
   const accept = () => client.write({ type: "suggestion.act", suggestion: "offer", action: "accept" }, "suggestion-offer", "suggestions")

@@ -497,7 +497,7 @@ export class RemyClient {
         if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
         clearTimeout(timer)
         this.writes.delete(id)
-        this.requested.delete(id)
+        if (response) this.requested.delete(id)
         if (scoped && generation !== this.state.homeGeneration) {
           this.release(target)
           return resolve(undefined)
@@ -607,7 +607,7 @@ export class RemyClient {
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
           this.feedWrites.delete(id)
-          this.requested.delete(id)
+          if (target.startsWith("load-")) this.requested.delete(id)
           if (!this.pending.delete(id)) return
           this.release(target)
           if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
