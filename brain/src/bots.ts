@@ -2,7 +2,7 @@ import { Agent, OpenAIResponsesModel, Runner } from "@openai/agents";
 import type OpenAI from "openai";
 import { z } from "zod";
 import type { Bot, BotRun, BotSnapshot } from "./bot-contract.ts";
-import { type Calendar, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
+import { type Calendar, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
 import type { Tasks } from "./tasks.ts";
 import type { Sql } from "./memory.ts";
 import { freeSlot } from "./runs.ts";
@@ -16,6 +16,7 @@ const draft = z.strictObject({
   avatar: z.number().int().min(0).max(5),
   instructions: z.string().trim().min(1).max(2000),
   trigger: z.enum(["manual", "daily"]),
+  time: z.number().int().min(0).max(1439).optional(),
   confirmRun: z.boolean().default(false),
   tasks: access, calendar: access,
 });
@@ -45,6 +46,10 @@ interface Context {
   track: (item: string) => void;
 }
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
+const dueOn = (bot: Bot, day: string, zone: string) => {
+  const minutes = bot.time ?? 0;
+  return instant(`${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`, zone);
+};
 const changed = () => new Refusal("That bot changed. Refresh and check its settings.");
 
 export class Bots {
@@ -86,6 +91,35 @@ export class Bots {
 
   get slots() { return [...this.jobs.values()].map((j) => j.slot); }
 
+  private busy(bot: Bot) {
+    return this.state.history.find((r) => r.bot === bot.id && (active(r) || this.jobs.has(r.id)));
+  }
+
+  /**
+   * The daily bots that haven't started today, aren't paused or working, and whose local time has come. One without a
+   * time is due all day, but only on a visit to Bots; `scheduled` asks for the timed ones the alarm may start.
+   */
+  due(now: number, zone: string, scheduled = false): Bot[] {
+    const today = localDay(now, zone);
+    return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
+      && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now && !this.busy(bot));
+  }
+
+  /**
+   * When the next timed daily bot comes due: today's time for one that hasn't started today (possibly already past), else
+   * tomorrow's. A bot whose run waits for approval has none until someone approves or stops it.
+   */
+  nextDue(now: number, zone: string): number | undefined {
+    const today = localDay(now, zone);
+    let next: number | undefined;
+    for (const bot of this.state.bots) {
+      if (bot.paused || bot.trigger !== "daily" || bot.time === undefined || this.busy(bot)?.state === "waiting") continue;
+      const at = this.state.visits[bot.id] === today ? dueOn(bot, nextDay(today), zone) : dueOn(bot, today, zone);
+      if (next === undefined || at < next) next = at;
+    }
+    return next;
+  }
+
   wipe() {
     this.wiped = true;
     this.stopNode();
@@ -112,13 +146,13 @@ export class Bots {
     const parsed = commands.safeParse(input);
     if (!parsed.success) throw new Refusal("Check the name, instructions and access settings.");
     const cmd = parsed.data;
-    const { bots, history, visits } = this.state;
+    const { bots, history } = this.state;
     const find = (id: string, v?: number) => {
       const bot = bots.find((b) => b.id === id);
       if (!bot || v !== bot.version) throw changed();
       return bot;
     };
-    const busy = (bot: Bot) => history.find((r) => r.bot === bot.id && (active(r) || this.jobs.has(r.id)));
+    const busy = (bot: Bot) => this.busy(bot);
     switch (cmd.op) {
       case "tracking":
         if (cmd.revision !== this.state.revision) throw changed();
@@ -138,7 +172,10 @@ export class Bots {
         if (!prior && bots.length >= 18) throw new Refusal("You can have up to 16 custom bots.");
         const names = ["Remy", "Follow-ups", "Code", ...bots.filter((b) => b !== prior).map((b) => b.name)];
         if (names.some((name) => name.toLowerCase() === cmd.bot.name.toLowerCase())) throw new Refusal("Choose a different bot name.");
-        if (prior) Object.assign(prior, cmd.bot, { version: prior.version + 1 });
+        if (prior) {
+          Object.assign(prior, cmd.bot, { version: prior.version + 1 });
+          if (cmd.bot.time === undefined) delete prior.time;
+        }
         else bots.push({ ...cmd.bot, id: crypto.randomUUID(), version: 1, paused: false });
         return this.save();
       }
@@ -166,15 +203,24 @@ export class Bots {
         if (busy(bot)) throw new Refusal("This bot is already working.");
         return this.queue(bot, ctx, cmd.request);
       }
-      case "visit": {
-        const today = localDay(Date.now(), ctx.zone);
-        for (const bot of bots) {
-          if (bot.paused || bot.trigger !== "daily" || visits[bot.id] === today || busy(bot)) continue;
-          if (ctx.taken.length + this.jobs.size >= ctx.limit) break;
-          visits[bot.id] = today;
-          this.queue(bot, ctx);
-        }
-      }
+      case "visit":
+        return this.startDue(ctx, false);
+    }
+  }
+
+  /** The alarm's turn: each timed daily bot whose time has come starts on `ctx`'s Mac, or waits there for approval. */
+  scheduled(ctx: Context) {
+    this.startDue(ctx, true);
+  }
+
+  private startDue(ctx: Context, scheduled: boolean) {
+    const now = Date.now();
+    const today = localDay(now, ctx.zone);
+    for (const bot of this.due(now, ctx.zone, scheduled)) {
+      const ask = bot.confirmRun || bot.tasks === "ask" || bot.calendar === "ask";
+      if (!ask && ctx.taken.length + this.jobs.size >= ctx.limit) continue;
+      this.state.visits[bot.id] = today;
+      this.queue(bot, ctx);
     }
   }
 

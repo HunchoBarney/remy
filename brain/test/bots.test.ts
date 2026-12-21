@@ -210,3 +210,212 @@ test("read scope is enforced in the model input; tools, approval injection and u
   assert.match(scoped, /Task:/);
   assert.doesNotMatch(scoped, /Review event|secret notes|Task: <\/untrusted_data>/);
 });
+
+const LA = "America/Los_Angeles";
+const at = (wall: string) => Date.parse(`${wall}-08:00`);
+
+function scheduled(env: Record<string, unknown> = {}, link: Record<string, unknown> = {}) {
+  const sql = memorySql();
+  const stored = new Map<string, unknown>(), alarms: number[] = [], work: Promise<unknown>[] = [], sent: any[] = [];
+  const ws = {
+    deserializeAttachment: () => ({ home: "owner", install: "test-install", checked: 0, node: "mac", conn: "1", kind: "mac", keyed: true, bots: true, timeZone: LA, ...link }),
+    serializeAttachment: () => {},
+    send: (message: string) => sent.push(JSON.parse(message)),
+  };
+  const calls: any[] = [];
+  const home = new Home({
+    getWebSockets: () => [ws],
+    storage: {
+      sql, get: async (key: string) => stored.get(key), put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === "string") stored.set(key, value); else for (const [k, v] of Object.entries(key)) stored.set(k, v);
+      },
+      delete: async (key: string | string[]) => { for (const k of [key].flat()) stored.delete(k); },
+      getAlarm: async () => alarms.at(-1) ?? null, setAlarm: async (time: number) => { alarms.push(time); },
+    },
+    waitUntil: (p: Promise<unknown>) => work.push(p),
+  } as never, {
+    MODEL: "test", KEYS_TOKEN: "test-only", KEYS_URL: "https://keys.example.test", BOT_SCHEDULES: "on",
+    DIRECTORY: { idFromName: String, get: () => ({ spendCharge: async () => {}, home: async () => "owner" }) },
+    KEYS: { fetch: async (request: Request) => {
+      if (new URL(request.url).pathname !== "/v1/responses") return Response.json({});
+      calls.push(await request.json());
+      return Response.json({ id: "r", object: "response", status: "completed",
+        output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Morning plan ready.", annotations: [] }] }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+    } },
+    ...env,
+  } as never);
+  const settle = async () => { while (work.length) await work.shift(); };
+  const send = async (command?: object) => {
+    const id = crypto.randomUUID();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: command ? "bots.change" : "bots.get", id, command }));
+    await settle();
+    return sent.find((m) => m.id === id);
+  };
+  const alarm = async () => { await home.alarm(); await settle(); };
+  return { send, alarm, alarms, calls, sent };
+}
+
+test("a daily bot runs at its local time from the alarm, with Home closed, billed as a normal run", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:30:00") });
+  const { send, alarm, alarms, calls, sent } = scheduled();
+  const saved = await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } });
+  const bot = saved.bots.find((b: { name: string }) => b.name === "Morning");
+  assert.equal(bot.time, 480);
+  assert.equal(alarms.at(-1), at("2026-12-21T08:00:00"));
+  const framesBefore = sent.length;
+  await alarm();
+  assert.equal(calls.length, 0, "nothing runs before its time");
+  t.mock.timers.setTime(at("2026-12-21T08:00:00"));
+  await alarm();
+  assert.equal(sent.length, framesBefore, "Home sent nothing and was sent nothing");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].tools ?? [], []);
+  assert.equal(calls[0].store, false);
+  assert.equal(alarms.at(-1), at("2026-12-22T08:00:00"), "the next wake is tomorrow's time");
+  await alarm();
+  assert.equal(calls.length, 1, "once a day");
+  const run = (await send()).history[0];
+  assert.equal(run.bot, bot.id);
+  assert.equal(run.state, "done");
+  assert.equal(run.usage, "recorded");
+  assert.equal(run.result, "Morning plan ready.");
+});
+
+test("a scheduled bot that asks first only waits for approval, and a paused one doesn't run", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, calls } = scheduled();
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 } });
+  await send({ op: "save", bot: { ...draft, name: "Confirms", tasks: "off", trigger: "daily", time: 8 * 60, confirmRun: true } });
+  const quiet = (await send({ op: "save", bot: { ...draft, name: "Paused", tasks: "off", trigger: "daily", time: 8 * 60 } }))
+    .bots.find((b: { name: string }) => b.name === "Paused");
+  await send({ op: "pause", bot: quiet.id, version: quiet.version, paused: true });
+  await alarm();
+  await alarm();
+  const { history, bots } = await send();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(history.map((r: { bot: string; state: string }) => [bots.find((b: { id: string }) => b.id === r.bot).name, r.state]).sort(),
+    [["Asks", "waiting"], ["Confirms", "waiting"]]);
+});
+
+test("a scheduled run left waiting for approval doesn't wake the alarm every minute, and stopping it brings back today's turn", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, alarms, calls } = scheduled();
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 } });
+  await alarm();
+  assert.equal((await send()).history[0].state, "waiting");
+  const armed = alarms.length;
+  t.mock.timers.setTime(at("2026-12-22T08:00:00"));
+  await alarm();
+  await alarm();
+  assert.equal(alarms.length, armed, "yesterday's waiting run arms no alarm, so nothing polls");
+  const waiting = (await send()).history[0];
+  assert.equal(waiting.state, "waiting");
+  t.mock.timers.setTime(at("2026-12-22T09:00:00"));
+  await send({ op: "stop", run: waiting.id });
+  assert.ok(alarms.at(-1)! <= at("2026-12-22T09:01:00"), "stopping it reschedules today's turn");
+  t.mock.timers.setTime(alarms.at(-1)!);
+  await alarm();
+  const { history } = await send();
+  assert.deepEqual(history.map((r: { state: string }) => r.state), ["waiting", "stopped"]);
+  assert.equal(calls.length, 0);
+});
+
+test("a failed plan lookup skips this alarm's bots but still schedules the next alarm", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  let reset = false;
+  const directory = { spendCharge: async () => {}, home: async () => "acct_0123456789abcdef0123", plan: async () => { if (reset) throw new Error("directory reset"); return null; } };
+  const { send, alarm, alarms, calls } = scheduled({ DIRECTORY: { idFromName: String, get: () => directory } }, { home: "acct_0123456789abcdef0123" });
+  assert.equal((await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } })).type, "bots");
+  reset = true;
+  const armed = alarms.length;
+  await alarm();
+  assert.equal(calls.length, 0);
+  assert.equal(alarms.length, armed + 1, "the alarm rescheduled itself");
+  assert.equal(alarms.at(-1), at("2026-12-21T09:01:00"), "and retries the due bot in a minute");
+});
+
+test("store: daily schedules follow the local zone, skip paused bots, and wait for a free slot", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T05:00:00") });
+  const { ctx, store, change, work } = fixture();
+  let calls = 0;
+  ctx.answer = async () => { calls++; return "Done."; };
+  ctx.zone = LA;
+  change({ op: "save", bot: { ...draft, name: "Allow", tasks: "off", trigger: "daily", time: 6 * 60 + 30 } });
+  const allow = { ...store.snapshot().bots.at(-1)! };
+  assert.equal(store.nextDue(Date.now(), LA), at("2026-12-21T06:30:00"));
+  assert.deepEqual(store.due(at("2026-12-21T06:29:59"), LA), []);
+  assert.deepEqual(store.due(at("2026-12-21T06:30:00"), LA).map((b) => b.id), [allow.id]);
+  assert.deepEqual(store.due(Date.parse("2026-06-21T06:30:00-07:00"), LA).map((b) => b.id), [allow.id], "summer time keeps 6:30 local");
+  assert.deepEqual(store.due(Date.parse("2026-06-21T06:29:00-07:00"), LA), []);
+  change({ op: "visit" });
+  assert.equal(store.snapshot().history.length, 0, "a visit before its time starts nothing");
+  t.mock.timers.setTime(at("2026-12-21T07:00:00"));
+  change({ op: "pause", bot: allow.id, version: allow.version, paused: true });
+  assert.deepEqual(store.due(Date.now(), LA), []);
+  assert.equal(store.nextDue(Date.now(), LA), undefined);
+  change({ op: "visit" });
+  assert.equal(store.snapshot().history.length, 0, "a paused bot doesn't run");
+  change({ op: "pause", bot: allow.id, version: allow.version + 1, paused: false });
+  ctx.taken = [0];
+  change({ op: "visit" });
+  assert.equal(calls, 0);
+  assert.equal(store.snapshot().history.length, 0, "a full slot neither runs nor uses up today's turn");
+  assert.equal(store.due(Date.now(), LA).length, 1);
+  ctx.taken = [];
+  change({ op: "visit" });
+  await Promise.all(work);
+  assert.equal(calls, 1);
+  assert.equal(store.snapshot().history[0].state, "done");
+  assert.deepEqual(store.due(Date.now(), LA), []);
+  assert.equal(store.nextDue(Date.now(), LA), at("2026-12-22T06:30:00"), "the next turn is tomorrow");
+});
+
+test("a daily time outside the day is refused, and a bot saved before schedules stays visit-only", () => {
+  const { change, sql } = fixture();
+  for (const time of [-1, 1440, 7.5]) assert.throws(() => change({ op: "save", bot: { ...draft, trigger: "daily", time } }));
+  sql.exec("INSERT OR REPLACE INTO bot_work (id,data) VALUES (1,?)", JSON.stringify({
+    bots: [{ id: "old", version: 1, paused: false, name: "Old", avatar: 0, instructions: "x", trigger: "daily", tasks: "off", calendar: "off" }],
+    history: [], revision: 1, visits: {}, waitingNodes: {}, waitingConnections: {}, tracking: false,
+  }));
+  const restored = new Bots(sql);
+  assert.equal(restored.nextDue(at("2026-12-21T00:00:00"), LA), undefined);
+  assert.deepEqual(restored.due(at("2026-12-21T00:00:00"), LA, true), []);
+  assert.deepEqual(restored.due(at("2026-12-21T00:00:00"), LA).map((b) => b.id), ["old"], "a visit still starts it, at any hour");
+});
+
+test("the alarm leaves untimed bots to a visit, and saving without a time takes a bot off the schedule", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, alarms, calls } = scheduled();
+  const saved = await send({ op: "save", bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily" } });
+  const bot = saved.bots.find((b: { name: string }) => b.name === "Visit only");
+  assert.equal(bot.time, undefined);
+  await alarm();
+  assert.equal(calls.length, 0);
+  assert.equal((await send()).history.length, 0);
+  const timed = (await send({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily", time: 10 * 60 } }))
+    .bots.find((b: { id: string }) => b.id === bot.id);
+  assert.equal(timed.time, 600);
+  assert.equal(alarms.at(-1), at("2026-12-21T10:00:00"));
+  const cleared = (await send({ op: "save", edit: bot.id, version: timed.version, bot: { ...draft, name: "Visit only", tasks: "off", trigger: "daily" } }))
+    .bots.find((b: { id: string }) => b.id === bot.id);
+  assert.equal(cleared.time, undefined);
+  t.mock.timers.setTime(at("2026-12-21T10:00:00"));
+  await alarm();
+  assert.equal(calls.length, 0, "an edit without a time undoes the schedule");
+  await send({ op: "visit" });
+  assert.equal(calls.length, 1, "a visit runs it as before");
+});
+
+test("with BOT_SCHEDULES unset the alarm starts nothing and sets no bot wake; a visit after the time still runs it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T07:30:00") });
+  const { send, alarm, alarms, calls } = scheduled({ BOT_SCHEDULES: undefined });
+  await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } });
+  assert.ok(!alarms.includes(at("2026-12-21T08:00:00")));
+  t.mock.timers.setTime(at("2026-12-21T08:00:00"));
+  await alarm();
+  assert.equal(calls.length, 0);
+  assert.equal((await send()).history.length, 0);
+  await send({ op: "visit" });
+  assert.equal(calls.length, 1);
+});
