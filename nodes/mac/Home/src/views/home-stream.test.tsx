@@ -137,6 +137,7 @@ it("hides empty work and decisions and offers a real retry for missing calendar 
 it("keeps first-day actions out of an existing draft", () => {
   expect(show().querySelector('[aria-label="Try Remy"] button')?.textContent).toContain("What's due this week?")
   expect(show({ composerDraft: "Unsent" }).querySelector('[aria-label="Try Remy"]')).toBeNull()
+  expect(show({ appOnly: true }).querySelector('[aria-label="Try Remy"]')).toBeNull()
 })
 
 it("does not treat a failed app check as an empty inbox", () => {

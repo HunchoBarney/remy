@@ -108,8 +108,8 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
 
 function Starters({ go }: { go: (view: View) => void }) {
   const client = useClient()
-  const { loaded, paused, turns, composerDraft, feed, confirms, runs, suggestions, connection } = useRemyState()
-  if (!loaded.node || paused || connection === "offline" || turns.length || composerDraft || feed.length || confirms.length || runs.length || suggestions.length) return null
+  const { loaded, paused, turns, composerDraft, feed, confirms, runs, suggestions, connection, appOnly } = useRemyState()
+  if (appOnly || !loaded.node || paused || connection === "offline" || turns.length || composerDraft || feed.length || confirms.length || runs.length || suggestions.length) return null
   return (
     <section aria-label="Try Remy" className="mt-1 flex flex-wrap gap-1">
       {["What's due this week?", "Help me plan tomorrow"].map(text => (
