@@ -11,6 +11,14 @@ export interface MeteredSession {
   budget?: BudgetScope;
 }
 
+/** A phone call the Live gate admitted, handed to the object that holds its sockets and its slot. */
+export interface PhoneSession {
+  slot: string;
+  installID: string;
+  safetyIdentifier: string;
+  budget?: BudgetScope;
+}
+
 export interface Deps {
   config: Config;
   ledger: LedgerClient;
@@ -20,6 +28,8 @@ export interface Deps {
   clientIP: (c: Context) => string | undefined;
   /** Durably enrolls a created Live session without waiting for its sideband. */
   startMeter: (session: MeteredSession) => Promise<void>;
+  /** Upgrades an admitted phone call; a reply that carries a socket now owns the call's slot. */
+  openPhone?: (session: PhoneSession) => Promise<Response>;
   /** Where crash reports go: the R2 bucket, absent until it is bound. */
   crashReports?: CrashStore;
   /** Cloudflare's rate limiter, keyed by the caller's network; absent means no per-IP limit. */
@@ -50,7 +60,7 @@ const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 type Env = {
   Variables: {
-    installID: string; spentCents: number; liveSlot: { id: string; budget: BudgetScope };
+    installID: string; spentCents: number; liveSlot: { id: string; budget: BudgetScope }; slotHandedOver: boolean;
     responses: { request: Record<string, unknown> & { model: string }; reservedMultiplier: number };
     returnedResponse: { idHash: string; returnedAt: number };
   };
@@ -112,7 +122,7 @@ function liveLimit(periodEnds: string, now: number): Denial {
   };
 }
 
-function upstreamFailure(status: number): Denial {
+export function upstreamFailure(status: number): Denial {
   return status === 429
     ? { status: 503, code: "upstream_busy", message: "The model provider is busy. Try again shortly.", retryAfter: 5 }
     : { status: 502, code: "upstream_error", message: `The model provider returned ${status}.` };
@@ -198,7 +208,7 @@ async function readJSON(c: Context, maxBytes: number, optional = false): Promise
   return size === 0 ? { value: {} } : parseJSONObject(text);
 }
 
-async function retryBookkeeping(run: () => Promise<unknown>): Promise<boolean> {
+export async function retryBookkeeping(run: () => Promise<unknown>): Promise<boolean> {
   for (const delay of [0, 25, 100]) {
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     try {
@@ -215,6 +225,23 @@ function parseJSONObject(text: string): { denial: Denial } | { value: Record<str
     if (value && typeof value === "object" && !Array.isArray(value)) return { value };
   } catch {}
   return { denial: { status: 400, code: "bad_request", message: "The request body must be a JSON object." } };
+}
+
+/** The conversation fields every Live route takes, checked and laid out as OpenAI's session config. */
+export function liveConversation({ instructions, input, voice }: Record<string, unknown>):
+  { denial: Denial } | { conversation: { instructions?: string; input?: unknown[]; audio?: { output: { voice: string } } } } {
+  const invalid = (message: string) => ({ denial: { status: 400, code: "bad_request", message } });
+  if (instructions !== undefined && typeof instructions !== "string") return invalid("`instructions` must be a string.");
+  if (input !== undefined && !(Array.isArray(input) && input.length <= 128
+    && input.every((item) => LIVE_INPUT_ROLES.has((item as { role?: unknown } | null)?.role as string)))) {
+    return invalid("`input` must be at most 128 developer, user or assistant messages.");
+  }
+  if (voice !== undefined && !LIVE_VOICES.has(voice as string)) return invalid("`voice` must be a documented voice name.");
+  return { conversation: {
+    ...(instructions === undefined ? {} : { instructions }),
+    ...(input === undefined ? {} : { input }),
+    ...(voice === undefined ? {} : { audio: { output: { voice: voice as string } } }),
+  } };
 }
 
 /** Why a Responses request is refused before it reaches OpenAI, or undefined when it may go. */
@@ -665,7 +692,7 @@ export function createApp(deps: Deps) {
    * that hangs up mid-call doesn't skip settlement; if the runtime ends it
    * anyway, the ledger keeps the whole reserve. A metered Live call also takes
    * a session slot, which the refund frees unless the handler opened its
-   * session.
+   * session or handed the slot over.
    */
   const admitted = (route: Route, reserve: number | ((c: Context<Env>) => Promise<Denial | {
     reserveCents: number; comparisonHash?: string;
@@ -704,7 +731,7 @@ export function createApp(deps: Deps) {
           console.warn(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents, spentCents }));
         }
         const settlement = slot ? { slot: slot.id } : { reservationID: id, spentCents, returnedResponse: c.get("returnedResponse") };
-        if (!(await retryBookkeeping(() => deps.settle ? deps.settle(settlement) : ledger.settle(settlement)))) {
+        if (!c.get("slotHandedOver") && !(await retryBookkeeping(() => deps.settle ? deps.settle(settlement) : ledger.settle(settlement)))) {
           console.warn(JSON.stringify({ event: "reservation_settlement_unresolved", route, reservationID: id, spentCents }));
           if (!slot) {
             const record = { reservationID: id, spentCents, now: now() };
@@ -752,18 +779,14 @@ export function createApp(deps: Deps) {
     if (field) return fail(c, { status: 400, code: "field_not_allowed", message: `\`${field}\` isn't allowed.` });
     const invalid = (message: string) => fail(c, { status: 400, code: "bad_request", message });
     const {
-      sdp, instructions, input, voice, idle_timeout_s: idleTimeout = 8, vad_threshold: vadThreshold, speaks_first: speaksFirst = false,
+      sdp, idle_timeout_s: idleTimeout = 8, vad_threshold: vadThreshold, speaks_first: speaksFirst = false,
     } = request;
     if (typeof sdp !== "string" || !sdp.trim()) return invalid("An SDP offer is required in `sdp`.");
     if (new TextEncoder().encode(sdp).byteLength > MAX_SDP_BYTES) {
       return fail(c, { status: 413, code: "too_large", message: "The SDP offer is too large." });
     }
-    if (instructions !== undefined && typeof instructions !== "string") return invalid("`instructions` must be a string.");
-    if (input !== undefined && !(Array.isArray(input) && input.length <= 128
-      && input.every((item) => LIVE_INPUT_ROLES.has((item as { role?: unknown } | null)?.role as string)))) {
-      return invalid("`input` must be at most 128 developer, user or assistant messages.");
-    }
-    if (voice !== undefined && !LIVE_VOICES.has(voice as string)) return invalid("`voice` must be a documented voice name.");
+    const checked = liveConversation(request);
+    if ("denial" in checked) return fail(c, checked.denial);
     if (!Number.isInteger(idleTimeout) || (idleTimeout as number) < 5 || (idleTimeout as number) > 60) {
       return invalid("`idle_timeout_s` must be a whole number from 5 to 60.");
     }
@@ -796,10 +819,8 @@ export function createApp(deps: Deps) {
       }),
       safety_identifier: await sha256Hex(c.get("installID")),
       client: { data_channel: { allowed_client_events: LIVE_CLIENT_EVENTS } },
+      ...checked.conversation,
     };
-    if (instructions !== undefined) session.instructions = instructions;
-    if (input !== undefined) session.input = input;
-    if (voice !== undefined) session.audio = { output: { voice } };
 
     const reply = await upstream(`${config.openAIBaseURL}/v1/live/sessions`, {
       method: "POST",
@@ -828,6 +849,29 @@ export function createApp(deps: Deps) {
     }
     c.set("spentCents", liveReserve);
     return c.body(text, 201, { "content-type": "application/json" });
+  });
+
+  /**
+   * A phone call's audio and events over one WebSocket (see `PhoneCall`). It
+   * passes the same gate as a WebRTC session before anything reaches OpenAI.
+   * The object that answers the upgrade then owns the call's slot, and frees
+   * it if no session starts.
+   */
+  app.get("/v1/live/phone", async (c, next) => {
+    if (!config.phoneLive || !deps.openPhone) return c.notFound();
+    if (!config.metering.enabled) return fail(c, { status: 503, code: "not_configured", message: "Phone calls need Live metering." });
+    if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+      return fail(c, { status: 426, code: "bad_request", message: "This endpoint takes a WebSocket upgrade." });
+    }
+    await next();
+  }, admitted("live", liveReserve), async (c) => {
+    const installID = c.get("installID");
+    const status = await ledger.liveStatus(installID, now());
+    if (status.capped) return fail(c, liveLimit(status.periodEnds, now()));
+    const { id: slot, budget } = c.get("liveSlot");
+    const response = await deps.openPhone!({ slot, installID, budget, safetyIdentifier: await sha256Hex(installID) });
+    if (response.webSocket) c.set("slotHandedOver", true);
+    return response;
   });
 
   const outputTokens = (request: Record<string, unknown>) =>

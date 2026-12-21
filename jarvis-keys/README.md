@@ -78,6 +78,7 @@ consistent. KV is eventually consistent, so it can't enforce a limit.
 | --- | --- | --- |
 | `POST /v1/installs` | none | `{ device? }` → `{ installID, token }`. `device` is the app's 32-hex-character device id; apps before it send no body |
 | `POST /v1/live/sessions` | install token with hosted AI access | GPT-Live WebRTC session: `{ sdp, instructions?, input?, voice?, idle_timeout_s?, vad_threshold?, speaks_first? }` → OpenAI's 201 `{ session: { id }, transport: { type, sdp } }` unchanged. The Worker fixes the model, client delegation with no tools, `store: false`, the speech wake policy (`idle_timeout_s` defaults to 8), a hashed safety identifier and the data-channel client events (`LIVE_CLIENT_EVENTS`); any other field is `field_not_allowed`. A provider 400 passes through. `speaks_first: true` starts inference at once, with no wake policy, so Remy can say a line before anyone speaks. GPT-Live's standby exists only under the speech wake policy, so such a session stays active until it closes: it needs Live metering, takes no `idle_timeout_s` or `vad_threshold`, counts against `LIVE_SPEAKS_FIRST_PER_DAY` per Mac (`speaks_first_limit` past it), and its meter closes it after `LIVE_SPEAKS_FIRST_MAX_SECONDS` |
+| `GET /v1/live/phone` | install token with hosted AI access | WebSocket upgrade for a phone call's audio, off (404) unless `PHONE_LIVE` is `on`; see [Phone calls](#phone-calls) |
 | `POST /v1/responses` | install token with hosted AI access | Responses API, allowed models only, `store: false`, no streaming. The Worker sets `safety_identifier` to the install's hashed id, as Live does, and drops `user`, whatever the app sends. `tools` may hold only `function` and `computer` tools (the Mac runs both) and OpenAI's `web_search`, at most 32; other hosted tools such as file search, code interpreter, MCP, shell or image generation are `field_not_allowed`. `tool_choice` is `auto`, `none`, `required` or a function, computer or web_search tool, `parallel_tool_calls` a boolean, and `include` may hold only `reasoning.encrypted_content` and `web_search_call.action.sources`. `max_tool_calls`, if set, must be an integer from 1 to 3 and is forwarded unchanged. If omitted on a request with `web_search`, the Worker sets it to 3. The Worker checks hosted AI access before reading the body, and the body (at most `MAX_RESPONSES_BYTES`) is read and parsed once |
 | `POST /v1/jev` | install token with hosted AI access | TypeSafe System One, allowed models only |
 | `GET /v1/usage` | install token | Not charged, and open to anonymous installs: `{ metering, tier, period: "YYYY-MM", periodEnds, liveSeconds, liveSecondsLimit, warnAt, capped, tasksLimit }`. `liveSeconds` is OpenAI's billed seconds, in which a Standby second counts 0.4; `liveSecondsLimit` and `tasksLimit` are null when uncapped; `warnAt` is the fraction of the limit to warn at. With metering off, `liveSeconds` is 0, the limit null and `capped` false |
@@ -112,6 +113,63 @@ and 503. Codes: `not_configured`, `paused`, `unknown_install`, `revoked`,
 `crash_reports_unavailable`, `alert_not_delivered`, `unsupported_media_type`, `invalid_report`, `crash_report_limit`,
 `billing_unavailable`, `already_subscribed`, `no_subscription`, `bad_signature`, `model_not_allowed`, `field_not_allowed`, `comparison_not_owned`, `too_large`, `upstream_busy`,
 `upstream_error`.
+
+## Phone calls
+
+`GET /v1/live/phone` relays one phone call between the brain and a primary
+GPT-Live WebSocket. It passes the same gate as `POST /v1/live/sessions`
+(access, caps, session slots, kill switch) before anything reaches OpenAI,
+and needs `LIVE_METERING=1` (503 `not_configured` without it). Refusals
+before the upgrade are ordinary HTTP errors.
+
+After the 101, a `PhoneLive` Durable Object, one per call, holds both
+sockets ([src/phone.ts](src/phone.ts)). It starts OpenAI's handshake at
+once, and the client has 15 s to send its first frame:
+
+```json
+{ "type": "phone.start", "instructions": "…", "input": [], "voice": "marin", "speech_eagerness": "medium", "max_seconds": 1800 }
+```
+
+`instructions` and `max_seconds` (60 to 3600) are required. The object
+fixes the model, client delegation, `store: false`, 8 kHz PCMU audio and the
+hashed safety identifier. `max_seconds` counts from `session.started`, and
+the session is closed at once when it's up.
+
+- **From OpenAI:** once the session starts, every event is passed on
+  unchanged. Wait for `session.started` before sending anything; audio and
+  context sent before it are dropped.
+- **From the client:** `session.input_audio.append` and the events in
+  `LIVE_CLIENT_EVENTS`. Anything else is dropped, and each dropped type is
+  logged once per call. Send audio as exactly
+  `{"type":"session.input_audio.append","audio":"…"}`: that form is passed
+  on without being parsed. Audio, transcripts and instructions are never
+  logged or stored.
+
+| Close code | Before it | Meaning |
+| --- | --- | --- |
+| 1000 | `session.closed`, unless OpenAI never confirmed the close within 15 s | The session ended: the client closed it, or it hit `max_seconds` or a cap, or OpenAI ended it (`reason` says which) |
+| 4400 | `phone.error` `field_not_allowed`, `bad_request` or `too_large` | The first frame was refused |
+| 4500 | `phone.error` `start_timeout`, `upstream_busy`, `upstream_error` or `upstream_timeout` | The session never started; nothing is charged |
+| 4502 | `phone.error` `live_lost` | OpenAI's side was lost mid-call; the client can open a new call here |
+
+The call uses the same meter, ledger and slots as other Live sessions. A
+primary WebSocket has no sideband, so usage is read from the call's own
+socket. That socket can't be reattached: if it drops, or sends nothing for
+45 s, the session is over and is billed to OpenAI's last frame. When the
+client drops, the object closes the session and waits for its final usage.
+OpenAI sends `session.paused` only on WebRTC, so on a capped call 3 s
+without a word in either transcript ends the turn instead, still within
+`CAP_GRACE_SECONDS`. A restarted object loses both sockets; its alarm frees
+the slot within about 30 s and bills to the last usage report it saved.
+Watch for `phone_live_lost`, and for `phone_start_failed`: that session was
+requested but never confirmed, so nothing was charged here for it.
+
+Deploying this adds the `PHONE_CALLS` binding and migration `v3`, which
+creates the `PhoneLive` class. The migration applies on the first deploy
+even while `PHONE_LIVE` is `off`, and Cloudflare won't roll back to a
+version from before it, so go back by turning `PHONE_LIVE` off or deploying
+older code forward with `PhoneLive` kept. The `billing-test` environment
+has no such binding, so the route is always 404 there.
 
 ## Brain admin interface (KAR-213)
 
@@ -341,7 +399,8 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000},"gpt-6-luna":{"input":10,"cachedInput":1,"output":50}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` at `cachedInput`, cache writes at 1.25× `input` for 30 minutes and 2.5× for 12 hours (`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`; `cache_write_tokens` OpenAI doesn't split takes the lifetime the request asked for), and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
 | `JEV_CALL_CENTS` | 0.5 | Charged per Jev call |
 | `LIVE_MODEL` | `gpt-live-1.1` | The only GPT-Live model a session uses |
-| `MAX_LIVE_BYTES` | 262144 | Largest Live session request (offer, instructions and history) |
+| `PHONE_LIVE` | `off` | `on` serves phone calls at `GET /v1/live/phone`; anything else answers 404 |
+| `MAX_LIVE_BYTES` | 262144 | Largest Live session request (offer, instructions and history), and largest `phone.start` |
 | `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |
 | `LIVE_METERING` | `0` (`1` in wrangler.toml) | `1` meters Live sessions and enforces the monthly tier cap |
