@@ -1,0 +1,280 @@
+import AVFoundation
+import Foundation
+import os
+
+/// What `AppVoice` needs of `Voice`, so tests can talk without a microphone.
+@MainActor
+protocol TalkEngine: AnyObject {
+    var wakes: Bool { get set }
+    var instructions: String { get set }
+    var armed: Bool { get }
+    var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)? { get set }
+    var onState: ((RemyState) -> Void)? { get set }
+    var onHeard: ((LiveTranscriptDelta) -> Void)? { get set }
+    var onSpoke: ((LiveTranscriptDelta) -> Void)? { get set }
+    var onDelegated: (() -> Void)? { get set }
+    func arm(allowSpeechAuthorization: Bool) throws
+    func listenNow() -> Bool
+    func disarm()
+    func reply(to id: String, text: String, quiet: Bool, brain: [BrainCallTiming])
+    func timeSent(_ id: String)
+    func timeBrain(_ id: String, _ marks: BrainMarks)
+}
+
+extension Voice: TalkEngine {}
+
+/// Talking in Remy's window, without hands-free or Mac control (docs/node-protocol.md, "Talking in the app"). A press
+/// opens the microphone and a Live conversation; what he asks goes to the brain as a spoken request in the same chat,
+/// and Live says the answer. The microphone closes when he presses again or goes quiet, and never opens by itself.
+@MainActor
+final class AppVoice {
+    /// The brain runs spoken requests from an app-only Mac only where both sides name this.
+    nonisolated static let capability = "app-only.voice.v1"
+    /// `defaults write com.karanvirkang.remy voice.app -bool false` takes the button away at the next connection.
+    nonisolated static let key = "voice.app"
+    private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "voice")
+    static let tapToApprove = "You can approve it on the card in Remy."
+    static let allowMicrophone = "Allow Remy to use the microphone in System Settings → Privacy & Security → Microphone, then try again."
+
+    nonisolated static func offered(_ defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: key) as? Bool ?? true }
+
+    enum Phase: String { case standby, listening, thinking, speaking }
+
+    /// What the window shows. Any phase but standby means the microphone is open.
+    struct Shown: Equatable {
+        var phase = Phase.standby
+        var partial = ""
+        var error: String?
+    }
+
+    /// Why he can't talk right now, or nil.
+    var blocked: () -> String? = { nil }
+    var onShown: ((Shown) -> Void)?
+    var onRequested: ((_ id: String, _ text: String) -> Void)?
+    /// Asks for the microphone where macOS hasn't yet, and says whether Remy has it.
+    var microphone: @MainActor () async -> Bool = {
+        if !Permission.microphone.granted { await Permission.microphone.ask() }
+        return Permission.microphone.granted
+    }
+    /// How long after his last word, or Remy's, the window goes back to listening.
+    var settleAfter: Duration = .milliseconds(1500)
+
+    private let brain: BrainLink
+    private let makeEngine: () -> TalkEngine
+    private var engine: TalkEngine?
+    private(set) var shown = Shown()
+    private var working: Set<String> = []
+    private var exchange = SpokenExchange()
+    private var settling: Task<Void, Never>?
+    /// When Live finishes saying what it has transcribed: the words can arrive ahead of the sound.
+    private var speaksUntil = ContinuousClock.now
+    private var starts = 0
+
+    /// `engine` is made at the first press, so a Mac that never talks loads no audio.
+    init(brain: BrainLink, engine: @escaping () -> TalkEngine) {
+        self.brain = brain
+        makeEngine = engine
+    }
+
+    /// The brain takes speech from this Mac, so the window shows its button.
+    var available: Bool { brain.appVoice }
+
+    func start() async -> String? {
+        if let reason = refusal { return reason }
+        if engine?.armed == true { return nil }
+        starts += 1
+        let start = starts
+        guard await microphone() else { return Self.allowMicrophone }
+        guard start == starts, engine?.armed != true else { return nil }
+        if let reason = refusal { return reason }
+        let engine = engine ?? wired()
+        do { try engine.arm(allowSpeechAuthorization: false) } catch {
+            Self.log.error("app_voice_arm_failed \(error.localizedDescription, privacy: .private)")
+            return "Remy couldn't start the microphone. Check that an input device is available, then try again."
+        }
+        guard engine.listenNow() else {
+            engine.disarm()
+            return "The microphone isn't ready. Try again."
+        }
+        exchange = SpokenExchange()
+        show(Shown(phase: .listening))
+        return nil
+    }
+
+    /// Closes the microphone and quiets Remy at once. Work he already asked for goes on, and its answer lands in the chat.
+    func stop() {
+        starts += 1
+        guard let engine, engine.armed else { return }
+        engine.disarm()
+        ended()
+    }
+
+    /// The brain's answer to a request. One he spoke is said out loud while he's still talking to Remy.
+    func replied(_ id: String, text: String, state: String, quiet: Bool, brain timing: [BrainCallTiming]) {
+        guard working.remove(id) != nil, let engine, engine.armed else { return }
+        if !quiet { exchange.replied() }
+        engine.reply(to: id, text: state == "confirm" ? "\(text) \(Self.tapToApprove)" : text, quiet: quiet, brain: timing)
+        settle()
+    }
+
+    /// A newer request took this one's place, so no answer is coming.
+    func replaced(_ id: String) {
+        replied(id, text: "A newer request replaced this one.", state: "done", quiet: true, brain: [])
+    }
+
+    private var refusal: String? {
+        if let reason = blocked() { return reason }
+        guard brain.connected else { return "Remy isn't connected right now. Try again in a moment." }
+        return available ? nil : "Talking to Remy isn't available yet."
+    }
+
+    private func wired() -> TalkEngine {
+        let engine = makeEngine()
+        engine.wakes = false
+        engine.instructions = Self.instructions
+        engine.onRequest = { [weak self] id, text, _, trust in
+            guard let self else { return }
+            working.insert(id)
+            onRequested?(id, text)
+            brain.request(id: id, text: text, speech: trust)
+        }
+        engine.onHeard = { [weak self] delta in
+            guard let self else { return }
+            keep(exchange.heard(delta))
+            speaksUntil = .now
+            show(Shown(phase: .listening, partial: exchange.partial))
+            settle()
+        }
+        engine.onSpoke = { [weak self] delta in
+            guard let self else { return }
+            exchange.spoke(delta)
+            show(Shown(phase: .speaking))
+            speaksUntil = max(speaksUntil, .now) + .milliseconds(max(0, delta.endMs - delta.startMs))
+            settle()
+        }
+        engine.onDelegated = { [weak self] in
+            guard let self else { return }
+            exchange.delegated()
+            show(Shown(phase: .thinking))
+        }
+        engine.onState = { [weak self] state in
+            guard let self, let engine = self.engine else { return }
+            var problem: String?
+            if case .error(let message) = state { problem = message }
+            if !engine.armed { return ended(problem) }
+            if let problem { show(Shown(phase: shown.phase, error: problem)) }
+        }
+        brain.onRequestSent = { [weak engine] id in engine?.timeSent(id) }
+        brain.onBrainMarks = { [weak engine] id, marks in engine?.timeBrain(id, marks) }
+        self.engine = engine
+        return engine
+    }
+
+    private func ended(_ problem: String? = nil) {
+        settling?.cancel()
+        keep(exchange.end())
+        working = []
+        show(Shown(error: problem))
+    }
+
+    /// Once nobody has spoken for a moment: an exchange Live answered itself joins the chat, and the window shows what's next.
+    private func settle() {
+        settling?.cancel()
+        let quiet = max(speaksUntil, .now) + settleAfter
+        settling = Task { [weak self] in
+            do { try await Task.sleep(until: quiet, clock: .continuous) } catch { return }
+            guard let self, engine?.armed == true else { return }
+            keep(exchange.settled())
+            show(Shown(phase: working.isEmpty ? .listening : .thinking, partial: exchange.partial))
+        }
+    }
+
+    private func keep(_ said: SpokenExchange.Said?) {
+        if let said { brain.keepSpoken(you: said.you, remy: said.remy) }
+    }
+
+    private func show(_ next: Shown) {
+        guard next != shown else { return }
+        shown = next
+        onShown?(next)
+    }
+
+    static let instructions = """
+        You are \(Voice.name), a calm, friendly voice for the person's assistant, in the Remy app on their Mac. Talk like a person: short, warm, natural. One short sentence at a time.
+        They pressed the talk button to speak to you, and may type in the same chat.
+
+        Delegation policy:
+        Backend tools:
+        - Assistant: their connected email, calendar, tasks and other accounts, their memory, web search, and multi-step work.
+
+        Delegate to the backend when:
+        - The person asks for anything to be done, looked up, written, remembered or forgotten, or asks about their mail, calendar, tasks, people or past conversations.
+        - The person asks for current or changing information, like weather, news, scores, hours or prices. Always delegate these, even if you think you know the answer.
+        - The person corrects or changes what they asked for, or tells you to stop or cancel a task that is under way.
+        - The person answers a question the backend asked. Delegate their answer.
+
+        Do not delegate when:
+        - It's plain conversation or a stable fact you know. Answer it yourself.
+        - The person only wants you to stop talking ("stop", "okay, enough" while you're speaking and no task is under way). Just stop.
+
+        You can't see the screen, open apps or control the Mac. If they ask for that, say you can't do it in the app yet.
+        You can't approve anything. Sending, deleting and similar wait for a tap on the card in the app, so never say a spoken yes is enough.
+        When you delegate, say at most two or three words first, like "On it." Then wait. Never say something is done before the backend's result arrives, and never guess the result.
+        When the backend's result arrives, say it in your own words, briefly. Keep any "according to" it gives, naming the same site. Never add a source it didn't give. If it asks a question, ask it.
+
+        Interruption policy: stop speaking as soon as the person talks.
+        """
+}
+
+/// What he and Live say to each other with no request, so the chat holds it too. Words a request took, and Live reading
+/// out the brain's answer, are already in the chat and left out.
+struct SpokenExchange {
+    struct Said: Equatable { let you: String, remy: String }
+    /// Live's own words this soon after the last ones are still the same answer.
+    static let gapMs = 1500
+
+    private enum Reading { case no, next, now }
+    private var you = ""
+    private var remy = ""
+    private var reading = Reading.no
+    private var spokeUntil = 0
+
+    var partial: String { remy.isEmpty ? Self.trimmed(you) : "" }
+
+    /// His words. Speaking after Live answered starts a new exchange, and the finished one comes back.
+    mutating func heard(_ delta: LiveTranscriptDelta) -> Said? {
+        let done = remy.isEmpty ? nil : take()
+        you += delta.text
+        return done
+    }
+
+    mutating func spoke(_ delta: LiveTranscriptDelta) {
+        defer { spokeUntil = max(spokeUntil, delta.endMs) }
+        switch reading {
+        case .next: reading = .now; return
+        case .now where delta.startMs - spokeUntil < Self.gapMs: return
+        case .now, .no: reading = .no
+        }
+        if !you.isEmpty { remy += delta.text }
+    }
+
+    /// A request took his words, and Live's "On it" with them.
+    mutating func delegated() {
+        you = ""
+        remy = ""
+    }
+
+    /// Live is about to say the brain's answer.
+    mutating func replied() { reading = .next }
+
+    mutating func settled() -> Said? { remy.isEmpty ? nil : take() }
+    mutating func end() -> Said? { settled() }
+
+    private mutating func take() -> Said? {
+        defer { delegated() }
+        let said = Said(you: Self.trimmed(you), remy: Self.trimmed(remy))
+        return said.you.isEmpty || said.remy.isEmpty ? nil : said
+    }
+
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+}

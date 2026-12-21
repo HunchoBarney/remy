@@ -121,6 +121,10 @@ final class BrainLink {
     var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
     private var acknowledgedAppOnly = false
+    /// Whether an app-only link offers speech (`AppVoice`), and whether the brain took the offer. The answer stands through a
+    /// reconnect, so the talk button doesn't come and go with the connection.
+    var offerVoice = false
+    private(set) var appVoice = false
     private var canStartWork: Bool { !appOnly || (connected && acknowledgedAppOnly) }
     private var receipts = false
     /// Whether it also echoed `pipelineCapability`.
@@ -285,6 +289,11 @@ final class BrainLink {
             var frame: [String: Any] = ["type": "request", "id": id, "text": text, "via": "typed"]
             if receipt { frame["receipt"] = true }
             recordRequest(id)
+            if speech != nil {
+                guard appVoice else { return settle(id, "Talking to Remy isn't available yet.") }
+                frame["via"] = "voice"
+                frame["final"] = true
+            }
             return submit(id, frame)
         }
         Self.log.notice("request id=\(id, privacy: .public)")
@@ -308,6 +317,12 @@ final class BrainLink {
             submit(id, message.merging(["type": "request", "id": id, "text": text, "via": "typed"]) { $1 })
         }
         if local, connected { MacPlace.shared.requestPermission() }
+    }
+
+    /// What he and Live said with no request, for the chat this Mac's typed and spoken requests share.
+    func keepSpoken(you: String, remy: String) {
+        guard connected, acknowledgedAppOnly, appVoice else { return }
+        send(["type": "voice.turns", "turns": [["who": "you", "text": you], ["who": "remy", "text": remy]]])
     }
 
     func captureConfirmation(began: TimeInterval?) -> SpokenConfirmations.Capture? {
@@ -655,6 +670,7 @@ final class BrainLink {
         } else {
             frame["capabilities"] = ["bots.v1", Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
+                + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
         }
         return frame
     }
@@ -850,6 +866,7 @@ final class BrainLink {
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
+            appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
             voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)

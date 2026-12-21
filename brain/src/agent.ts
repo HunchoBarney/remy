@@ -6,6 +6,7 @@ import { type ActivityItem, type AppAction, type Apps, receipt, settle } from ".
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import { jcs } from "./approval-keys.ts";
+import { TAP_TO_APPROVE } from "./app-voice.ts";
 import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
@@ -190,6 +191,8 @@ export class Turn {
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
+  /** Spoken in the app window (src/app-voice.ts): it can start work, never approve it. */
+  tapOnly = false;
   /** This turn asked the person to confirm forgetting everything. */
   asksForgetAll = false;
   /** What Remy asked the person, in the last few minutes, to confirm forgetting. */
@@ -812,6 +815,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
       parameters: object({}), strict: false,
       execute: async () => {
+        if (turn.tapOnly) return `Nothing is approved by voice. Say: ${TAP_TO_APPROVE}`;
         if (!turn.pending) return answered ? `That yes already ran; don't run it again. ${answered}` : "Nothing is waiting for approval.";
         const action = turn.pendingAction;
         turn.pendingAction = undefined;
@@ -925,7 +929,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : appOnly ? [
-        "You are Remy in typed Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
+        "You are Remy in the app's Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
         "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
         UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "",
       ].filter(Boolean).join("\n\n")

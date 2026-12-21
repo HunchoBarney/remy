@@ -2,6 +2,7 @@ import { tool, type Tool } from "@openai/agents";
 import { FINAL, type Turn } from "../agent.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
+import { typeToForget } from "../app-voice.ts";
 import { passportInput } from "../mail-research.ts";
 
 export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Before you ask him anything about himself (his home airport, car, a preference), look in the facts that came with the request and recall; ask only when you don't have it, ask once, and remember his answer. Passport country is opt-in: ask for the country only when needed and have him say “Remember my passport country is [country]” if he wants it saved. Never ask for or remember a passport number, password, code or card number.`;
@@ -72,12 +73,19 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       execute: async (args: any) => {
         const all = args.all === true;
         const request = turn.request ?? "";
+        const asking = (question: string) => turn.tapOnly ? question.replace('Say "yes', 'In Chat, type "yes') : question;
         const confirmed = all ? turn.forgetAllAsked && FORGET_ALL_YES.test(request) : turn.forgetAsked !== undefined && FORGET_YES.test(request);
         if (!confirmed && !FORGET.test(request)) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
         if (all && !confirmed) {
           turn.asksForgetAll = true;
-          turn.finalText = FORGET_ALL_QUESTION;
-          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${FORGET_ALL_QUESTION}`;
+          turn.finalText = asking(FORGET_ALL_QUESTION);
+          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${turn.finalText}`;
+        }
+        if (confirmed && turn.tapOnly) {
+          if (all) turn.asksForgetAll = true;
+          else turn.asksForget = turn.forgetAsked;
+          turn.finalText = typeToForget(all);
+          return `Nothing is forgotten. Say exactly: ${turn.finalText}`;
         }
         if (!confirmed) {
           const ids: number[] = Array.isArray(args.ids) ? args.ids.map(Number) : [];
@@ -85,7 +93,7 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           const facts = ids.length ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.includes(fact.id)) : [];
           if (!facts.length && !topic) return "Nothing matched. Call recall to find the fact first.";
           turn.asksForget = { ids: facts.map((fact) => fact.id), ...(topic ? { about: topic } : {}) };
-          turn.finalText = forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and "));
+          turn.finalText = asking(forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and ")));
           return `Nothing is forgotten yet: the person must confirm first, and they've been asked to confirm forgetting ${untrusted("memory", [...facts.map(kinds), ...(topic ? [`what's about ${topic}`] : [])].join("; "))}`;
         }
         const target = all ? undefined : turn.forgetAsked;

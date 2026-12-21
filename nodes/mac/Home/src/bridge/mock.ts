@@ -1307,6 +1307,8 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "settings", settings: d.settings }, 1100)
       case "voice.start":
         return this.heyRemy()
+      case "voice.stop":
+        return this.emit({ type: "voice", state: "standby" }, 0)
       case "feedback.send":
         return this.emit({ type: "ok", id: message.id }, 600)
       case "settings.set":

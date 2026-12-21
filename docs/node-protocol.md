@@ -95,6 +95,15 @@ Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered instal
 
 `request.receipt` can include `run`, `outcome`, `result_acknowledged` and `stop_requested:true` when known. The brain keeps only metadata for 24 hours and at most 500 receipts per install in that home. Unknown includes an expired or missing reservation and a new reservation rejected at the cap. A reservation or receipt from a different install or home does not count.
 
+## Talking in the app
+
+An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech. The Mac offers `app-only.voice.v1` in `hello.capabilities` and speaks only while that connection's `features.types` echoes it; without the echo a `request` that isn't `via: "typed"` is refused, as before. `APP_VOICE=off` on the brain stops the echo.
+
+- **A spoken request** is `request {via: "voice", final: true, text}` and gets the tools, history and chat a typed one gets, and a reply worded to be read aloud. It carries no trust: the brain drops `quiet`, `voice_confirmation`, `clarification`, `aside`, `apps`, `looking_at`, `place` and `time_zone` from it, and no device tool is offered.
+- **Nothing is approved by voice.** A spoken yes to a waiting card is answered with "That one needs a tap", and the card stays, whatever the action. Any other spoken request leaves the card waiting too. A spoken no turns the card down. A spoken "yes, forget it" forgets nothing; it has to be typed.
+- **`voice.turns {turns: [{who: "you"|"remy", text}, …]}`** (2 to 12, his first) keeps what he and Live said to each other without a request in the same chat, history and memory. It starts no run.
+- Closing the conversation on the Mac sends nothing, so work he asked for goes on and its `reply` lands in the chat. `stop` still stops work.
+
 ## Tools and routing
 
 - **One device online, or none named:** nothing changes. The requester gets today's tools and instructions, and the prompt carries no device note.

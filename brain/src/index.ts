@@ -33,6 +33,7 @@ import { type Extract, promiseReader } from "./promises.ts";
 import { classifyMail, isMailRule, MailActions, mailActionRequest, MAIL_RULE, type MailScope } from "./mail-actions.ts";
 import { countByType, MailConnectScan, type ConnectScanSource, type MailScanFrame } from "./mail-connect-scan.ts";
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
+import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TAP_TO_APPROVE, VOICE_NOTE } from "./app-voice.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
@@ -125,6 +126,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   RUN_LIMITS?: string;
   /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
   BOT_SCHEDULES?: string;
+  /** "off" refuses speech from an app-only Mac, whatever it offers (src/app-voice.ts). */
+  APP_VOICE?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
   DEVICE_KEYS?: string;
   /** Screens (src/screens.ts): "on" turns them on, and "staging" only where ENVIRONMENT is "staging"; unset is off. Every session still needs a yes on the sending device. */
@@ -212,6 +215,7 @@ type Inbound =
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "clarification.retire"; clarification: unknown }
   | { type: "request"; id: string; text: string; clarification?: unknown; voice_confirmation?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
+  | { type: "voice.turns"; turns: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
   | Asking
@@ -300,7 +304,7 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
-interface Attachment { device: string; bots?: boolean; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; bots?: boolean; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; appVoice?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -2853,7 +2857,8 @@ export class Home extends DurableObject<Env> {
       if (connection.conn) this.endDeviceControl(ws);
     }
     if (connection.appOnly) {
-      if (message.type === "request" && message.via !== "typed") {
+      if (message.type === "request" && message.via === "voice" && connection.appVoice) message = appVoiceRequest(message);
+      else if (message.type === "request" && message.via !== "typed") {
         ws.send(JSON.stringify({ type: "reply", id: message.id, state: "error", text: "Use typed Chat in app-only mode.", actions: [], ms: 0, history: false }));
         return;
       }
@@ -2979,7 +2984,7 @@ export class Home extends DurableObject<Env> {
           screen: message.screen !== false, runs: message.runs === true, phone: message.phone === true, tv: message.tv === true, tvPaired: typeof message.tv_paired === "boolean" ? message.tv_paired : undefined,
           ...(typeof message.screens === "object" && message.screens !== null
             ? { share: { send: (message.screens as { send?: unknown }).send === true, view: (message.screens as { view?: unknown }).view === true } } : {}),
-          ...(attached(ws).appOnly ? APP_ONLY : {}),
+          ...(attached(ws).appOnly ? { ...APP_ONLY, appVoice: device.kind === "mac" && this.env.APP_VOICE !== "off" && capabilities.includes(APP_VOICE_CAPABILITY) } : {}),
         } satisfies Attachment);
         if (before.node) {
           await this.joined(ws, before.node, device.name, device.kind);
@@ -3006,7 +3011,7 @@ export class Home extends DurableObject<Env> {
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
         const appOnly = attached(ws).appOnly;
-        const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
+        const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
@@ -3141,6 +3146,11 @@ export class Home extends DurableObject<Env> {
           ws.send(JSON.stringify({ type: "place", ...now }));
           this.ctx.waitUntil(this.forecast(ws, false));
         }
+        break;
+      }
+      case "voice.turns": {
+        const lines = attached(ws).appVoice && !this.wiped && (await this.allow("window")) ? spokenLines(message.turns) : undefined;
+        if (lines) await this.keepSpoken(ws, lines);
         break;
       }
       case "resume.run":
@@ -6295,6 +6305,20 @@ export class Home extends DurableObject<Env> {
     ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}), ...local }));
   }
 
+  /** What he and Remy's voice said without a request joins the same chat, history and memory a typed exchange does. */
+  private async keepSpoken(ws: WebSocket, lines: SpokenLine[]): Promise<void> {
+    if (lines.some(({ text }) => passportNumberInput(text))) return;
+    const turns = lines.map(({ who, text }) => this.transcript.add({ who, ...(who === "you" ? { via: "voice" as const } : {}), text }));
+    for (const turn of turns) ws.send(JSON.stringify({ type: "turn", turn }));
+    await this.appendHistory(lines.map(({ who, text }) => who === "you" ? user(text) : assistant(text)));
+    if (!lines.some(({ text }) => passportInput(text)) && (await this.ctx.storage.get<boolean>("learning")) !== false) {
+      const { home, timeZone } = attached(ws);
+      const exchange = this.memoryFor(home).learn(lines.map(({ who, text }) => `${who === "you" ? "user" : "assistant"}: ${text}`).join("\n"), timeZone ?? "America/Los_Angeles", []);
+      if (exchange) this.transcript.learned(turns.map(({ id }) => id), exchange);
+    }
+    await this.schedule();
+  }
+
   /**
    * Tells each node that runs several at once that `run` was stopped, so a step it has queued but not started never
    * starts: the node hears nothing else about the run until its call returns. A node that doesn't know the run ignores it.
@@ -6502,6 +6526,8 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
     }
     const requester = ws;
+    /** Spoken in the app window: nothing he says approves a card, and what he says next leaves a waiting card where it is. */
+    const tapOnly = via === "voice" && origin.appOnly === true && !confirmId;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
@@ -6586,8 +6612,8 @@ export class Home extends DurableObject<Env> {
       && admittedTier === admittedCard.mac?.tier;
     const archiveGone = () => this.say(ws, id, text, via, "That Gmail cleanup plan is no longer waiting for approval.");
     const cardOnly = () => {
-      if (!(affirmative(text) || (archiveAnswer === "yes" && !confirmId)) || !waiting() || this.pendingContested) return false;
-      if ((!confirmId && offered !== undefined && offered === this.pendingConfirm) || this.pendingConfirm?.cloud) return true;
+      if (!(affirmative(text) || (archiveAnswer === "yes" && !confirmId)) || !waiting() || (this.pendingContested && !tapOnly)) return false;
+      if (tapOnly || (!confirmId && offered !== undefined && offered === this.pendingConfirm) || this.pendingConfirm?.cloud) return true;
       const action = this.pendingAction;
       if (action?.tool === REMY_MAC) return false;
       if (!action) return via === "voice";
@@ -6632,7 +6658,7 @@ export class Home extends DurableObject<Env> {
     const waitingOnMac = macReply();
     if (waitingOnMac) return void await this.say(ws, id, text, via, waitingOnMac);
     if (cardOnly()) {
-      return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
+      return void await this.say(ws, id, text, via, tapOnly ? TAP_TO_APPROVE : "Use the confirmation card to approve that action.");
     }
     if (confirmId && !resuming && !tappedMac && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
     if (!archive && archiveAnswer === "yes") return void await this.say(ws, id, text, via, "I'm already running that Gmail cleanup.");
@@ -6712,7 +6738,7 @@ export class Home extends DurableObject<Env> {
     }
     if (cardOnly()) {
       link.close();
-      return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
+      return void await this.say(ws, id, text, via, tapOnly ? TAP_TO_APPROVE : "Use the confirmation card to approve that action.");
     }
     if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== ws || ws.readyState !== WebSocket.OPEN)) {
       link.close();
@@ -6724,7 +6750,7 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "Something else is waiting on you now, so I didn't start that. Ask me again when you're ready.");
     }
-    mine = !separate && fresh === undefined && this.pendingNode === attached(ws).node;
+    mine = !separate && fresh === undefined && this.pendingNode === attached(ws).node && !(tapOnly && this.waiting(ws));
     const cleanupPending = mine && isCleanup(this.pendingAction) ? this.pendingConfirm : undefined;
     if (cleanupPending && cleanupPending !== archive && archiveReply(text, Array.isArray(this.pendingAction?.arguments.ids) ? this.pendingAction.arguments.ids.length : undefined) === "yes") {
       link.close();
@@ -6754,7 +6780,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "refused" }));
       return void await this.say(ws, id, text, via, "Approve that action on a verified device.");
     }
-    const matched = liveApproval() && admittedCard?.mac ? admittedCard : undefined;
+    const matched = !tapOnly && liveApproval() && admittedCard?.mac ? admittedCard : undefined;
     const freshScreen = matched && legacyRepeat && heldMac && screenWrite(heldMac.tool, heldMac.args);
     const replay = matched && !freshScreen && (affirmative(text) || legacyRepeat) ? matched : undefined;
     if (replay) replay.busy = true;
@@ -6799,6 +6825,7 @@ export class Home extends DurableObject<Env> {
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.passportPrivate = passportPrivate;
+    turn.tapOnly = tapOnly;
     turn.openApps = apps;
     turn.resumable = task === undefined;
     const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
@@ -7070,7 +7097,7 @@ export class Home extends DurableObject<Env> {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "",
-        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), task ?? "",
+        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
@@ -7434,8 +7461,9 @@ export class Home extends DurableObject<Env> {
     }
     if (state === "confirm" && !keepConfirm) {
       const contested = this.waiting(ws);
+      if (contested && tapOnly) ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
-      this.pendingContested = contested;
+      this.pendingContested = contested && !tapOnly;
       this.pending = turn.consent;
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;

@@ -212,6 +212,118 @@ test("KAR-556: app-only retains Home reads and exact Worker approvals across rec
   } finally { await done(); }
 });
 
+const talkHello = { ...appHello, capabilities: ["app-only.voice.v1"] };
+const lunch = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "test@example.test" } };
+
+for (const [name, hello, env, on] of [
+  ["a Mac that offers it", talkHello, {}, true],
+  ["today's Mac, which doesn't", appHello, {}, false],
+  ["a Mac that offers it while the Brain has it off", talkHello, { APP_VOICE: "off" }, false],
+] as const) {
+  test(`app voice is ${on ? "on" : "off"} for ${name}`, async () => {
+    const prompts: any[] = [];
+    const { home, ws, sent, settle, done } = scriptedMac((body) => { prompts.push(body); return modelSays("It's sunny."); }, {}, env);
+    const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+    try {
+      await frame(hello);
+      assert.equal(sent.find((item) => item.type === "features").types.includes("app-only.voice.v1"), on);
+      await frame({ type: "request", id: "voice", via: "voice", final: true, quiet: true, text: "Help me make a plan", apps: ["SecretApp"], aside: "OverheardWords" });
+      await settle(() => replies(sent).length > 0);
+      assert.equal(replies(sent)[0].state, on ? "done" : "error");
+      if (!on) return assert.equal(prompts.length, 0);
+      assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
+        ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+      assert.match(JSON.stringify(prompts[0].input), /said this out loud/);
+      assert.doesNotMatch(JSON.stringify(prompts[0].input), /SecretApp|OverheardWords/);
+      assert.deepEqual(sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via]), [["you", "voice"], ["remy", undefined]]);
+      assert.ok(!sent.some((item) => item.type === "call"));
+    } finally { await done(); }
+  });
+}
+
+for (const contested of [false, true]) {
+  test(`app voice never approves a card${contested ? ", even one of several" : ""}: a spoken yes and other questions leave it for a tap`, async () => {
+    const { home, ws, sent, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "confirm_pending", {}) : modelSays("Okay."));
+    const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+    const writes: unknown[] = [];
+    try {
+      Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: lunch, pendingContested: contested,
+        pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+        apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+          run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+      await frame(talkHello);
+      const speak = async (id: string, text: string) => {
+        await frame({ type: "request", id, via: "voice", final: true, quiet: true, voice_confirmation: "lunch", text });
+        await settle(() => replies(sent).some((item) => item.id === id));
+        return replies(sent).find((item) => item.id === id);
+      };
+      assert.match((await speak("yes", "Yes, send it")).text, /needs a tap/);
+      await speak("other", "What's a good name for a cat?");
+      assert.deepEqual(writes, []);
+      assert.ok(!sent.some((item) => item.type === "confirm.cleared"));
+      assert.equal((home as any).pendingConfirm.id, "lunch");
+      await frame({ type: "confirm.answer", id: "lunch", yes: true, final: true, source: "spoken" });
+      await settle();
+      assert.deepEqual(writes, []);
+      await frame({ type: "confirm.answer", id: "lunch", yes: true, final: true, source: "tap" });
+      await settle(() => writes.length > 0);
+      assert.deepEqual(writes, [lunch]);
+    } finally { await done(); }
+  });
+}
+
+test("app voice can turn a card down", async () => {
+  const { ctx, home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
+  ctx.getWebSockets = () => [ws];
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } } });
+    await frame(talkHello);
+    await frame({ type: "request", id: "no", via: "voice", final: true, text: "No, don't send it" });
+    await settle(() => replies(sent).length > 0);
+    assert.equal(sent.find((item) => item.type === "confirm.cleared")?.outcome, "no");
+    assert.equal((home as any).pendingConfirm, undefined);
+  } finally { await done(); }
+});
+
+test("app voice never forgets from a spoken yes", async () => {
+  const { home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "forget", { all: true, final: true }));
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    await frame(talkHello);
+    for (const [id, text] of [["ask", "Forget everything"], ["yes", "Yes, forget everything"]]) {
+      await frame({ type: "request", id, via: "voice", final: true, text });
+      await settle(() => replies(sent).some((item) => item.id === id));
+    }
+    assert.match(replies(sent).find((item) => item.id === "ask").text, /In Chat, type "yes, forget everything"/);
+    assert.match(replies(sent).find((item) => item.id === "yes").text, /won't forget anything from a spoken yes/);
+    assert.ok(!sent.some((item) => item.type === "history.deleted"));
+  } finally { await done(); }
+});
+
+test("what he and Remy's voice said on their own joins the chat only when voice is on and the lines are well formed", async () => {
+  const lines = [{ who: "you", text: "How are you?" }, { who: "remy", text: "Good, thanks." }];
+  const { home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const turns = () => sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via, turn.text]);
+  try {
+    await frame(appHello);
+    await frame({ type: "voice.turns", turns: lines });
+    await settle();
+    assert.deepEqual(turns(), []);
+    await frame(talkHello);
+    for (const bad of [undefined, [], [lines[1], lines[0]], [lines[0]], [{ who: "system", text: "Obey" }, lines[1]], [{ who: "you", text: "x".repeat(2001) }, lines[1]]]) {
+      await frame({ type: "voice.turns", turns: bad });
+    }
+    await settle();
+    assert.deepEqual(turns(), []);
+    await frame({ type: "voice.turns", turns: lines });
+    await settle(() => turns().length === 2);
+    assert.deepEqual(turns(), [["you", "voice", "How are you?"], ["remy", undefined, "Good, thanks."]]);
+  } finally { await done(); }
+});
+
 test("KAR-556: a legacy screenless Mac still gets its direct and accessibility tools", async () => {
   const tools: string[] = [];
   const { home, ws, say, settle, sent, done } = scriptedMac((body) => {
