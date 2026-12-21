@@ -244,6 +244,25 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertTrue(grandchildGone, "a child that ignored the hang-up was stopped too")
     }
 
+    /// ^C and ^\ in a cooked terminal signal its whole foreground group, the trampoline with it.
+    /// Claude decides what they do: the trampoline survives them, so its session doesn't hang up.
+    @MainActor func testTerminalInterruptsAreClaudesToHandle() async throws {
+        _ = try standIn(trap: "INT QUIT")
+        let pane = pane()
+        try pane.presentOfficialCLI(in: copy)
+        _ = try await Self.started(in: copy)
+        let pid = try XCTUnwrap(pane.pid)
+        let claude = try XCTUnwrap(pane.claudePID)
+        XCTAssertEqual(kill(-pid, SIGINT), 0)
+        XCTAssertEqual(kill(-pid, SIGQUIT), 0)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(ClaudeTerminalPane.reap(pid), "the trampoline still holds Claude's session")
+        XCTAssertEqual(kill(claude, 0), 0, "Claude kept running in its terminal")
+        XCTAssertEqual(pane.claudePID, claude)
+        let stopped = await pane.stop()
+        XCTAssertTrue(stopped)
+    }
+
     @MainActor func testOneTerminalAtATime() async throws {
         _ = try standIn()
         let other = root.appending(path: "other")

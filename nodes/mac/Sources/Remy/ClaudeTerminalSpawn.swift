@@ -122,19 +122,30 @@ enum ClaudeSpawn {
 
     /// Runs first in the trampoline, before anything else in Remy: takes the terminal as
     /// the session's controlling terminal, spawns `claude` under the disclaim in the
-    /// working copy, reports its PID and exits as `claude` does.
+    /// working copy, reports its PID and exits as `claude` does. The terminal's ^C and ^\
+    /// reach its whole foreground group; the trampoline ignores them, because its exit as
+    /// session leader would hang up and revoke Claude's terminal. Claude gets them as before.
     static func trampoline(_ arguments: [String]) -> Never {
         guard arguments.count == 4, ioctl(0, TIOCSCTTY, 0) == 0,
               let symbol = symbol("responsibility_spawnattrs_setdisclaim") else { _exit(126) }
+        signal(SIGINT, SIG_IGN)
+        signal(SIGQUIT, SIG_IGN)
         _ = fcntl(report, F_SETFD, FD_CLOEXEC)
         let disclaim = unsafeBitCast(symbol, to: Disclaim.self)
         var attributes: posix_spawnattr_t?
         var actions: posix_spawn_file_actions_t?
         posix_spawnattr_init(&attributes)
         posix_spawn_file_actions_init(&actions)
+        var defaults = sigset_t()
+        var mask = sigset_t()
+        sigfillset(&defaults)
+        sigemptyset(&mask)
         var pid: pid_t = 0
         var argv: [UnsafeMutablePointer<CChar>?] = [strdup("claude"), nil]
-        guard disclaim(&attributes, 1) == 0,
+        guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)) == 0,
+              posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
+              posix_spawnattr_setsigmask(&attributes, &mask) == 0,
+              disclaim(&attributes, 1) == 0,
               posix_spawn_file_actions_addchdir_np(&actions, arguments[3]) == 0,
               posix_spawn(&pid, arguments[2], &actions, &attributes, &argv, environ) == 0, pid > 0
         else { _exit(127) }
