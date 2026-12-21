@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { MailDesk } from "../src/mail-desk.ts";
-import { gmailTool, type MailGrant } from "../src/tools/gmail.ts";
+import { gmailTool, type MailGiven, type MailGrant } from "../src/tools/gmail.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -21,8 +21,8 @@ function setup() {
     storage: { get: async (key) => structuredClone(stored.get(key)) as any, put: async (key, value) => { stored.set(key, value); }, delete: async (key) => stored.delete(key) },
     sql: memorySql(), push: () => {}, wake: () => {},
   });
-  const give = (grants: "all" | MailGrant[], signal?: AbortSignal) => {
-    const made = gmailTool(desk, grants, signal) as any;
+  const give = (grants: "all" | MailGrant[], signal?: AbortSignal, given?: MailGiven[]) => {
+    const made = gmailTool(desk, grants, given, signal) as any;
     return made && { made, use: (args: Record<string, unknown>): Promise<string> => made.invoke({ context: {} }, JSON.stringify(args)) };
   };
   return { composio, mine, other, give };
@@ -38,10 +38,22 @@ test("an agent sees only the mailboxes it was given, and none without a Gmail gr
   const one = give([{ app: "gmail", key: work, access: "read" }])!;
   const found = await one.use({ action: "search", query: "from:mom" });
   assert.doesNotMatch(found, /dinner/);
-  assert.match(await one.use({ action: "read", id: "2:h" }), /^Failed: Use an id/);
+  assert.match(await one.use({ action: "read", id: "2:h" }), /^Failed: That isn't an id/);
   assert.match(await one.use({ action: "read", id: "1:h" }), /^Failed/);
   assert.ok(composio.calls.every((call) => call.account === "ca_work"));
   assert.doesNotMatch(await both.use({ action: "search" }), new RegExp(`${work}|${home}|ca_work`));
+});
+
+test("a conversation he handed over can be read, and nothing else in that mailbox", async () => {
+  const { composio, give } = setup();
+  const handed = give([], undefined, [{ account: home, thread: "h" }])!;
+  assert.match(await handed.use({ action: "read", id: "given:1" }), /Private dinner/);
+  composio.calls.length = 0;
+  for (const args of [{ action: "search" }, { action: "read", id: "given:2" }, { action: "read", id: "given:0" }, { action: "read", id: "1:w" }, { action: "read", id: "2:h" }, { action: "draft", id: "given:1", body: "ok" }]) assert.match(await handed.use(args), /^Failed/);
+  assert.equal(composio.calls.length, 0);
+  const both = give([{ app: "gmail", key: work, access: "write" }], undefined, [{ account: home, thread: "h" }, { account: "gone", thread: "h" }])!;
+  assert.match(await both.use({ action: "draft", id: "given:1", body: "ok" }), /hasn't allowed drafts/);
+  assert.match(await both.use({ action: "read", id: "given:2" }), /isn't connected any more/);
 });
 
 test("mail reaches the agent as data it can't break out of", async () => {

@@ -11,6 +11,9 @@ import { untrusted } from "../untrusted.ts";
 /** What he let this agent do with one app's account; with no `key`, with every account of that app. */
 export interface MailGrant { app: string; key?: string; access: "read" | "write" }
 
+/** One conversation he handed to an agent, such as the mail link on the issue it works on. */
+export interface MailGiven { account: string; thread: string }
+
 const FOUND_MAX = 25;
 const READ_CHARS = 24_000;
 const DRAFTS_MAX = 10;
@@ -19,22 +22,30 @@ const words = (message: MailMessage) => mailBody(message.text?.trim() ? message.
 
 /**
  * His Gmail for Remy, a bot or a coding run: search it, read a conversation, and leave a draft in Gmail's Drafts where he
- * allowed that. There is no way to send, change or delete anything here. Undefined when no mailbox was allowed.
+ * allowed that. There is no way to send, change or delete anything here. A conversation he handed over can be read
+ * without its mailbox being allowed, and nothing else in that mailbox can. Undefined with neither.
  */
-export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], signal?: AbortSignal): Tool | undefined {
+export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], given: MailGiven[] = [], signal?: AbortSignal): Tool | undefined {
   const mine = grants === "all" ? grants : grants.filter((grant) => grant.app === "gmail");
-  if (mine !== "all" && !mine.length) return;
+  if (mine !== "all" && !mine.length && !given.length) return;
   const may = (key: string, access: "read" | "write") => mine === "all" || mine.some((grant) => (grant.key === undefined || grant.key === key) && (access === "read" || grant.access === "write"));
+  const searching = mine === "all" || mine.length > 0;
   const drafting = mine === "all" || mine.some((grant) => grant.access === "write");
   let drafted = 0;
 
   /** The mailboxes it may read, in a fixed order, so "2" is the same one all through a run. */
   const mailboxes = async () => (await desk.mailboxes()).filter(({ key }) => may(key, "read"));
-  /** "2:18c4a…": which mailbox, then which conversation. */
+  /** "2:18c4a…": which mailbox, then which conversation. "given:1" is the first he handed over. */
   const conversation = async (id: unknown) => {
+    const handed = given[Number(/^given:(\d{1,3})$/.exec(String(id ?? ""))?.[1]) - 1];
+    if (handed) {
+      const box = (await desk.mailboxes()).find(({ key }) => key === handed.account);
+      if (!box) throw new Refusal("That mailbox isn't connected any more.");
+      return { box, thread: handed.thread };
+    }
     const [, n, thread] = /^(\d{1,2}):([\w-]+)$/.exec(String(id ?? "")) ?? [];
     const box = (await mailboxes())[Number(n) - 1];
-    if (!box || !gmailId(thread)) throw new Refusal("Use an id that search gave.");
+    if (!box || !gmailId(thread)) throw new Refusal("That isn't an id you were given.");
     return { box, thread };
   };
 
@@ -90,20 +101,21 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], signal?: 
   return tool({
     name: "gmail",
     description: [
-      "His Gmail, in every mailbox he allowed.",
-      "search: conversations matching query, in Gmail's search words (from:, to:, subject:, is:unread, newer_than:7d, has:attachment), or the inbox without one; count up to 25.",
-      "read: one conversation by the id search gave, with who said what.",
+      searching ? "His Gmail, in every mailbox he allowed." : "Email he handed you. Nothing else in his mail can be read.",
+      searching ? "search: conversations matching query, in Gmail's search words (from:, to:, subject:, is:unread, newer_than:7d, has:attachment), or the inbox without one; count up to 25." : "",
+      "read: one conversation by id, with who said what.",
+      given.length ? `He handed you ${given.map((_, i) => `given:${i + 1}`).join(", ")}.` : "",
       drafting ? "draft: leaves an email in his Gmail Drafts (body, and to with subject, or id to answer that conversation). It can't be sent from here: he sends it himself." : "",
     ].filter(Boolean).join(" "),
     parameters: object({
-      action: { type: "string", enum: ["search", "read", ...(drafting ? ["draft"] : [])] },
-      query: { type: "string" }, count: { type: "integer" }, id: { type: "string" },
+      action: { type: "string", enum: [...(searching ? ["search"] : []), "read", ...(drafting ? ["draft"] : [])] },
+      ...(searching ? { query: { type: "string" }, count: { type: "integer" } } : {}), id: { type: "string" },
       ...(drafting ? { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" } } : {}),
     }, ["action"]),
     strict: false,
     execute: async ({ action, ...args }: any) => {
       try {
-        if (action === "search") return await search(args);
+        if (action === "search" && searching) return await search(args);
         if (action === "read") return await read(args);
         if (action === "draft" && drafting) return await draft(args);
         return "Failed: there is no such action.";
