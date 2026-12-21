@@ -123,6 +123,7 @@ struct MessagesReadback {
     struct Chat: Equatable {
         let row: Int64
         let name: String
+        /// Everyone else in it, in order: one handle in a person's chat, several with commas between in a group.
         let handle: String
         let group: Bool
     }
@@ -140,7 +141,8 @@ struct MessagesReadback {
         return try open { db in
             try query(db, """
                 SELECT c.ROWID, c.display_name, c.guid LIKE '%;+;%',
-                  (SELECT h.id FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = c.ROWID LIMIT 1)
+                  (SELECT group_concat(id) FROM (SELECT DISTINCT h.id AS id FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id
+                    WHERE j.chat_id = c.ROWID ORDER BY h.id))
                 FROM chat c
                 """) { statement in
                 try rows(db, statement) {

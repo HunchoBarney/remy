@@ -137,6 +137,16 @@ struct ChatToolsTests {
         #expect(mail.sources.count == 1)
     }
 
+    @Test func stopRightBehindTheCallStartsNothing() async {
+        let mail = Mail()
+        let (link, wire) = link(tools(mail: mail))
+        call(link, "c", "mail_inbox")
+        link.stopRun("r1")
+        await wait { wire.result("c") != nil }
+        #expect(wire.result("c")?["ok"] as? Bool == false)
+        #expect(mail.sources.isEmpty)
+    }
+
     // MARK: approval
 
     /// The whole path: the brain's call asks, the card's tap goes through Home's window, and the replay sends once.
@@ -291,6 +301,11 @@ struct ChatToolsTests {
         try fixture.insert(chat: 3, text: "'See you there'")
         let one = await tools.run("messages_read", ["chat": .string("climbers north"), "group": .bool(true)], run: "r")
         #expect(one.text?.contains("See you there") == true)
+        try fixture.exec("UPDATE chat SET display_name = 'Climbers North' WHERE guid = 'any;+;chat43'; INSERT INTO chat_handle_join SELECT ROWID, 1 FROM chat WHERE guid = 'any;+;chat43'")
+        let twins = await tools.run("messages_read", ["chat": .string("Climbers North"), "group": .bool(true)], run: "r")
+        #expect(!twins.ok && twins.error?.contains("More than one group") == true)
+        try fixture.exec("INSERT INTO chat_handle_join SELECT ROWID, 2 FROM chat WHERE guid = 'any;+;chat43'")
+        #expect(await tools.run("messages_read", ["chat": .string("Climbers North"), "group": .bool(true)], run: "r").ok, "one group kept in two rows")
     }
 
     @Test func noChatNobodyOrNoHistoryIsSaidPlainly() async throws {

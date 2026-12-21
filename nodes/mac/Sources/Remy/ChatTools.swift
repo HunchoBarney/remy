@@ -158,6 +158,10 @@ final class ChatTools {
                 let names = Set(found.map(\.name)).sorted()
                 guard let name = names.first else { return .failed("I can't find a group chat called \(asked). I can only find a group by the name it has in Messages.") }
                 guard names.count == 1 else { return .failed("Which group: \(ContactsLookup.choices(names))?") }
+                // Messages can keep one group in several rows; the same name with other people in it is another group.
+                guard Set(found.map(\.handle)).count == 1 else {
+                    return .failed("More than one group is called \(name), and I can't tell which you mean. Open it in Messages to read it.")
+                }
                 who = name
             } else {
                 switch await recipient(asked) {

@@ -903,7 +903,9 @@ final class BrainLink {
         let callSocket = socket
         let task = Task {
             let started = ContinuousClock.now
-            let result = await chatTools.run(tool, message["args"]?.object ?? [:], run: run)
+            // Stop can land between this call arriving and its task starting.
+            let result = run.map(self.ended.contains) == true ? .failed("This request was stopped or ended.")
+                : await chatTools.run(tool, message["args"]?.object ?? [:], run: run)
             guard self.socket === callSocket, !Task.isCancelled else { return }
             self.calls[id] = nil
             Self.log.notice("chat_tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\((ContinuousClock.now - started).milliseconds, privacy: .public)")
