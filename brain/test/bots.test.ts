@@ -214,11 +214,11 @@ test("read scope is enforced in the model input; tools, approval injection and u
 const LA = "America/Los_Angeles";
 const at = (wall: string) => Date.parse(`${wall}-08:00`);
 
-function scheduled(env: Record<string, unknown> = {}) {
+function scheduled(env: Record<string, unknown> = {}, link: Record<string, unknown> = {}) {
   const sql = memorySql();
   const stored = new Map<string, unknown>(), alarms: number[] = [], work: Promise<unknown>[] = [], sent: any[] = [];
   const ws = {
-    deserializeAttachment: () => ({ home: "owner", install: "test-install", checked: 0, node: "mac", conn: "1", kind: "mac", keyed: true, bots: true, timeZone: LA }),
+    deserializeAttachment: () => ({ home: "owner", install: "test-install", checked: 0, node: "mac", conn: "1", kind: "mac", keyed: true, bots: true, timeZone: LA, ...link }),
     serializeAttachment: () => {},
     send: (message: string) => sent.push(JSON.parse(message)),
   };
@@ -319,6 +319,20 @@ test("a scheduled run left waiting for approval doesn't wake the alarm every min
   const { history } = await send();
   assert.deepEqual(history.map((r: { state: string }) => r.state), ["waiting", "stopped"]);
   assert.equal(calls.length, 0);
+});
+
+test("a failed plan lookup skips this alarm's bots but still schedules the next alarm", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  let reset = false;
+  const directory = { spendCharge: async () => {}, home: async () => "acct_0123456789abcdef0123", plan: async () => { if (reset) throw new Error("directory reset"); return null; } };
+  const { send, alarm, alarms, calls } = scheduled({ DIRECTORY: { idFromName: String, get: () => directory } }, { home: "acct_0123456789abcdef0123" });
+  assert.equal((await send({ op: "save", bot: { ...draft, name: "Morning", tasks: "off", trigger: "daily", time: 8 * 60 } })).type, "bots");
+  reset = true;
+  const armed = alarms.length;
+  await alarm();
+  assert.equal(calls.length, 0);
+  assert.equal(alarms.length, armed + 1, "the alarm rescheduled itself");
+  assert.equal(alarms.at(-1), at("2026-12-21T09:01:00"), "and retries the due bot in a minute");
 });
 
 test("store: daily schedules follow the local zone, skip paused bots, and wait for a free slot", async (t) => {

@@ -2415,10 +2415,10 @@ export class Home extends DurableObject<Env> {
     const zone = timeZoneOf(timeZone) ?? "America/Los_Angeles";
     if (!home || !node || !this.bots.due(Date.now(), zone).length) return;
     const live = this.botLive(ws);
-    const limit = runLimit(await this.tier(home), this.env.RUN_LIMITS);
-    if (!live() || !(await this.admitted(ws, true)) || !live()) return;
     const refuse = () => { throw new Refusal("Reconnect this Mac to use bots."); };
     try {
+      const limit = runLimit(await this.tier(home), this.env.RUN_LIMITS);
+      if (!live() || !(await this.admitted(ws, true)) || !live()) return;
       this.bots.change({ op: "visit" }, {
         node, conn, live, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
         wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, live), resolve: refuse, track: refuse,
