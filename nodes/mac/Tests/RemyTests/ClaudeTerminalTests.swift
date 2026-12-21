@@ -70,7 +70,7 @@ final class ClaudeTerminalTests: XCTestCase {
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
     }
 
-    /// The built Remy executable, which the terminal runs as its trampoline.
+    /// The built Remy executable, which the terminal runs first as its trampoline.
     private static var remy: URL {
         Bundle(for: ClaudeTerminalTests.self).bundleURL.deletingLastPathComponent().appending(path: "Remy")
     }
@@ -145,11 +145,94 @@ final class ClaudeTerminalTests: XCTestCase {
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
         _ = try await Self.started(in: copy)
-        let pid = try XCTUnwrap(pane.pid)
-        XCTAssertEqual(ClaudeSpawn.responsible(for: pid), pid)
-        XCTAssertNotEqual(ClaudeSpawn.responsible(for: pid), ClaudeSpawn.responsible(for: getpid()))
+        let claude = try XCTUnwrap(pane.claudePID)
+        XCTAssertEqual(ClaudeSpawn.responsible(for: claude), claude)
+        XCTAssertNotEqual(ClaudeSpawn.responsible(for: claude), ClaudeSpawn.responsible(for: getpid()))
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
+    }
+
+    /// macOS judges Claude's privacy requests as Claude's own, never as Remy's or the test host's:
+    /// its TCC log names the stand-in as the responsible process. Live: it reads the unified log
+    /// and lets syspolicyd see a freshly signed binary, so it runs only with JARA_LIVE_TCC_ATTRIBUTION=1.
+    @MainActor func testTCCAttributesClaudeToItself() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["JARA_LIVE_TCC_ATTRIBUTION"] == "1", "live TCC log check")
+        let source = root.appending(path: "claude.c")
+        try """
+        #include <stdio.h>
+        #include <unistd.h>
+        int main(void) { FILE *f = fopen("started", "w"); if (f) { fputs("args=0\\n", f); fclose(f); } for (;;) pause(); }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let claude = bin.appending(path: "claude")
+        for command in [["xcrun", "clang", "-o", claude.path, source.path], ["codesign", "-s", "-", "-i", "claude", claude.path]] {
+            let tool = Process()
+            tool.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            tool.arguments = command
+            try tool.run()
+            tool.waitUntilExit()
+            XCTAssertEqual(tool.terminationStatus, 0, command.joined(separator: " "))
+        }
+        let pane = pane()
+        try pane.presentOfficialCLI(in: copy)
+        _ = try await Self.started(in: copy)
+        try await Task.sleep(for: .seconds(2))
+        let log = Process()
+        let out = Pipe()
+        log.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        log.arguments = ["show", "--last", "1m", "--style", "compact", "--predicate",
+                         "subsystem == \"com.apple.TCC\" AND (eventMessage CONTAINS \"AUTHREQ_ATTRIBUTION\" OR eventMessage CONTAINS \"AUTHREQ_SUBJECT\")"]
+        log.standardOutput = out
+        try log.run()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        log.waitUntilExit()
+        let verdicts = Self.tccVerdicts(in: text, for: claude.path)
+        XCTAssertFalse(verdicts.isEmpty, "no TCC request for the stand-in to judge")
+        for verdict in verdicts {
+            XCTAssertTrue(Self.judgedItself(verdict, path: claude.path), "TCC judged Claude as someone else: \(verdict)")
+        }
+        let stopped = await pane.stop()
+        XCTAssertTrue(stopped)
+    }
+
+    /// TCC's attribution requests that name the stand-in, each with the subject logged under its msgID.
+    static func tccVerdicts(in log: String, for path: String) -> [(request: String, subject: String?)] {
+        let lines = log.split(separator: "\n").map(String.init)
+        func field(_ name: String, in line: String) -> String? {
+            line.range(of: "\(name)=").map { String(line[$0.upperBound...].prefix { $0 != "," && $0 != " " }) }
+        }
+        return lines.filter { $0.contains("AUTHREQ_ATTRIBUTION") && $0.contains(path) }.map { request in
+            let id = field("msgID", in: request)
+            let subject = lines.first { $0.contains("AUTHREQ_SUBJECT") && id != nil && field("msgID", in: $0) == id }
+            return (request, subject.flatMap { field("subject", in: $0) })
+        }
+    }
+
+    /// TCC leaves out `responsible={…}` when the process is its own responsible process, so a request
+    /// passes when its subject is the stand-in's path and any responsible block names the stand-in too.
+    static func judgedItself(_ verdict: (request: String, subject: String?), path: String) -> Bool {
+        guard let subject = verdict.subject, subject.contains(path) else { return false }
+        guard let block = verdict.request.range(of: "responsible={") else { return true }
+        let responsible = verdict.request[block.upperBound...].prefix { $0 != "}" }
+        return responsible.contains("responsible_path=\(path)") || responsible.contains("identifier=claude,")
+    }
+
+    func testTCCVerdictReadsASelfResponsibleClaudeAsItself() {
+        let path = "/var/folders/ab/T/ClaudeTerminalTests-1/bin/claude"
+        let own = """
+        2026-12-21 21:40:01.1 E tccd[180:1] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=519.30, attribution={accessing={TCCDProcess: identifier=claude, pid=23027, auid=501, euid=501, binary_path=/private\(path)}, requesting={TCCDProcess: identifier=com.apple.syspolicyd, pid=404, auid=0, euid=0, binary_path=/usr/libexec/syspolicyd}, },
+        2026-12-21 21:40:01.1 E tccd[180:1] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=519.30, subject=/private\(path),
+        """
+        let remy = """
+        2026-12-21 18:10:01.1 E tccd[180:1] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=402.11, attribution={responsible={TCCDProcess: identifier=com.karanvirkang.remy, pid=900, auid=501, euid=501, responsible_path=/Applications/Remy.app/Contents/MacOS/Remy, binary_path=/Applications/Remy.app/Contents/MacOS/Remy}, accessing={TCCDProcess: identifier=claude, pid=901, auid=501, euid=501, binary_path=/private\(path)}, requesting={TCCDProcess: identifier=com.apple.syspolicyd, pid=404, auid=0, euid=0, binary_path=/usr/libexec/syspolicyd}, },
+        2026-12-21 18:10:01.1 E tccd[180:1] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=402.11, subject=com.karanvirkang.remy,
+        """
+        let mine = Self.tccVerdicts(in: own, for: path)
+        XCTAssertEqual(mine.count, 1)
+        XCTAssertTrue(mine.allSatisfy { Self.judgedItself($0, path: path) })
+        let theirs = Self.tccVerdicts(in: remy, for: path)
+        XCTAssertEqual(theirs.count, 1)
+        XCTAssertFalse(theirs.contains { Self.judgedItself($0, path: path) })
+        XCTAssertFalse(Self.judgedItself((request: own, subject: nil), path: path), "no subject is no verdict")
     }
 
     @MainActor func testStopConfirmsTheProcessAndItsChildrenExited() async throws {
@@ -198,6 +281,25 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertTrue(ClaudeTerminalPane.vacant(pid), "nothing is left in Claude's process group")
         let grandchildGone = try await Self.gone(grandchild)
         XCTAssertTrue(grandchildGone, "a child that ignored the hang-up was stopped too")
+    }
+
+    /// ^C and ^\ in a cooked terminal signal its whole foreground group, the trampoline with it.
+    /// Claude decides what they do: the trampoline survives them, so its session doesn't hang up.
+    @MainActor func testTerminalInterruptsAreClaudesToHandle() async throws {
+        _ = try standIn(trap: "INT QUIT")
+        let pane = pane()
+        try pane.presentOfficialCLI(in: copy)
+        _ = try await Self.started(in: copy)
+        let pid = try XCTUnwrap(pane.pid)
+        let claude = try XCTUnwrap(pane.claudePID)
+        XCTAssertEqual(kill(-pid, SIGINT), 0)
+        XCTAssertEqual(kill(-pid, SIGQUIT), 0)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(ClaudeTerminalPane.reap(pid), "the trampoline still holds Claude's session")
+        XCTAssertEqual(kill(claude, 0), 0, "Claude kept running in its terminal")
+        XCTAssertEqual(pane.claudePID, claude)
+        let stopped = await pane.stop()
+        XCTAssertTrue(stopped)
     }
 
     @MainActor func testOneTerminalAtATime() async throws {
