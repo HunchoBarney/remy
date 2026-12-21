@@ -14,6 +14,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { Tasks } from "@/views/tasks"
 import { Inbox } from "@/views/inbox"
+import { Memory } from "@/views/memory"
 import { toast } from "sonner"
 
 vi.mock("sonner", async (importOriginal) => {
@@ -131,9 +132,9 @@ describe("Home opens with the last Home it showed (KAR-525)", () => {
 
   it("replaces each part in place as the brain sends it, and drops what has gone", () => {
     firstOpen()
-    const { client, push } = open()
+    const { client, push, sent } = open()
     push({ type: "connection", state: "online" })
-    push({ type: "feed", id: "x", items: [item("a", "Lunch Friday?"), item("c", "New one")] })
+    push({ type: "feed", id: sent.find((m) => m.type === "feed.get")!.id, items: [item("a", "Lunch Friday?"), item("c", "New one")] })
     expect(client.state.feed.map((f) => f.id)).toEqual(["a", "c"])
     expect(client.state.stale.feed).toBeUndefined()
     expect(client.state.stale.tasks).toBeDefined()
@@ -308,6 +309,29 @@ describe("the saved Home belongs to the signed-in home on this Mac (KAR-525, Sec
 })
 
 describe("stale rows on screen (KAR-525)", () => {
+  it("dismisses an open Forget everything dialog on Home reset but not reconnect", () => {
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    push({ type: "memory", facts: [{ id: "a", text: "An old note", at: Date.now(), kind: "note", source: "saved" }], learning: true })
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    act(() => root.render(<TooltipProvider><RemyProvider client={client}><Memory /></RemyProvider></TooltipProvider>))
+    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "Forget everything")!.click())
+    const dialog = () => document.querySelector('[role="alertdialog"]')
+    expect(dialog()?.textContent).toContain("Forget everything?")
+    push({ type: "connection", state: "offline" })
+    push({ type: "connection", state: "online" })
+    expect(dialog()).not.toBeNull()
+    const confirm = [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Forget everything")!
+    push({ type: "snapshot.clear" })
+    expect(dialog()).toBeNull()
+    expect(client.state.homeGeneration).toBe(1)
+    act(() => confirm.click())
+    expect(sent.filter((m) => m.type === "memory.forget")).toEqual([])
+  })
+
   it("holds Slack catch-up Add task until a new press with the refreshed default list", () => {
     const first = open()
     const old = { id: "mac:old", name: "Old", source: "mac", writable: true }

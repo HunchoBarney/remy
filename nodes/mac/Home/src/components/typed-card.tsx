@@ -57,8 +57,9 @@ function Facts({ card }: { card: TypedCard }) {
 /** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
 export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: TypedCard; feedback: ReactNode }) {
   const client = useClient()
-  const { calendar, tasks, settings, stale } = useRemyState()
+  const { calendar, tasks, settings, stale, homeGeneration } = useRemyState()
   const account = settings?.epoch
+  const current = () => client.state.homeGeneration === homeGeneration && client.state.settings?.epoch === account
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
   const waitingForDestination = card.steps.some((step) =>
     chosen.has(step.id) && stale[step.kind === "event" ? "calendar" : "tasks"] !== undefined)
@@ -78,14 +79,14 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
     if (waitingForDestination) return
     if (busy || !count) return
     const live = client.state.settings
-    if (live?.epoch !== account || (live?.account_key || undefined) !== owner) {
+    if (!current() || (live?.account_key || undefined) !== owner) {
       toast.error("Remy's Home changed", { description: "Check this card again, then add." })
       return
     }
     setBusy("adding")
-    const given = account
     const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
-      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: writing })
+      { account, alive: current, progress: (receipt) => { if (current()) saveApplied(receipt) }, exact: writing })
+    if (!current()) return
     setBusy(undefined)
     setApplied(done)
     saveApplied(done)
@@ -93,9 +94,10 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
     toast[failed ? "error" : "success"](appliedLine(done), { description: card.title, ...(done.steps.some((step) => step.made.some((m) => m.undo)) ? { action: { label: "Undo", onClick: () => void undo(loadApplied()[s.id]) } } : {}) })
   }
   const undo = async (what = applied) => {
-    if (!what || busy) return
+    if (!current() || !what || busy) return
     setBusy("undoing")
     const { undone, failed, removed } = await undoCard(client, what, Date.now(), client.state.settings?.epoch)
+    if (!current()) return
     setBusy(undefined)
     const next = afterUndo(what, removed)
     if (failed) toast.error(plural(failed, "item") + " couldn't be removed", { description: "Remove it from Calendar or Reminders." })

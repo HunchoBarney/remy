@@ -16,6 +16,7 @@ const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reas
 ])
 
 export interface RemyState {
+  homeGeneration: number
   loaded: { history: boolean; memory: boolean; node: boolean; apps: boolean; feed: boolean; place: boolean; activity: boolean; tasks: boolean }
   apps: ConnectedApp[]
   /** This home's devices, pushed whenever one joins or is removed. */
@@ -85,6 +86,7 @@ export interface RemyState {
 }
 
 const initial: RemyState = {
+  homeGeneration: 0,
   loaded: { history: false, memory: false, node: false, apps: false, feed: false, place: false, activity: false, tasks: false },
   apps: [],
   devices: null,
@@ -143,6 +145,7 @@ let seq = 0
 /** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
+const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run)\.)/
 
 const CONNECT_MS = 5_000
 /** How often, at most, the Home on screen is saved for the next open. */
@@ -152,6 +155,19 @@ const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", 
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
+
+function homeChanged(previous: Settings | null, next: Settings) {
+  if (!previous) return false
+  if (previous.epoch && previous.epoch !== next.epoch) return true
+  if (previous.account_key) return previous.account_key !== next.account_key
+  return !next.account_key && !previous.epoch && Boolean(previous.account?.home) && previous.account?.home !== next.account?.home
+}
+
+function wholeMacPart(message: Inbound, calendar: RemyState["calendar"]) {
+  if (message.type === "tasks" && message.part === "mac" && Array.isArray(message.tasks) && Array.isArray(message.lists)) return "tasks"
+  if (message.type === "calendar" && message.part === "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)
+      && (!calendar || (calendar.from === message.from && calendar.to === message.to))) return "calendar"
+}
 
 function billingUrl(action: BillingAction, url: string): boolean {
   try {
@@ -166,6 +182,8 @@ export class RemyClient {
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
+  private retiredConfirms = new Set<string>()
+  private retiredRuns = new Set<string>()
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -194,9 +212,15 @@ export class RemyClient {
   /** When the brain last sent each part, so the next open knows how old what it shows is. */
   private freshAt: Partial<Record<SnapshotPart, number>> = {}
   private waitingForMac = new Set<"calendar" | "tasks">()
+  private macReads: Partial<Record<"calendar" | "tasks", { id: string; order: number }>> = {}
+  private listOrder = 0
+  private requested = new Map<string, number>()
+  private displayed = new Map<string, number>()
   private saveTimer?: ReturnType<typeof setTimeout>
   private saved: unknown[] = []
-  private onFreshFeed: (() => void)[] = []
+  private onFreshFeed: ((fresh: boolean) => void)[] = []
+  private feedWrites = new Set<string>()
+  private refreshOnSignIn = false
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
 
@@ -249,15 +273,10 @@ export class RemyClient {
 
   private markFresh(message: Inbound) {
     const parts = freshParts(message, this.state.calendar)
-    if ((message.type === "tasks" || message.type === "calendar") && message.part === "mac" && !this.state.macFresh[message.type]) {
-      const c = this.state.calendar
-      const whole = message.type === "tasks"
-        ? Array.isArray(message.tasks) && Array.isArray(message.lists)
-        : Array.isArray(message.events) && Array.isArray(message.calendars) && c?.from === message.from && c.to === message.to
-      if (whole) {
-        this.set({ macFresh: { ...this.state.macFresh, [message.type]: true } })
-        if (this.waitingForMac.delete(message.type)) parts.push(message.type)
-      }
+    const mac = wholeMacPart(message, this.state.calendar)
+    if (mac && !this.state.macFresh[mac]) {
+      this.set({ macFresh: { ...this.state.macFresh, [mac]: true } })
+      if (this.waitingForMac.delete(mac)) parts.push(mac)
     }
     if (!parts.length) return
     const stale = { ...this.state.stale }
@@ -271,7 +290,7 @@ export class RemyClient {
       delete stale[part]
     }
     if (Object.keys(stale).length !== Object.keys(this.state.stale).length) this.set({ stale })
-    if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run())
+    if (parts.includes("feed")) this.onFreshFeed.splice(0).forEach((run) => run(true))
   }
 
   /**
@@ -301,6 +320,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.refreshOnSignIn = true
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -309,11 +329,45 @@ export class RemyClient {
     this.waitingForMac.clear()
     this.taskParts = {}
     this.calParts = {}
-    this.onFreshFeed = []
     this.cancelReads("load-devices", "device-link")
     this.linking = undefined
-    this.set({ deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link") })
-    this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
+    this.historyUpdates = undefined
+    this.deletedTurns.clear()
+    this.search = undefined
+    this.beginComposerDraftEdit()
+    this.travelAsked.clear()
+    for (const { id } of this.state.confirms) this.retiredConfirms.add(id)
+    for (const { id } of this.state.runs) this.retiredRuns.add(id)
+    this.reviewRequests.clear()
+    this.reviewReceipts.clear()
+    this.reviewed.clear()
+    this.macReads = {}
+    this.requested.clear()
+    this.cancelReads("load-memory", "memory-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
+    for (const [id, target] of this.pending) {
+      const confirmation = target === `confirm-${id}`
+      if (confirmation) this.retiredConfirms.add(id)
+      if (id.startsWith("home-") || this.feedWrites.has(id) || target.startsWith(FEED_DETAIL_PREFIX) || confirmation) {
+        this.pending.delete(id)
+        this.release(target)
+      }
+    }
+    this.feedDetailPreviews.clear()
+    this.onFreshFeed.splice(0).forEach((run) => run(false))
+    this.sending.clear()
+    this.sentReplies.clear()
+    this.unsureReplies.clear()
+    this.set({
+      homeGeneration: this.state.homeGeneration + 1, sent: {}, composerDraft: "", confirms: [], runs: [],
+      catchups: {}, errands: {}, travel: {},
+      turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
+      feed: [], partial: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
+      deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
+      suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
+      loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
+    })
+    for (const [id, finish] of this.writes) if (id.startsWith("write-home-") || id.startsWith("card-home-")) finish()
+    this.feedWrites.clear()
   }
 
   start() {
@@ -345,9 +399,15 @@ export class RemyClient {
     this.send({ type: "devices.list", id: "devices-list-" + nextId() }, "load-devices")
   }
 
-  refreshFeed() {
+  refreshFeed(replace = false) {
+    if (replace) this.cancelReads("load-feed")
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
-    this.send({ type: "feed.get" }, "load-feed")
+    this.send({ type: "feed.get", id: "feed-load-" + nextId() }, "load-feed")
+  }
+
+  refreshSuggestions() {
+    this.cancelReads("load-suggestions")
+    this.send({ type: "suggestions.get", id: "suggestions-load-" + nextId(), shape: 2 }, "load-suggestions")
   }
 
   loadFeedDetail(itemId: string) {
@@ -373,12 +433,12 @@ export class RemyClient {
 
   loadApps() {
     this.cancelReads("load-apps")
-    this.send({ type: "apps.list" }, "load-apps")
+    this.send({ type: "apps.list", id: "apps-load-" + nextId() }, "load-apps")
   }
 
   refreshTasks() {
     this.cancelReads("load-tasks")
-    this.send({ type: "tasks.get" }, "load-tasks")
+    this.send({ type: "tasks.get", id: "tasks-load-" + nextId() }, "load-tasks")
   }
 
   refreshCalendar() {
@@ -388,7 +448,11 @@ export class RemyClient {
   }
 
   private cancelReads(...targets: string[]) {
-    for (const [id, target] of this.pending) if (targets.includes(target)) this.pending.delete(id)
+    for (const [id, target] of this.pending) {
+      if (!targets.includes(target)) continue
+      this.pending.delete(id)
+      this.requested.delete(id)
+    }
   }
 
   dispose() {
@@ -413,13 +477,16 @@ export class RemyClient {
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
     if (this.state.writing[target]) return Promise.resolve(undefined)
     if (message.type === "feed.draft" && !message.explicit && this.state.stale.feed !== undefined) {
-      return new Promise((resolve) => this.onFreshFeed.push(() => {
+      return new Promise((resolve) => this.onFreshFeed.push((fresh) => {
+        if (!fresh) return resolve(undefined)
         const items = message.items.filter((item) => this.state.feed.some((f) => f.id === item))
         resolve(items.length ? this.write({ ...message, items }, target, reply, timeout) : undefined)
       }))
     }
     if (this.heldForStale(message)) return Promise.resolve(undefined)
-    const id = "write-" + nextId()
+    const scoped = HOME_SCOPED.test(message.type)
+    const generation = this.state.homeGeneration
+    const id = "write-" + (scoped ? `home-${generation}-` : "") + nextId()
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         if (response?.type === "run" && response.state === "failed" && message.type === "request") {
@@ -430,8 +497,14 @@ export class RemyClient {
         if (response?.type === "run.reviewed" && (message.type !== "run.review" || response.run !== message.run)) return
         clearTimeout(timer)
         this.writes.delete(id)
+        if (response) this.requested.delete(id)
+        if (scoped && generation !== this.state.homeGeneration) {
+          this.release(target)
+          return resolve(undefined)
+        }
         if (response?.type === "error") this.reviewRequests.delete(id)
         const timedOutSend = !response && message.type === "feed.send"
+        if (response) this.feedWrites.delete(id)
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
           ? SEND_UNCONFIRMED
@@ -454,11 +527,12 @@ export class RemyClient {
 
   /** One of a card's adds or undos: resolves with the reply to exactly this message, from whichever half answered it, or undefined on timeout. */
   cardWrite(message: Extract<Write, { type: "calendar.create" | "tasks.create" | "undo" | "activity.undo" }>, timeout = ANSWER_MS): Promise<Inbound | undefined> {
-    const id = "card-" + nextId()
+    const id = `card-home-${this.state.homeGeneration}-${nextId()}`
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         clearTimeout(timer)
         this.writes.delete(id)
+        this.requested.delete(id)
         resolve(response)
       }
       const timer = setTimeout(() => finish(), timeout)
@@ -481,8 +555,10 @@ export class RemyClient {
       this.fail(target, "A reply is already being sent.")
       return
     }
+    const generation = this.state.homeGeneration
     for (const reply of replies) this.sending.add(reply.item)
     const result = await this.write({ type: "feed.send", replies }, target, "feed", 60_000 * replies.length + 15_000)
+    if (generation !== this.state.homeGeneration) return
     for (const reply of replies) this.sending.delete(reply.item)
     if (!result) return
     const sent = new Set(result.sent ?? [])
@@ -518,7 +594,7 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
-    const id = message.id ?? nextId()
+    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${nextId()}` : nextId())
     if (this.heldForStale(message)) return id
     if (message.type === "open") target = "open"
     if (target) {
@@ -530,6 +606,7 @@ export class RemyClient {
         setTimeout(() => {
           this.billingPending.delete(id)
           this.feedDetailPreviews.delete(id)
+          if (target.startsWith("load-")) this.requested.delete(id)
           if (!this.pending.delete(id)) return
           this.release(target)
           if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
@@ -539,6 +616,16 @@ export class RemyClient {
           this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
         }, ANSWER_MS)
       }
+    }
+    if ((target || this.writes.has(id)) &&
+        (message.type === "feed.act" || message.type === "feed.send" || message.type === "feed.draft" || message.type === "feed.unmute")) {
+      this.feedWrites.add(id)
+    }
+    if ((target || this.writes.has(id)) && /^(apps|feed|calendar|tasks|suggestions?|event)\./.test(message.type)) {
+      const order = ++this.listOrder
+      this.requested.set(id, order)
+      if (target === "load-calendar") this.macReads.calendar = { id, order }
+      if (target === "load-tasks") this.macReads.tasks = { id, order }
     }
     this.bridge.send({ ...message, id } as Outbound)
     return id
@@ -659,7 +746,7 @@ export class RemyClient {
     }
     this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: c?.events ?? [], loading: changed || (c?.loading ?? true) } })
     this.cancelReads("load-calendar")
-    this.send({ type: "calendar.get", from, to }, "load-calendar")
+    this.send({ type: "calendar.get", id: "calendar-load-" + nextId(), from, to }, "load-calendar")
   }
 
   /** Pages through the whole app catalog; the brain searches and filters it. */
@@ -749,6 +836,24 @@ export class RemyClient {
     this.send({ type: "history.get", before, limit: 20 }, "load-earlier")
   }
 
+  private acceptReplacement(message: Inbound, id: string | undefined, load: string | undefined, mac: "calendar" | "tasks" | undefined) {
+    const list = mac ? `mac-${mac}` : freshParts(message, this.state.calendar)[0]
+    if (!list || list === "devices") return true
+    const order = !id ? ++this.listOrder : mac && load ? this.macReads[mac]?.order : this.requested.get(id)
+    if (order === undefined || order < (this.displayed.get(list) ?? 0)) return false
+    this.displayed.set(list, order)
+    if (mac) {
+      if ((this.macReads[mac]?.order ?? 0) <= order) delete this.macReads[mac]
+    } else if (!load) {
+      for (const [other, target] of this.pending) {
+        if (target !== `load-${list}` || (this.requested.get(other) ?? 0) > order) continue
+        this.pending.delete(other)
+        this.requested.delete(other)
+      }
+    }
+    return true
+  }
+
   private receive(message: Inbound) {
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     if (message.type === "tv.found" || message.type === "tv.pairing") {
@@ -756,10 +861,68 @@ export class RemyClient {
       this.pending.delete(message.id)
     }
     const id = "id" in message ? message.id : undefined
+    if (id && this.retiredConfirms.has(id)) {
+      if (message.type === "confirm") this.retiredConfirms.delete(id)
+      else if (message.type === "error" || message.type === "confirm.cleared") {
+        this.retiredConfirms.delete(id)
+        return
+      }
+    }
+    if (message.type === "run" && this.retiredRuns.has(message.id)) return
+    const replay = message.type === "run" && this.state.homeGeneration === 0
+    const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-ui-/)?.[1]
+    if (!replay && generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
+    if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
+      this.forgetSaved()
+    }
+    const load = id?.match(/^(apps|feed|tasks|calendar|suggestions)-load-/)?.[1]
+    const mac = wholeMacPart(message, this.state.calendar)
+    if (load && (mac ? this.macReads[mac]?.id !== id : target !== `load-${load}`)) return
+    if (message.type === "feed" && id && target !== "load-feed") {
+      if (!this.feedWrites.delete(id)) return
+    }
+    if (!this.acceptReplacement(message, id, load, mac)) {
+      if (id && !load && this.requested.has(id) && this.state.connection === "online") {
+        switch (message.type) {
+          case "feed": if (!message.sent && !message.failed) this.refreshFeed(true); break
+          case "tasks": this.refreshTasks(); break
+          case "calendar": this.refreshCalendar(); break
+          case "apps": this.loadApps(); break
+          case "suggestions": this.refreshSuggestions(); break
+        }
+      }
+      if (message.type === "feed") message = { type: "feed", id, sent: message.sent, failed: message.failed }
+      else {
+        if (id && this.pending.delete(id)) {
+          this.requested.delete(id)
+          this.release(target)
+          if (target === "tasks-add") this.set({ sent: { ...this.state.sent, [target]: Date.now() } })
+        }
+        if (id) this.writes.get(id)?.(message)
+        if (message.type === "apps" && this.state.scan) this.scanStatus()
+        return
+      }
+    }
     this.apply(message)
     this.markFresh(message)
-    if (id && !this.pending.has(id)) this.release(target)
+    if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
+      this.refreshOnSignIn = false
+      this.refreshFeed()
+      if (this.state.connection === "online") {
+        this.loadHistory()
+        this.loadMemory()
+        this.loadApps()
+        this.loadDevices()
+        this.refreshCalendar()
+        this.refreshTasks()
+        this.refreshSuggestions()
+      }
+    }
+    if (id && !this.pending.has(id) && message.type !== "feed.mutes") {
+      this.requested.delete(id)
+      this.release(target)
+    }
     if ("id" in message && message.id) this.writes.get(message.id)?.(message)
   }
 
@@ -779,7 +942,7 @@ export class RemyClient {
             this.loadApps()
             this.loadDevices()
             this.refreshFeed()
-            this.send({ type: "suggestions.get", shape: 2 })
+            this.refreshSuggestions()
             this.scanStatus()
             this.refreshTasks()
             this.refreshCalendar()
@@ -795,7 +958,7 @@ export class RemyClient {
         }
         this.cancelReads("load-devices", "device-link")
         this.billingPending.clear()
-        this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
+        this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
         this.historyUpdates = undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
         this.set({ connection, retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
@@ -806,7 +969,7 @@ export class RemyClient {
         return
       }
       case "snapshot.clear":
-        return this.forgetSaved()
+        return
       case "voice":
         if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })

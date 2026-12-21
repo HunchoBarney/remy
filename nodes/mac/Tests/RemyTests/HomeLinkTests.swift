@@ -192,6 +192,23 @@ struct HomeLinkTests {
         #expect(home.savedHomeKey() != before)
     }
 
+    @Test func aRevokedHomeForgetsEverythingAPageCouldReplay() {
+        let home = home()
+        home.held = { true }
+        home.requested(id: "home-run", text: "Old title")
+        home.fromBrain(.object(["type": .string("activity"), "item": .object(["id": .string("receipt"), "at": .number(1)])]))
+        #expect(home.runs["home-run"] != nil)
+        #expect(!home.activity.isEmpty)
+        home.forgetSavedHome()
+        #expect(home.runs.isEmpty)
+        #expect(home.made.isEmpty)
+        #expect(home.activity.isEmpty)
+        home.savedHome(account: "acct_a")
+        home.requested(id: "next-run", text: "Current title")
+        home.savedHome(account: "acct_b")
+        #expect(home.runs.isEmpty)
+    }
+
     @Test func anotherAccountNeverSeesTheSavedHome() {
         let home = home()
         var purged = 0

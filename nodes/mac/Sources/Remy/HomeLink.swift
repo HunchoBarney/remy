@@ -107,7 +107,7 @@ final class HomeLink {
     /// Home's Working on: each request's run from the moment it's asked, with
     /// the brain's step, stage and changes and the Mac's latest screenshot of
     /// what Remy is driving. The newest 12 are kept for a window that opens later.
-    private var runs: [String: [String: Any]] = [:]
+    private(set) var runs: [String: [String: Any]] = [:]
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
@@ -148,12 +148,26 @@ final class HomeLink {
     }
 
     /// Makes every saved Home unusable, durably and before anything else, then
-    /// clears the open page and purges the stored copy.
+    /// clears the open page and purges the stored copy. What the Mac keeps for
+    /// a page that opens later (chats, runs and their screenshots, receipts,
+    /// a pending question, the place) goes too, so none of it replays.
     func forgetSavedHome() {
         defaults.removeObject(forKey: Self.savedHomeKeyName)
         defaults.removeObject(forKey: Self.savedHomeAccountName)
         defaults.removeObject(forKey: Self.savedHomeSignInName)
+        runs = [:]
+        runOrder = []
+        sessionChat = []
+        made = []
+        activity = []
+        typed = [:]
+        asked = [:]
+        question = nil
+        confirmations.removeAll()
+        retiredConfirmations.removeAll()
+        place = nil
         window.forgetSavedHome()
+        window.send(["type": "activity", "items": activity])
     }
 
     /// The brain says which account this Mac is signed in to: a saved Home from
@@ -630,18 +644,6 @@ final class HomeLink {
         UserDefaults.standard.removeObject(forKey: Self.undoKey)
         UserDefaults.standard.removeObject(forKey: Self.receiptKey)
         signedIn = nil
-        sessionChat = []
-        made = []
-        activity = []
-        window.send(["type": "activity", "items": activity])
-        runs = [:]
-        runOrder = []
-        typed = [:]
-        asked = [:]
-        question = nil
-        confirmations.removeAll()
-        retiredConfirmations.removeAll()
-        place = nil
         features = nil
     }
 

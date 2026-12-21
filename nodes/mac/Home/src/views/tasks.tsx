@@ -13,6 +13,7 @@ import { InlineError } from "@/components/inline-error"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
+import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { Fresh, StaleLine } from "@/components/stale"
@@ -45,7 +46,7 @@ const order = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date"]
 
 type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string } }
 const emptyDraft: TaskDraft = { text: "", listId: "" }
-const taskDrafts = new WeakMap<ReturnType<typeof useClient>, TaskDraft>()
+const taskDrafts = homeCache((): { draft: TaskDraft } => ({ draft: emptyDraft }))
 
 function Row({ task, list }: { task: Task; list?: TaskList }) {
   const client = useClient()
@@ -95,19 +96,20 @@ export const openTasksOn = (filter: TaskFilter) => { nextFilter = filter }
 
 export function Tasks() {
   const client = useClient()
-  const { tasks: data, errors, sent, stale, macFresh } = useRemyState()
+  const { tasks: data, errors, sent, stale, macFresh, homeGeneration } = useRemyState()
+  const cache = taskDrafts(client)
   const [filter, setFilter] = useState<TaskFilter>(() => {
     const first = nextFilter ?? "today"
     nextFilter = undefined
     return first
   })
   const [source, setSource] = useState("")
-  const [{ text, listId, adding }, setDraft] = useState(() => taskDrafts.get(client) ?? emptyDraft)
+  const [{ text, listId, adding }, setDraft] = useState(cache.draft)
   const updateDraft = useCallback((patch: Partial<TaskDraft>) => {
-    const next = { ...(taskDrafts.get(client) ?? emptyDraft), ...patch }
-    taskDrafts.set(client, next)
-    setDraft(next)
-  }, [client])
+    if (client.state.homeGeneration !== homeGeneration) return
+    cache.draft = { ...cache.draft, ...patch }
+    setDraft(cache.draft)
+  }, [client, homeGeneration, cache])
   const now = clock()
   const lists = data?.lists ?? []
   const byId = new Map(lists.map((l) => [l.id, l]))
@@ -139,7 +141,7 @@ export function Tasks() {
 
   const add = () => {
     const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
-    if (taskDrafts.get(client)?.adding || !title || !confirmed) return
+    if (client.state.homeGeneration !== homeGeneration || cache.draft.adding || !title || !confirmed) return
     const due = parsed?.start.date().getTime()
     updateDraft({ adding: { previousReceipt: receipt, due, source: confirmed.source } })
     client.send({ type: "tasks.create", task: { list: confirmed.id, title, due, due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
