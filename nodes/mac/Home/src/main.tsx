@@ -5,6 +5,7 @@ import { MotionConfig } from "motion/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
 import { RemyClient } from "@/bridge/client"
+import { codeClient } from "@/bridge/code"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
 import { mailScenes } from "@/bridge/mock-mail"
 import { isNative, nativeBridge } from "@/bridge/native"
@@ -30,6 +31,7 @@ function useClientFor(make: () => RemyClient, deps: unknown[]) {
 
 function NativeApp() {
   const client = useClientFor(() => new RemyClient(nativeBridge()), [])
+  useEffect(() => codeClient.bindHome(client), [client])
   return (
     <RemyProvider client={client}>
       <MotionConfig reducedMotion="user">

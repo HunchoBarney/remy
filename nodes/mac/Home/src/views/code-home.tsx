@@ -21,13 +21,15 @@ function Row({ thread, name, openCode, client = codeClient }: Props & { thread: 
   const pending = useRef(false)
   const [busy, setBusy] = useState(false)
   async function stop() {
-    if (pending.current) return
+    if (pending.current || !client.getSnapshot().threads.some(t => t.id === thread.id && t.turnId === thread.turnId)) return
     pending.current = true
     setBusy(true)
     try {
       await client.send({ type: "stop", threadId: thread.id })
     } catch {
-      toast.error("Stop not confirmed. Check Code.")
+      if (client.getSnapshot().threads.some(t => t.id === thread.id && t.turnId === thread.turnId)) {
+        toast.error("Stop not confirmed. Check Code.")
+      }
     } finally {
       pending.current = false
       setBusy(false)
@@ -44,7 +46,7 @@ function Row({ thread, name, openCode, client = codeClient }: Props & { thread: 
         <CodeXml className="text-muted-foreground" />
         <span className="min-w-0">
           <span className="block truncate text-body">{thread.title}</span>
-          <span className="block truncate text-meta text-muted-foreground">{name} · {label}</span>
+          <span className="block truncate text-meta text-muted-foreground">{name} · {label}{client.getSnapshot().offline && " · Offline"}</span>
         </span>
       </Button>
       {sectionFor(thread) !== "ready" && thread.status !== "stopping" &&
@@ -58,7 +60,6 @@ export function CodeHome({ section, openCode, client = codeClient }: Props & { s
   if (state.offline && !state.threads.length) return null
   const threads = state.threads.filter(t => !section || sectionFor(t) === section)
   if (!threads.length) return null
-  if (state.offline) return <Button size="xs" variant="ghost" onClick={openCode}>Check Code · Offline</Button>
   return <>{threads.map(thread => <Row key={thread.id} thread={thread} openCode={openCode} client={client}
     name={state.folders.find(f => f.id === thread.folderId)?.name ?? "Code"} />)}</>
 }

@@ -49,6 +49,63 @@ it("keeps Stop available after cancelling native consent", async () => {
   expect(post.mock.calls[2][0]).toMatchObject({ turnId: "one", command: { type: "stop" } })
 })
 
+it("revokes drafts, data, late replies and delayed decisions on Home identity change, not reconnect", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  let deliver!: (s: CodeSnapshot) => void
+  const post = vi.fn().mockResolvedValueOnce(state(3)).mockReturnValueOnce(new Promise(resolve => { deliver = resolve }))
+  const client = new LocalCode(post)
+  let changed!: () => void
+  const home = { state: { homeGeneration: 0 }, subscribe: (listener: () => void) => { changed = listener; return vi.fn() } }
+  const detach = client.bindHome(home)
+  await client.send({ type: "refresh" })
+  client.openDraft("Old Home")
+  changed()
+  expect(client.getSnapshot().open?.draft).toBe("Old Home")
+  const pending = client.send({ type: "refresh" })
+  home.state.homeGeneration++
+  changed()
+  deliver(state(5))
+  await expect(pending).rejects.toThrow()
+  client.receive(state(6))
+  expect(client.getSnapshot().open).toBeUndefined()
+  expect(client.getSnapshot().threads).toEqual([])
+  await expect(client.send({ type: "answer", threadId: "a", approvalId: "req", allow: true })).rejects.toThrow()
+  expect(post).toHaveBeenCalledTimes(2)
+  detach()
+})
+
+it("leaves only the displayed turn stoppable from Home when a reply is lost", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  const { CodeHome } = await modules["../views/code-home.tsx"]() as typeof import("../views/code-home")
+  const snapshot = state(2)
+  snapshot.threads[0].turnId = "one"
+  const post = vi.fn().mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error("lost"))
+    .mockRejectedValueOnce(new Error("stop unconfirmed"))
+  const client = new LocalCode(post)
+  const el = document.createElement("div")
+  const root = createRoot(el)
+  try {
+    await act(async () => root.render(<CodeHome client={client} section="decisions" openCode={vi.fn()} />))
+    await act(async () => {
+      await expect(client.send({ type: "answer", threadId: "a", approvalId: "req", allow: false })).rejects.toThrow()
+    })
+    expect(client.getSnapshot().offline).toBe(true)
+    const stop = el.querySelector<HTMLButtonElement>('[aria-label="Stop Cart"]')
+    expect(stop).not.toBeNull()
+    await act(async () => stop!.click())
+    expect(post.mock.calls[2][0]).toMatchObject({ turnId: "one", command: { type: "stop", threadId: "a" } })
+    expect(client.getSnapshot().threads[0].status).toBe("waiting")
+    await expect(client.send({ type: "stop", threadId: "unknown" })).rejects.toThrow()
+    await act(async () => {
+      client.receive({ ...state(3), threads: [{ ...snapshot.threads[0], turnId: "replacement" }] })
+      stop!.click()
+    })
+    expect(post).toHaveBeenCalledTimes(3)
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
 it("keeps Chat drafts local, opens the right thread and stops only active work", async () => {
   const { codeClient } = await modules["./code.ts"]() as typeof import("./code")
   const { CodeHome } = await modules["../views/code-home.tsx"]() as typeof import("../views/code-home")

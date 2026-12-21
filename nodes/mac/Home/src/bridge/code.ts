@@ -59,12 +59,24 @@ export class LocalCode implements CodeClient {
   private listeners = new Set<() => void>()
   private nonce = 0
   private post: Post
+  private retired = false
 
   constructor(post: Post = nativePost) {
     this.post = post
   }
 
   getSnapshot = () => this.state
+  bindHome(home: { state: object; subscribe(listener: () => void): () => void }) {
+    const generation = () => "homeGeneration" in home.state ? home.state.homeGeneration : undefined
+    const initial = generation()
+    return home.subscribe(() => {
+      if (!this.retired && generation() !== initial) {
+        this.retired = true
+        this.update(disconnected)
+      }
+    })
+  }
+
   subscribe = (listener: () => void) => {
     const first = this.listeners.size === 0
     this.listeners.add(listener)
@@ -78,10 +90,12 @@ export class LocalCode implements CodeClient {
   }
 
   openThread(threadId: string) {
+    if (this.retired) return
     this.update({ ...this.state, open: { threadId, nonce: ++this.nonce } })
   }
 
   openDraft(draft: string) {
+    if (this.retired) return
     this.update({ ...this.state, open: { draft, nonce: ++this.nonce } })
   }
 
@@ -90,13 +104,16 @@ export class LocalCode implements CodeClient {
   }
 
   receive(snapshot: CodeSnapshot) {
-    if (snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
+    if (!this.retired && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
   }
 
   send = async (command: CodeCommand) => {
-    if (command.type !== "refresh" && this.state.offline) throw new Error("Refresh Code first.")
+    if (this.retired) throw new Error("Reopen Remy to use Code.")
     const { revision, threads } = this.state
-    const turnId = "threadId" in command ? threads.find(t => t.id === command.threadId)?.turnId : undefined
+    const thread = "threadId" in command ? threads.find(t => t.id === command.threadId) : undefined
+    const turnId = thread?.turnId
+    const canStop = command.type === "stop" && thread && turnId && ["starting", "running", "waiting", "stopping"].includes(thread.status)
+    if (command.type !== "refresh" && !canStop && this.state.offline) throw new Error("Refresh Code first.")
     let timer: ReturnType<typeof setTimeout> | undefined
     let result: Awaited<ReturnType<Post>>
     try {
@@ -112,6 +129,7 @@ export class LocalCode implements CodeClient {
     } finally {
       clearTimeout(timer)
     }
+    if (this.retired) throw new Error("Reopen Remy to use Code.")
     const { rejection, ...snapshot } = result
     this.receive(snapshot)
     if (rejection) throw new Error(rejection)
