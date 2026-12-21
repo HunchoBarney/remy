@@ -302,43 +302,6 @@ function codexCommandApprovalPrompt(
   );
 }
 
-function codexFileSystemPathLabel(
-  path: CodexSchema.PermissionsRequestApprovalParams__FileSystemPath,
-): string {
-  if (path.type === "path") return path.path;
-  if (path.type === "glob_pattern") return path.pattern;
-  const special = path.value;
-  switch (special.kind) {
-    case "root":
-      return "/ (entire filesystem)";
-    case "slash_tmp":
-      return "/tmp";
-    case "tmpdir":
-      return "temporary directory";
-    case "minimal":
-      return "minimal system paths";
-    case "project_roots":
-      return ["project roots", special.subpath].filter(Boolean).join("/");
-    case "unknown":
-      return [special.path, special.subpath].filter(Boolean).join("/") || "unknown path";
-  }
-}
-
-function codexPermissionsApprovalPrompt(
-  permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"],
-): string | undefined {
-  // Codex may list a path both in the legacy `read`/`write` lists and in `entries`.
-  const lines = new Set<string>();
-  for (const access of ["read", "write"] as const) {
-    for (const path of permissions.fileSystem?.[access] ?? []) lines.add(`${access} ${path}`);
-  }
-  for (const entry of permissions.fileSystem?.entries ?? []) {
-    lines.add(`${entry.access} ${codexFileSystemPathLabel(entry.path)}`);
-  }
-  if (permissions.network?.enabled) lines.add("network");
-  return [...lines].join("\n") || undefined;
-}
-
 export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
   // Codex applies effort on turn/start; resume discards its pinned request effort.
   const { options, ...rest } = selection;
@@ -711,37 +674,6 @@ function approvalDecisionToLegacyReviewDecision(
     case "cancel":
       return "abort";
   }
-}
-
-function providerRequestKindFromPermissions(
-  permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"],
-): ProviderRequestKind {
-  // Codex leaves the legacy `read`/`write` lists out when a path is a glob or
-  // special path, and is replacing them with `entries`.
-  const requests = (access: "read" | "write") =>
-    (permissions.fileSystem?.[access]?.length ?? 0) > 0 ||
-    permissions.fileSystem?.entries?.some((entry) => entry.access === access);
-  if (requests("write")) {
-    return "file-change";
-  }
-  if (requests("read")) {
-    return "file-read";
-  }
-  return "command";
-}
-
-function permissionsResponseFromDecision(input: {
-  readonly decision: ProviderApprovalDecision;
-  readonly permissions: CodexSchema.PermissionsRequestApprovalParams["permissions"];
-}): CodexSchema.PermissionsRequestApprovalResponse {
-  if (input.decision !== "accept" && input.decision !== "acceptForSession") {
-    return { permissions: {}, scope: "turn" };
-  }
-
-  return {
-    permissions: input.permissions,
-    scope: input.decision === "acceptForSession" ? "session" : "turn",
-  };
 }
 
 function answerValueToStrings(value: unknown): ReadonlyArray<string> {
@@ -7214,66 +7146,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        yield* client.handleServerRequest("item/permissions/requestApproval", (payload) =>
-          Effect.gen(function* () {
-            const context = yield* awaitActiveTurn(payload.turnId);
-            if (context === undefined) {
-              return yield* toProtocolError(
-                `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
-                payload,
-              );
-            }
-
-            const requestKind = providerRequestKindFromPermissions(payload.permissions);
-            const artifacts = yield* buildApprovalRequestArtifacts({
-              context,
-              nativeItemId: payload.itemId,
-              nativeRequestId: payload.itemId,
-              requestKind,
-              prompt: codexPermissionsApprovalPrompt(payload.permissions) ?? null,
-              reason: payload.reason,
-            });
-            const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-            yield* Ref.update(pendingRuntimeRequests, (current) => {
-              const updated = new Map(current);
-              updated.set(String(artifacts.request.id), {
-                type: "approval",
-                requestKind,
-                decision,
-              });
-              return updated;
-            });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
-            yield* emitProviderEvent({
-              type: "runtime_request.updated",
-              driver: CODEX_PROVIDER,
-              threadId: artifacts.node.threadId,
-              runtimeRequest: artifacts.request,
-            });
-
-            const resolved = yield* Deferred.await(decision).pipe(
-              Effect.ensuring(
-                Ref.update(pendingRuntimeRequests, (current) => {
-                  const updated = new Map(current);
-                  updated.delete(String(artifacts.request.id));
-                  return updated;
-                }),
-              ),
-            );
-            return permissionsResponseFromDecision({
-              decision: resolved,
-              permissions: payload.permissions,
-            });
-          }).pipe(Effect.orDie),
+        // Remy: a turn never widens its own sandbox or network. A permissions request is refused
+        // here, before anyone is asked, so no answer can turn into a turn-wide grant.
+        yield* client.handleServerRequest("item/permissions/requestApproval", () =>
+          Effect.succeed({
+            permissions: {},
+            scope: "turn",
+          } satisfies CodexSchema.PermissionsRequestApprovalResponse),
         );
 
         yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>

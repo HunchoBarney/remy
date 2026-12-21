@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 09:30:19 +0000
+Subject: [PATCH 14/14] Sign-in URL: no login_hint or id_token_hint, so no
+ identity or token leaves the helper on reauthorization or reconnect
+
+
+diff --git a/apps/server/src/provider/CodexChatGptAuth.test.ts b/apps/server/src/provider/CodexChatGptAuth.test.ts
+index 3be5e9d..359ddb2 100644
+--- a/apps/server/src/provider/CodexChatGptAuth.test.ts
++++ b/apps/server/src/provider/CodexChatGptAuth.test.ts
+@@ -594,8 +594,10 @@ it.effect(
+         const second = h.authorizationRequests[1]!;
+         assert.strictEqual(second.searchParams.get("client_id"), "oaiapp_test");
+         assert.isFalse(second.searchParams.has("agent_name_hint"));
+-        assert.strictEqual(second.searchParams.get("login_hint"), "hidden@example.test");
+-        assert.strictEqual(second.searchParams.get("id_token_hint"), originalIdToken);
++        // Remy: a sign-in URL carries no identity or token hint, on reauthorization or reconnect.
++        assert.isFalse(second.searchParams.has("login_hint"));
++        assert.isFalse(second.searchParams.has("id_token_hint"));
++        assert.notInclude(second.toString(), originalIdToken!);
+         assert.strictEqual(
+           second.searchParams.get("ext_agent_host_id"),
+           first.searchParams.get("ext_agent_host_id"),
+@@ -608,8 +610,6 @@ it.effect(
+           Array.from(second.searchParams.keys()).sort(),
+           [
+             ...Array.from(first.searchParams.keys()).filter((key) => key !== "agent_name_hint"),
+-            "login_hint",
+-            "id_token_hint",
+           ].sort(),
+         );
+         for (const key of ["state", "nonce", "code_challenge"]) {
+@@ -626,7 +626,7 @@ it.effect(
+         );
+         assert.isFalse(reconnect.searchParams.has("agent_name_hint"));
+         assert.isFalse(reconnect.searchParams.has("id_token_hint"));
+-        assert.strictEqual(reconnect.searchParams.get("login_hint"), "hidden@example.test");
++        assert.isFalse(reconnect.searchParams.has("login_hint"));
+         assert.strictEqual(
+           reconnect.searchParams.get("ext_agent_host_id"),
+           first.searchParams.get("ext_agent_host_id"),
+diff --git a/apps/server/src/provider/CodexChatGptAuth.ts b/apps/server/src/provider/CodexChatGptAuth.ts
+index e235047..658ef0f 100644
+--- a/apps/server/src/provider/CodexChatGptAuth.ts
++++ b/apps/server/src/provider/CodexChatGptAuth.ts
+@@ -619,7 +619,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function*
+         ? address.port
+         : yield* random.intBetween(49_152, 65_536, { halfOpen: true });
+     const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
+-    const idTokenHint = selectedTokens?.idToken ?? options.reconnectProfile?.idTokenHint;
+     const codeChallenge = Base64Url.encode(
+       yield* digest.digest(Digest.sha256, new TextEncoder().encode(verifier)),
+     );
+@@ -628,8 +627,6 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function*
+       client_id: registeredClientId ?? "dynamic_agent_client",
+       ...(registeredClientId
+         ? {
+-            ...(savedRegistration?.email ? { login_hint: savedRegistration.email } : {}),
+-            ...(idTokenHint ? { id_token_hint: idTokenHint } : {}),
+             ...(savedRegistration?.sharingEnabled === false ||
+             (selectedTokens && !selectedTokens.scopes.includes(REQUIRED_SCOPE))
+               ? { prompt: "consent" }
