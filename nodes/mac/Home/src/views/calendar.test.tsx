@@ -46,7 +46,7 @@ function open(events = [review] as CalEvent[]) {
   push({ type: "connection", state: "online" })
   const reads = () => sent.filter(m => m.type === "calendar.get")
   const answer = (read: ReturnType<typeof reads>[number], rows: CalEvent[]) =>
-    push({ ...read, type: "calendar", calendars: [work], events: rows })
+    push({ ...read, type: "calendar", calendars: [work], events: rows, incomplete: [] })
   answer(reads()[0], events)
   const el = document.createElement("div")
   const root = createRoot(el)
@@ -87,7 +87,7 @@ it.each(["mac", "brain"] as const)("waits for both halves when %s answers first,
   const { client, button, reads, answer, push } = open()
   act(() => client.refreshCalendar())
   const read = reads().at(-1)!
-  const half = { ...read, type: "calendar", calendars: [work], events: [review] } as const
+  const half = { ...read, type: "calendar" as const, incomplete: [] }
   push({ ...half, part: first, calendars: [work], events: [review] })
   act(() => button("Next week")!.click())
   answer(reads().at(-1)!, [])
@@ -133,7 +133,7 @@ it("rolls over at local midnight and does not hold until the new read completes"
 it("merges overlaps without treating hidden, all-day or tomorrow's events as timed meetings", () => {
   const { button, creates, push, reads, client, el } = open()
   act(() => client.refreshCalendar())
-  push({ ...reads().at(-1)!, type: "calendar", calendars: [{ ...work, id: "private", shown: false }, work], events: [
+  push({ ...reads().at(-1)!, type: "calendar", incomplete: [], calendars: [{ ...work, id: "private", shown: false }, work], events: [
     { ...review, title: "Hidden", calendar: "private", start: at(14), end: at(18) },
     { ...review, title: "Holiday", all_day: true, start: at(0), end: at(24) },
     { ...review, title: "Overlap", start: at(14, 40), end: at(16, 16) },
@@ -216,4 +216,48 @@ it("does not claim a Hold on an unverified result or a timeout, or repeat it on 
   push({ type: "connection", state: "online" })
   expect(creates()).toHaveLength(2)
   expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("uses one operation identity across windows for the same destination and interval", () => {
+  const keys = [open([]), open([])].map(({ button, creates }) => {
+    act(() => button("Hold")!.click())
+    return creates()[0].key
+  })
+  expect(keys[0]).toBeTruthy()
+  expect(keys[0]).toEqual(keys[1])
+})
+
+it("requires an explicit current coverage check, not an old Brain or truncated source", () => {
+  const { client, reads, push, button, el, answer } = open([])
+  expect(reads()[0]).toMatchObject({ check_today: true })
+  for (const incomplete of [undefined, ["Google Calendar"]]) {
+    act(() => client.refreshCalendar())
+    push({ ...reads().at(-1)!, type: "calendar", events: [], calendars: [work], incomplete })
+    expect(button("Hold")).toBeUndefined()
+    if (incomplete) expect(el.textContent).toContain("Google Calendar")
+  }
+  act(() => client.refreshCalendar())
+  answer(reads().at(-1)!, [])
+  expect(button("Hold")).toBeDefined()
+  act(() => vi.advanceTimersByTime(305_000))
+  expect(button("Hold")).toBeUndefined()
+})
+
+it("a newly visible conflict invalidates the earlier Hold even if it came from the grid", () => {
+  const { client, button, answer, reads } = open([])
+  act(() => client.browseCalendar(at(-24), at(144)))
+  answer(reads().at(-1)!, [review])
+  expect(button("Hold")).toBeUndefined()
+  expect(reads().at(-1)!.from).toBe(at(0))
+})
+
+it("keeps card receipts but checks both ranges when a card creates an event elsewhere", async () => {
+  const { client, button, reads, sent, push } = open([])
+  act(() => button("Next week")!.click())
+  const result = client.cardWrite({ type: "calendar.create", event: review, dedupe: true })
+  const made = { verified: true, activity: "receipt", undo: false }
+  push({ ...reads().at(-1)!, type: "calendar", id: sent.at(-1)!.id, calendars: [work], events: [], made })
+  expect(await result).toMatchObject({ made })
+  expect(button("Hold")).toBeUndefined()
+  expect(reads().slice(-2).map(m => m.from)).toEqual([at(0), at(7 * 24)])
 })

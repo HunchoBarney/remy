@@ -509,9 +509,9 @@ export class MockBrain implements Bridge {
     this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
   }
 
-  private emitCalendar(id?: string, delay = 260) {
+  private emitCalendar(id?: string, delay = 260, checkToday = false) {
     const { from, to } = this.calRange
-    this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to) }, delay)
+    this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }) }, delay)
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
@@ -1022,7 +1022,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
       case "calendar.get":
         this.calRange = { from: message.from, to: message.to }
-        return this.emitCalendar(message.id, 320)
+        return this.emitCalendar(message.id, 320, message.check_today)
       case "calendar.show":
         d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
         return this.emitCalendar(message.id, 80)
