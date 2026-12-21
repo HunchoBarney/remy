@@ -332,29 +332,6 @@ describe("releaseManagedTunnelOnShutdown", () => {
     }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
   });
 
-  it.effect("stops the connector, releases the relay tunnel, and drops the dead token", () => {
-    const { store, values } = makeMemorySecretStore(managedLinkSecrets);
-    const applyConfigCalls: Array<unknown> = [];
-    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
-
-    return Effect.gen(function* () {
-      const link = yield* CloudLink.CloudLink;
-      const released = yield* link.releaseManagedTunnelOnShutdown();
-
-      expect(released).toBe(true);
-      expect(applyConfigCalls).toEqual([null]);
-      expect(requests).toHaveLength(1);
-      const request = requests[0]!;
-      expect(request.method).toBe("DELETE");
-      expect(request.url).toBe(
-        "https://relay.example.test/v1/client/environment-links/env_123/tunnel",
-      );
-      expect(request.headers.authorization).toBe("Bearer cli-access-token");
-      expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
-      expect(values.has(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)).toBe(false);
-    }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
-  });
-
   it.effect("leaves the tunnel of a web/mobile-installed link untouched", () => {
     const { store, values } = makeMemorySecretStore([
       [CLOUD_ENDPOINT_RUNTIME_CONFIG, "runtime-config"],
@@ -554,12 +531,6 @@ describe("releaseManagedTunnelOnShutdown", () => {
       name: "rejects switching an active link to another account",
       revoked: false,
       startup: false,
-      cloudUserId: "user-456",
-    },
-    {
-      name: "keeps a revoked link when startup links another account",
-      revoked: true,
-      startup: true,
       cloudUserId: "user-456",
     },
   ])("$name", ({ revoked, startup, cloudUserId, partialDrop }) => {

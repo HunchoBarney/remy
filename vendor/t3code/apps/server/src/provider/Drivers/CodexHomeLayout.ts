@@ -51,10 +51,20 @@ const REPLACEABLE_SHARED_RUNTIME_ENTRIES = new Set([
   ".sqlite-maintenance.lock",
 ]);
 
-function resolveHomePath(path: Path.Path, home: string, value: string | undefined): string {
-  const expanded =
-    value && value.trim().length > 0 ? expandHomePath(value, home) : path.join(home, ".codex");
-  return path.resolve(expanded);
+// Remy never uses the person's own Codex CLI home (~/.codex) or links into it. Its helper names
+// a private per-account home in REMY_CODEX_HOME; ~/.codex, or no home at all, resolves there.
+function resolveHomePath(
+  path: Path.Path,
+  home: string,
+  environment: NodeJS.ProcessEnv,
+  value: string | undefined,
+): string {
+  const privateHome = path.resolve(
+    environment.REMY_CODEX_HOME?.trim() || path.join(home, ".remy-code", "codex"),
+  );
+  if (!value || value.trim().length === 0) return privateHome;
+  const expanded = path.resolve(expandHomePath(value, home));
+  return expanded === path.resolve(home, ".codex") ? privateHome : expanded;
 }
 
 export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(function* (
@@ -62,7 +72,8 @@ export const resolveCodexHomeLayout = Effect.fn("resolveCodexHomeLayout")(functi
 ): Effect.fn.Return<CodexHomeLayout, never, Path.Path> {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
-  const sharedHomePath = resolveHomePath(path, home, config.homePath);
+  const environment = yield* HostProcess.Environment;
+  const sharedHomePath = resolveHomePath(path, home, environment, config.homePath);
   const shadowHomePath = config.shadowHomePath.trim();
   if (shadowHomePath.length === 0) {
     return {

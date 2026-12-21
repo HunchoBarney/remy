@@ -14,4 +14,17 @@ To change a patch: make the change in a sync work tree (or in `vendor/t3code`), 
 
 ## Series
 
-None yet. U1 vendors upstream as-is; the compliance patches (U2) are listed here as they land.
+The series removes only what Remy's subscription rules (JARA-360) forbid, plus telemetry and the cloud relay. Other providers stay in the tree and are turned off by the built-in policy. `vendor/scripts/check-helper-bundle.mjs` fails CI if the built helper still carries the removed code. Upstream tests that covered removed code, or behaviour the built-in policy forbids, are removed in the same patch.
+
+| Patch | What it changes | Why |
+| --- | --- | --- |
+| `0001` built-in policy | `ManagedPolicy` applies `apps/server/src/policy/remyPolicy.ts` and reads no policy file or dev override. Remote clients, Connect, telemetry, tunnels, linked environments and updates are off. The only driver is Codex, the runtime-mode ceiling and default are `approval-required`, and the browser, preview tunnel, guest sharing, workflows, the MCP gateway, device tools and keep-awake are locked off. | Other providers off by config; nothing on the machine can widen it. |
+| `0002` Codex | Codex runs only as the managed Sign in with ChatGPT provider, in a private home (`REMY_CODEX_HOME`, default `~/.remy-code/codex`, never `~/.codex`). Codex's own `account/login/start` and CLI auth (`CodexCliAuth`), borrowed and shadow homes, updaters and reset-credit redemption are gone. | JARA-360: no Codex CLI login, no borrowed or shadow `~/.codex`. |
+| `0003` Claude | The Claude agent-SDK driver and runner, `claudeResetCredits` and reads of Claude's login and `.credentials.json` are removed. The SDK import resolves to `apps/server/src/remy/agentSdkUnavailable.ts`. `ClaudeUsageDriver` keeps only the local transcript usage reader. | JARA-360: Claude only as the unmodified official CLI, never its credentials. |
+| `0004` telemetry | `AnalyticsService` is a no-op. | No telemetry. |
+| `0005` cloud relay | No build-time cloud config or relay URL, so the helper cannot link or tunnel to T3 Cloud. | No cloud relay. |
+| `0006` model manifest | The server uses only the bundled model manifest and never fetches it from upstream's `main` branch. | Upstream cannot change the helper remotely. |
+| `0007` remote-open targets | The server reports no remote-open targets, so it never spawns `tailscale`, probes sshd or reads the mDNS name when a client connects. | One local client; less work per connect. |
+| `0008` brand | `apps/server/src/remy/brand.ts` is the one place the helper names itself: the Codex client name and originator, the ChatGPT `agent_name_hint`, the sign-in callback page, MCP server and client info, the MCP OAuth resource name and the systemd sleep inhibitor. | Brand through one constants file. |
+| `0009` Codex sandbox | An `approval-required` run whose `remySandbox` model option is `workspaceWrite` gets `workspaceWrite` with no extra roots and no network. Approvals stay `untrusted`; every other value and mode is unchanged. | CONTRACT.md's `workspaceWrite` turns. |
+| `0010` entry | `remy-code-server --remy-adapter <args>` imports `remy-code-server-adapter.mjs` from beside the executable. With `REMY_EXIT_ON_STDIN_CLOSE=1` the server exits gracefully when its stdin closes, so it ends with the adapter even if the adapter is SIGKILLed. | The Mac app ships one executable; no orphaned servers. |

@@ -28,7 +28,6 @@ import {
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkBindings,
   type ClaudeAgentSdkQueryOpenInput,
-  layerQueryRunner,
   makeClaudeDescendantPoll,
   makeLayerQueryRunner,
   selectMarkedMacOsDescendants,
@@ -866,61 +865,4 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       assert.equal(yield* exitCode(NodePath.join(dir, "missing")), 125);
     }),
   );
-
-  it.effect("marks the CLI's jobs with its thread and counts it as an agent until it exits", () => {
-    let runningAgents = 0;
-    let releaseAgent!: () => void;
-    const agentReleased = new Promise<void>((resolve) => (releaseAgent = resolve));
-    const runner = layerQueryRunner.pipe(
-      Layer.provide(
-        Layer.effect(
-          PortScanner.PortDiscovery,
-          Effect.gen(function* () {
-            const base = yield* PortScanner.PortDiscovery;
-            return {
-              ...base,
-              trackAgent: () => {
-                runningAgents += 1;
-                return () => {
-                  runningAgents -= 1;
-                  releaseAgent();
-                };
-              },
-            };
-          }),
-        ).pipe(Layer.provide(PortScanner.layerTest)),
-      ),
-      Layer.provide(
-        Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
-      ),
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    );
-    return Effect.gen(function* () {
-      const cli = fakeClaudeCli(
-        [
-          'dir=$(dirname "$0")',
-          `printf '%s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" > "$dir/thread"`,
-          "cat > /dev/null",
-        ].join("\n"),
-      );
-      const dir = NodePath.dirname(cli);
-      NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dir, "thread")]);
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
-      );
-      const threadRead = new Promise<string>((resolve) => {
-        let thread = "";
-        NodeFS.createReadStream(NodePath.join(dir, "thread"), "utf8")
-          .on("data", (chunk) => (thread += chunk))
-          .once("end", () => resolve(thread));
-      });
-
-      const session = yield* openFakeCli(cli);
-      assert.equal(yield* Effect.promise(() => threadRead), "thread-fake-cli thread-fake-cli");
-      assert.equal(runningAgents, 1);
-      yield* session.close;
-      yield* Effect.promise(() => agentReleased);
-      assert.equal(runningAgents, 0);
-    }).pipe(Effect.provide(runner));
-  });
 });

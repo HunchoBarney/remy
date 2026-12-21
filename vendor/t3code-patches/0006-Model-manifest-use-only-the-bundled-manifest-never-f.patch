@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 07:46:42 +0000
+Subject: [PATCH 06/10] Model manifest: use only the bundled manifest; never
+ fetch it from upstream's main branch
+
+
+diff --git a/apps/server/src/provider/ModelManifest.ts b/apps/server/src/provider/ModelManifest.ts
+index 7d790b4..6416c99 100644
+--- a/apps/server/src/provider/ModelManifest.ts
++++ b/apps/server/src/provider/ModelManifest.ts
+@@ -288,7 +288,7 @@ export const make = Effect.gen(function* () {
+   });
+ });
+ 
+-export const layer = Layer.effect(ModelManifest, make);
++export const layer = layerBundledOnly;
+ 
+ export const layerTest = Layer.suspend(() =>
+   layerModelCatalog.pipe(Layer.provideMerge(layerBundledOnly)),

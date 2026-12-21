@@ -898,6 +898,27 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
 });
 
 /**
+ * Remy runs every turn as approval-required, which Codex sandboxes read-only. A run whose
+ * `remySandbox` option is `workspaceWrite` may write its working copy, with no extra roots and no
+ * network; approvals stay `untrusted`. Any other mode, or an explicit sandbox, is left alone.
+ */
+function remyTurnSandboxPolicy(
+  runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+  modelSelection: ModelSelection,
+  sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined,
+): CodexSchema.V2TurnStartParams__SandboxPolicy | null | undefined {
+  if (
+    runtimePolicy.runtimeMode !== "approval-required" ||
+    runtimePolicy.sandboxPolicy !== undefined
+  ) {
+    return sandboxPolicy;
+  }
+  return getModelSelectionStringOptionValue(modelSelection, "remySandbox") === "workspaceWrite"
+    ? { type: "workspaceWrite", writableRoots: [], networkAccess: false }
+    : sandboxPolicy;
+}
+
+/**
  * A run's permissions as `thread/resume` takes them. Codex continues an active goal on load with
  * the thread's last permissions, before the run's turn can set them. A load takes a sandbox mode
  * only, and a mode reads its details from the user's config, so any sandbox but full access
@@ -985,8 +1006,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
   }) {
-    const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
+    const permissions = yield* codexTurnPermissions(input.runtimePolicy);
+    const { approvalPolicy, approvalsReviewer } = permissions;
+    const sandboxPolicy = remyTurnSandboxPolicy(
       input.runtimePolicy,
+      input.modelSelection,
+      permissions.sandboxPolicy,
     );
     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
     const effort =

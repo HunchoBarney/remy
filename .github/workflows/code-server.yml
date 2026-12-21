@@ -69,6 +69,18 @@ jobs:
             --store-dir "$RUNNER_TEMP/pnpm-store" --filter 't3...' --filter '@t3tools/scripts'
       - name: Build the helper
         run: node ../scripts/stage-code-server.mjs --out "$RUNNER_TEMP/helper"
+      - name: The helper carries none of the code the patch series removes
+        run: node ../scripts/check-helper-bundle.mjs "$RUNNER_TEMP/helper"
+      - name: The hidden adapter entry runs the adapter beside the executable
+        run: |
+          adapter="$RUNNER_TEMP/helper/remy-code-server-adapter.mjs"
+          printf 'console.log(["adapter-loaded", ...process.argv.slice(2)].join(" "));\n' > "$adapter"
+          out="$("$RUNNER_TEMP/helper/remy-code-server" --remy-adapter probe)"
+          rm "$adapter"
+          echo "$out"
+          test "$out" = "adapter-loaded --remy-adapter probe"
+      - name: The helper exits with the parent that holds its stdin
+        run: node ../scripts/smoke-parent-exit.mjs "$RUNNER_TEMP/helper/remy-code-server"
       - name: Smoke test /ws and measure idle use
         env:
           SMOKE_IDLE_SECONDS: '30'

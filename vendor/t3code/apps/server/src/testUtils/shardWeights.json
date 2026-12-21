@@ -138,7 +138,6 @@
   "src/provider/AcpRegistryProbe.test.ts": 12.5,
   "src/provider/AntigravityInstallation.test.ts": 1.8,
   "src/provider/CodexChatGptAuth.test.ts": 5.8,
-  "src/provider/CodexCliAuth.test.ts": 0.5,
   "src/provider/CodexInstallation.test.ts": 1.1,
   "src/provider/CodexManagedRuntime.test.ts": 0.8,
   "src/provider/Drivers/AntigravityDriver.test.ts": 16.6,
