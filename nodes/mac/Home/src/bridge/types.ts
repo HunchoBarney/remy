@@ -35,6 +35,8 @@ export type DeviceAction = "play" | "pause" | "next" | "previous" | "volume" | "
 export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
 
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
+export interface ContactWork { app: string; handle: string; name: string; id: string; title: string; at: number }
+export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[] }
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */
@@ -144,7 +146,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; id?: string; items?: FeedItem[]; waitingOn?: WaitingOn[]; botRevision?: number; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; id?: string; items?: FeedItem[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -162,6 +164,9 @@ export type BrainIn =
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
 
 export type NodeIn =
+  | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
+  | { type: "contacts.mac"; id: string; status: "denied" | "unavailable" }
+  | { type: "contacts.revoked" }
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
@@ -198,7 +203,7 @@ export type BrainOut =
   | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.disconnect"; id: string; slug: string }
-  | { type: "feed.get"; id: string; kinds?: FeedKind[] }
+  | { type: "feed.get"; id: string; kinds?: FeedKind[]; contacts?: true }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
@@ -238,6 +243,7 @@ export type BrainOut =
   | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
 
 export type NodeOut =
+  | { type: "contacts.mac"; id: string; requestAccess: boolean }
   | { type: "hello"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }

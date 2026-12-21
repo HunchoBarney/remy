@@ -41,7 +41,8 @@ export function BotWork({ openBots }: { openBots: () => void }) {
           <span className="block truncate font-medium">{bot.name} · {run.state === "waiting" ? "Review access" : "Working"}</span>
           <span className="block truncate text-small text-muted-foreground">{run.request}</span>
         </button>
-        <Button variant="ghost" size="xs" disabled={!online || writing["bots-change"]} onClick={() => client.bots({ op: "stop", run: run.id })}><Square className="size-2.5 fill-current" /> Stop</Button>
+        <Button variant="ghost" size="xs" disabled={!online || writing[`bot-stop-${run.id}`]} onClick={() => client.bots({ op: "stop", run: run.id })}><Square className="size-2.5 fill-current" /> Stop</Button>
+        {errors[`bot-stop-${run.id}`] && <p role="alert">{errors[`bot-stop-${run.id}`]}</p>}
       </div>
     })}
     {errors["bots-change"] && <p role="alert" className="text-small text-destructive">{errors["bots-change"]}</p>}

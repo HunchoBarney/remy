@@ -1,0 +1,51 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { expect, it } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound, Outbound } from "@/bridge/types"
+import { RemyProvider } from "@/state"
+import { BotsView } from "./bots"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+it("resolving a tracked thread never drafts or sends a reply, and unrelated changes do not disable Stop", async () => {
+  const sent: Outbound[] = []
+  let push: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (listener) => { push = listener; return () => {} } })
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  const click = (name: string) => act(() => {
+    const btn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(name))
+    expect(btn?.disabled, name).toBe(false)
+    btn!.click()
+  })
+  client.start()
+  push({ type: "features", types: ["bots.v1"] })
+  push({ type: "connection", state: "online" })
+  try {
+    await act(async () => root.render(<RemyProvider client={client}><BotsView /></RemyProvider>))
+    const job = { id: "job", bot: "writer", request: "Review", at: 1, state: "running" as const }
+    const snapshot = { type: "bots" as const, revision: 1, tracking: true, history: [job], bots: [
+      { name: "Writer", id: "writer", version: 1, avatar: 2, instructions: "Summarize", trigger: "manual" as const, paused: false, tasks: "off" as const, calendar: "off" as const },
+    ] }
+    await act(async () => push({ ...snapshot, id: sent.at(-1)!.id, waitingOn: [{ id: "support", title: "Login", at: 1, detail: "Check for a reply." }] }))
+    click("Resolve")
+    const resolving = sent.at(-1)!
+    expect(resolving).toMatchObject({ type: "bots.change", command: { op: "resolve", thread: "support" } })
+    click("Writer")
+    click("Stop")
+    const stopping = sent.at(-1)!
+    expect(stopping).toMatchObject({ type: "bots.change", command: { op: "stop", run: "job" } })
+    expect(sent.some((m) => ["request", "feed.draft", "feed.act", "feed.send"].includes(m.type))).toBe(false)
+    await act(async () => {
+      push({ ...snapshot, id: resolving.id, revision: 2, waitingOn: [] })
+      push({ ...snapshot, id: stopping.id, revision: 3, history: [{ ...job, state: "stopped" }] })
+    })
+    expect(host.textContent).toContain("stopped")
+    expect(client.state.waitingOn).toEqual([])
+  } finally {
+    act(() => root.unmount())
+    client.dispose()
+  }
+})

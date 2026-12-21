@@ -1,0 +1,132 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { ConnectedApp, ContactWork, Inbound, MacContact, Outbound } from "@/bridge/types"
+import { Command, CommandList } from "@/components/ui/command"
+import { directory, findContacts } from "@/lib/contacts"
+import { RemyProvider } from "@/state"
+import { ContactSearch, ContactsView } from "./contacts"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const address: MacContact = { id: "a", name: "José Paredes", organization: "Film Club", emails: ["JO@example.com"], phones: ["+1 (415) 555-0103"] }
+const work: ContactWork = { app: "gmail", id: "1", name: "Jo", handle: "jo@example.com", title: "Friday plans", at: 1 }
+const apps: ConnectedApp[] = ["gmail", "slack", "github", "outlook"].map(slug => ({ slug, name: slug, status: "connected" }))
+
+it("joins unique mailboxes, never shared numbers, display names, ambiguous addresses or cross-app handles", () => {
+  const other = { ...address, id: "b", emails: ["jo+work@example.com"] }
+  const mail = [work, { ...work, id: "2", at: 2, app: "outlook" }]
+  const people = directory([address, other], [...mail, ...["slack", "github"].map(app => ({ ...work, app, name: address.name }))], apps)
+  expect(people).toHaveLength(4)
+  expect(people[0].work.map(item => item.id)).toEqual(["2", "1"])
+  expect(findContacts(people, "Jose club")).toHaveLength(2)
+  expect(findContacts(people, "4155550103")).toHaveLength(2)
+  expect(findContacts(people, "jo+work")).toMatchObject([{ id: "mac:b" }])
+  const shared = directory([address, { ...address, id: "b" }], mail, apps)
+  expect(shared).toHaveLength(3)
+  expect(shared.filter(person => person.mac).every(person => !person.work.length)).toBe(true)
+  expect(directory([], mail, [{ ...apps[0], status: "needs_auth" }])).toEqual([])
+})
+
+const cleanup: (() => void)[] = []
+afterEach(() => {
+  cleanup.splice(0).forEach(fn => fn())
+  vi.useRealTimers()
+})
+
+function open() {
+  let emit = (_: Inbound) => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: message => sent.push(message), subscribe: fn => { emit = fn; return () => {} } })
+  const push = (message: Inbound) => act(() => emit(message))
+  const container = document.createElement("div")
+  const root = createRoot(container)
+  const opened = vi.fn()
+  client.start()
+  push({ type: "connection", state: "online" })
+  const feed = { type: "feed" as const, id: sent.find(m => m.type === "feed.get")!.id, contacts: [work], items: [] }
+  push({ type: "apps", apps })
+  const render = (query = "") => act(() => root.render(
+    <RemyProvider client={client}>
+      <Command><CommandList><ContactSearch query={query} openContacts={opened} fallback={<span>Ask Remy instead</span>} /></CommandList></Command>
+      <ContactsView />
+    </RemyProvider>
+  ))
+  render()
+  cleanup.push(() => { act(() => root.unmount()); client.dispose() })
+  const click = (label: string) => act(() => {
+    const button = [...container.querySelectorAll("button")].find(button => button.textContent === label || button.getAttribute("aria-label") === label)
+    expect(button, label).toBeTruthy()
+    button!.click()
+  })
+  const requests = () => sent.filter(message => message.type === "contacts.mac")
+  return { push, sent, feed, click, render, requests, opened, container }
+}
+
+it("asks only on demand, opens a command result in Contacts and never sends its fields back", () => {
+  const { push, sent, feed, click, render, requests, opened, container } = open()
+  push(feed)
+  expect(requests()).toEqual([])
+  click("Show Mac Contacts")
+  const request = requests()[0]
+  expect(request).toMatchObject({ requestAccess: true })
+  push({ type: "contacts.mac", id: request.id, status: "ready", entries: [address, { ...address, id: "b", name: "李", emails: [] }] })
+  expect(container.querySelector("h2")?.textContent).toBe("José Paredes")
+  expect(container.textContent).toContain(work.title)
+  render("李")
+  expect(container.textContent).not.toContain("Ask Remy instead")
+  act(() => container.querySelector<HTMLElement>("[cmdk-item]")!.click())
+  expect(opened).toHaveBeenCalledTimes(1)
+  expect(container.querySelector("h2")?.textContent).toBe("李")
+  click("Pin contact")
+  expect(container.textContent).toContain("Pinned")
+  click("Refresh Mac Contacts")
+  expect(requests()[1]).toMatchObject({ requestAccess: false })
+  push({ type: "contacts.revoked" })
+  push({ type: "contacts.mac", id: requests()[1].id, status: "ready", entries: [address] })
+  expect(container.textContent).not.toContain(address.name)
+  expect(container.textContent).toContain("System Settings")
+  expect(container.textContent).toContain(work.title)
+  expect(JSON.stringify(sent)).not.toMatch(/José|Film Club|555-0103|JO@example|李/)
+})
+
+it("ignores old replies after a timeout, retry and account change", () => {
+  vi.useFakeTimers()
+  const { push, feed, click, requests, container } = open()
+  click("Show Mac Contacts")
+  act(() => vi.advanceTimersByTime(60_000))
+  expect(container.textContent).toContain("Couldn’t read")
+  click("Show Mac Contacts")
+  const reply = { type: "contacts.mac" as const, status: "ready" as const, entries: [address] }
+  push({ ...reply, id: requests()[0].id })
+  expect(container.textContent).not.toContain(address.name)
+  push({ type: "connection", state: "offline" })
+  push({ type: "connection", state: "online" })
+  push({ type: "snapshot.clear" })
+  push(feed)
+  push({ ...reply, id: requests()[1].id })
+  expect(container.textContent).not.toContain(address.name)
+  expect(container.textContent).not.toContain(work.title)
+})
+
+it("clears local and connected data on account change even when both replies arrive late", () => {
+  const { push, feed, click, requests, container } = open()
+  click("Show Mac Contacts")
+  push({ type: "snapshot.clear" })
+  push({ type: "apps", apps })
+  push(feed)
+  push({ type: "contacts.mac", id: requests()[0].id, status: "ready", entries: [address] })
+  expect(container.textContent).not.toContain(address.name)
+  expect(container.textContent).not.toContain(work.title)
+})
+
+it("does not resurrect an old mailbox when another one connects", () => {
+  const { push, feed, container } = open()
+  push(feed)
+  expect(container.textContent).toContain(work.title)
+  push({ type: "apps", apps: [] })
+  push({ type: "apps", apps: [{ ...apps[0], account: "other@example.com" }] })
+  expect(container.textContent).not.toContain(work.title)
+})

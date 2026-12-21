@@ -4,6 +4,7 @@ export interface BotDraft {
   avatar: number;
   instructions: string;
   trigger: "manual" | "daily";
+  confirmRun?: boolean;
   tasks: BotAccess;
   calendar: BotAccess;
 }

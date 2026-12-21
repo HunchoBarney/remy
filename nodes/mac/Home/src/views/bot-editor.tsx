@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
+import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useClient, useRemyState } from "@/state"
 import type { Bot, BotAccess, BotDraft } from "@/bridge/types"
@@ -19,8 +20,8 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
   const { connection, paused, errors, writing } = useRemyState()
   const [draft, setDraft] = useState<BotDraft>(() => {
     if (!existing) return { name: "", instructions: "", tasks: "off", calendar: "off", avatar: 3, trigger: "manual" }
-    const { name, instructions, tasks, calendar, avatar, trigger } = existing
-    return { name, instructions, tasks, calendar, avatar, trigger }
+    const { name, instructions, tasks, calendar, avatar, trigger, confirmRun } = existing
+    return { name, instructions, tasks, calendar, avatar, trigger, confirmRun }
   })
   const valid = draft.name.trim() && draft.instructions.trim()
   const disabled = writing["bots-change"] || paused || connection !== "online"
@@ -51,6 +52,9 @@ export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: st
           </label>
           <div className="space-y-2">
             <h3 className="font-medium">Read access and approvals</h3>
+            <label className="flex items-center justify-between gap-2 pr-3">Ask before running
+              <Switch checked={!!draft.confirmRun} onCheckedChange={(confirmRun) => setDraft({ ...draft, confirmRun })} />
+            </label>
             {access.map((key) => <label key={key} className="flex items-center justify-between gap-2 text-muted-foreground">{grants[key]}
               <select className="rounded-md bg-muted px-2 py-1.5 text-foreground" value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value as BotAccess })}>
                 {Object.entries(levels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

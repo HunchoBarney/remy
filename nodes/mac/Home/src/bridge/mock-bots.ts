@@ -64,7 +64,7 @@ export function withBotFixtures(bridge: Bridge, empty: boolean): Bridge {
           }
           case "run": {
             const bot = bots.find((b) => b.id === command.bot)!
-            history.unshift({ id, bot: bot.id, at: Date.now(), request: command.request ?? bot.instructions, state: bot.calendar === "ask" || bot.tasks === "ask" ? "waiting" : "running" })
+            history.unshift({ id, bot: bot.id, at: Date.now(), request: command.request ?? bot.instructions, state: bot.confirmRun || bot.calendar === "ask" || bot.tasks === "ask" ? "waiting" : "running" })
             break
           }
           case "approve":

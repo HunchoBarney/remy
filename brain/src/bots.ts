@@ -16,6 +16,7 @@ const draft = z.strictObject({
   avatar: z.number().int().min(0).max(5),
   instructions: z.string().trim().min(1).max(2000),
   trigger: z.enum(["manual", "daily"]),
+  confirmRun: z.boolean().default(false),
   tasks: access, calendar: access,
 });
 const commands = z.discriminatedUnion("op", [
@@ -162,7 +163,7 @@ export class Bots {
 
   private queue(bot: Bot, ctx: Context, request = bot.instructions) {
     const run: BotRun = { id: crypto.randomUUID(), bot: bot.id, request, at: Date.now(), state: "waiting" };
-    const ask = bot.tasks === "ask" || bot.calendar === "ask";
+    const ask = bot.confirmRun || bot.tasks === "ask" || bot.calendar === "ask";
     if (!ask && ctx.taken.length + this.jobs.size >= ctx.limit) throw new Refusal("All agents are busy. Stop one to run this bot.");
     const history = this.state.history;
     history.unshift(run);

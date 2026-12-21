@@ -13,7 +13,7 @@ registerHooks({
 });
 const { Home } = await import("../src/index.ts");
 
-function harness() {
+function harness(env: Record<string, unknown> = {}) {
   const sql = memorySql();
   const sent: any[] = [], work: Promise<unknown>[] = [];
   const ws = {
@@ -23,7 +23,7 @@ function harness() {
   const home = new Home({
     getWebSockets: () => [ws], storage: { sql, get: async () => undefined, put: async () => {} },
     waitUntil: (p: Promise<unknown>) => work.push(p),
-  } as never, {} as never);
+  } as never, env as never);
   return async (command?: object) => {
     const id = crypto.randomUUID();
     await home.webSocketMessage(ws as never, JSON.stringify({ type: command ? "bots.change" : "bots.get", id, command }));
@@ -33,6 +33,26 @@ function harness() {
 }
 
 const draft = { name: "Launch notes", avatar: 2, instructions: "List the deadlines", trigger: "manual", tasks: "ask", calendar: "off" };
+test("the real runner sends one scoped, tool-free call through the existing Keys binding", async () => {
+  const calls: any[] = [];
+  const send = harness({
+    MODEL: "test", KEYS_TOKEN: "test-only", KEYS_URL: "https://keys.example.test", DIRECTORY: { idFromName: String, get: () => ({ spendCharge: async () => {} }) },
+    KEYS: { fetch: async (request: Request) => {
+      calls.push(await request.json());
+      return Response.json({ id: "r", object: "response", status: "completed",
+        output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "The deadline is Friday.", annotations: [] }] }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+    } },
+  });
+  await send({ op: "run", bot: "writer", version: 1, request: "Write a brief: deadline Friday." });
+  const result = (await send()).history[0];
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].tools ?? [], []);
+  assert.equal(calls[0].store, false);
+  assert.match(JSON.stringify(calls[0].input), /deadline Friday/);
+  assert.equal(result.result, "The deadline is Friday.");
+});
+
 test("a new Mac can create a bot, review its requested reads, stop it and reopen its history", async () => {
   const send = harness();
   const initial = await send();
@@ -83,6 +103,14 @@ test("daily triggers ask before any read, edits cannot change a pending grant, a
   restored.change({ op: "visit" }, ctx);
   assert.equal(restored.snapshot().history.length, 1);
   assert.equal(restored.snapshot().history[0].result, "Review due tomorrow.");
+});
+
+test("requiring approval for a run holds even a source-free scheduled job before model usage", () => {
+  const { change, store, work } = fixture();
+  change({ op: "save", bot: { ...draft, tasks: "off", trigger: "daily", confirmRun: true } });
+  change({ op: "visit" });
+  assert.equal(work.length, 0);
+  assert.equal(store.snapshot().history[0].state, "waiting");
 });
 
 test("stop, sign-out, pause, and worker recovery do not replay or accept late results", async () => {

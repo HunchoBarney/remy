@@ -1,6 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
+import { ContactDirectory } from "./contacts"
 import { toast } from "sonner"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -185,6 +186,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 }
 
 export class RemyClient {
+  readonly contacts = new ContactDirectory((message) => this.send(message))
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -334,6 +336,7 @@ export class RemyClient {
     this.refreshOnSignIn = true
     this.closeCalendarGrid()
     this.todayRead = undefined
+    this.contacts.clear()
     this.botEpoch++
     this.waitingRevision = -1
     this.cancelReads("load-feed")
@@ -421,7 +424,8 @@ export class RemyClient {
   refreshFeed(replace = false) {
     if (replace) this.cancelReads("load-feed")
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
-    this.send({ type: "feed.get", id: "feed-load-" + nextId() }, "load-feed")
+    this.contacts.beginFeed()
+    this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true }, "load-feed")
   }
 
   refreshSuggestions() {
@@ -494,6 +498,7 @@ export class RemyClient {
 
   dispose() {
     this.cancelSignIns()
+    this.contacts.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -518,7 +523,8 @@ export class RemyClient {
   async bots(command?: BotCommand) {
     if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
     const epoch = this.botEpoch
-    const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, command ? "bots-change" : "bots-load", "bots")
+    const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
+    const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
     if (!reply || epoch !== this.botEpoch || reply.revision < (this.state.bots?.revision ?? -1)) return
     const { bots, history, tracking, revision, waitingOn } = reply
     this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
@@ -1147,6 +1153,9 @@ export class RemyClient {
       }
       case "snapshot.clear":
         return
+      case "contacts.mac":
+      case "contacts.revoked":
+        return this.contacts.receive(message)
       case "voice":
         if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
@@ -1371,6 +1380,7 @@ export class RemyClient {
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps":
         if (message.id) this.pending.delete(message.id)
+        if (Array.isArray(message.apps)) this.contacts.inventory(s.apps, message.apps)
         this.set({ apps: list(message.apps, s.apps), loaded: { ...s.loaded, apps: s.loaded.apps || Array.isArray(message.apps) } })
         if (s.scan) this.scanStatus()
         return
@@ -1392,6 +1402,7 @@ export class RemyClient {
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
         const requested = message.id && this.pending.get(message.id) === "load-feed"
+        if (requested && Array.isArray(message.items)) this.contacts.update(message.contacts, s.loaded.apps && !s.stale.apps ? s.apps : undefined)
         if (message.id) this.pending.delete(message.id)
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {

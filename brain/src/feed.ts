@@ -5,6 +5,7 @@ import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabe
 import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
+import { contactWork, type ContactWork } from "./contacts.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -630,7 +631,7 @@ export class Feed {
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
    * With `extract`, a fresh read also finds his promises in what he sent.
    */
-  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, mail?: readonly MailSource[], google?: { key: string; run: Execute }): Promise<{ items: FeedItem[]; partial: string[]; failed: string[] }> {
+  async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, mail?: readonly MailSource[], google?: { key: string; run: Execute }, includeContacts = false): Promise<{ items: FeedItem[]; partial: string[]; failed: string[]; contacts?: ContactWork[] }> {
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app] && (!kinds?.length || SOURCES[app].kinds.some((kind) => kinds.includes(kind))))
       .flatMap<{ app: string; account?: MailSource }>((app) =>
@@ -644,8 +645,10 @@ export class Feed {
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
     const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
-    const items = results.flatMap((result, index) => result && fed[index].account?.allowed?.() !== false ? readItems(result) : [])
-      .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
+    const visible = (item: FeedItem | IncomingMail) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app ?? "gmail"}:${item.from.id}`));
+    const active = results.filter((result, index) => result && fed[index].account?.allowed?.() !== false);
+    const items = active.flatMap((result) => result ? readItems(result) : [])
+      .filter((item) => visible(item) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
         const draft = drafts.get(item.id);
@@ -661,7 +664,10 @@ export class Feed {
       partial.add(app);
       if (result) failed.add(app);
     }
-    return { items: arrange(items, now, timeZone), partial: [...partial], failed: [...failed] };
+    const contacts = includeContacts && !kinds?.length
+      ? contactWork(items, active.flatMap((result) => result && "mail" in result ? result.mail ?? [] : []).filter(visible))
+      : undefined;
+    return { items: arrange(items, now, timeZone), partial: [...partial], failed: [...failed], ...(contacts ? { contacts } : {}) };
   }
 
   /**
