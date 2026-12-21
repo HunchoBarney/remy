@@ -15,12 +15,11 @@ import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/app-browser"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
-import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
 import { inboxItems } from "@/lib/inbox"
 import { Chat } from "@/views/chat"
 import { Activity } from "@/views/activity"
-import { type SettingsSection, SettingsView } from "@/views/settings"
+import type { SettingsSection } from "@/views/settings"
 import { FeedbackDialog } from "@/components/feedback"
 import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
@@ -39,9 +38,13 @@ const later = {
   calendar: () => import("@/views/calendar").then((m) => ({ default: m.CalendarView })),
   devices: () => import("@/views/devices").then((m) => ({ default: m.DevicesView })),
   memory: () => import("@/views/notes").then((m) => ({ default: m.NotesView })),
+  tasks: () => import("@/views/tasks").then((m) => ({ default: m.Tasks })),
+  settings: () => import("@/views/settings").then((m) => ({ default: m.SettingsView })),
 }
 const CalendarView = lazy(later.calendar)
 const DevicesView = lazy(later.devices)
+const Tasks = lazy(later.tasks)
+const SettingsView = lazy(later.settings)
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
 const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
 const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
@@ -383,7 +386,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
             >
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
-              {view === "tasks" && <Tasks />}
+              {view === "tasks" && <Suspense><Tasks /></Suspense>}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
               {view === "chat" && <ChatView openCode={openCode} target={chatTarget} />}
               {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
@@ -392,7 +395,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "devices" && <Suspense><DevicesView /></Suspense>}
               {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
               {view === "activity" && <Activity />}
-              {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
+              {view === "settings" && <Suspense><SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} /></Suspense>}
             </div>
         </div>
       </main>

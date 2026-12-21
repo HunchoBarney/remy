@@ -55,31 +55,23 @@ struct HomeCloseTests {
     }
 
     @Test(arguments: zip([false, true, true], [true, true, false]))
-    func quitStopsCodeOnlyAfterNotesAllowItAndAnswersWithTheStop(saved: Bool, stopped: Bool) async {
-        let gate = HomeClose()
+    func leavingRunsNotesFirstThenSealsThenStopsCode(allowed: Bool, stopped: Bool) async {
         var events: [String] = []
         let (answered, answer) = AsyncStream.makeStream(of: Bool.self)
-        _ = gate.request(quit: { allowed in
-            HomeClose.quit(after: allowed, stopping: { events.append("stop"); return stopped }) {
-                events.append("reply")
-                answer.yield($0)
-            }
-        }, flush: { events.append("flush"); return saved },
-           confirmDiscard: { events.append("keep"); return false }, close: { events.append("close") })
+        HomeClose.leave(notes: { events.append("notes"); $0(allowed) }, seal: { events.append("seal") },
+                        unseal: { events.append("unseal") }, stop: { events.append("stop"); return stopped }) {
+            events.append("reply")
+            answer.yield($0)
+        }
         var replies: [Bool] = []
         for await reply in answered {
             replies.append(reply)
             break
         }
-        #expect(events == (saved ? ["flush", "stop", "reply"] : ["flush", "keep", "reply"]))
-        #expect(replies == [saved && stopped])
-    }
-
-    @Test func quitWithoutCodeAnswersAtOnce() {
-        var replies: [Bool] = []
-        HomeClose.quit(after: true, stopping: nil) { replies.append($0) }
-        HomeClose.quit(after: false, stopping: nil) { replies.append($0) }
-        #expect(replies == [true, false])
+        let expected = !allowed ? ["notes", "reply"]
+            : stopped ? ["notes", "seal", "stop", "reply"] : ["notes", "seal", "stop", "unseal", "reply"]
+        #expect(events == expected)
+        #expect(replies == [allowed && stopped])
     }
 
     @Test func aSaveThatNeverAnswersFallsBackToTheDiscardPrompt() async {

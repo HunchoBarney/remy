@@ -234,3 +234,20 @@ it("refreshes as soon as the Mac attaches Code to an open page", async () => {
     Reflect.deleteProperty(window, "webkit")
   }
 })
+
+it("takes fresh Mac sessions after Code reattaches to a page that saw a later revision", async () => {
+  const { codeClient } = await modules["./code.ts"]() as typeof import("./code")
+  const postMessage = vi.fn().mockResolvedValueOnce(state(7)).mockResolvedValue(state(0))
+  Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage } } } })
+  try {
+    window.dispatchEvent(new Event("remy:code-ready"))
+    await vi.waitFor(() => expect(codeClient.getSnapshot().revision).toBe(7))
+    window.dispatchEvent(new Event("remy:code-ready"))
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(codeClient.getSnapshot().revision).toBe(0))
+    codeClient.receive(state(1))
+    expect(codeClient.getSnapshot().revision).toBe(1)
+  } finally {
+    Reflect.deleteProperty(window, "webkit")
+  }
+})

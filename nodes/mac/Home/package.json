@@ -8,13 +8,14 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "bench": "node bench/open.mjs"
+    "bench": "node bench/open.mjs",
+    "bench:load": "node bench/load.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
-    "@codemirror/merge": "6.13.0",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.13.1",
+    "@codemirror/merge": "6.13.0",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
     "@floating-ui/react-dom": "^2.1.9",
@@ -51,6 +52,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "happy-dom": "^21.0.4",
+    "playwright": "^1.66.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",

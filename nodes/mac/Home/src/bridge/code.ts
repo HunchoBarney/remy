@@ -113,6 +113,13 @@ export class LocalCode implements CodeClient {
     if (this.state.open) this.update({ ...this.state, open: undefined })
   }
 
+  /** The Mac attached Code again, maybe with fresh sessions whose revisions restart: the next refresh is taken as is. */
+  reattached = () => {
+    this.awaitingRefresh = true
+    this.state = { ...this.state, revision: -1 }
+    return this.send({ type: "refresh" })
+  }
+
   receive(snapshot: CodeSnapshot) {
     if (!this.awaitingRefresh && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
   }
@@ -151,5 +158,5 @@ export class LocalCode implements CodeClient {
 export const codeClient = new LocalCode()
 if (typeof window !== "undefined") {
   window.addEventListener("remy:code", event => codeClient.receive((event as CustomEvent<CodeSnapshot>).detail))
-  window.addEventListener("remy:code-ready", () => void codeClient.send({ type: "refresh" }).catch(() => {}))
+  window.addEventListener("remy:code-ready", () => void codeClient.reattached().catch(() => {}))
 }
