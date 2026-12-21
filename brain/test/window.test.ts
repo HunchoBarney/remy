@@ -4689,6 +4689,378 @@ test("KAR-432: read flight confirmations enter the scoped mail intake without be
     [["question", false, "fixture"], ["flight", false, "fixture"]]);
 });
 
+for (const path of ["reconnect", "scheduled", "partial"] as const) test(`KAR-376: a lone FYI refreshes and clears without a suggestion, reply or alert (${path})`, async () => {
+  const { instance, sql, ws, sent, connect, stored } = home();
+  stored.set("homeName", "owner");
+  const legacy = connect();
+  const inside = instance as any;
+  const now = Date.now();
+  const summary = "The west entrance is closed Thursday.";
+  const message = {
+    messageId: "notice", threadId: "closure", labelIds: ["INBOX", "UNREAD"], sender: "Avery <avery@example.test>",
+    subject: "FYI: West entrance closed Thursday", messageText: "Synthetic private body", messageTimestamp: new Date(now - 1000).toISOString(),
+    payload: { headers: [{ name: "From", value: "Avery <avery@example.test>" }] },
+  };
+  let unread = true;
+  const run = async (tool: string, args: Record<string, unknown>) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    const query = String(args.query);
+    return { messages: unread && (query.includes("is:unread") || query.startsWith("after:")) ? [message] : [] };
+  };
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  let inventories = 0;
+  inside.cloudReads = async () => {
+    inventories++;
+    return { apps: ["gmail"], feedApps: ["gmail"], run, gmail, calendarUnavailable: path === "partial" };
+  };
+  inside.suggestions.configure({ kinds: { brief: false } });
+  inside.suggestions.mute("gmail.cleanup");
+  inside.promiseReader = () => undefined;
+  inside.checkMail = async (_home: string, at: number) => inside.mail.check(inside.feed.newMail(gmail, true), at,
+    async () => [{ intent: "informational", actions: [], reply_expected: false, summary }]);
+  ws.serializeAttachment({ home: "owner", suggestions: true, install: "fixture", mailActions: true });
+  legacy.ws.serializeAttachment({ home: "owner", suggestions: true });
+  const pending = await inside.feedNow("owner", "UTC", undefined, false, true);
+  assert.equal(pending.items.length, 1);
+  assert.equal(pending.items[0].reply_expected, null);
+  inventories = 0;
+  const refresh = () => path === "scheduled" ? inside.suggest() : inside.refreshMail("owner", "UTC", ws);
+  await refresh();
+  const frame = sent.findLast((m) => m.type === "feed");
+  assert.deepEqual(frame?.updates, [summary]);
+  assert.deepEqual(frame?.no_reply, [pending.items[0].id]);
+  assert.deepEqual(frame?.items ?? [], []);
+  assert.equal(JSON.stringify(frame).includes("Synthetic private body"), false);
+  assert.equal(sent.some((m) => m.type === "offer.alert" || m.type === "suggestion" || m.suggestions?.length), false);
+  assert.equal(legacy.sent.some((m) => m.updates), false);
+  const initialReads = inventories;
+  assert.equal((await inside.feedNow("owner", "UTC")).updates, undefined);
+  assert.equal((await inside.feedNow("owner", "UTC", ["reply"], false, true)).updates, undefined);
+  assert.deepEqual(sql.exec("SELECT * FROM feed_drafts").toArray(), []);
+  if (path === "partial") {
+    const current = await inside.feedNow("owner", "UTC", undefined, true, true);
+    assert.deepEqual(current.updates, [summary]);
+    assert.deepEqual(current.partial, ["googlecalendar"]);
+  }
+  unread = false;
+  sent.length = 0;
+  await inside.feed.invalidateGmailAfterRead();
+  inventories = 0;
+  await refresh();
+  const cleared = sent.findLast((m) => m.type === "feed");
+  assert.ok(cleared);
+  assert.deepEqual(cleared.updates ?? [], []);
+  assert.equal(initialReads, 1);
+  assert.equal(inventories, 1);
+  assert.equal((await inside.feedNow("owner", "UTC", undefined, false, true)).updates?.length ?? 0, 0);
+  if (path === "partial") await assert.rejects(inside.feedNow("owner", "UTC", undefined, true, true), (error: { cause?: Error }) => /Couldn't check Google Calendar/.test(error.cause?.message ?? ""));
+});
+
+test("KAR-376: Gmail unlink resets every capable window and a prior refresh cannot publish after reconnection", async () => {
+  const { instance, ws, say, sent, connect } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  const second = connect();
+  second.ws.serializeAttachment({ home: "owner", suggestions: true, mailActions: true, updateInventory: "second" });
+  const legacy = connect();
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, suggestions: true, install: "fixture" });
+  let connected = true;
+  inside.apps = async () => ({
+    list: async () => connected ? [{ slug: "gmail", name: "Gmail", status: "connected" }] : [],
+    disconnect: async () => { connected = false; },
+  });
+  await say({ type: "apps.list", id: "original" });
+  assert.equal((ws.deserializeAttachment() as any).updateInventory, "original");
+  const before = inside.updateAudience();
+  const run = async () => ({ messages: [] });
+  const gmail = [{ key: accountKey("fixture"), account: "fixture", multi: false, run }];
+  await say({ type: "apps.disconnect", id: "unlink", slug: "gmail" });
+  assert.equal(connected, false);
+  for (const window of [{ ws, sent }, second]) {
+    assert.ok(window.sent.some((m) => m.type === "feed" && m.updates_reset));
+    assert.equal((window.ws.deserializeAttachment() as any).updateInventory, undefined);
+  }
+  assert.equal(legacy.sent.some((m) => m.updates_reset), false);
+  connected = true;
+  await say({ type: "apps.list", id: "current" });
+  sent.length = 0;
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, before);
+  assert.deepEqual(sent, []);
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, inside.updateAudience());
+  assert.equal(sent[0]?.updates_for, "current");
+});
+
+test("KAR-376: a per-account Gmail removal resets every capable window and holds updates until it settles", async () => {
+  const { instance, ws, say, sent, connect } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  const second = connect();
+  second.ws.serializeAttachment({ home: "owner", suggestions: true, mailActions: true, updateInventory: "second" });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, suggestions: true, install: "fixture" });
+  const personal = { key: fixtureKey("ca_personal"), status: "connected", account: "personal@example.test" };
+  const work = { key: fixtureKey("ca_work"), status: "connected", account: "work@example.test" };
+  let accounts = [personal, work];
+  const gmailApp = () => [{ slug: "gmail", name: "Gmail", status: "connected", accounts }];
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  inside.apps = async () => ({
+    list: async () => gmailApp(),
+    remove: async () => {
+      started.resolve();
+      await held.promise;
+      accounts = [personal];
+      return { apps: gmailApp(), account: "ca_work" };
+    },
+  });
+  inside.connectionRemoved = async () => {};
+  await say({ type: "apps.list", id: "original" });
+  assert.equal((ws.deserializeAttachment() as any).updateInventory, "original");
+  const before = inside.updateAudience();
+  const run = async () => ({ messages: [] });
+  const gmail = [{ key: accountKey("ca_personal"), account: "ca_personal", multi: false, run }];
+  const removal = say({ type: "apps.remove", id: "remove", slug: "gmail", key: work.key });
+  await started.promise;
+  for (const window of [{ ws, sent }, second]) {
+    assert.ok(window.sent.some((m) => m.type === "feed" && m.updates_reset));
+    assert.equal((window.ws.deserializeAttachment() as any).updateInventory, undefined);
+  }
+  sent.length = 0;
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, inside.updateAudience());
+  assert.deepEqual(sent, []);
+  held.resolve();
+  await removal;
+  assert.deepEqual(sent.find((m) => m.id === "remove")?.removed, { slug: "gmail", key: work.key });
+  await say({ type: "apps.list", id: "after" });
+  assert.equal((ws.deserializeAttachment() as any).updateInventory, "after");
+  sent.length = 0;
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, before);
+  assert.deepEqual(sent, []);
+  await inside.pushMailFeed([ws], "owner", "UTC", gmail, [], false, inside.updateAudience());
+  assert.equal(sent[0]?.updates_for, "after");
+});
+
+test("KAR-376: a delayed read cannot put an old FYI back after Gmail cache eviction", async () => {
+  const feed = new Feed(memorySql(), () => {});
+  const held = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const account = { key: accountKey("fixture"), account: "fixture", multi: false };
+  const run = async (_tool: string, args: Record<string, unknown>) => {
+    if (!String(args.query).includes("is:unread")) return { messages: [] };
+    started.resolve();
+    await held.promise;
+    return { messages: [{
+      messageId: "old", threadId: "old", subject: "FYI: old notice", labelIds: ["INBOX", "UNREAD"],
+      sender: "Alex <alex@example.test>", messageTimestamp: new Date(Date.now() - 1000).toISOString(),
+      payload: { headers: [{ name: "From", value: "Alex <alex@example.test>" }] },
+    }] };
+  };
+  const original = feed.get(["gmail"], run, undefined, "UTC", true, undefined, [{ ...account, run }]);
+  await started.promise;
+  feed.invalidate("gmail");
+  const current = { ...account, run: async () => ({ messages: [] }) };
+  const reread = feed.get(["gmail"], current.run, undefined, "UTC", true, undefined, [current]);
+  held.resolve();
+  await Promise.all([original, reread]);
+  assert.deepEqual(feed.newMail([current], true), []);
+});
+
+test("KAR-376: a delayed Gmail inventory cannot reopen an obsolete mailbox revision", async () => {
+  const inside = home().instance as any;
+  const old = [{ app: "gmail", id: "old" }];
+  const held = Promise.withResolvers<typeof old>();
+  const started = Promise.withResolvers<void>();
+  let current: typeof old | undefined = old;
+  inside.apps = async () => ({
+    activeAccounts: async () => {
+      if (current) return current;
+      started.resolve();
+      return held.promise;
+    },
+  });
+  const read = async () => (await inside.cloudReads("owner", false)).gmail[0];
+  const first = await read();
+  assert.ok((await read()).allowed());
+  assert.ok(first.allowed());
+  current = undefined;
+  const pending = read();
+  await started.promise;
+  current = [{ app: "gmail", id: "new" }];
+  const replacement = await read();
+  held.resolve(old);
+  assert.equal((await pending).allowed(), false);
+  assert.equal(first.allowed(), false);
+  assert.ok(replacement.allowed());
+  current = old;
+  assert.ok((await read()).allowed());
+  assert.equal(first.allowed(), false);
+});
+
+test("KAR-376: an old Gmail result cannot borrow a later inventory's identity", async () => {
+  const { instance, ws, sent } = home();
+  const inside = instance as any;
+  const held = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const link = { home: "owner", install: "fixture", mailActions: true, suggestions: true };
+  ws.serializeAttachment({ ...link, updateInventory: "before" });
+  const run = async () => ({ messages: [] });
+  inside.cloudReads = async () => ({ run, gmail: [{ account: "old", key: accountKey("old"), multi: false, run }] });
+  inside.checkMail = async () => { started.resolve(); await held.promise; return []; };
+  inside.mailUpdates = () => ({ updates: ["Old summary"] });
+  const work = inside.refreshMail("owner", "UTC", ws);
+  await started.promise;
+  ws.serializeAttachment({ ...link, updateInventory: "after" });
+  held.resolve();
+  await work;
+  assert.equal(sent.some((m) => m.updates?.includes("Old summary")), false);
+});
+
+for (const path of ["newer", "unlink", "denied"] as const) test(`KAR-376: inventory ownership starts before asynchronous admission (${path})`, async () => {
+  const { instance, ws, say } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  let first = true;
+  inside.admitted = async () => {
+    if (!first) return path !== "denied";
+    first = false;
+    started.resolve();
+    await held.promise;
+    return true;
+  };
+  let reads = 0;
+  inside.apps = async () => ({
+    list: async () => { reads++; return [{ slug: "gmail", name: "Gmail", status: "connected" }]; },
+  });
+  const old = say({ type: "apps.list", id: "startup" });
+  await started.promise;
+  if (path === "unlink") inside.updateGeneration += 2;
+  else await say({ type: "apps.list", id: "resolved" });
+  held.resolve();
+  await old;
+  assert.equal((ws.deserializeAttachment() as any).updateInventory, path === "unlink" ? undefined : path === "denied" ? "startup" : "resolved");
+  if (path === "denied") assert.equal(reads, 1);
+});
+
+test("KAR-376: a late startup inventory cannot replace the resolved account's push identity", async () => {
+  const { instance, ws, say, sent } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  let first = true;
+  inside.apps = async () => ({
+    list: async () => {
+      if (first) {
+        first = false;
+        started.resolve();
+        await held.promise;
+      }
+      return [{ slug: "gmail", name: "Gmail", status: "connected" }];
+    },
+  });
+  const old = say({ type: "apps.list", id: "startup" });
+  await started.promise;
+  await say({ type: "apps.list", id: "resolved" });
+  held.resolve();
+  await old;
+  assert.equal((ws.deserializeAttachment() as any).updateInventory, "resolved");
+  await inside.pushMailFeed([ws], "owner", "UTC", [], [], false, inside.updateAudience());
+  assert.equal(sent.at(-1).updates_for, "resolved");
+  assert.deepEqual(sent.at(-1).updates, []);
+});
+
+test("KAR-376: inventory and feed can overtake classification without losing the current FYI", async () => {
+  const { instance, ws, say, sent } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, install: "demo", suggestions: true, updateInventory: "old" });
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  let inventories = 0;
+  const message = {
+    messageId: "notice", threadId: "notice", subject: "FYI: changed hours", labelIds: ["INBOX", "UNREAD"],
+    messageTimestamp: new Date(Date.now() - 1000).toISOString(), sender: "Alex <alex@example.test>",
+    payload: { headers: [{ name: "From", value: "Alex <alex@example.test>" }] },
+  };
+  inside.apps = async () => ({
+    list: async () => [{ slug: "gmail", name: "Gmail", status: "connected" }],
+    activeAccounts: async () => { inventories++; return [{ app: "gmail", id: "demo" }]; },
+    execute: async (_tool: string, args: Record<string, unknown>) => ({ messages: String(args.query).includes("is:unread") ? [message] : [] }),
+  });
+  inside.promiseReader = () => undefined;
+  inside.checkMail = async (_home: string, at: number, _tz: string, sources: any[]) =>
+    inside.mail.check(inside.feed.newMail(sources, true), at, async () => {
+      started.resolve();
+      await held.promise;
+      return [{ intent: "informational", actions: [], reply_expected: false, summary: "New hours." }];
+    });
+  const pending = inside.refreshMail("owner", "UTC", ws);
+  await started.promise;
+  await say({ type: "apps.list", id: "confirmed" });
+  await say({ type: "feed.get", id: "early" });
+  const early = sent.find((m) => m.id === "early");
+  assert.equal(early.items[0].reply_expected, null);
+  held.resolve();
+  await pending;
+  const update = sent.find((m) => m.updates_for === "confirmed" && m.updates?.length);
+  assert.deepEqual(update?.updates, ["New hours."]);
+  assert.deepEqual(update?.no_reply, [early.items[0].id]);
+  assert.equal(inventories, 2);
+});
+
+test("KAR-376: an empty Gmail set cannot clear or confirm a later connected inventory", async () => {
+  const { instance, ws, say, sent } = home();
+  const inside = instance as any;
+  await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
+  ws.serializeAttachment({ ...ws.deserializeAttachment() as object, updateInventory: "connected" });
+  let connected = false;
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  inside.apps = async () => ({
+    activeAccounts: async () => connected ? [{ app: "gmail", id: "current" }] : [],
+  });
+  inside.feed.get = async () => {
+    started.resolve();
+    await held.promise;
+    return { items: [], partial: [], failed: [], checks: [] };
+  };
+  const old = say({ type: "feed.get", id: "empty" });
+  await started.promise;
+  connected = true;
+  await inside.cloudReads("owner", false);
+  held.resolve();
+  await old;
+  assert.equal(sent.find((m) => m.id === "empty").updates_discarded, true);
+  assert.equal(inside.updateReads.has(ws), false);
+  connected = false;
+  await say({ type: "feed.get", id: "current-empty" });
+  assert.equal(sent.find((m) => m.id === "current-empty").updates_discarded, undefined);
+});
+
+test("KAR-376: a superseded full Gmail read is not an empty FYI replacement", async () => {
+  const { instance } = home();
+  const inside = instance as any;
+  let account = "old";
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  inside.apps = async () => ({
+    activeAccounts: async () => [{ app: "gmail", id: account }],
+    execute: async (_tool: string, _args: unknown, _signal: unknown, route: { id: string }) => {
+      if (route.id === "old") { started.resolve(); await held.promise; }
+      return { messages: [] };
+    },
+  });
+  inside.promiseReader = () => undefined;
+  const read = () => inside.feedNow("owner", "UTC", undefined, false, true);
+  const prior = read();
+  await started.promise;
+  account = "current";
+  assert.equal((await read()).updates_discarded, undefined);
+  held.resolve();
+  assert.equal((await prior).updates_discarded, true);
+});
+
 test("KAR-432: Gmail reconnect pushes one sourced flight offer to a capable Home", async (t) => {
   const now = Date.now();
   const { instance, ws: stale, connect, stored, work } = home();

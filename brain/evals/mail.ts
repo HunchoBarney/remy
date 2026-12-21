@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type OpenAI from "openai";
+import { localDay } from "../src/calendar.ts";
 import { Feed } from "../src/feed.ts";
 import { sha256 } from "../src/homes.ts";
 import { keysClient, type Budget } from "../src/keys.ts";
@@ -94,6 +95,7 @@ const found = metadataOnly ? mail.candidates(widened, MAIL_NOW) : [
   ...mail.candidates(legacy, MAIL_NOW, {}, { timeZone: timezone }),
 ];
 
+const { updates, no_reply } = mail.updates(legacy, MAIL_NOW, timezone);
 for (const test of MAIL_CASES) {
   const id = `${app}:${key}:${test.id}`;
   const oldItem = items.find((item) => item.id === id);
@@ -102,12 +104,24 @@ for (const test of MAIL_CASES) {
   const before = legacyOffers.length || beforeReply ? ["draft_reply"] : [];
   const suggestion = found.find((entry) => entry.item === id)?.suggestion;
   const after: string[] = suggestion?.mail_actions?.map((action) => action.kind) ?? [];
-  const afterReply = Boolean(suggestion?.mail_actions?.some((action) => action.kind === "draft_reply"));
+  const card = suggestion?.card;
+  if (card) for (const step of card.steps) {
+    const reminder = card.type === "bill" && step.checked && step.kind === "task" && step.task?.due
+      && localDay(step.task.due, timezone) === "2026-12-16" && localDay(card.ends_at, timezone) === "2026-12-18";
+    after.push(reminder ? "reminder" : `unexpected ${step.kind}`);
+  }
+  const afterReply = after.includes("draft_reply");
+  const replyExpected = oldItem?.kind === "reply" && oldItem.reply_expected !== false && mail.get(id, oldItem.at)?.reply_expected === true;
   const expected = test.actions.filter((action) => action !== "travel_checklist");
   const beforeScore = Number(same(before, expected)) + Number(beforeReply === test.reply);
-  const afterScore = Number(same(after, expected)) + Number(afterReply === test.reply);
+  const needsSummary = test.id === "informational" && app === "gmail" && !metadataOnly;
+  const summary = needsSummary && no_reply.length === 1 && no_reply[0] === id && updates.length === 1
+    && (live ? !!updates[0].trim() : updates[0] === test.model.summary);
+  const offered = same(after, expected) && (!needsSummary || (summary && !suggestion))
+    && (test.id !== "bill" || metadataOnly || card?.type === "bill");
+  const afterScore = Number(offered) + Number(afterReply === test.reply && (app !== "gmail" || replyExpected === test.reply));
   rows.push({ case: test.id, expected: expected.join(", "), before: before.join(", "), after: after.join(", "), reply: `${beforeReply} → ${afterReply}`, beforeScore, afterScore,
-    sourced: suggestion?.source?.[0]?.app === app && !!suggestion.source[0].url });
+    summary, sourced: suggestion?.source?.[0]?.app === app && !!suggestion.source[0].url });
 }
 
 console.table(rows);
