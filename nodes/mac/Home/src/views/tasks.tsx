@@ -44,7 +44,7 @@ function group(t: Task, now: number) {
 }
 const order = ["Overdue", "Today", "Tomorrow", "This week", "Later", "No date"]
 
-type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string } }
+type TaskDraft = { text: string; listId: string; adding?: { previousReceipt?: number; due?: number; source: string }; unconfirmed?: { previousReceipt?: number; text: string } }
 const emptyDraft: TaskDraft = { text: "", listId: "" }
 const taskDrafts = homeCache((): { draft: TaskDraft } => ({ draft: emptyDraft }))
 
@@ -104,7 +104,7 @@ export function Tasks() {
     return first
   })
   const [source, setSource] = useState("")
-  const [{ text, listId, adding }, setDraft] = useState(cache.draft)
+  const [{ text, listId, adding, unconfirmed }, setDraft] = useState(cache.draft)
   const updateDraft = useCallback((patch: Partial<TaskDraft>) => {
     if (client.state.homeGeneration !== homeGeneration) return
     cache.draft = { ...cache.draft, ...patch }
@@ -128,22 +128,25 @@ export function Tasks() {
   const addError = errors["tasks-add"]
   const receipt = sent["tasks-add"]
   useEffect(() => {
-    if (!adding) return
+    if (!adding) {
+      if (unconfirmed && receipt !== undefined && receipt !== unconfirmed.previousReceipt) updateDraft({ unconfirmed: undefined, ...(cache.draft.text === unconfirmed.text ? { text: "" } : {}) })
+      return
+    }
     if (receipt !== undefined && receipt !== adding.previousReceipt) {
       const when = adding.due === undefined ? "all" : startOf(adding.due) <= startOf(clock()) ? "today" : "upcoming"
       setFilter((current) => current === "all" ? current : when)
       setSource((current) => current === adding.source ? current : "")
       updateDraft({ text: "", adding: undefined })
     } else if (addError) {
-      updateDraft({ adding: undefined })
+      updateDraft({ adding: undefined, unconfirmed: { previousReceipt: adding.previousReceipt, text: cache.draft.text } })
     }
-  }, [adding, addError, receipt, updateDraft])
+  }, [adding, unconfirmed, addError, receipt, updateDraft, cache])
 
   const add = () => {
     const title = (parsed ? text.replace(parsed.text, "") : text).replace(/\s+/g, " ").trim()
     if (client.state.homeGeneration !== homeGeneration || cache.draft.adding || !title || !confirmed) return
     const due = parsed?.start.date().getTime()
-    updateDraft({ adding: { previousReceipt: receipt, due, source: confirmed.source } })
+    updateDraft({ adding: { previousReceipt: receipt, due, source: confirmed.source }, unconfirmed: undefined })
     client.send({ type: "tasks.create", task: { list: confirmed.id, title, due, due_all_day: parsed ? !parsed.start.isCertain("hour") : undefined } }, "tasks-add")
   }
   return (

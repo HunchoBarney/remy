@@ -188,6 +188,7 @@ export class RemyClient {
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
+  private lateAdds = new Set<string>()
   private sending = new Set<string>()
   private sentReplies = new Set<string>()
   private unsureReplies = new Set<string>()
@@ -368,6 +369,7 @@ export class RemyClient {
     })
     for (const [id, finish] of this.writes) if (id.startsWith("write-home-") || id.startsWith("card-home-")) finish()
     this.feedWrites.clear()
+    this.lateAdds.clear()
   }
 
   start() {
@@ -585,6 +587,13 @@ export class RemyClient {
     this.set({ runs: this.state.runs.map((row) => row.id === run ? this.withReviewReceipt(row) : row), errors })
   }
 
+  /** A task Add that answered after its timeout: its row is real, so retire the timeout error and count it as added, unless a newer Add is in flight. */
+  private settleLateAdd(id: string) {
+    if (!this.lateAdds.delete(id) || [...this.pending.values()].includes("tasks-add")) return
+    const { "tasks-add": _timedOut, ...errors } = this.state.errors
+    this.set({ errors, sent: { ...this.state.sent, "tasks-add": Date.now() } })
+  }
+
   private withReviewReceipt(run: Run): Run {
     if (this.reviewed.has(run.id)) return { ...run, changes: [] }
     const receipt = this.reviewReceipts.get(run.id)
@@ -608,6 +617,7 @@ export class RemyClient {
           this.feedDetailPreviews.delete(id)
           if (target.startsWith("load-")) this.requested.delete(id)
           if (!this.pending.delete(id)) return
+          if (target === "tasks-add") this.lateAdds.add(id)
           this.release(target)
           if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
           if (target === "open") return
@@ -898,7 +908,7 @@ export class RemyClient {
           this.requested.delete(id)
           this.release(target)
           if (target === "tasks-add") this.set({ sent: { ...this.state.sent, [target]: Date.now() } })
-        }
+        } else if (id && message.type === "tasks") this.settleLateAdd(id)
         if (id) this.writes.get(id)?.(message)
         if (message.type === "apps" && this.state.scan) this.scanStatus()
         return
@@ -1047,11 +1057,13 @@ export class RemyClient {
         const was = this.taskParts[message.part ?? "brain"]
         this.taskParts[message.part ?? "brain"] = { lists: list(message.lists, was?.lists ?? []), tasks: list(message.tasks, was?.tasks ?? []) }
         const parts = [this.taskParts.mac, this.taskParts.brain].filter((p) => p !== undefined)
-        return this.set({
+        this.set({
           tasks: { lists: parts.flatMap((p) => p.lists), tasks: parts.flatMap((p) => p.tasks) },
           loaded: { ...s.loaded, tasks: s.loaded.tasks || confirmed },
           ...(confirmed && target === "tasks-add" ? { sent: { ...s.sent, "tasks-add": Date.now() } } : {}),
         })
+        if (confirmed && message.id) this.settleLateAdd(message.id)
+        return
       }
       case "feed.mutes":
         return this.set({ mutes: list(message.senders, s.mutes) })
