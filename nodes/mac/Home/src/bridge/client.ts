@@ -62,6 +62,7 @@ export interface RemyState {
   tasks: { lists: TaskList[]; tasks: Task[] } | null
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
   settings: Settings | null
+  appOnly: boolean
   /** The Fire TV setup card: what the latest scan has found, and the latest pairing attempt. */
   tv: { found: Tv[]; scanning: boolean; pairing: { host: string; name?: string; brand?: TvBrand; state: TvPairState; length?: number; message?: string } | null }
   /** This home's plan this month; null for a beta tester or the owner, who have no plan. */
@@ -122,6 +123,7 @@ const initial: RemyState = {
   mutes: [],
   tasks: null,
   settings: null,
+  appOnly: false,
   tv: { found: [], scanning: false, pairing: null },
   usage: null,
   billing: null,
@@ -199,7 +201,7 @@ export class RemyClient {
   private key = homeKey()
 
   constructor(private bridge: Bridge) {
-    this.state = { ...initial, weather: cachedWeather(), ...this.restore() }
+    this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore() }
   }
 
   /** The last Home the brain confirmed, shown at once; every part stays stale until the brain sends it again. */
@@ -806,6 +808,7 @@ export class RemyClient {
       case "snapshot.clear":
         return this.forgetSaved()
       case "voice":
+        if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
         return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
       case "history": {
         const target = this.pending.get(message.id)
@@ -967,7 +970,8 @@ export class RemyClient {
         }
         const { tv: previous, ...others } = s.deviceStates
         const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
-        return this.set({ settings: message.settings, ...(reset ? { deviceStates: others } : {}) })
+        const appOnly = s.appOnly || message.settings.appOnly === true
+        return this.set({ settings: message.settings, appOnly, voice: appOnly && !s.appOnly ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}) })
       }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })

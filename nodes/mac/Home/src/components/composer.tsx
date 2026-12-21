@@ -12,7 +12,7 @@ import { InlineError } from "./inline-error"
 
 export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean; className?: string; onSend?: () => void }) {
   const client = useClient()
-  const { voice, errors, turns, feed, settings, paused, writing, composerDraft: text } = useRemyState()
+  const { appOnly, voice, errors, turns, feed, settings, paused, writing, composerDraft: text } = useRemyState()
   const { event } = useNextEvent()
   const area = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
@@ -33,12 +33,12 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
   if (event?.link && event.start - clock() < 2 * 3_600_000) ready.push({ label: `Join ${event.title}`, Icon: Video })
   if (!autoFocus && drafts.length > 1) ready.push({ label: `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`, Icon: PenLine })
   const recents = [...new Set(turns.filter((t) => t.who === "you" && t.text.trim()).map((t) => t.text).reverse())].slice(0, 4)
-  const starts = ready.length || recents.length ? [] : ["Tidy my windows", "Start a 25-minute focus timer", "Play focus music"]
+  const starts = appOnly || ready.length || recents.length ? [] : ["Tidy my windows", "Start a 25-minute focus timer", "Play focus music"]
   const groups = [
     { title: "Ready", items: ready },
     { title: "Recent", items: recents.map((label) => ({ label, Icon: History })) },
     { title: "On this Mac", items: starts.map((label) => ({ label, Icon: null })) },
-  ]
+  ].filter(({ items }) => items.length > 0)
 
   const canSend = !paused && !listening && !writing["composer-request"] && !!text.trim()
   const send = () => {
@@ -75,7 +75,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
             placeholder={paused ? "Resume Remy to ask" : listening ? "Listening…" : "Ask Remy"}
             className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
           />
-          <DropdownMenu modal={false}>
+          {groups.length > 0 && <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Suggestions" title="Suggestions" disabled={paused || listening || !!text} className="rounded-full">
                 <History />
@@ -90,7 +90,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
                 area.current?.focus()
               }}
             >
-              {groups.map(({ title, items }) => items.length > 0 && (
+              {groups.map(({ title, items }) => (
                 <DropdownMenuGroup key={title}>
                   <DropdownMenuLabel className="text-xs text-muted-foreground">{title}</DropdownMenuLabel>
                   {items.map(({ label, Icon }) => (
@@ -104,15 +104,15 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
                 </DropdownMenuGroup>
               ))}
             </DropdownMenuContent>
-          </DropdownMenu>
-          <Tooltip>
+          </DropdownMenu>}
+          {!appOnly && <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Talk to Remy" aria-pressed={listening} disabled={paused || settings?.wake?.on === false} onClick={() => client.send({ type: "voice.start" }, "composer")} className={cn("rounded-full", listening && "bg-coral/12 text-coral hover:bg-coral/16")}>
                 <Mic />
               </Button>
             </TooltipTrigger>
             <TooltipContent>Talk to Remy</TooltipContent>
-          </Tooltip>
+          </Tooltip>}
           <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
             <ArrowUp />
           </Button>

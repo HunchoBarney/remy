@@ -1,0 +1,112 @@
+// @vitest-environment happy-dom
+import { act, type ReactNode } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound, Outbound } from "@/bridge/types"
+import { Composer } from "@/components/composer"
+import { StatusLine } from "@/components/status-line"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { Home } from "./home"
+import { SettingsView } from "./settings"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const legacy = {
+  hotkey: "⌃⌥Space",
+  wake: { on: true }, floating: true, menu_events: true,
+  eyes: { on: true, calibrated: true, camera: "allowed" },
+  alerts: { notify: true, speak: true, quiet_nights: true, permission: "ask", focus_readable: true },
+  apps: ["Microphone", "Accessibility", "Screen Recording", "Automation", "Location", "Calendar", "Reminders"].map((app) => ({ app, granted: false })),
+} as const
+const settings = { ...legacy, appOnly: true }
+
+const unmounts: (() => void)[] = []
+afterEach(() => {
+  unmounts.splice(0).forEach((u) => u())
+  vi.unstubAllGlobals()
+})
+
+function mount(node: ReactNode) {
+  let receive: (m: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><RemyProvider client={client}>{node}</RemyProvider></TooltipProvider>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  return { el, sent, push: (m: Inbound) => act(() => receive(m)) }
+}
+
+describe("App-only Home", () => {
+  it("starts without Talk or listening even before settings, and an old snapshot can't restore them", () => {
+    vi.stubGlobal("remyAppOnly", true)
+    const { el, push } = mount(<><Composer /><StatusLine onApps={() => {}} /></>)
+    expect(el.querySelector('[aria-label="Talk to Remy"]')).toBeNull()
+    push({ type: "settings", settings: legacy })
+    push({ type: "connection", state: "online" })
+    push({ type: "voice", state: "listening", partial: "Old preview" })
+    expect(el.querySelector("textarea")!.readOnly).toBe(false)
+    expect(el.textContent).not.toMatch(/listening/i)
+    expect(el.textContent).toContain("Online")
+    expect(el.querySelector('[aria-label="Pause Remy"]')).not.toBeNull()
+  })
+
+  it("clears a legacy voice preview, keeps typing available and omits generic starters", () => {
+    const { el, push } = mount(<Home go={() => {}} />)
+    push({ type: "settings", settings: legacy })
+    expect(el.querySelector('[aria-label="Talk to Remy"]')).not.toBeNull()
+    push({ type: "voice", state: "listening", partial: "Old preview" })
+    push({ type: "settings", settings })
+    push({ type: "agenda", items: [] })
+    push({ type: "tasks", tasks: [], lists: [] })
+    const field = el.querySelector("textarea")!
+    expect(field.readOnly).toBe(false)
+    expect(field.value).toBe("")
+    expect(el.querySelector('[aria-label="Talk to Remy"]')).toBeNull()
+    act(() => field.click())
+    expect(document.body.textContent).not.toMatch(/Hey Remy|Tidy my windows|call Mom|focus timer/i)
+  })
+
+  it("omits empty Suggestions and keeps real history draft-only", () => {
+    const { el, sent, push } = mount(<Composer autoFocus />)
+    push({ type: "settings", settings })
+    const suggestions = () => el.querySelector('[aria-label="Suggestions"]')
+    expect(suggestions()).toBeNull()
+    const text = "What changed today?"
+    push({ type: "turn", turn: { id: "t", conversation: "c", who: "you", via: "typed", at: 1, text } })
+    act(() => { suggestions()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })) })
+    const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    expect([...items].map((item) => item.textContent)).toEqual([text])
+    act(() => items[0].click())
+    expect(el.querySelector("textarea")!.value).toBe(text)
+    expect(sent.some((m) => m.type === "request")).toBe(false)
+    push({ type: "history.deleted", turns: ["t"] })
+    expect(suggestions()).toBeNull()
+  })
+
+  it("does not reopen Voice via a stale settings link or expose hands-free controls in General", () => {
+    const { el, push } = mount(<SettingsView section="voice" />)
+    push({ type: "settings", settings })
+    expect(el.textContent).not.toMatch(/Voice|Hey Remy|Microphone/)
+    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "General")!.click())
+    expect(el.textContent).toContain("Open at login")
+    expect(el.textContent).not.toMatch(/Show Remy on screen|menu bar|Notify me|out loud|Use my eyes|Calibrate/)
+  })
+
+  it("offers only Calendar and Reminders, and asks only on explicit clicks", () => {
+    const { el, sent, push } = mount(<SettingsView section="permissions" />)
+    push({ type: "settings", settings })
+    const requests = () => sent.filter((m) => m.type === "permission.request").map((m) => m.app)
+    expect(requests()).toEqual([])
+    const allow = [...el.querySelectorAll("button")].filter((b) => b.textContent === "Allow…")
+    expect(allow).toHaveLength(2)
+    act(() => allow[0].click())
+    expect(requests()).toEqual(["Calendar"])
+    act(() => allow[1].click())
+    expect(requests()).toEqual(["Calendar", "Reminders"])
+  })
+})

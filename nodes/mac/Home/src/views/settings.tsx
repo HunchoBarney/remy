@@ -94,7 +94,7 @@ function useSet() {
 
 function Account() {
   const client = useClient()
-  const { settings, features } = useRemyState()
+  const { settings, features, appOnly } = useRemyState()
   const a = settings?.account
   if (!a) return (
     <Group title="Account">
@@ -116,7 +116,7 @@ function Account() {
         <Row label="Use a different invite" hint="Move this Mac to another home with a new invite code.">
           <Confirm label="Use Invite…" destructive={false} title="Use a different invite?" text={"This Mac leaves " + a.home + " and Remy asks for a new invite code. Your memory and apps stay with " + a.home + "."} action="Continue" onConfirm={() => client.send({ type: "account.sign_out", invite: true }, "settings")} />
         </Row>
-        <Row label="Sign out" hint="Remy stops listening and working on this Mac until you sign in again. Your memory and connected apps stay with your home.">
+        <Row label="Sign out" hint={appOnly ? "Your memory and connected apps stay with your home." : "Remy stops listening and working on this Mac until you sign in again. Your memory and connected apps stay with your home."}>
           <Confirm label="Sign Out…" title="Sign out of Remy?" text="Remy stops on this Mac until you sign in again with an invite code." action="Sign Out" onConfirm={() => client.send({ type: "account.sign_out" }, "settings")} />
         </Row>
       </Group>}
@@ -125,7 +125,7 @@ function Account() {
 }
 
 function Plan() {
-  const { usage, billing, features, connection } = useRemyState()
+  const { usage, billing, features, connection, appOnly } = useRemyState()
   const testBilling = features.includes("billing.test")
   const open = () => openDetail({ kind: "plan", id: "change" })
   if (!usage) return testBilling ? (
@@ -176,7 +176,7 @@ function Plan() {
       </Group>
       <Group title="This month">
         <Row label="Tasks Remy did"><span className="shrink-0 text-[13px] tabular text-muted-foreground">{usage.tasks.toLocaleString()}</span></Row>
-        {usage.live && (
+        {!appOnly && usage.live && (
           <Row label="Live voice" hint={trial ? "In this trial" : undefined}>
             <span className="shrink-0 text-[13px] tabular text-muted-foreground">{Math.round(usage.live.seconds / 60).toLocaleString()} of {Math.floor(usage.live.limit / 60).toLocaleString()} min</span>
           </Row>
@@ -226,7 +226,7 @@ const permissions: Record<string, { icon: LucideIcon; why: string }> = {
 
 function Permissions() {
   const client = useClient()
-  const { settings } = useRemyState()
+  const { settings, appOnly } = useRemyState()
   const [asked, setAsked] = useState<string[]>([])
   useEffect(() => setAsked([]), [settings])
   useEffect(() => {
@@ -235,13 +235,15 @@ function Permissions() {
     return () => window.removeEventListener("focus", clear)
   }, [])
   if (!settings) return null
-  const list = [...settings.apps, ...(settings.eyes?.on ? [{ app: "Camera", granted: settings.eyes.camera === "allowed" }] : [])]
+  const list = appOnly
+    ? settings.apps.filter(({ app }) => app === "Calendar" || app === "Reminders")
+    : [...settings.apps, ...(settings.eyes?.on ? [{ app: "Camera", granted: settings.eyes.camera === "allowed" }] : [])]
   const missing = list.filter((p) => !p.granted).length
   return (
     <>
-      <p className={cn("mb-5 flex items-center gap-2 text-[12.5px]", missing ? "text-muted-foreground" : "text-foreground")}>
+      {!appOnly && <p className={cn("mb-5 flex items-center gap-2 text-[12.5px]", missing ? "text-muted-foreground" : "text-foreground")}>
         {missing ? (list.length - missing) + " of " + list.length + " allowed. Remy can't do some things until you allow the rest." : <><Check className="size-4 text-lime-600 dark:text-lime" /> Everything Remy needs is allowed.</>}
-      </p>
+      </p>}
       <Group title="On this Mac">
         {list.map((p) => {
           const meta = permissions[p.app]
@@ -422,7 +424,7 @@ function ImportantOffers({ alerts }: { alerts: NonNullable<Settings["alerts"]> }
 function General() {
   const client = useClient()
   const set = useSet()
-  const { settings, place, proactive } = useRemyState()
+  const { settings, place, proactive, appOnly } = useRemyState()
   const { theme, setTheme } = useTheme()
   const dither = useDither()
   if (!settings) return null
@@ -451,14 +453,14 @@ function General() {
           )}
         </Row>
       </Group>
-      <Group title="While Remy runs">
+      {!appOnly && <Group title="While Remy runs">
         <Row label="Show Remy on screen" hint="The little Remy that shows what it's doing while it works.">
           <Switch checked={settings.floating ?? true} onCheckedChange={(on) => set("floating", on)} aria-label="Show Remy on screen" />
         </Row>
         <Row label="Next event in the menu bar" hint="Shows your next event's title by the Remy icon. Turn it off before you share your screen.">
           <Switch checked={settings.menu_events ?? true} onCheckedChange={(on) => set("menu_events", on)} aria-label="Next event in the menu bar" />
         </Row>
-      </Group>
+      </Group>}
       <Group title="Location">
         <Row label={!place ? "Not set" : place.source === "ip" ? "Near " + place.city : place.city} hint={place?.source === "ip" ? "Approximate, from your network. Set a city for exact weather." : place?.source === "mac" ? "From this Mac's location." : "Used for weather and travel times."}>
           <PlacePicker><Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5">{place?.source === "set" ? "Change…" : "Set City…"}</Button></PlacePicker>
@@ -490,8 +492,8 @@ function General() {
           )}
         </Group>
       )}
-      {settings.alerts && <ImportantOffers alerts={settings.alerts} />}
-      {settings.eyes && (
+      {!appOnly && settings.alerts && <ImportantOffers alerts={settings.alerts} />}
+      {!appOnly && settings.eyes && (
         <Group title="Labs">
           <Row
             label="Use my eyes"
@@ -554,8 +556,8 @@ function About() {
 
 export function SettingsView({ go, section }: { go?: (view: View) => void; section?: SettingsSection }) {
   const client = useClient()
-  const { settings, errors, features } = useRemyState()
-  const [current, setCurrent] = useState<SettingsSection>(section ?? "account")
+  const { settings, errors, features, appOnly } = useRemyState()
+  const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => { if (section) setCurrent(section) }, [section])
   useEffect(() => {
@@ -576,14 +578,16 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
     setCurrent(id)
     root.current?.closest(".overflow-y-auto")?.scrollTo({ top: 0 })
   }
-  const meta = sections.find((s) => s.id === current)!
+  const visible = appOnly ? sections.filter((s) => s.id !== "voice") : sections
+  const meta = visible.find((s) => s.id === selected) ?? visible[0]
+  const current = meta.id
   return (
     <div ref={root} className="@container mx-auto w-full max-w-[800px] px-8 pt-2 pb-10">
       <div className="flex gap-10 @max-[620px]:flex-col @max-[620px]:gap-5">
         <nav aria-label="Settings sections" className="sticky top-2 z-10 w-[148px] shrink-0 self-start pt-1 @max-[620px]:static @max-[620px]:w-full @max-[620px]:pt-0">
           <ul className="flex flex-col @max-[620px]:flex-row @max-[620px]:flex-wrap @max-[620px]:gap-1">
-            {sections.map((s, i) => (
-              <li key={s.id} className={cn(i > 0 && s.group !== sections[i - 1].group && "mt-3 @max-[620px]:mt-0")}>
+            {visible.map((s, i) => (
+              <li key={s.id} className={cn(i > 0 && s.group !== visible[i - 1].group && "mt-3 @max-[620px]:mt-0")}>
                 <button
                   onClick={() => pick(s.id)}
                   aria-current={current === s.id ? "page" : undefined}

@@ -173,7 +173,7 @@ const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks
 
 export function Shell({ native }: { native: boolean }) {
   const client = useClient()
-  const { learning, link, quick, settings, paused } = useRemyState()
+  const { learning, link, quick, settings, paused, appOnly } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
@@ -319,7 +319,7 @@ export function Shell({ native }: { native: boolean }) {
             </CommandGroup>
           )}
           <CommandGroup heading="Actions">
-            <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>
+            {!appOnly && <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
             <CommandItem value="Stop everything" onSelect={() => run(() => { void client.stopRun().then((ok) => { if (ok) toast("Stopped everything Remy was doing") }) })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
