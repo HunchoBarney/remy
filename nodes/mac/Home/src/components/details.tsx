@@ -229,7 +229,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
   const sendOffer = !mail && s.offer?.label === "Send" && Boolean(s.draft)
   const accept = async () => {
     if (!s.offer || client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
-    const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept", draft: s.draft ? text.trim() : undefined }, target, "suggestions")
+    const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept", draft: s.draft ? text.trim() : undefined }, target, "suggestions", 120_000)
     if (!reply || client.state.homeGeneration !== homeGeneration) return
     closeDetail(detail)
     toast(sendOffer ? "Send requested" : s.offer.label)

@@ -63,7 +63,7 @@ function useAccept(s: Suggestion) {
     if (s.draft) return openDetail({ kind: "suggestion", id: s.id })
     const target = `suggestion-${s.id}`
     if (!s.offer || client.state.writing[target]) return
-    const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept" }, target, "suggestions")
+    const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept" }, target, "suggestions", 120_000)
     if (client.state.homeGeneration !== homeGeneration) return
     if (reply) toast(s.offer.label)
     else if (client.state.errors[target]) toast.error(client.state.errors[target])

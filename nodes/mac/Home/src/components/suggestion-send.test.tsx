@@ -113,9 +113,32 @@ it("isolates an old send failure from a new offer with the same ID", async () =>
   expect(document.body.textContent).not.toContain("Private old Home error")
 })
 
+it("waits out a slow turn before calling the send unconfirmed", async () => {
+  const { receive, id, send } = submit()
+  await act(async () => vi.advanceTimersByTimeAsync(60_000))
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(send.disabled).toBe(true)
+  await act(async () => receive({ type: "suggestions", id, suggestions: [] }))
+  expect(toast).toHaveBeenCalledExactlyOnceWith("Send requested")
+})
+
+it.each([true, false])("waits out a slow turn on a direct offer (cards: %s)", async (cards) => {
+  const direct: Suggestion = {
+    id: "cleanup", kind: "offer", title: "Old promotions", at: 1,
+    rule: { id: "gmail.cleanup", label: "Cleanup" },
+    offer: { label: "Review cleanup", request: "Review old promotions" },
+  }
+  const { sent, receive } = mount(direct, cards)
+  act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Review cleanup")!.click())
+  await act(async () => vi.advanceTimersByTimeAsync(60_000))
+  expect(toast.error).not.toHaveBeenCalled()
+  await act(async () => receive({ type: "suggestions", id: sent.find((m) => m.type === "suggestion.act")!.id, suggestions: [] }))
+  expect(toast).toHaveBeenCalledExactlyOnceWith("Review cleanup")
+})
+
 it("leaves a timeout explicitly unconfirmed", async () => {
   submit()
-  await act(async () => vi.advanceTimersByTimeAsync(16_000))
+  await act(async () => vi.advanceTimersByTimeAsync(121_000))
   expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/not confirmed/i)
   expect(toast).not.toHaveBeenCalledWith("Sent to Sam")
 })
