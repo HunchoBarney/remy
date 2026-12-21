@@ -42,7 +42,7 @@ export class ContactDirectory {
     this.refreshing = new Set(this.changedApps)
   }
 
-  inventory(previous: ConnectedApp[], next: ConnectedApp[] | undefined, removed?: { slug: string; mailKey?: string }) {
+  inventory(previous: ConnectedApp[], next: ConnectedApp[] | undefined, removed?: { slug: string; mailKey?: string; confirmed?: true }) {
     const retire = (slug: string) => {
       this.changedApps.add(slug)
       this.refreshing.delete(slug)
@@ -50,7 +50,7 @@ export class ContactDirectory {
     if (removed?.mailKey) this.retiredMail.add(`${removed.slug}:${removed.mailKey}`)
     else if (removed) {
       retire(removed.slug)
-      this.active?.delete(removed.slug)
+      if (!removed.confirmed) this.active?.delete(removed.slug)
     }
     if (next) this.active = new Set(next.filter(app => app.status === "connected").map(app => app.slug))
     for (const app of previous) {

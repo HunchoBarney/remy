@@ -206,6 +206,8 @@ export class RemyClient {
   private retiredRuns = new Set<string>()
   private removals = new Map<string, Removal>()
   private removed = new Set<string>()
+  /** Each mailbox's opaque scope by its connection key, from feed rows, so a removal receipt can retire just that mailbox. */
+  private mailboxes = new Map<string, { slug: string; mailKey: string }>()
   private inventoryScope = crypto.getRandomValues(new Uint32Array(4)).join("-")
   private connectTimer?: ReturnType<typeof setTimeout>
   private refreshAttempt = 0
@@ -360,6 +362,7 @@ export class RemyClient {
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear()
+    this.mailboxes.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
     this.set({ bots: undefined, waitingOn: undefined })
@@ -645,6 +648,7 @@ export class RemyClient {
     }
     const confirmed = receipts.filter(r => !this.removed.has(r.key))
     if (confirmed.length) {
+      this.noteMailboxes(this.state.feed)
       for (const receipt of confirmed) {
         for (const [pending, removal] of this.removals) {
           if (receipt.key !== removal.key || receipt.slug !== removal.slug) continue
@@ -652,6 +656,9 @@ export class RemyClient {
           this.pending.delete(pending)
         }
         this.clearError(`remove-${receipt.key}`)
+        if (receipt.slug === "gmail" || receipt.slug === "outlook") {
+          this.retireMail(this.state.apps, undefined, this.mailboxes.get(receipt.key) ?? { slug: receipt.slug, confirmed: true })
+        }
         this.purge(receipt)
       }
       this.set({ apps: retainedApps(this.state.apps, this.removed), removing: this.state.removing.filter(key => !this.removed.has(key)) })
@@ -781,11 +788,19 @@ export class RemyClient {
     return { waitingOn: waitingOn.filter(row => !row.item || this.contacts.mailVisible(row.item)) }
   }
 
-  /** Drops mail from a mailbox that left: an app gone from `next`, or the one `removed` names. */
-  private retireMail(previous: ConnectedApp[], next?: ConnectedApp[], removed?: { slug: string; mailKey?: string }) {
+  private noteMailboxes(items: FeedItem[]) {
+    for (const item of items) {
+      const scope = item.connection_key ? /^(gmail|outlook):([a-f0-9]{64}):/.exec(item.id) : null
+      if (scope) this.mailboxes.set(item.connection_key!, { slug: scope[1], mailKey: scope[2] })
+    }
+  }
+
+  /** Drops mail from a mailbox that left: an app gone from `next`, or the one `removed` names (a `confirmed` receipt keeps the app listed). */
+  private retireMail(previous: ConnectedApp[], next?: ConnectedApp[], removed?: { slug: string; mailKey?: string; confirmed?: true }) {
     const s = this.state
     if (!next && !removed) return
-    if (removed && !next && !removed.mailKey) this.cancelReads("load-apps")
+    const unlinked = !next && removed && !removed.mailKey && !removed.confirmed
+    if (unlinked) this.cancelReads("load-apps")
     this.contacts.inventory(previous, next, removed)
     const visible = (id: string) => this.contacts.mailVisible(id)
     for (const [id, item] of this.feedDetailPreviews) {
@@ -796,7 +811,7 @@ export class RemyClient {
     const feed = s.feed.filter(item => visible(item.id))
     const suggestions = s.suggestions.filter(item => visible(item.id))
     this.set({
-      ...(!next && removed && !removed.mailKey ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
+      ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
       feed, suggestions,
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
@@ -1715,6 +1730,7 @@ export class RemyClient {
       }
       case "feed": {
         const requested = message.id && this.pending.get(message.id) === "load-feed"
+        if (Array.isArray(message.items)) this.noteMailboxes(message.items)
         if (requested && Array.isArray(message.items)) this.contacts.update(message.contacts)
         if (message.id) this.pending.delete(message.id)
         if (Array.isArray(message.items)) this.checked("feed", message.checks, message.partial)

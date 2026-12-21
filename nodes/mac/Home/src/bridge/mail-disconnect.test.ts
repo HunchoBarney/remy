@@ -75,6 +75,31 @@ it("retires just one Gmail mailbox and blocks delayed rows for it, including aft
   client.dispose()
 })
 
+it("retires a mailbox whose removal was confirmed while this Home was offline, including after a failed refresh", () => {
+  const { push, sent, feed, visible } = setup()
+  push({ type: "connection", state: "offline" } as Inbound)
+  push({ type: "connection", state: "online" })
+  const load = sent.filter(m => m.type === "apps.list").at(-1)!.id
+  const remaining = { ...gmail, account: "Remaining", accounts: [gmail.accounts![1]] }
+  push({ type: "apps", id: load, apps: [remaining, outlook], removals: [{ slug: "gmail", key: "connection-0" }] })
+  visible(1)
+  push({ type: "error", id: feed().id, error: "Couldn't check Gmail. Try again." })
+  visible(1)
+})
+
+it("hides a removed mailbox it can't name with its app's people and threads until a fresh feed", () => {
+  const { push, client, feed, visible } = setup()
+  push({ type: "apps", apps: [gmail, outlook], removed: { slug: "gmail", key: "connection-9" } })
+  visible(2)
+  expect(client.state.apps.map(app => app.slug)).toEqual(["gmail", "outlook"])
+  push({ type: "error", id: feed().id, error: "No response" })
+  visible(2)
+  client.refreshFeed()
+  push(feed())
+  visible(0)
+  client.dispose()
+})
+
 it("applies confirmed retirement without an inventory response or successful refresh", () => {
   const { push, client, feed, visible } = setup()
   client.refreshFeed()
