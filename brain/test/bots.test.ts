@@ -496,6 +496,9 @@ test("Brain refuses a new or changed daily time without consent, and keeps an un
   change({ op: "save", edit: bot.id, version: bot.version, bot: { ...draft, name: "Timed renamed", trigger: "daily", time: 480 } });
   assert.equal(store.snapshot().bots.at(-1)!.time, 480);
   assert.throws(() => change({ op: "save", bot: { ...draft, name: "Bad", trigger: "daily", time: 480 }, consent: false }));
+  change({ op: "save", edit: bot.id, version: bot.version + 1, bot: { ...draft, name: "Timed renamed", trigger: "manual", time: 480 } });
+  assert.throws(() => change({ op: "save", edit: bot.id, version: bot.version + 2, bot: { ...draft, name: "Timed renamed", trigger: "daily", time: 480 } }),
+    /Confirm the daily time/, "turning an on-demand bot that kept a time back into a scheduled one asks again");
 });
 
 test("the schedule starts a timed bot at most an hour late; after that it waits for a visit", async (t) => {

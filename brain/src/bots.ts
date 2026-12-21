@@ -1,7 +1,7 @@
 import { Agent, OpenAIResponsesModel, Runner } from "@openai/agents";
 import type OpenAI from "openai";
 import { z } from "zod";
-import type { Bot, BotRun, BotSnapshot } from "./bot-contract.ts";
+import type { Bot, BotDraft, BotRun, BotSnapshot } from "./bot-contract.ts";
 import { type Calendar, instant, localDay, nextDay, Refusal, startOfDay } from "./calendar.ts";
 import type { Tasks } from "./tasks.ts";
 import type { Sql } from "./memory.ts";
@@ -185,7 +185,8 @@ export class Bots {
         if (!prior && bots.length >= 18) throw new Refusal("You can have up to 16 custom bots.");
         const names = ["Remy", "Follow-ups", "Code", ...bots.filter((b) => b !== prior).map((b) => b.name)];
         if (names.some((name) => name.toLowerCase() === cmd.bot.name.toLowerCase())) throw new Refusal("Choose a different bot name.");
-        if (cmd.bot.time !== undefined && cmd.bot.time !== prior?.time && !cmd.consent) throw new Refusal("Confirm the daily time first.");
+        const scheduled = (bot?: BotDraft) => bot?.trigger === "daily" ? bot.time : undefined;
+        if (scheduled(cmd.bot) !== undefined && scheduled(cmd.bot) !== scheduled(prior) && !cmd.consent) throw new Refusal("Confirm the daily time first.");
         if (prior) {
           Object.assign(prior, cmd.bot, { version: prior.version + 1 });
           if (cmd.bot.time === undefined) delete prior.time;
