@@ -9,6 +9,7 @@ scripts/check --plan       # say what would run, and why something wouldn't
 scripts/check --all        # everything this machine can run
 scripts/check --force      # ignore results kept from earlier runs
 scripts/check --base main  # compare with something else
+scripts/check --inputs swift   # the hash of the files a check reads
 ```
 
 It needs Node 24, plus Python 3.12 for the two repository-wide checks. A check that needs something you don't have
@@ -33,6 +34,23 @@ main and in batches rather than on each pull request.
 
 On GitHub, `plan` picks the checks, each runs as its own job, and `checks` passes only if they all did. Require `checks`
 and nothing else.
+
+## A Mac outside GitHub
+
+When GitHub has no Macs to give, someone who can push here can run a Mac check on their own Mac and record the pass. In a
+checkout of the pull request merged with main (`refs/pull/N/merge`), after the check passed:
+
+```sh
+gh api repos/HunchoBarney/remy/statuses/<the pull request's head commit> -f state=success -f context=mac/swift \
+  -f description="$(scripts/check --inputs swift | cut -d' ' -f2-), Swift <version>"
+```
+
+Then rerun the pull request's CI run. `plan` finds the record and doesn't ask for a Mac. It counts only for exactly the
+files that were tested, so a new push, or main changing something the check reads, needs a new pass. Record a failure
+with `state=failure`: the newest result wins. main never relies on these, so GitHub's Mac still checks what lands.
+
+This Mac pulls the work itself. Never register a personal computer as a GitHub Actions runner here: the repository is
+public, so a stranger's pull request could run code on it.
 
 ## Adding or speeding up a check
 

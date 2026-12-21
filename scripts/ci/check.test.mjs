@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { affected, filesOf, inputHash, later, reads, ROOT } from "./check.mjs"
+import { affected, filesOf, inputHash, later, macProof, reads, ROOT } from "./check.mjs"
 import { checks } from "./checks.mjs"
 import { runNodeTests } from "./node-tests.mjs"
 import { active } from "./quarantine.mjs"
@@ -34,6 +34,19 @@ test("adding, removing or changing the mode of a file counts as a change", () =>
 
 test("a change to how checks run runs every check", () => {
   assert.deepEqual(after({ "scripts/ci/check.mjs": "2" }), Object.keys(checks).sort())
+})
+
+test("a Mac's recorded pass counts only for the same check and files, and only until a newer result", () => {
+  const status = (id, state, description, context = "mac/swift") => ({ id, state, description, context })
+  const pass = status(1, "success", "inputs abc, Swift 6.3.1")
+  assert.equal(macProof([pass], "swift", "abc"), pass)
+  assert.equal(macProof([pass], "swift", "abd"), undefined)
+  assert.equal(macProof([pass], "swift", "ab"), undefined)
+  assert.equal(macProof([pass], "code-server-mac", "abc"), undefined)
+  assert.equal(macProof([status(1, "success", "inputs abc", "swift")], "swift", "abc"), undefined)
+  for (const state of ["failure", "error", "pending"]) assert.equal(macProof([pass, status(2, state, "inputs abc")], "swift", "abc"), undefined)
+  assert.equal(macProof([status(3, "success", "inputs abc"), status(2, "failure", "inputs abc")], "swift", "abc").id, 3)
+  assert.equal(macProof([status(1, "success", null)], "swift", "abc"), undefined)
 })
 
 test("only Mac checks wait, and never on main or in a batch", () => {

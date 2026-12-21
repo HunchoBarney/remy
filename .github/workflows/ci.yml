@@ -40,6 +40,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: read
     outputs:
       include: ${{ steps.plan.outputs.include }}
       any: ${{ steps.plan.outputs.any }}
@@ -58,6 +59,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CHECK_DRAFT: ${{ github.event.pull_request.draft }}
+          CHECK_HEAD: ${{ github.event.pull_request.head.sha }}
           CHECK_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
   check:

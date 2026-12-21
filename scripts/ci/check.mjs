@@ -149,6 +149,7 @@ async function local(args) {
   const base = git(["merge-base", "HEAD", against]).trim()
   const files = filesOf(workingTree())
   const wanted = named.length ? named : flag("--all") ? Object.keys(checks) : affected(filesOf(base), files)
+  if (flag("--inputs")) { for (const id of wanted) console.log(`${id} ${macRecord(inputHash(checks[id], files))}`); return 0 }
   const state = join(resolve(ROOT, git(["rev-parse", "--git-common-dir"]).trim()), "remy-checks")
   mkdirSync(join(state, "logs"), { recursive: true })
   const passed = (id) => join(state, `${id}-${inputHash(checks[id], files)}-${process.platform}-${process.version}`)
@@ -214,6 +215,31 @@ async function provenBy(id, hash) {
   }
 }
 
+/** What a Mac outside GitHub writes on a pull request's head commit after its check passed: the check, and a hash of the files it passed on. */
+export const macContext = (id) => `mac/${id}`
+export const macRecord = (hash) => `inputs ${hash}`
+
+/**
+ * The status saying this Mac check passed on exactly these files, if someone who can push here wrote one on this head.
+ * Only the newest status counts, so a later failure takes back an earlier pass.
+ */
+export function macProof(statuses, id, hash) {
+  const newest = statuses.filter((s) => s.context === macContext(id)).sort((a, b) => b.id - a.id)[0]
+  return newest?.state === "success" && newest.description?.split(",")[0] === macRecord(hash) ? newest : undefined
+}
+async function provenOnMac(id, hash, head) {
+  if (!head) return
+  try {
+    const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env
+    const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/commits/${head}/statuses?per_page=100`,
+      { headers: { authorization: `Bearer ${GITHUB_TOKEN}` }, signal: AbortSignal.timeout(5000) })
+    if (!response.ok) throw new Error(`GitHub answered ${response.status}`)
+    return macProof(await response.json(), id, hash)
+  } catch (error) {
+    console.log(`Could not look up a Mac's result for ${id}, so it runs: ${error.message}`)
+  }
+}
+
 const RUNNERS = { linux: "ubuntu-24.04", macos: "macos-26" }
 
 /** Why this event leaves a check that its files would call for to a later run, or undefined. */
@@ -223,7 +249,7 @@ export function later(check, { event, draft, branch = "" }) {
   if (check.afterMerge) return `runs on main and in batches: ${check.afterMerge}`
 }
 
-async function ciPlan({ event, full, draft, branch }) {
+async function ciPlan({ event, full, draft, branch, head }) {
   const files = filesOf("HEAD")
   // GitHub checks out a merge of the pull request into its base, so the first parent is that base.
   const compared = event === "pull_request" || event === "merge_group"
@@ -238,7 +264,9 @@ async function ciPlan({ event, full, draft, branch }) {
     else if (later(check, { event, draft, branch })) verdict = later(check, { event, draft, branch })
     else {
       const run = full || check.base ? undefined : await provenBy(id, hash)
-      if (run) verdict = `already passed on these files in [run ${run}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run})`
+      const mac = !run && !full && check.os === "macos" && event === "pull_request" ? await provenOnMac(id, hash, head) : undefined
+      if (mac) verdict = `already passed on these files on a Mac, recorded by ${mac.creator?.login} (${mac.description})`
+      else if (run) verdict = `already passed on these files in [run ${run}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run})`
       else {
         verdict = "**runs**"
         if (check.inPlan) here.push(id)
@@ -287,6 +315,6 @@ async function ciRun(id) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
-  const work = args[0] === "--ci-plan" ? ciPlan({ event: process.env.GITHUB_EVENT_NAME, full: process.env.CHECK_FULL === "true", draft: process.env.CHECK_DRAFT === "true", branch: process.env.GITHUB_HEAD_REF }) : args[0] === "--ci-run" ? ciRun(args[1]) : local(args)
+  const work = args[0] === "--ci-plan" ? ciPlan({ event: process.env.GITHUB_EVENT_NAME, full: process.env.CHECK_FULL === "true", draft: process.env.CHECK_DRAFT === "true", branch: process.env.GITHUB_HEAD_REF, head: process.env.CHECK_HEAD }) : args[0] === "--ci-run" ? ciRun(args[1]) : local(args)
   work.then((code) => { process.exitCode = code }, (error) => { console.error(error.message); process.exitCode = 2 })
 }
