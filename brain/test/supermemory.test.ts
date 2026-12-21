@@ -71,6 +71,26 @@ test("his existing facts move to Supermemory once, in the home's namespace, on t
     [["fact-1", "His sister is Priya.", "instant"], ["fact-2", "He likes his coffee black.", "instant"]]);
 });
 
+test("note excerpts stay out of Supermemory across sync, edits, duplicate saves and forgetting", async () => {
+  const { calls, local, memory, settle } = fake();
+  await local.remember("Ordinary saved note", "note");
+  const excerpt = await local.remember("Selected blue tiles", "note", [], { fromNote: true });
+  const store = memory();
+  await store.list("", 10);
+  const edited = await store.remember("Selected green tiles", "note", [excerpt.id]);
+  await store.remember("selected GREEN tiles", "note");
+  const reopened = memory();
+  assert.match(await reopened.context("tiles"), /Selected green tiles/);
+  const items = await reopened.list("tiles", 10);
+  assert.equal(items[0].fromNote, true);
+  assert.equal(items[0].source, "saved");
+  assert.ok(items.some((item) => item.source === "learned" && !item.fromNote));
+  await reopened.forget([edited.id]);
+  await settle();
+  assert.deepEqual(calls.filter((call) => call.method === "POST" && call.path.endsWith("/document")).map((call) => call.body.content), ["Ordinary saved note"]);
+  assert.doesNotMatch(JSON.stringify(calls), /selected/i);
+});
+
 test("the opted-in passport country stays in local travel memory, not Supermemory or general agent context", async () => {
   const { calls, local, memory, settle } = fake();
   const passport = await local.remember("Passport country for travel: CA", "person");

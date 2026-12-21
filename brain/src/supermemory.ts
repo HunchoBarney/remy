@@ -12,7 +12,7 @@ export function localDay(at: number, timeZone: string): string {
 
 /**
  * Memory in Supermemory, on top of the home's SQLite facts. Each home is one
- * Supermemory namespace. The facts table stays the exact record: every fact
+ * Supermemory namespace. The facts table stays the exact record: each eligible fact
  * is also a Supermemory document (`fact-<id>`), so the profile and search
  * see it, and switching vendors never starts from zero. Each finished
  * exchange goes in as its own conversation document, which is what the
@@ -139,7 +139,7 @@ export class SupermemoryMemory implements Memory {
   private sync(): void {
     for (const { op } of this.local.sql.exec("SELECT op FROM supermemory_deletes").toArray()) this.retryDelete(String(op));
     const unsynced = this.local.sql.exec(
-      "SELECT id, kind, text FROM facts WHERE id NOT IN (SELECT fact FROM supermemory_facts) ORDER BY id").toArray();
+      "SELECT id, kind, text FROM facts WHERE from_note = 0 AND id NOT IN (SELECT fact FROM supermemory_facts) ORDER BY id").toArray();
     for (const fact of unsynced) {
       const id = Number(fact.id);
       if (this.sending.has(id) || passportFromFact(String(fact.text))) continue;
@@ -203,7 +203,7 @@ export class SupermemoryMemory implements Memory {
       return gone;
     }
     for (let i = 0; i < gone.length; i += 100) this.delete("/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
-    for (const fact of gone) if (!passportFromFact(fact.text)) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
+    for (const fact of gone) if (!fact.fromNote && !passportFromFact(fact.text)) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
     this.dropExchanges(gone.map((fact) => fact.text), gone.map((fact) => fact.id));
     return gone;
   }

@@ -396,7 +396,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -954,6 +954,7 @@ test("V-04: while DEVICE_KEYS asks for it, a socket that didn't prove its device
       { type: "apps.disconnect", id: "s9", slug: "gmail" },
       { type: "memory.forget", id: "s10", ids: "all" },
       { type: "memory.update", id: "s11", fact: "f1", text: "x" },
+      { type: "memory.remember", id: "s17", text: "A selected fact" },
       { type: "history.delete", id: "s12" },
       { type: "tasks.create", id: "s13", task: { title: "x" } },
       { type: "tasks.complete", id: "s14", task: { id: "t1" }, done: true },
@@ -1063,6 +1064,68 @@ test("a Linear due date ends at midnight in the home's time zone, not UTC's", as
   const tokyo = await new Feed(memorySql(), () => {}, () => at).get(["linear"], run, undefined, "Asia/Tokyo");
   assert.deepEqual(tokyo.items.map((item) => [item.kind, item.due_at]), [["due", Date.UTC(2026, 10, 26, 14, 59, 59)]]);
   assert.deepEqual(asked, [{ assignee_id: "LME", first: 50 }, { assignee_id: "LME", first: 50 }]);
+});
+
+test("memory.remember is advertised to the Mac and saves a single excerpt even with learning off", async () => {
+  const { say, sent, sql } = home();
+  await say({ type: "hello", device: "mac", tools: [] });
+  const features = sent.find((message) => message.type === "features")?.types;
+  await say({ type: "memory.learning", id: "off", on: false });
+  sent.length = 0;
+  await say({ type: "memory.remember", id: "save", text: "  Blue\t tiles\non   Fridays  " });
+  const receipt = sent.pop();
+  assert.equal(receipt?.remembered, "fact-1");
+  assert.ok(features.includes("memory.remember"));
+  const fact = { id: "fact-1", kind: "note", text: "Blue tiles on Fridays", at: receipt.facts[0].at, source: "saved", fromNote: true };
+  assert.deepEqual(receipt, { type: "memory", id: "save", remembered: fact.id, learning: false, facts: [fact] });
+  await say({ type: "memory.remember", id: "repeat", text: "blue tiles on FRIDAYS" });
+  assert.equal(sent.pop().remembered, fact.id);
+  await say({ type: "memory.update", id: "edit", fact: fact.id, text: "Green tiles on Fridays" });
+  const edit = sent.pop();
+  assert.equal(edit.facts.length, 1);
+  assert.equal(edit.facts[0].fromNote, true);
+  assert.equal(edit.facts[0].text, "Green tiles on Fridays");
+  assert.ok(!("remembered" in edit));
+  await say({ type: "memory.list", id: "search", query: "green" });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "search", learning: false, facts: edit.facts });
+  assert.deepEqual(await new SqlMemory(sql).list("", 10), edit.facts);
+  await say({ type: "memory.forget", id: "forget", ids: [edit.facts[0].id] });
+  assert.deepEqual(sent.pop(), { type: "memory", id: "forget", learning: false, facts: [], forgotten: 1 });
+});
+
+test("memory.remember refuses malformed, overlong or private selections without a write or receipt", async () => {
+  const { say, sent, sql } = home();
+  const exact = "🍋".repeat(250);
+  for (const fields of [
+    ...[undefined, null, false, 42, ["tiles"], "", " \t\n ", exact + "a", "left\0right", "\ud83c", "A door\ncode", "Passport country for travel: CA"].map((text) => ({ text })),
+    { text: "One tile", noteId: "local", title: "Draft", body: "Other words" },
+    { text: "One tile", id: "" }, { text: "One tile", id: 123 },
+  ]) {
+    await say({ type: "memory.remember", id: "bad", ...fields });
+    const reply = sent.pop();
+    assert.equal(reply?.type, "error");
+    assert.ok(!("remembered" in reply));
+  }
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray(), []);
+  await say({ type: "memory.remember", id: "exact", text: exact });
+  assert.equal(sent.pop().facts[0].text, exact);
+  await say({ type: "memory.update", id: "long-edit", fact: "fact-1", text: exact + "a" });
+  assert.equal(sent.pop().type, "error");
+  assert.deepEqual(sql.exec("SELECT text FROM facts").toArray().map((row) => row.text), [exact]);
+});
+
+test("memory.remember never sends a receipt when the refresh after a write fails", async () => {
+  const { instance, sent, say, sql } = home();
+  const facts = (instance as unknown as { facts: SqlMemory }).facts;
+  facts.list = async () => { throw new Error("Private excerpt"); };
+  await say({ type: "memory.remember", id: "unconfirmed", text: "Private excerpt" });
+  assert.equal(sql.exec("SELECT id FROM facts").toArray().length, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, "error");
+  assert.equal(sent[0].id, "unconfirmed");
+  assert.ok(!("remembered" in sent[0]));
+  assert.match(sent[0].error, /Check whether it went through/);
+  assert.doesNotMatch(sent[0].error, /Private excerpt/);
 });
 
 test("the Memory page lists, searches, edits and forgets facts, and a forget leaves the chat too", async () => {
@@ -2324,7 +2387,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();

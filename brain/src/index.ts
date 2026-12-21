@@ -40,7 +40,7 @@ import { actionFailed, windowFailure } from "./failure.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
 import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
-import { itemText, type Memory, mentionsForgotten, SECRETS, SqlMemory } from "./memory.ts";
+import { itemText, type Memory, mentionsForgotten, saved, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { messagingNote } from "./tools/messages.ts";
@@ -234,6 +234,7 @@ type Inbound =
   | { type: "place.mac"; place: unknown }
   | ConfirmAnswer
   | { type: "memory.list"; id: string; query?: string; limit?: number }
+  | { type: "memory.remember"; id: string; text: string }
   | { type: "memory.update"; id: string; fact: string; text: string }
   | { type: "memory.forget"; id: string; ids?: string[] | "all"; about?: string }
   | { type: "memory.learning"; id: string; on: boolean }
@@ -610,7 +611,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo"];
+const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
@@ -2944,6 +2945,7 @@ export class Home extends DurableObject<Env> {
       case "place.set":
       case "confirm.answer":
       case "memory.list":
+      case "memory.remember":
       case "memory.update":
       case "memory.forget":
       case "memory.learning":
@@ -3537,16 +3539,26 @@ export class Home extends DurableObject<Env> {
       }
       case "memory.list":
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home, String(message.query ?? ""), Number(message.limit) || MEMORY_PAGE)) });
+      case "memory.remember":
       case "memory.update": {
-        const text = String(message.text ?? "").trim();
-        if (!text) return send({ type: "error", id: message.id, error: "Say what it should remember." });
+        if (message.type === "memory.remember") {
+          if (typeof message.id !== "string" || !message.id.trim()) return send({ type: "error", error: "Missing memory request ID." });
+          if (Object.keys(message).some((key) => !["type", "id", "text"].includes(key))) return send({ type: "error", id: message.id, error: "Send only the selected text." });
+        }
+        const text = typeof message.text === "string" ? message.text.trim().replace(/\s+/g, " ") : "";
+        if (!text || /[\0\u0085\ud800-\udfff]/u.test(text)) return send({ type: "error", id: message.id, error: "Say what it should remember." });
         if (SECRETS.test(text)) return send({ type: "error", id: message.id, error: "Remy doesn't remember passwords, codes or card numbers." });
         const memory = this.memoryFor(home);
-        const id = String(message.fact ?? "");
+        const id = message.type === "memory.update" ? String(message.fact ?? "") : "";
         const number = /^fact-(\d+)$/.exec(id)?.[1];
         const fact = number ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).find((saved) => saved.id === Number(number)) : undefined;
         if (number && !fact) return send({ type: "error", id: message.id, error: "That memory has gone; refresh the page." });
         if (passportInput(text) || (fact && passportInput(fact.text))) return send({ type: "error", id: message.id, error: "To save or change your passport country, say “Remember my passport country is [country].” Remy doesn't save passport numbers." });
+        if ((message.type === "memory.remember" || fact?.fromNote) && message.text.length > 500) return send({ type: "error", id: message.id, error: "Choose up to 500 characters to remember." });
+        if (message.type === "memory.remember") {
+          const excerpt = await this.facts.remember(text, "note", [], { fromNote: true });
+          return send({ type: "memory", id: message.id, remembered: saved(excerpt).id, ...(await this.memoryNow(home)) });
+        }
         if (fact) {
           await memory.remember(text, fact.kind, [fact.id]);
         } else {
