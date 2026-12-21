@@ -1,0 +1,153 @@
+export type Permission = "ask" | "edit" | "auto"
+export type EngineState = "missing" | "signedOut" | "ready" | "limit" | "unavailable"
+export type CodeFolder = { id: string; name: string; path: string; mode: Permission; branch: string }
+export type CodeThread = {
+  id: string
+  folderId: string
+  title: string
+  branch: string
+  status: "starting" | "running" | "waiting" | "stopping" | "interrupted" | "completed" | "failed"
+  turnId?: string
+  steps: { kind: "user" | "assistant" | "tool" | "notice"; text: string }[]
+  approval?: { id: string; kind: "command" | "file"; detail: string }
+  diff?: string
+  baseline?: string
+  context?: string
+  error?: string
+}
+export type CodeSnapshot = {
+  folders: CodeFolder[]
+  threads: CodeThread[]
+  codex: EngineState
+  claude: EngineState
+  modes: Permission[]
+  revision: number
+  offline?: boolean
+  open?: { threadId?: string; draft?: string; nonce: number }
+}
+export type CodeCommand =
+  | { type: "chooseFolder" }
+  | { type: "mode"; folderId: string; mode: Permission }
+  | { type: "send"; folderId: string; threadId?: string; text: string; context?: string }
+  | { type: "stop"; threadId: string }
+  | { type: "answer"; threadId: string; approvalId: string; allow: boolean }
+  | { type: "refresh" }
+  | { type: "forget"; threadId: string }
+  | { type: "review"; threadId: string }
+export type CodeClient = {
+  handoff?: { nonce: number; folderId?: string; text: string }
+  getSnapshot(): CodeSnapshot
+  subscribe(listener: () => void): () => void
+  send(command: CodeCommand): Promise<void>
+  consumeOpen(): void
+}
+
+type Request = { command: CodeCommand; revision: number; turnId?: string }
+type Post = (request: Request) => Promise<CodeSnapshot & { rejection?: string }>
+type Home = { state: object; subscribe(listener: () => void): () => void }
+
+const nativeCode = () => (window.webkit?.messageHandlers as { remyCode?: { postMessage: Post } } | undefined)?.remyCode
+
+function nativePost(request: Request) {
+  const handler = nativeCode()
+  if (!handler) throw new Error("Code isn’t connected on this Mac.")
+  return handler.postMessage(request)
+}
+
+const disconnected: CodeSnapshot = {
+  folders: [], threads: [], revision: -1, modes: [], claude: "unavailable", codex: "unavailable", offline: true,
+}
+
+export class LocalCode implements CodeClient {
+  handoff?: CodeClient["handoff"]
+  private state = disconnected
+  private listeners = new Set<() => void>()
+  private nonce = 0
+  private post: Post
+  private home?: Home
+  private generation?: unknown
+  private awaitingRefresh = false
+
+  constructor(post: Post = nativePost) {
+    this.post = post
+  }
+
+  getSnapshot = () => this.state
+  connected = () => this.post !== nativePost || Boolean(nativeCode())
+  bindHome(home: Home) {
+    const sync = () => {
+      const generation = "homeGeneration" in home.state ? home.state.homeGeneration : undefined
+      if (home === this.home && generation === this.generation) return
+      this.home = home
+      this.generation = generation
+      this.handoff = undefined
+      this.awaitingRefresh = true
+      this.update(disconnected)
+    }
+    sync()
+    return home.subscribe(sync)
+  }
+
+  subscribe = (listener: () => void) => {
+    const first = this.listeners.size === 0
+    this.listeners.add(listener)
+    if (first) void this.send({ type: "refresh" }).catch(() => {})
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private update(state: CodeSnapshot) {
+    this.state = state
+    this.listeners.forEach(listener => listener())
+  }
+
+  openThread(threadId: string) {
+    this.update({ ...this.state, open: { threadId, nonce: ++this.nonce } })
+  }
+
+  openDraft(draft: string) {
+    this.update({ ...this.state, open: { draft, nonce: ++this.nonce } })
+  }
+
+  consumeOpen = () => {
+    if (this.state.open) this.update({ ...this.state, open: undefined })
+  }
+
+  receive(snapshot: CodeSnapshot) {
+    if (!this.awaitingRefresh && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
+  }
+
+  send = async (command: CodeCommand) => {
+    const { home, generation } = this
+    const current = () => home === this.home && generation === this.generation
+    const { revision, threads } = this.state
+    const thread = "threadId" in command ? threads.find(t => t.id === command.threadId) : undefined
+    const turnId = thread?.turnId
+    const canStop = command.type === "stop" && thread && turnId && ["starting", "running", "waiting", "stopping"].includes(thread.status)
+    if (command.type !== "refresh" && !canStop && this.state.offline) throw new Error("Refresh Code first.")
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let result: Awaited<ReturnType<Post>>
+    try {
+      result = await Promise.race([
+        this.post({ command, revision, ...(turnId && { turnId }) }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("No reply. Refresh to check the result.")), 120_000)
+        }),
+      ])
+    } catch (error) {
+      if (current() && this.state.revision === revision && !this.state.offline) this.update({ ...this.state, offline: true })
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+    if (!current()) throw new Error("Home changed.")
+    const { rejection, ...snapshot } = result
+    if (command.type === "refresh" && !rejection) this.awaitingRefresh = false
+    this.receive(snapshot)
+    if (rejection) throw new Error(rejection)
+  }
+}
+
+export const codeClient = new LocalCode()
+if (typeof window !== "undefined") {
+  window.addEventListener("remy:code", event => codeClient.receive((event as CustomEvent<CodeSnapshot>).detail))
+}

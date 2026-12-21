@@ -18,3 +18,10 @@ The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`,
 
 - Home keeps its React Bits Dither (`src/vendor/reactbits`), Motion 14.14.0 (MIT), shadcn/ui (MIT), Radix UI 1.8.1 (MIT) and Lucide React 1.79.0 (ISC) for the shared background, motion, accessible controls and icons.
 - Six fixed, offline SVGs generated with DiceBear Core and Bottts 9.4.3 (MIT code, Pablo Stanley’s Bottts artwork free for personal and commercial use; notice in `nodes/mac/Home/src/assets/bots/LICENSE`). No avatar service, user identifiers or runtime dependency.
+
+# Remy Home · Code
+
+- `@codemirror/merge` 6.13.0, `@codemirror/state` 6.7.6 and `@codemirror/view` 6.44.3 (MIT) render a read-only unified review of each supplied hunk. Loaded only on opening a populated Changes pane. No editor actions, source-file reads, or language downloads.
+- `diff` 9.0.0 (BSD-3-Clause) parses the supplied unified Git patch, including file metadata and hunk boundaries. Raw text stays available for verification and for unsupported or large patches.
+- [Bundled notices](../nodes/mac/Home/public/code-notices.txt) include these packages and the CodeMirror runtime dependencies.
+- Reused Home's existing Radix Popover and AlertDialog controls, Lucide icons, BoardUI `StatusDot` and the shell's React Bits dither. The development gallery uses the same dither with synthetic data; it is not a production entry point.
