@@ -24,7 +24,7 @@ const at = now - 23 * 86_400_000
 const event = { calendar: "work", id: "r", title: "Design review", start: now + 40 * 60_000, end: now + 60 * 60_000 }
 const calendar = {
   calendars: [{ id: "work", name: "Work", source: "remy", shown: true, writable: true, color: "#4671cc" }],
-  events: [event], from: now - 14 * 3_600_000, to: now + 10 * 3_600_000, loading: false, checked: true,
+  events: [event], from: now - 14 * 3_600_000, to: now + 10 * 3_600_000, loading: false, checkedAt: now, incomplete: [] as string[],
 }
 const waiting = { id: "old", title: "Missing access", at, app: "gmail", kind: "waiting" as const }
 const reply = { id: "a", title: "Is this ready?", app: "gmail", at, kind: "reply" as const, draft: "Have a look at the latest version." }
@@ -152,7 +152,7 @@ it.each(["apps", "feed"])("holds automatic drafts, bulk drafts and triage keys u
 
 it("names the next commitment without promising free time or projecting a stale day", () => {
   expect(show().querySelector(".day-gap")?.textContent).toContain("min until Design review")
-  for (const state of [{ stale: { calendar: at } }, { errors: { "load-calendar": "Timed out" } }, { calendar: { ...calendar, loading: true } }]) {
+  for (const state of [{ stale: { calendar: at } }, { errors: { "load-calendar": "Timed out" } }, { calendar: { ...calendar, loading: true } }, { calendar: { ...calendar, checkedAt: undefined } }, { calendar: { ...calendar, incomplete: ["Google Calendar"] } }]) {
     expect(show(state).querySelector(".day-gap")).toBeNull()
   }
 })
