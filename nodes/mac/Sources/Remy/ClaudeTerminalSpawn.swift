@@ -31,7 +31,8 @@ enum ClaudeSpawn {
     }
 
     /// Spawns the trampoline in a new session on a new terminal, disclaiming
-    /// responsibility for it. Refuses rather than start Claude under Remy's grants.
+    /// responsibility for it, and checks macOS took the disclaim. Refuses rather
+    /// than start Claude under Remy's grants.
     static func start(_ launch: ClaudeLaunch, trampoline: URL, size: winsize) throws -> Child {
         guard let symbol = symbol("responsibility_spawnattrs_setdisclaim") else { throw TerminalRefusal.launch }
         let disclaim = unsafeBitCast(symbol, to: Disclaim.self)
@@ -69,6 +70,13 @@ enum ClaudeSpawn {
                   withCStrings(launch.environment) { envp in posix_spawn(&pid, trampoline.path, &actions, &attributes, argv, envp) }
               }) == 0, pid > 0
         else {
+            close(master)
+            throw TerminalRefusal.launch
+        }
+        guard responsible(for: pid) == pid else {
+            kill(pid, SIGKILL)
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) == -1, errno == EINTR {}
             close(master)
             throw TerminalRefusal.launch
         }

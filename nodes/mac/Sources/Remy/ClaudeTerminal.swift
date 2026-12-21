@@ -27,6 +27,8 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, 
         var monitor: DispatchSourceProcess?
         var window: NSWindow?
         var exited = false
+        /// Once Claude is reaped and its group empty, its IDs may be reused: never signal them again.
+        var vacant = false
         var announced = false
         var stopping: Task<Bool, Never>?
 
@@ -109,7 +111,8 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, TerminalViewDelegate, 
 
     /// True once Claude has been reaped and nothing it started is left in its process group.
     private func confirm(_ session: Session) -> Bool {
-        exited(session) && Self.vacant(session.pid)
+        if !session.vacant { session.vacant = exited(session) && Self.vacant(session.pid) }
+        return session.vacant
     }
 
     private func exited(_ session: Session) -> Bool {
