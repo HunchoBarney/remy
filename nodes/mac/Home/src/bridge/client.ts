@@ -1230,7 +1230,7 @@ export class RemyClient {
     this.send({ type: "did.get", ...(earlier ? { before: this.state.did?.items.at(-1)?.at } : {}) }, target)
   }
 
-  /** A page replaces what it covers, so a row the brain dropped goes; a push adds to it. */
+  /** A page replaces what it covers, so a row the brain dropped goes; a push adds to it. Older rows stay only when the page reaches them, so none between is missed. */
   private receiveDid(message: Extract<Inbound, { type: "did" }>) {
     const { did } = this.state
     const target = message.id && this.pending.get(message.id)
@@ -1242,8 +1242,8 @@ export class RemyClient {
     if (!message.id) return did ? this.set({ did: { ...did, items: byTime([...items, ...kept]) } }) : undefined
     if (target === "earlier-did") return this.set({ did: { items: byTime([...kept, ...items]), more: message.more === true } })
     if (target !== "load-did") return
-    const last = items.at(-1)?.at ?? 0
-    const older = message.more ? kept.filter(({ at }) => at < last) : []
+    const last = items.at(-1)
+    const older = message.more && did?.items.some(({ id }) => id === last?.id) ? kept.filter(({ at }) => at < last!.at) : []
     this.set({ did: { items: byTime([...items, ...older]), more: older.length ? did!.more : message.more === true } })
   }
 

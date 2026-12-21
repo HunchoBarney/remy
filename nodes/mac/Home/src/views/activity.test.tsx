@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { ActivityItem, Did, Inbound, Outbound } from "@/bridge/types"
 import { SinceYouLooked } from "@/components/since-you-looked"
@@ -43,6 +43,14 @@ const NOW = Date.now()
 const did = (id: string, ago: number, extra: Partial<Did> = {}): Did => ({ id, at: NOW - ago, agent: "remy", app: "gmail", text: `Row ${id}`, state: "done", ...extra })
 const item = (id: string, ago: number, extra: Partial<ActivityItem> = {}): ActivityItem => ({ id, at: NOW - ago, app: "Calendar", text: `Receipt ${id}`, undoable: false, ...extra })
 
+/** Its rows load with the first record shown; after that they draw at once. */
+beforeAll(async () => {
+  const { answer, lines } = mount(<Activity />)
+  answer([did("first", 1)])
+  await act(() => vi.waitFor(() => expect(lines()).toEqual(["Row first"])))
+  unmounts.splice(0).forEach((unmount) => unmount())
+})
+
 describe("Activity from the brain's record", () => {
   it("shows the record with what only the Mac did, and nothing twice", () => {
     const { say, asked, answer, lines } = mount(<Activity />)
@@ -81,6 +89,20 @@ describe("Activity from the brain's record", () => {
     expect(asked()).toHaveLength(2)
     answer([did("c", 1), did("a", 5)])
     expect(lines()).toEqual(["Row c", "Row a"])
+  })
+
+  it("keeps older rows after a reconnect only when nothing between is missing", () => {
+    const { say, asked, answer, press, lines } = mount(<Activity />)
+    const reconnect = () => { say({ type: "connection", state: "offline" }); say({ type: "connection", state: "online" }) }
+    answer([did("b", 5), did("a", 9)])
+    reconnect()
+    answer([did("c", 3), did("b", 5)], true)
+    expect(lines()).toEqual(["Row c", "Row b", "Row a"])
+    reconnect()
+    answer([did("f", 1), did("e", 2)], true)
+    expect(lines()).toEqual(["Row f", "Row e"])
+    press("Show earlier")
+    expect(asked().at(-1)).toMatchObject({ before: NOW - 2 })
   })
 
   it("keeps the reason until he opens the row", () => {

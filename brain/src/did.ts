@@ -174,7 +174,9 @@ const ACTIONS: Record<string, string> = {
 };
 /** Words in a tool's name that say nothing to a person. */
 const FILLER = new Set(["A", "AN", "THE", "NEW", "API", "V1", "V2", "V3", "BY", "ID", "LINEAR", "GITHUB", "NOTION", "TODOIST", "FOR", "AUTHENTICATED", "USER"]);
-const TITLES = ["title", "summary", "name", "subject", "content", "task_name"];
+const TITLES = ["title", "summary", "name", "subject", "task_name"];
+/** Tools whose words are a message to someone, which never go in the record. */
+const WORDS = /MESSAGE|COMMENT|REPLY|CHAT|_DM(?:_|$)|_SMS(?:_|$)/;
 const LINKS = ["htmlLink", "permalink", "webViewLink", "web_url", "html_url", "url"];
 const PLAYBACK = /^SPOTIFY_(START|PAUSE|SKIP|SEEK|SET_PLAYBACK|TOGGLE|SET_REPEAT)/;
 const article = (noun: string) => `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
@@ -195,7 +197,7 @@ export function acted(id: string, action: AppAction, app: App | undefined, resul
   const url = found.flatMap((value) => LINKS.map((key) => value[key])).find((value) => typeof value === "string" && /^https:\/\//.test(value)) as string | undefined;
   const nativeId = found.map((value) => value.identifier ?? value.id).find((value) => typeof value === "string" || typeof value === "number");
   const mail = /^(?:GMAIL|OUTLOOK)_/.test(tool) && /EMAIL|MESSAGE|MAIL|DRAFT|THREAD|REPLY/.test(tool);
-  const title = mail ? undefined : TITLES.map((key) => plain(args[key], 100)).find(Boolean);
+  const title = mail || WORDS.test(tool) ? undefined : [...TITLES, ...(/^TODOIST_.*TASK/.test(tool) ? ["content"] : [])].map((key) => plain(args[key], 100)).find(Boolean);
   const common = { id, app: slug, state };
   if (mail && /SEND|REPLY|FORWARD|DRAFT/.test(tool)) {
     const to = plain(first(args.recipient_email ?? args.to ?? args.to_email ?? args.to_recipients ?? args.recipients), 60);

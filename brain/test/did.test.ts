@@ -227,9 +227,14 @@ test("no line carries a message, a code or an amount", () => {
     acted("1", { tool: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "private words" } }, { slug: "slack", name: "Slack" }, { ok: true }),
     acted("2", { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "dana@example.test", subject: "Quote", body: "private words" } }, { slug: "gmail", name: "Gmail" }, { ok: true }),
     onDevice("r", "messages_send", { chat: "Mom", text: "private words" }, { ok: true }),
+    acted("3", { tool: "DISCORDBOT_CREATE_MESSAGE", arguments: { channel_id: "1", content: "private words" } }, { slug: "discordbot", name: "Discord" }, { ok: true }),
+    acted("4", { tool: "TODOIST_CREATE_COMMENT", arguments: { content: "private words" } }, { slug: "todoist", name: "Todoist" }, { ok: true }),
+    acted("5", { tool: "GOOGLEDOCS_INSERT_TEXT", arguments: { content: "private words" } }, { slug: "googledocs", name: "Google Docs" }, { ok: true }),
+    acted("6", { tool: "TODOIST_CREATE_TASK", arguments: { content: "Buy stamps" } }, { slug: "todoist", name: "Todoist" }, { ok: true }),
   ];
   assert.doesNotMatch(JSON.stringify(rows), /private/);
-  assert.deepEqual(rows.map((row) => row!.text), ["Sent a message in Slack", "Sent an email to dana@example.test", "Sent a text to Mom"]);
+  assert.deepEqual(rows.map((row) => row!.text), ["Sent a message in Slack", "Sent an email to dana@example.test", "Sent a text to Mom",
+    "Created a message in Discord", "Created a comment in Todoist", "Added a text in Google Docs", "Created the to-do “Buy stamps” in Todoist"]);
 });
 
 test("what failed or can't be confirmed never reads as done", () => {
