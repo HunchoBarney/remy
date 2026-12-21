@@ -3826,7 +3826,7 @@ export class Home extends DurableObject<Env> {
       }
       case "feed.detail": {
         const current = this.feed.current();
-        const item = this.feed.item(String(message.item ?? ""), true);
+        const item = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
         if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         const outlook = item.app === "outlook";
         let stillLinked: (() => boolean) | undefined;

@@ -1014,6 +1014,11 @@ export class Feed {
     return true;
   }
 
+  /** The email behind a row of Home's mail list, which keeps what he marked done or snoozed; for reading only. */
+  listed(id: string): Kept | undefined {
+    return recentItem(this.sql, id);
+  }
+
   /** Whether he marked `id` done or snoozed it. */
   hidden(id: string): boolean {
     return this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length > 0;

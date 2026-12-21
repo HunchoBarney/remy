@@ -155,3 +155,19 @@ it("does not let a pre-unlink inventory response enable an old feed after confir
   expect(client.state.apps).toEqual([outlook])
   client.dispose()
 })
+
+it("keeps a removed mailbox out of the mail list when an older answer lands late", () => {
+  const { push, client, feed } = setup()
+  const mail = rows.map(row => ({ ...row, kind: "reply" as const, mail_kind: "person" as const, matters: true }))
+  client.refreshFeed()
+  push({ ...feed(), mail } as Inbound)
+  client.refreshFeed()
+  const late = { ...feed(), mail } as Inbound
+  const remaining = { ...gmail, account: "Remaining", accounts: [gmail.accounts![1]] }
+  push({ type: "apps", apps: [remaining, outlook], removed: { slug: "gmail", key: "connection-0" } })
+  expect(client.state.mail?.map(({ id }) => id)).toEqual(rows.slice(1).map(({ id }) => id))
+  push(late)
+  push({ ...late, id: undefined } as Inbound)
+  expect(client.state.mail?.map(({ id }) => id)).toEqual(rows.slice(1).map(({ id }) => id))
+  client.dispose()
+})

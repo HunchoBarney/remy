@@ -352,7 +352,7 @@ export function Approvals() {
   )
 }
 
-type NeedsYouProps = { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
+type NeedsYouProps = { title?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
 
 export function NeedsYou(props: NeedsYouProps) {
   const { updates } = useRemyState()
@@ -375,7 +375,7 @@ export function NeedsYou(props: NeedsYouProps) {
   )
 }
 
-function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
+function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
@@ -484,7 +484,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
             {main.length > limit && (
               <div className="ml-1.5 flex items-center gap-1">
-                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
+                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => { setMore(!more); onMore?.(!more) }} />
               </div>
             )}
           </div>
