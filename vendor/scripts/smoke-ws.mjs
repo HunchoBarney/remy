@@ -53,6 +53,7 @@ const treeUsage = (rootPid) => {
     } catch {}
   }
   return {
+    pids: mine.map((r) => r.pid),
     processes: mine.length,
     rssMiB: mine.reduce((a, r) => a + r.rssKiB, 0) / 1024,
     cpuSeconds: mine.reduce((a, r) => a + r.cpu, 0),
@@ -128,6 +129,23 @@ console.log(`smoke: ready in ${Date.now() - started} ms on 127.0.0.1:${port}`);
 const unauth = await fetch(`${base}/ws?orchestrationProtocol=2`);
 if (unauth.status !== 401 && unauth.status !== 403) fail(`unauthenticated /ws returned ${unauth.status}`);
 console.log(`smoke: unauthenticated /ws refused with ${unauth.status}`);
+for (const query of ["", "&wsTicket=invalid"]) {
+  const outcome = await new Promise((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?orchestrationProtocol=2${query}`);
+    const timer = setTimeout(() => resolve("no answer in 15 s"), 15_000);
+    socket.onopen = () => {
+      clearTimeout(timer);
+      socket.close();
+      resolve("accepted");
+    };
+    socket.onerror = () => {
+      clearTimeout(timer);
+      resolve("refused");
+    };
+  });
+  if (outcome !== "refused") fail(`WebSocket upgrade with ${query ? "an invalid" : "no"} ticket was ${outcome}`);
+}
+console.log("smoke: WebSocket upgrade without a valid ticket refused");
 
 const tokenRes = await fetch(`${base}/oauth/token`, {
   method: "POST",
@@ -188,10 +206,19 @@ const idle = {
 console.log(`smoke: idle ${JSON.stringify(idle)}`);
 if (process.env.SMOKE_REPORT) writeFileSync(process.env.SMOKE_REPORT, JSON.stringify(idle, null, 2) + "\n");
 
+const helperPids = new Set(treeUsage(child.pid).pids);
+const survivors = () =>
+  execFileSync("ps", ["-A", "-o", "pid=,stat="], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([pid, stat]) => helperPids.has(+pid) && !stat.startsWith("Z"))
+    .map(([pid]) => +pid);
 child.kill("SIGTERM");
 const stopStart = Date.now();
-while (!exited && Date.now() - stopStart < 15_000) await sleep(100);
+while ((!exited || survivors().length > 0) && Date.now() - stopStart < 15_000) await sleep(100);
 if (!exited) fail("server did not exit within 15 s of SIGTERM");
+if (survivors().length > 0) fail(`helper processes ${survivors().join(", ")} outlived SIGTERM by 15 s`);
 console.log(`smoke: server exited ${JSON.stringify(exited)}`);
 rmSync(baseDir, { recursive: true, force: true });
 console.log("smoke: PASS");
