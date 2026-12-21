@@ -67,7 +67,11 @@ export class Link {
       // Node's WebSocket takes headers; the DOM type doesn't know them.
       const socket = new WebSocket(this.options.url, { headers: { authorization: `Bearer ${token}` } } as never);
       const connecting = setTimeout(() => done(), 15_000);
+      let ended = false;
+      // A socket given up on can still report its end later, when the next one is in use.
       const done = () => {
+        if (ended) return;
+        ended = true;
         clearTimeout(connecting);
         clearTimeout(this.timer);
         if (this.socket === socket) this.socket = undefined;
@@ -84,6 +88,7 @@ export class Link {
         }, this.pace === "busy" ? BUSY_PING_MS : IDLE_PING_MS);
       };
       socket.onopen = () => {
+        if (ended) return;
         opened = true;
         clearTimeout(connecting);
         this.socket = socket;
@@ -91,6 +96,7 @@ export class Link {
         this.beat();
       };
       socket.onmessage = ({ data }) => {
+        if (ended) return;
         if (data === "pong") return this.beat();
         let message: Down;
         try { message = JSON.parse(String(data)); } catch { return; }

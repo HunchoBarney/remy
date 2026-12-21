@@ -5,7 +5,7 @@ import type { Engine } from "../src/engine.ts";
 import { run } from "../src/proc.ts";
 
 export type Step =
-  | { write: string; text: string }
+  | { write: string; text: string; times?: number }
   | { sh: string }
   | { wait: number }
   | { text: string }
@@ -23,7 +23,7 @@ export const scripted: Engine = {
       signal.throwIfAborted();
       if ("write" in step) {
         mkdirSync(dirname(join(cwd, step.write)), { recursive: true });
-        writeFileSync(join(cwd, step.write), step.text);
+        writeFileSync(join(cwd, step.write), step.text.repeat(step.times ?? 1));
         emit("step", { title: `Edited ${step.write}` });
       } else if ("sh" in step) {
         emit("step", { title: "Running a command" });

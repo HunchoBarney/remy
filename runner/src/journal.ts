@@ -15,11 +15,7 @@ interface Saved {
   from?: string;
   commit?: string;
   pushed?: string;
-  /** Answers already given, by command key. */
-  answers: Record<string, unknown>;
 }
-
-const ANSWERS_KEPT = 200;
 
 /** One run on disk: `run.json` for where it stands and `events.jsonl`, which is written before an event is sent. */
 export class Journal {
@@ -33,7 +29,7 @@ export class Journal {
   }
 
   static create(root: string, spec: RunSpec): Journal {
-    const journal = new Journal(join(root, spec.runId), { spec, state: "queued", seen: 0, attempts: 0, answers: {} });
+    const journal = new Journal(join(root, spec.runId), { spec, state: "queued", seen: 0, attempts: 0 });
     mkdirSync(join(journal.dir, "logs"), { recursive: true, mode: 0o700 });
     journal.save();
     return journal;
@@ -72,15 +68,8 @@ export class Journal {
     return event;
   }
 
-  update(change: Partial<Omit<Saved, "spec" | "answers">>): void {
+  update(change: Partial<Omit<Saved, "spec">>): void {
     Object.assign(this.saved, change);
-    this.save();
-  }
-
-  remember(key: string, answer: unknown): void {
-    this.saved.answers[key] = answer;
-    const keys = Object.keys(this.saved.answers);
-    for (const old of keys.slice(0, Math.max(0, keys.length - ANSWERS_KEPT))) delete this.saved.answers[old];
     this.save();
   }
 
@@ -92,7 +81,7 @@ export class Journal {
 }
 
 /** Never leaves half a file behind. */
-function replace(file: string, text: string): void {
+export function replace(file: string, text: string): void {
   writeFileSync(`${file}.next`, text, { mode: 0o600 });
   renameSync(`${file}.next`, file);
 }

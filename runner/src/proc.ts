@@ -16,6 +16,8 @@ export interface RunOptions {
   as?: Identity;
   /** Everything it printed goes here, cut at 16 MiB. */
   log?: string;
+  /** Keeps this much from the start of its output. Without it, the last 64 KiB are kept. */
+  first?: number;
 }
 export interface Ran { code: number | null; ms: number; out: string; err: string }
 
@@ -39,7 +41,9 @@ export function run(command: string | [string, ...string[]], options: RunOptions
     let written = 0;
     const kept = { out: "", err: "" };
     const read = (which: "out" | "err") => (chunk: Buffer) => {
-      kept[which] = (kept[which] + chunk.toString("utf8")).slice(-KEEP);
+      if (which === "out" && options.first !== undefined) {
+        if (kept.out.length < options.first) kept.out = (kept.out + chunk.toString("utf8")).slice(0, options.first);
+      } else kept[which] = (kept[which] + chunk.toString("utf8")).slice(-KEEP);
       if (log && written < LOG_LIMIT) log.write(chunk.subarray(0, LOG_LIMIT - written));
       written += chunk.length;
     };
@@ -91,30 +95,36 @@ export async function endGroup(pid: number | undefined, graceMs = 2_000): Promis
 }
 
 /**
- * Processes carrying a run's mark, wherever they moved in the tree: a daemon that left its group still has the
- * environment it was started with. Linux only; elsewhere undefined, which means "can't tell".
+ * Kills whatever still carries a run's mark, wherever it moved in the process tree: a daemon that left its group still
+ * has the environment it was started with. True once none is left. False if one won't die, or if one that runs as
+ * `uid` hides its environment. Only Linux shows this, so elsewhere it is always true.
  */
-export function marked(runId: string): number[] | undefined {
-  if (process.platform !== "linux") return undefined;
+export async function sweep(runId: string, uid?: number): Promise<boolean> {
+  if (process.platform !== "linux") return true;
+  for (let i = 0; i < 40; i++) {
+    const { found, hidden } = marked(runId, uid);
+    if (!found.length) return !hidden;
+    for (const pid of found) try { process.kill(pid, "SIGKILL"); } catch {}
+    await sleep(25);
+  }
+  return false;
+}
+
+function marked(runId: string, uid?: number): { found: number[]; hidden: boolean } {
   const found: number[] = [];
+  let hidden = false;
   for (const name of readdirSync("/proc")) {
     const pid = Number(name);
     if (!Number.isInteger(pid) || pid === process.pid) continue;
     try {
-      if (!readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(`${RUN_MARK}=${runId}`)) continue;
-      if (!/^State:\s+[ZX]/m.test(readFileSync(`/proc/${pid}/status`, "latin1"))) found.push(pid);
+      const status = readFileSync(`/proc/${pid}/status`, "latin1");
+      if (/^State:\s+[ZX]/m.test(status)) continue;
+      try {
+        if (readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(`${RUN_MARK}=${runId}`)) found.push(pid);
+      } catch (error) {
+        if (uid !== undefined && (error as NodeJS.ErrnoException).code === "EACCES" && Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]) === uid) hidden = true;
+      }
     } catch {}
   }
-  return found;
-}
-
-/** Kills whatever still carries the run's mark. Returns the processes that would not die. */
-export async function sweep(runId: string): Promise<number[]> {
-  for (let i = 0; i < 40; i++) {
-    const left = marked(runId);
-    if (!left?.length) return [];
-    for (const pid of left) try { process.kill(pid, "SIGKILL"); } catch {}
-    await sleep(25);
-  }
-  return marked(runId) ?? [];
+  return { found, hidden };
 }

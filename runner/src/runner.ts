@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Engine } from "./engine.ts";
-import { Journal } from "./journal.ts";
+import { Journal, replace } from "./journal.ts";
 import { Link, type LinkOptions } from "./link.ts";
 import { type Identity, run, RUN_MARK, sweep } from "./proc.ts";
 import {
-  checkRunId, checkSpec, type Command, type Down, ENDED, type EventKind, PROTOCOL, RunnerError, type RunnerInfo, type RunSpec, type RunState,
+  checkRunId, checkSpec, type Command, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, RunnerError, type RunnerInfo, type RunSpec, type RunState,
 } from "./protocol.ts";
 import { type Author, Workspaces } from "./workspace.ts";
 
@@ -25,6 +25,9 @@ export interface RunnerOptions {
 const ATTEMPTS = 3;
 const READ_LIMIT = 512 * 1024;
 const CLOSED_KEPT = 2_000;
+const ANSWERS_KEPT = 1_000;
+
+type Answer = { result: unknown } | { error: { code: ErrorCode; message: string } };
 
 class Stopped extends Error {
   readonly why: "stop" | "time" | "exit";
@@ -41,6 +44,8 @@ interface Live {
   heard?: (text: string) => void;
   /** Messages that came before the engine could take them. */
   waiting: string[];
+  /** The last runner process left it unfinished, so its processes may have outlived that one. */
+  recovered: boolean;
 }
 
 /** Takes runs from the Brain, does each in its own worktree and process group, and reports them. */
@@ -49,7 +54,9 @@ export class Runner {
   private readonly runs = new Map<string, Journal>();
   private readonly live = new Map<string, Live>();
   private readonly queue: Live[] = [];
-  private readonly answering = new Map<string, Promise<unknown>>();
+  /** Answers given, refusals too, by command key. */
+  private readonly answers: Map<string, Answer>;
+  private readonly answering = new Map<string, Promise<Answer>>();
   private readonly workspaces: Workspaces;
   private readonly link: Link;
   private readonly closedRuns: string[];
@@ -62,8 +69,9 @@ export class Runner {
     this.options = options;
     mkdirSync(options.root, { recursive: true, mode: options.as ? 0o711 : 0o700 });
     this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, author: options.author, env: options.env, as: options.as });
-    const closed = join(options.root, "closed.json");
-    this.closedRuns = existsSync(closed) ? JSON.parse(readFileSync(closed, "utf8")) : [];
+    const kept = (name: string) => (existsSync(join(options.root, name)) ? JSON.parse(readFileSync(join(options.root, name), "utf8")) : []);
+    this.closedRuns = kept("closed.json");
+    this.answers = new Map(kept("answers.json"));
     for (const journal of Journal.open(join(options.root, "runs"))) this.runs.set(journal.id, journal);
     this.link = new Link(options.link, {
       hello: () => {
@@ -76,7 +84,11 @@ export class Runner {
       receive: (message) => this.receive(message),
       active: () => this.live.size > 0 || [...this.runs.values()].some((run) => run.saved.seen < run.seq),
     });
-    for (const journal of this.runs.values()) if (!journal.ended) void this.recover(journal);
+    for (const journal of this.runs.values()) {
+      if (journal.ended) continue;
+      this.state(journal, "queued", { reason: "The runner restarted." });
+      this.begin(journal, true);
+    }
   }
 
   /** Stops taking work and ends what is running here. The runs carry on when the runner starts again. */
@@ -107,23 +119,32 @@ export class Runner {
   }
 
   private async answer(command: Command): Promise<void> {
-    const known = this.runs.get(command.params?.runId)?.saved.answers[command.key];
-    try {
-      if (typeof command.key !== "string" || !command.key || command.key.length > 200) throw new RunnerError("invalid", "Bad key.");
+    const { key } = command;
+    if (typeof key !== "string" || !key || key.length > 200) return;
+    let answer = this.answers.get(key);
+    if (!answer) {
       // A repeat that arrives while the first is still working waits for the same answer.
-      let answer = this.answering.get(command.key);
-      if (!answer) {
-        answer = known === undefined ? this.perform(command) : Promise.resolve(known);
-        this.answering.set(command.key, answer);
-        void answer.catch(() => {}).finally(() => this.answering.delete(command.key));
+      let working = this.answering.get(key);
+      if (!working) {
+        working = this.perform(command).then((result) => ({ result }), (error: Error) => ({
+          error: { code: error instanceof RunnerError ? error.code : "failed", message: String(error?.message ?? error) },
+        }));
+        this.answering.set(key, working);
       }
-      const result = await answer;
-      if (known === undefined && command.method !== "run.read") this.runs.get(command.params.runId)?.remember(command.key, result);
-      this.link.send({ type: "reply", key: command.key, result });
-    } catch (error) {
-      const { code, message } = error instanceof RunnerError ? error : { code: "failed" as const, message: String((error as Error)?.message ?? error) };
-      this.link.send({ type: "reply", key: command.key, error: { code, message } });
+      answer = await working;
+      this.answering.delete(key);
+      if (command.method !== "run.read" && !this.answers.has(key)) this.remember(key, answer);
     }
+    this.link.send({ type: "reply", key, ...answer });
+  }
+
+  private remember(key: string, answer: Answer): void {
+    this.answers.set(key, answer);
+    for (const old of this.answers.keys()) {
+      if (this.answers.size <= ANSWERS_KEPT) break;
+      this.answers.delete(old);
+    }
+    replace(join(this.options.root, "answers.json"), JSON.stringify([...this.answers]));
   }
 
   private async perform(command: Command): Promise<unknown> {
@@ -191,7 +212,7 @@ export class Runner {
       const live = this.live.get(journal.id);
       live?.abort.abort(new Stopped("stop"));
       await live?.finished;
-      return (await sweep(journal.id)).length ? [journal.id] : [];
+      return (await sweep(journal.id, this.options.as?.uid)) ? [] : [journal.id];
     }))).flat();
     return { stopped: unconfirmed.length === 0, unconfirmed };
   }
@@ -200,7 +221,7 @@ export class Runner {
     const cut = (text: string) => ({ text: text.slice(0, READ_LIMIT), truncated: text.length > READ_LIMIT });
     if (params.what === "diff") {
       if (!journal.saved.from || !existsSync(this.workspaces.tree(journal.id))) return cut("");
-      return cut(await this.workspaces.diff(journal.saved.spec, journal.saved.from, AbortSignal.timeout(60_000)));
+      return cut(await this.workspaces.diff(journal.saved.spec, journal.saved.from, READ_LIMIT + 1, AbortSignal.timeout(60_000)));
     }
     const names = ["setup", ...(journal.saved.spec.checks ?? []).map((check) => check.name)];
     if (params.what !== "log" || !names.includes(params.name ?? "")) throw new RunnerError("invalid", "Bad log name.");
@@ -230,7 +251,10 @@ export class Runner {
     const journal = this.find(runId);
     if (this.live.has(journal.id)) return { closed: false, reason: "The run is still working." };
     if (!anyway && journal.saved.seen < journal.seq) return { closed: false, reason: "Some of its events haven't been stored yet." };
-    if (!anyway && journal.saved.commit !== journal.saved.pushed) return { closed: false, reason: "Its work isn't pushed yet." };
+    const { spec, from, pushed } = journal.saved;
+    if (!anyway && spec.access === "write" && from && await this.workspaces.unsaved(spec, pushed ?? from, AbortSignal.timeout(60_000))) {
+      return { closed: false, reason: "Its work isn't pushed yet." };
+    }
     await this.workspaces.remove(journal.saved.spec);
     this.closedRuns.push(journal.id);
     this.closedRuns.splice(0, this.closedRuns.length - CLOSED_KEPT);
@@ -242,21 +266,9 @@ export class Runner {
 
   // One run
 
-  /** Picks up a run the last runner process left unfinished. Its processes may have outlived that one. */
-  private async recover(journal: Journal): Promise<void> {
-    const left = await sweep(journal.id);
-    if (this.closing) return;
-    if (left.length || journal.saved.attempts >= ATTEMPTS) {
-      this.state(journal, "failed", { reason: left.length ? "Processes from before the runner restarted wouldn't stop." : "The runner restarted too many times during this run." });
-      return;
-    }
-    this.state(journal, "queued", { reason: "The runner restarted." });
-    this.begin(journal);
-  }
-
-  private begin(journal: Journal): void {
+  private begin(journal: Journal, recovered = false): void {
     const { promise: finished, resolve: settle } = Promise.withResolvers<void>();
-    const live: Live = { journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [] };
+    const live: Live = { journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered };
     this.live.set(journal.id, live);
     this.queue.push(live);
     live.abort.signal.addEventListener("abort", () => {
@@ -274,8 +286,7 @@ export class Runner {
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
         // Nothing a run started outlives it, however it ended.
-        const left = await sweep(live.journal.id);
-        if (left.length) this.emit(live.journal, "step", { title: `${left.length} of its processes wouldn't stop` });
+        if (!(await sweep(live.journal.id, this.options.as?.uid))) this.emit(live.journal, "step", { title: "Something it started may still be running" });
         this.working--;
         this.end(live, outcome);
         this.next();
@@ -305,9 +316,12 @@ export class Runner {
     const limit = setTimeout(() => abort.abort(new Stopped("time")), (spec.minutes ?? 240) * 60_000);
     const env = { ...this.options.env, [RUN_MARK]: spec.runId };
     const cwd = this.workspaces.tree(spec.runId);
-    journal.update({ attempts: journal.saved.attempts + 1 });
-    this.state(journal, "running");
     try {
+      if (journal.saved.attempts >= ATTEMPTS) throw new Error("The runner restarted too many times during this run.");
+      if (live.recovered && !(await sweep(spec.runId, this.options.as?.uid))) throw new Error("Something from before the runner restarted wouldn't stop.");
+      signal.throwIfAborted();
+      journal.update({ attempts: journal.saved.attempts + 1 });
+      this.state(journal, "running");
       const from = await this.workspaces.prepare(spec, signal);
       if (!journal.saved.from) {
         if (spec.setup) {

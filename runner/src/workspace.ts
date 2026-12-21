@@ -82,14 +82,23 @@ export class Workspaces {
     await this.git(this.tree(spec.runId), ["push", "--quiet", "--no-verify", this.options.remote(spec), `HEAD:refs/heads/${spec.branch}`], signal);
   }
 
-  async diff(spec: RunSpec, from: string, signal: AbortSignal): Promise<string> {
+  /** True if deleting the worktree would lose something that isn't at `delivered`. */
+  async unsaved(spec: RunSpec, delivered: string, signal: AbortSignal): Promise<boolean> {
+    const tree = this.tree(spec.runId);
+    if (!existsSync(join(tree, ".git"))) return false;
+    return (await this.git(tree, ["status", "--porcelain"], signal)).out !== ""
+      || (await this.git(tree, ["rev-parse", "HEAD"], signal)).out.trim() !== delivered;
+  }
+
+  /** The start of the diff, up to `limit` characters. */
+  async diff(spec: RunSpec, from: string, limit: number, signal: AbortSignal): Promise<string> {
     // Includes work not committed yet, and files git doesn't know, without touching the agent's own index.
     const tree = this.tree(spec.runId);
     const index = { GIT_INDEX_FILE: join(this.options.root, "trees", `.${spec.runId}.index`) };
     try {
       await this.git(tree, ["read-tree", "HEAD"], signal, false, index);
       await this.git(tree, ["add", "--all"], signal, false, index);
-      return (await this.git(tree, ["diff", "--cached", "--no-ext-diff", "--no-textconv", from], signal, false, index)).out;
+      return (await this.git(tree, ["diff", "--cached", "--no-ext-diff", "--no-textconv", from], signal, false, index, limit)).out;
     } finally {
       rmSync(index.GIT_INDEX_FILE, { force: true });
     }
@@ -119,9 +128,9 @@ export class Workspaces {
     return join(this.options.root, "repos", `${createHash("sha256").update(spec.repo.toLowerCase()).digest("hex").slice(0, 24)}.git`);
   }
 
-  private async git(cwd: string, args: string[], signal: AbortSignal, mayFail = false, env = {}): Promise<Ran> {
+  private async git(cwd: string, args: string[], signal: AbortSignal, mayFail = false, env = {}, first?: number): Promise<Ran> {
     const ran = await run(["git", ...SAFE, ...args], {
-      cwd, signal, as: this.options.as,
+      cwd, signal, first, as: this.options.as,
       env: { ...this.options.env, ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" },
     });
     if (ran.code !== 0 && !mayFail) throw new Error(`git ${args[0]}: ${ran.err.trim().slice(-500) || `exit ${ran.code}`}`);
