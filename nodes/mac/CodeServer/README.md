@@ -30,7 +30,7 @@ node test/measure-idle.mjs 30   # idle RSS and CPU of the whole process tree
 node test/smoke-helper.mjs <staged-helper>/remy-code-server   # the staged helper, spawned as Swift spawns it
 ```
 
-CI (`.github/workflows/code-server.yml`) runs the `adapter` job on ubuntu-24.04 and macos-26: the vendor install, `vp pack`, then `npm ci`, `npm run typecheck`, `npm run build` and `npm test` here. The `helper` job stages this bundle beside the executable with `--adapter` and runs `test/smoke-helper.mjs` against it.
+CI runs `scripts/check code-server` on ubuntu-24.04 for each pull request, and on macos-26 on main and in batches: it builds the helper as `make app` does, runs `test/smoke-helper.mjs` and the other smoke tests against it, then `npm run typecheck`, `npm run build` and `npm test` here. The same command runs on your machine.
 
 The bundle includes the adapter, effect and the contracts it uses; nothing else is loaded at runtime. `npm run build -- <path>` writes it somewhere else.
 

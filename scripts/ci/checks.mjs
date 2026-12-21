@@ -11,6 +11,11 @@ const home = {
     "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/package.json", "brain/tsconfig.json"],
   cwd: "nodes/mac/Home", node: NODE, install: npm,
 }
+const codeServer = {
+  inputs: ["vendor/", "nodes/mac/CodeServer/", "nodes/mac/Makefile", "nodes/mac/scripts/build-code-server.sh", "scripts/ci/code-server.sh"],
+  node: NODE, cores: 4,
+  steps: [["scripts/ci/code-server.sh"]],
+}
 
 export const checks = {
   brain: {
@@ -67,5 +72,15 @@ export const checks = {
     cwd: "nodes/mac", os: "macos", cores: 8, exclusive: true, buildCache: true,
     needs: { command: "swift", why: "a Mac with Swift 6.3" },
     steps: [["make vendor"], [{ swiftTests: "--force-resolved-versions" }]],
+  },
+  "code-vendor": {
+    inputs: ["vendor/"],
+    node: NODE, cores: 1,
+    steps: [["node vendor/scripts/sync-t3code.mjs --check"]],
+  },
+  "code-server": codeServer,
+  "code-server-mac": {
+    ...codeServer, os: "macos", needs: { command: "swift", why: "a Mac" },
+    afterMerge: "Linux builds and tests the same helper on each pull request",
   },
 }
