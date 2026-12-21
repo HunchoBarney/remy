@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
 import { RemyClient } from "@/bridge/client"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
+import { withBotFixtures } from "@/bridge/mock-bots"
 import { mailScenes } from "@/bridge/mock-mail"
 import { isNative, nativeBridge } from "@/bridge/native"
 import { RemyProvider } from "@/state"
@@ -64,7 +65,7 @@ function PreviewApp({ mock }: { mock: MockBrain }) {
     if (DayPreview) setClockHour(14, 0)
     else setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
-    return new RemyClient(mock)
+    return new RemyClient(withBotFixtures(mock, mode === "empty"))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)

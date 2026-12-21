@@ -1,5 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { toast } from "sonner"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -26,6 +27,8 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  bots?: BotSnapshot
+  waitingOn?: WaitingOn[]
   unavailableFeedDetails: Record<string, UnavailableFeedDetail>
   partial: string[]
   place: Place | null
@@ -331,6 +334,10 @@ export class RemyClient {
     this.refreshOnSignIn = true
     this.closeCalendarGrid()
     this.todayRead = undefined
+    this.botEpoch++
+    this.waitingRevision = -1
+    this.cancelReads("load-feed")
+    this.set({ bots: undefined, waitingOn: undefined })
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -503,6 +510,26 @@ export class RemyClient {
       this.saveTimer = undefined
       this.save()
     }, SAVE_MS)
+  }
+
+  private botEpoch = 0
+  private waitingRevision = -1
+
+  async bots(command?: BotCommand) {
+    if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
+    const epoch = this.botEpoch
+    const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, command ? "bots-change" : "bots-load", "bots")
+    if (!reply || epoch !== this.botEpoch || reply.revision < (this.state.bots?.revision ?? -1)) return
+    const { bots, history, tracking, revision, waitingOn } = reply
+    this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
+    if (command?.op === "tracking" && tracking) this.refreshFeed()
+    return reply
+  }
+
+  private waiting(waitingOn?: WaitingOn[], revision?: number) {
+    if (!waitingOn || revision === undefined || revision < this.waitingRevision) return {}
+    this.waitingRevision = revision
+    return { waitingOn }
   }
 
   write<T extends Inbound["type"]>(message: Write, target: string, reply: T, timeout = ANSWER_MS): Promise<Extract<Inbound, { type: T }> | undefined> {
@@ -1364,6 +1391,7 @@ export class RemyClient {
         if (message.url) this.send({ type: "open", target: message.url })
         return this.set({ link: { name: message.name, error: message.error, url: message.url, at: Date.now() } })
       case "feed": {
+        const requested = message.id && this.pending.get(message.id) === "load-feed"
         if (message.id) this.pending.delete(message.id)
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
@@ -1385,6 +1413,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
+          ...(requested ? this.waiting(message.waitingOn, message.botRevision) : {}),
           unavailableFeedDetails,
           replyEdits,
           partial: list(message.partial, message.items ? [] : s.partial),

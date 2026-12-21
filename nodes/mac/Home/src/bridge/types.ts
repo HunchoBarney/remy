@@ -1,3 +1,6 @@
+import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
+export type { Bot, BotAccess, BotDraft, BotRun, BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
+
 export type Via = "voice" | "typed"
 export type FactKind = "preference" | "person" | "place" | "routine" | "note"
 export type ConfirmKind = "send" | "delete" | "pay" | "other"
@@ -126,6 +129,7 @@ export interface PlanUsage { plan: PlanId; month: string; budget: { cents: numbe
 export interface ScanFrame { scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
 
 export type BrainIn =
+  | ({ type: "bots"; id: string; waitingOn?: WaitingOn[] } & BotSnapshot)
   | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
@@ -140,7 +144,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; id?: string; items?: FeedItem[]; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; id?: string; items?: FeedItem[]; waitingOn?: WaitingOn[]; botRevision?: number; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -182,6 +186,8 @@ export type NodeIn =
 export type Inbound = BrainIn | NodeIn
 
 export type BrainOut =
+  | { type: "bots.get"; id: string }
+  | { type: "bots.change"; id: string; command: BotCommand }
   | { type: "request"; id: string; text: string; via: Via; receipt?: true }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
