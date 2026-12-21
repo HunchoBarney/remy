@@ -14,15 +14,15 @@ export interface Seen { d: Device; known: boolean; online: boolean; runs: Run[];
 const here: Device = { id: "this", kind: "mac", name: "This Mac", this: true, online: true }
 
 export function useDevices(): Seen[] | null {
-  const { devices, connection, loaded, runs, turns } = useRemyState()
+  const { devices, connection, errors, stale, runs, turns } = useRemyState()
   const offline = connection === "offline"
-  if (!loaded.node || (!devices && !offline)) return null
+  if (!devices && !offline) return errors["load-devices"] ? [] : null
   const live = runs.filter(isLive)
   const list = devices ?? [here]
   const orphan = (r: Run) => !list.some((d) => acts(r, d))
   const actions = turns.flatMap((t) => (t.actions ?? []).map((a) => ({ ...a, at: t.at })))
   return list.map((d) => {
-    const known = !offline || Boolean(d.this)
+    const known = Boolean(d.this) || (!offline && !errors["load-devices"] && stale.devices === undefined)
     const online = known && (Boolean(d.this) || d.online === true)
     const mine = online ? live.filter((r) => acts(r, d) || (Boolean(d.this) && orphan(r))) : []
     const stuck = mine.some((r) => r.stuck)

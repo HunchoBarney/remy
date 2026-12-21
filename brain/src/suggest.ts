@@ -18,6 +18,7 @@ export type Kind = "nudge" | "follow_up" | "offer" | "brief";
 export interface Suggestion {
   /** "<rule>:<source>", so one source is suggested at most once. */
   id: string;
+  connection_key?: string;
   kind: Kind;
   rule: { id: string; label: string };
   title: string;
@@ -38,7 +39,7 @@ export interface Suggestion {
   /** A typed card: the facts that matter for this kind of item and the steps one yes performs. */
   card?: TypedCard;
   /** Only a brief has items. */
-  items?: { app: string; title: string; why?: string; url?: string; due_at?: number }[];
+  items?: { app: string; title: string; why?: string; url?: string; due_at?: number; connection_key?: string }[];
   /** The messages behind it, oldest first. */
   source?: Message[];
   /** For an unanswered invite, the calendar event's id, which event.rsvp takes. */
@@ -160,18 +161,22 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
     }
   }
   const unread = new Map<string, FeedItem[]>();
-  for (const item of items) if (item.app === "gmail" && item.kind === "reply" && item.from?.id) unread.set(item.from.id, [...(unread.get(item.from.id) ?? []), item]);
-  for (const [sender, mail] of unread) {
+  for (const item of items) if (item.app === "gmail" && item.kind === "reply" && item.from?.id) {
+    const key = (/^gmail:[a-f0-9]{64}:/.exec(item.id)?.[0] ?? "") + item.from.id;
+    unread.set(key, [...(unread.get(key) ?? []), item]);
+  }
+  for (const mail of unread.values()) {
     const oldest = Math.min(...mail.map((item) => item.at));
     if (mail.length < 2 || now - oldest <= DAY) continue;
     const newest = mail.reduce((a, b) => (b.at > a.at ? b : a));
     const name = newest.from!.name;
+    const sender = newest.from!.id!;
     add("gmail.reply", "gmail", `${sender}:${newest.id}`, {
       title: `Reply to ${name}`, detail: `${mail.length} unread emails`, why: `${name} wrote ${mail.length} times since ${weekday(oldest, timeZone)}`,
       ...(!mail.some((item) => /^gmail:[a-f0-9]{64}:/.test(item.id)) && /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+$/.test(sender)
         ? { offer: { label: "Draft replies", request: `Draft replies to the ${mail.length} unread emails from ${sender}, and show me before sending anything.` } } : {}),
       ...filled({ source: [...mail].sort((a, b) => a.at - b.at).slice(-SOURCE_MAX).flatMap((item) => said(item)) }),
-    });
+    }, newest.id);
   }
   const pings = items.filter((item) => item.app === "slack" && item.kind === "mention").sort((a, b) => a.at - b.at);
   if (pings.length >= CATCHUP_MIN) {
@@ -189,16 +194,18 @@ export function candidates(items: FeedItem[], now: number, timeZone: string): Ca
 }
 
 /** The morning brief: today's events still ahead, the top suggestions, and the day's weather. */
-export function brief(found: Candidate[], events: (CalEvent & { app: string })[], forecast: Forecast | undefined, now: number, timeZone: string): Candidate {
+export function brief(found: Candidate[], events: (CalEvent & { app: string; connection_key?: string })[], forecast: Forecast | undefined, now: number, timeZone: string): Candidate {
   const day = localDay(now, timeZone);
   const timed = events.filter((event) => !event.all_day && localDay(event.start, timeZone) === day);
   const items = [
     ...timed.filter((event) => event.start > now).map((event) => {
       const clash = timed.find((other) => other !== event && !(other.title === event.title && other.start === event.start)
         && other.attendees?.find((attendee) => attendee.you)?.status !== "no" && other.start < event.end && other.end > event.start);
-      return { app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}${clash ? `, when you also have ${clash.title}` : ""}`, ...(event.link ? { url: event.link } : {}), due_at: event.start };
+      return { app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}${clash ? `, when you also have ${clash.title}` : ""}`, ...(event.link ? { url: event.link } : {}), due_at: event.start,
+        ...(event.connection_key ? { connection_key: event.connection_key } : {}) };
     }),
-    ...ranked(found).map(({ suggestion, app }) => ({ app, title: suggestion.title, ...(suggestion.why ? { why: suggestion.why } : {}) })),
+    ...ranked(found).map(({ suggestion, app }) => ({ app, title: suggestion.title, ...(suggestion.why ? { why: suggestion.why } : {}),
+      ...(suggestion.connection_key ? { connection_key: suggestion.connection_key } : {}) })),
   ].slice(0, BRIEF_ITEMS);
   const unit = forecast?.units === "c" ? "°C" : "°F";
   const today = forecast?.days.find((entry) => entry.date === day);
@@ -255,11 +262,15 @@ export class Suggestions {
 
   settings(): Settings {
     const row = this.sql.exec("SELECT value FROM suggestion_settings WHERE key = 'settings'").toArray()[0];
-    return row ? { ...structuredClone(DEFAULTS), ...JSON.parse(String(row.value)) } : structuredClone(DEFAULTS);
+    if (!row) return structuredClone(DEFAULTS);
+    const settings: Settings = { ...structuredClone(DEFAULTS), ...JSON.parse(String(row.value)) };
+    settings.muted = settings.muted.map((muted) => ({ id: muted.id, label: RULES[muted.id]?.label ?? muted.label }));
+    return settings;
   }
 
-  /** Applies the window's change; `unmute` takes rule ids off the muted list. */
-  configure(change: { on?: unknown; brief_at?: unknown; kinds?: unknown; unmute?: unknown }): Settings {
+  /** Applies the window's change; `unmute` takes rule ids off the muted list and `mute` puts them on it. A rule this
+   * brain doesn't know yet is kept by its id, so it's honored once the rule arrives. */
+  configure(change: { on?: unknown; brief_at?: unknown; kinds?: unknown; unmute?: unknown; mute?: unknown }): Settings {
     const settings = this.settings();
     if (change.on !== undefined) settings.on = change.on === true;
     if (change.brief_at !== undefined) {
@@ -271,6 +282,10 @@ export class Suggestions {
     for (const kind of KINDS) if (typeof kinds[kind] === "boolean") settings.kinds[kind] = kinds[kind];
     const unmute = new Set([change.unmute ?? []].flat().map(String));
     settings.muted = settings.muted.filter((muted) => !unmute.has(muted.id));
+    for (const id of new Set([change.mute ?? []].flat().map(String))) {
+      if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/i.test(id) || id.length > 80) throw new Refusal("That suggestion can't be stopped.");
+      if (!settings.muted.some((muted) => muted.id === id)) settings.muted.push({ id, label: RULES[id]?.label ?? id });
+    }
     this.save(settings);
     return settings;
   }
@@ -342,6 +357,8 @@ export class Suggestions {
           this.sql.exec("UPDATE suggestions SET state = ?, value = ?, deadline = ?, expires = ? WHERE id = ?", state, value,
             deadline ?? null, suggestion.expires_at ?? Number.MAX_SAFE_INTEGER, suggestion.id);
           if (state === "open") fresh.push(suggestion);
+        } else if (suggestion.connection_key && !(JSON.parse(String(held.value)) as Suggestion).connection_key) {
+          this.sql.exec("UPDATE suggestions SET item = ?, value = ? WHERE id = ?", item ?? null, value, suggestion.id);
         }
         continue;
       }
@@ -369,6 +386,27 @@ export class Suggestions {
 
   clearCalendarConnect(): void {
     this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE rule = ? AND state IN ('open', 'snoozed')", CALENDAR_CONNECT_RULE.id);
+  }
+
+  removeConnection(app: string, hash: string, key: string): void {
+    const calendar = app === "googlecalendar" ? calendarConnectScope(hash) : app;
+    for (const row of this.sql.exec("SELECT id, app, item, rule, value FROM suggestions WHERE app IN (?, ?) OR rule = ?", app, calendar, BRIEF).toArray()) {
+      const suggestion = JSON.parse(String(row.value)) as Suggestion;
+      if (row.rule === BRIEF) {
+        const items = suggestion.items?.filter((item) => item.connection_key ? item.connection_key !== key : item.app !== app && item.app !== calendar)
+          .map((item) => item.due_at && (app === "googlecalendar" || app === "outlook")
+            ? { ...item, why: item.why?.split(", when you also have ")[0] } : item);
+        this.sql.exec("UPDATE suggestions SET value = ? WHERE id = ?", JSON.stringify({ ...suggestion, items }), String(row.id));
+        continue;
+      }
+      if (suggestion.connection_key) {
+        if (suggestion.connection_key !== key) continue;
+      } else {
+        const scoped = /^(gmail|outlook|googlecalendar):([a-f0-9]{64}):/.exec(String(row.item));
+        if (scoped && scoped[2] !== hash && (suggestion.source?.length ?? 0) <= 1) continue;
+      }
+      this.sql.exec("DELETE FROM suggestions WHERE id = ?", String(row.id));
+    }
   }
 
   /** Whether `day`'s brief has been made. */

@@ -96,14 +96,16 @@ enum SamsungTV {
         try await MainActor.run {
             try Task.checkCancellation()
             guard revision == attempt else { throw TizenError.notPaired }
-            guard Keychain.write(account, encoded) else { throw TizenError.storeFailed }
             let defaults = UserDefaults.standard
-            defaults.set(tv.host, forKey: "tv.host")
-            defaults.set(tv.name, forKey: "tv.name")
-            defaults.set(TVFound.Brand.samsung.rawValue, forKey: "tv.brand")
-            defaults.removeObject(forKey: "tv.service")
-            defaults.removeObject(forKey: "tv.mac")
-            invalidate()
+            try TVPairingSlot.replace(defaults) {
+                guard Keychain.write(account, encoded) else { throw TizenError.storeFailed }
+                defaults.set(tv.host, forKey: "tv.host")
+                defaults.set(tv.name, forKey: "tv.name")
+                defaults.set(TVFound.Brand.samsung.rawValue, forKey: "tv.brand")
+                defaults.removeObject(forKey: "tv.service")
+                defaults.removeObject(forKey: "tv.mac")
+                invalidate()
+            }
         }
     }
 

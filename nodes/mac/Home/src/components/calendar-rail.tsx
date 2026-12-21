@@ -8,12 +8,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { clock as timeOf, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
-import { href } from "@/lib/calendar-adapt"
+import { calendarAdd, focusGaps, href, todaySchedule } from "@/lib/calendar-adapt"
+import { pickCalendar } from "@/lib/card-apply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { PressRow, RowActions } from "./press-row"
 import { SourceIcon } from "./source-icon"
 import { InlineError } from "./inline-error"
+import { useNextEvent } from "./next-up"
 
 const MIN = 60_000
 const span = (a: number, b: number) => {
@@ -30,35 +32,36 @@ function Heading({ children, action }: { children: string; action?: React.ReactN
   )
 }
 
-/** What the calendar sidebar is for: what's next, where today is still open, what's due, and finding a time. */
-export function CalendarRail({ fallback }: { fallback: string }) {
+export function CalendarRail() {
   const client = useClient()
-  const { calendar, tasks, connection, loaded, errors } = useRemyState()
+  const { tasks, connection, loaded, errors, writing, settings } = useRemyState()
   const [ask, setAsk] = useState("")
-  const now = clock()
-  const shown = new Set((calendar?.calendars ?? []).filter((c) => c.shown).map((c) => c.id))
-  const events = (calendar?.events ?? []).filter((e) => shown.has(e.calendar) && !e.all_day).sort((a, b) => a.start - b.start)
-  const next = events.find((e) => e.end > now)
-  const dayEnd = new Date(now); dayEnd.setHours(18, 0, 0, 0)
-  const dayStart = new Date(now); dayStart.setHours(9, 0, 0, 0)
-  const free: [number, number][] = []
-  let cursor = Math.max(now, dayStart.getTime())
-  cursor = Math.ceil(cursor / (15 * MIN)) * 15 * MIN
-  for (const e of events.filter((e) => e.end > cursor && e.start < dayEnd.getTime())) {
-    if (e.start - cursor >= 30 * MIN) free.push([cursor, e.start])
-    cursor = Math.max(cursor, Math.ceil(e.end / (15 * MIN)) * 15 * MIN)
-  }
-  if (dayEnd.getTime() - cursor >= 30 * MIN) free.push([cursor, dayEnd.getTime()])
+  const schedule = useNextEvent()
+  const { ready, now, sources } = schedule
+  const next = ready ? schedule.event : undefined
+  const gaps = focusGaps(schedule)
+  const calendar = pickCalendar(sources)
+  const destination = calendar && (calendar.id !== "remy" || calendar.manual) && [calendar.name, calendar.account].filter(Boolean).join(" · ")
   const end = new Date(now); end.setHours(23, 59, 59, 999)
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
   const due = (tasks?.tasks ?? []).filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).sort((a, b) => a.due! - b.due!)
   const offline = connection === "offline"
-  const calendarLoading = calendar?.loading !== false
   const calendarError = errors["load-calendar"]
   const tasksError = errors["load-tasks"]
-  const hold = ([a, b]: [number, number]) => {
-    client.send({ type: "calendar.create", event: { calendar: fallback, title: "Focus", start: a, end: Math.min(b, a + 2 * 60 * MIN) } }, "calendar-edit")
-    toast(`Held ${timeOf(a)} for focus`)
+  const hold = async ({ start, end }: typeof gaps[number]) => {
+    const current = todaySchedule(client.state, clock())
+    const selected = pickCalendar(current.sources)
+    if (!calendar || client.state.writing.hold || selected?.id !== calendar.id || (selected.id === "remy" && !selected.manual) ||
+        !focusGaps(current).some(gap => gap.start === start && gap.end === end)) return
+    const event = { calendar: calendar.id, title: "Focus", start, end }
+    const result = await client.write(calendarAdd(event, settings?.epoch), "hold", "ok")
+    if (settings?.epoch !== client.state.settings?.epoch) return
+    if (result?.made?.verified === true && !result.made.existing) {
+      toast.success(`Held ${timeOf(start)} for ${span(start, end)} · ${destination}`)
+    } else if (result) {
+      toast(result.made?.existing ? "A matching event already exists. Nothing added." : "Not confirmed. Check your calendar before trying again.")
+    }
+    client.refreshCalendar()
   }
   const find = () => {
     if (!ask.trim()) return
@@ -83,35 +86,43 @@ export function CalendarRail({ fallback }: { fallback: string }) {
           </PressRow>
         ) : offline ? (
           <p className="px-3 text-small text-muted-foreground">Offline</p>
-        ) : calendarLoading ? (
+        ) : !ready ? (
           !calendarError && <Skeleton className="mx-3 h-9 rounded-row" />
         ) : (
-          <p className="px-3 text-small text-muted-foreground">Nothing coming up</p>
+          <p className="px-3 text-small text-muted-foreground">{schedule.holdIssue ? "Couldn’t confirm what’s next" : "Nothing coming up"}</p>
         )}
         {!offline && <div className="px-3"><InlineError message={calendarError} onRetry={() => client.refreshCalendar()} /></div>}
       </section>
 
-      <section aria-label="Open today">
-        <Heading>Open today</Heading>
+      <section aria-label="Today’s gaps">
+        <Heading>Today’s gaps</Heading>
         {offline ? (
           <p className="px-3 text-small text-muted-foreground">Offline</p>
         ) : calendarError ? (
-          <p className="px-3 text-small text-muted-foreground">Availability unknown</p>
-        ) : calendarLoading ? (
+          <p className="px-3 text-small text-muted-foreground">Couldn’t check today</p>
+        ) : !ready ? (
           <Skeleton className="mx-3 h-8 rounded-row" />
-        ) : free.length === 0 ? (
-          <p className="px-3 text-small text-muted-foreground">No free time left today</p>
+        ) : schedule.holdIssue ? (
+          <div className="px-3 text-small text-muted-foreground">
+            {schedule.holdIssue} <Button size="xs" variant="ghost" onClick={() => client.refreshCalendar()}>Refresh</Button>
+          </div>
+        ) : gaps.length === 0 ? (
+          <p className="px-3 text-small text-muted-foreground">No 30-minute gaps before {timeOf(new Date(now).setHours(18, 0, 0, 0))}</p>
         ) : (
           <ul>
-            {free.slice(0, 3).map((f) => (
-              <li key={f[0]} className="group flex h-8 items-center gap-2 rounded-row px-3 text-body transition-colors duration-150 hover:bg-muted/70">
-                <span className="flex-1 tabular">{timeOf(f[0])} – {timeOf(f[1])}</span>
-                <span className="text-small text-muted-foreground tabular group-focus-within:hidden group-hover:hidden">{span(f[0], f[1])}</span>
-                <Button size="xs" variant="secondary" className="sr-only rounded-full px-2.5 group-focus-within:not-sr-only group-hover:not-sr-only" onClick={() => hold(f)}>Hold</Button>
+            {gaps.map((gap) => (
+              <li key={gap.start} className="flex items-center gap-2 rounded-row px-3 py-1.5 text-body">
+                <div className="min-w-0 flex-1 tabular">
+                  <p className="line-clamp-2 break-words" title={gap.until}>{span(gap.start, gap.limit)} until {gap.until || timeOf(gap.limit)}</p>
+                  {destination && <p className="truncate text-small text-muted-foreground">{timeOf(gap.start)} · {span(gap.start, gap.end)}</p>}
+                </div>
+                {destination && <Button size="xs" variant="secondary" disabled={writing.hold} className="rounded-full px-2.5" aria-label={`Hold ${span(gap.start, gap.end)} at ${timeOf(gap.start)} in ${destination}`} onClick={() => hold(gap)}>Hold</Button>}
               </li>
             ))}
           </ul>
         )}
+        {gaps.length > 0 && destination && <p className="break-words px-3 text-small text-muted-foreground">{writing.hold ? "Holding" : "Hold"} in {destination}</p>}
+        <div className="px-3"><InlineError message={errors.hold} onDismiss={() => client.clearError("hold")} /></div>
       </section>
 
       <section aria-label="Due today">
@@ -164,8 +175,8 @@ const providers = [["googlecalendar", "Google Calendar"], ["outlook", "Outlook"]
 /** Which calendars show, and adding one: a small menu instead of a permanent list. */
 export function CalendarFilter() {
   const client = useClient()
-  const { calendar, apps } = useRemyState()
-  const calendars = calendar?.calendars ?? []
+  const { calendar, calendarGrid, apps } = useRemyState()
+  const calendars = (calendarGrid ?? calendar)?.calendars ?? []
   const accounts = [...new Set(calendars.map((c) => c.account ?? c.name))]
   const connected = new Set([...apps.map((a) => a.slug), ...calendars.map((c) => c.source)])
   const missing = providers.filter(([s]) => !connected.has(s))

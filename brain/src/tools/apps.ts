@@ -1,7 +1,8 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
+import type { MailMatches } from "../runs.ts";
 import { type App, type AppAction, type Apps, appRead, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
-import { askBulk, type Bulk, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
+import { askBulk, type Bulk, bulkAction, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { stripReserved, untrusted } from "../untrusted.ts";
 import type { UndoOffer } from "./inbox.ts";
 
@@ -15,7 +16,27 @@ const ID_FIELDS = ["id", "messageId", "message_id", "event_id", "issue_id", "tas
 const TOKENS = ["nextPageToken", "next_page_token", "next_cursor", "nextCursor", "endCursor", "end_cursor", "start_cursor"];
 const FALSE = ["hasNextPage", "has_next_page", "has_more", "hasMore"];
 
-interface Where { path: string; op?: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "exists"; value?: unknown }
+export interface Where { path: string; op?: "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "contains" | "exists"; value?: unknown }
+
+function rememberMessages(found: MailMatches, items: unknown) {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    const id = item?.messageId ?? item?.id;
+    if (typeof id === "string" && id) found.messages.add(id);
+    if (typeof item?.threadId === "string" && item.threadId) found.threads.add(item.threadId);
+  }
+}
+
+function rememberPage(found: MailMatches, result: unknown) {
+  const data = connectorData(result);
+  if (!data || typeof data !== "object") return;
+  const list = "response_data" in data ? data.response_data : data;
+  if (!list || typeof list !== "object") return;
+  rememberMessages(found, "messages" in list ? list.messages : "value" in list ? list.value : undefined);
+  const next = "next_page_token" in data ? data.next_page_token
+    : "nextPageToken" in list ? list.nextPageToken : "next_page_token" in list ? list.next_page_token : undefined;
+  if (typeof next === "string" && next) found.next = next;
+}
 
 /** The values at a dotted path, through any lists on the way. */
 function at(item: unknown, path: string): unknown[] {
@@ -64,11 +85,14 @@ function brief(item: unknown): string {
   return JSON.stringify(Object.fromEntries(entries.slice(0, 10)));
 }
 
+function connectorData(data: unknown) {
+  return data && typeof data === "object" && "successful" in data && "data" in data ? data.data : data;
+}
+
 /** Runs a tool for its data alone, through the app's own execute when it has one. */
 const executor = (apps: Apps): Execute => (tool, args) => apps.execute ? apps.execute(tool, args) : apps.run({ tool, arguments: args }).then((result) => {
   if (!result.ok) throw Object.assign(new Error(result.text.slice(0, 300)), { name: "AppError" });
-  const data = result.data as { successful?: unknown; data?: unknown } | undefined;
-  return data && typeof data === "object" && "successful" in data && "data" in data ? data.data : data;
+  return connectorData(result.data);
 });
 
 /** A request that is only to connect an app, so there's nothing to finish once the sign-in lands; "connect Notion and summarise it" still has work after. */
@@ -77,7 +101,7 @@ const connectOnly = (request: string) => /^\s*(?:please\s+)?(?:can you\s+)?(?:re
 const COUNT_WORDS = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 
 /** connect, connected, find and run over the home's cloud apps. */
-export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: string) => Promise<UndoOffer>): Tool {
+export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, undo?: (app: string) => Promise<UndoOffer>): Tool {
   const scans: { tool: string; app: App; items: unknown[]; idField: string }[] = [];
   const attempted = <T>(work: Promise<T>): Promise<T> => work.catch((error) => {
     if (unknownOutcome(error)) turn.uncertain = true;
@@ -85,12 +109,12 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   });
   return tool({
     name: "apps",
-    description: `The person's cloud apps through Composio: Gmail, Google Calendar, Slack, Notion, Linear, GitHub and about a thousand more. find: the tools for a task, with their arguments. run: one of those tools. scan: every page of a list tool, filtered with where, counted. bulk: one change to many items, asked once. undo: offer to take back the last bulk change in app; his yes runs it. connect: open an app's sign-in page on the Mac. connected: which apps are connected.`,
+    description: `The person's cloud apps through Composio: Gmail, Google Calendar, Slack, Notion, Linear, GitHub and about a thousand more. find: the tools for a task, with their arguments. run: one of those tools. scan: every page of a list tool, filtered with where, counted. bulk: one change to many items, asked once. undo: offer to take back the last bulk change in app; his yes runs it.${direct ? " connect: open an app's sign-in page on the Mac." : ""} connected: which apps are connected.`,
     parameters: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["find", "run", "scan", "bulk", "undo", "connect", "connected"] },
-        app: { type: "string", description: "For connect and undo: the app's name, such as Linear or Google Drive." },
+        action: { type: "string", enum: ["find", "run", "scan", "bulk", "undo", ...(direct ? ["connect"] : []), "connected"] },
+        app: { type: "string", description: `For ${direct ? "connect and " : ""}undo: the app's name, such as Linear or Google Drive.` },
         task: { type: "string", description: "For find: what to do, such as \"read my latest emails from Priya\"." },
         tool: { type: "string", description: "For run and scan: the tool's name from find, such as GMAIL_FETCH_EMAILS. For bulk: the tool that changes one item (or a batch of them), such as TODOIST_CLOSE_TASK_V1." },
         arguments: { type: "object", description: "For run and scan: the tool's arguments (for scan, the largest page size it allows). For bulk: the arguments every item shares, such as { rsvp_response: \"accepted\", calendar_id: \"primary\" }." },
@@ -116,22 +140,32 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     } as any,
     strict: false,
     execute: async (args: any) => {
+      const activity = args.action === "find" ? turn.onTool?.("find", false, false, { query: args.task })
+        : args.action === "run" || args.action === "bulk" || args.action === "scan"
+          ? turn.onTool?.(String(args.tool ?? ""), false, false, {
+            query: args.arguments?.query, where: args.action === "scan" && Array.isArray(args.where) ? args.where : undefined,
+            id: args.tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? args.arguments?.thread_id : args.arguments?.message_id,
+            user: args.arguments?.user_id, page: args.action === "run" ? args.arguments?.page_token ?? args.arguments?.pageToken : undefined,
+          }) : undefined;
       try {
-        return await act(args);
+        return await act(args, activity?.matches);
       } catch (error) {
         if (turn.abort.signal.aborted) throw error;
         const logged = error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error";
         console.error(JSON.stringify({ event: "apps_failed", action: args.action, tool: args.tool, error: logged }));
         return `Failed: ${untrusted("Composio", error instanceof Error ? error.message : String(error))}`;
+      } finally {
+        if (!turn.consentAction && !turn.uncertain) activity?.finished?.();
       }
     },
   });
 
-  async function act(args: any): Promise<string> {
+  async function act(args: any, found?: MailMatches): Promise<string> {
     const mail = turn.mailScope;
     if (mail && args.action !== "run") return "That operation isn't available from an email offer.";
     switch (args.action) {
       case "connect": {
+        if (!direct) return "Connect the app in Settings.";
         const name = String(args.app ?? "").trim();
         if (!name) return "Name the app to connect.";
         const connection = await attempted(apps.connect(name, turn.abort.signal));
@@ -153,7 +187,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       case "find":
         return untrusted("Composio", await apps.find(String(args.task ?? "")));
       case "scan":
-        return scan(args);
+        return scan(args, found);
       case "bulk":
         return bulk(args);
       case "undo": {
@@ -189,6 +223,8 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
             }).filter(([, value]) => value !== undefined));
           }
         }
+        const read = appRead(action.tool, action.arguments);
+        if (!read) turn.preparingConnector?.(action);
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";
         if ((mail && action.tool === "GOOGLECALENDAR_CREATE_EVENT") || asksFirst(action.tool, action.arguments)) {
@@ -199,10 +235,10 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
           throw new Error("needs consent");
         }
         turn.node.status({ state: "acting", device: "cloud", app: app.name, step: action.tool.toLowerCase().replaceAll("_", " ") });
-        const read = appRead(action.tool, action.arguments);
         if (!read && turn.canDispatch?.() === false) return "The previous change is unconfirmed. Don't run it again.";
         const running = apps.run(action, turn.abort.signal, action.tool.startsWith("GMAIL_") ? mail?.account : undefined);
         const result = await (read ? running : attempted(running));
+        if (found && result.ok) rememberPage(found, result.data);
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }
@@ -212,7 +248,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   }
 
   /** Every page of a list tool, kept for bulk, and what the model needs to hear about it: how many, of what total, and the first few. */
-  async function scan(args: any): Promise<string> {
+  async function scan(args: any, found?: MailMatches): Promise<string> {
     const tool = String(args.tool ?? "");
     const base = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
     const app = await apps.appOf(tool);
@@ -257,6 +293,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
       },
     }, { signal: turn.abort.signal, limits: SCAN, key: (item) => { const id = idField ? idOf(item, idField) : undefined; return id === undefined ? JSON.stringify(item) : String(id); } });
     const matched = result.items.filter((item) => matches(item, where));
+    if (found) rememberMessages(found, matched);
     scans.push({ tool, app, items: matched, idField });
     const number = scans.length;
     turn.actions.push(`${app.name} ${tool}: read ${result.scanned}${result.stopped ? ` (stopped early: ${result.stopped})` : ""}, ${matched.length} matched`);
@@ -274,10 +311,9 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
   async function bulk(args: any): Promise<string> {
     const tool = String(args.tool ?? "");
     const shared = stripReserved((args.arguments ?? {}) as Record<string, unknown>, "connector");
-    const app = await apps.appOf(tool);
-    if (!app) return "Bulk takes a tool name from find.";
+    const read = appRead(tool, shared);
     if (tooLarge([shared, ...(Array.isArray(args.groups) ? args.groups.map((group: any) => group?.arguments) : [])])) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
-    if (appRead(tool, shared)) return "That tool only reads. Use scan to read every page.";
+    if (read) return "That tool only reads. Use scan to read every page.";
     const idArg = String(args.id_arg ?? "").trim();
     if (!idArg) return "Bulk needs id_arg: the tool's argument that takes the id.";
     const where = (Array.isArray(args.where) ? args.where : []) as Where[];
@@ -308,9 +344,13 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct, undo?: (app: st
     const noun = String(args.noun ?? "").trim() || "items";
     const verb = String(args.verb ?? "").trim() || "changed";
     const plan: Bulk = {
-      app: app.slug, tool, idsArg: idArg, batch, args: shared, ids, noun, verb,
+      app: "", tool, idsArg: idArg, batch, args: shared, ids, noun, verb,
       ...(grouped ? { groups: parts.map((part) => ({ args: part.args, ids: part.ids, ...(part.label ? { label: part.label } : {}) })) } : {}), ...(steps ? { undo: steps } : {}),
     };
+    turn.preparingConnector?.(bulkAction(plan));
+    const app = await apps.appOf(tool);
+    if (!app) return "Bulk takes a tool name from find.";
+    plan.app = app.slug;
     const said = String(args.plan ?? "").trim();
     const countWord = COUNT_WORDS[ids.length - 2];
     const statedNoun = noun.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");

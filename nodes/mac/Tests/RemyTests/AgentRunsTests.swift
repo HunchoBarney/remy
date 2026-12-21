@@ -129,6 +129,56 @@ struct AgentRunsTests {
         #expect(calls == ["other"])
     }
 
+    @Test(arguments: [false, true])
+    func stopBetweenTheFirstCallAndItsTaskPreventsDispatch(stopAll: Bool) async {
+        let tools = NodeTools()
+        let link = BrainLink(tools: tools)
+        let run = stopAll ? "before-stop-all" : "before-named-stop"
+        var actions: [String] = []
+        tools.showRemyView = { view, _ in
+            actions.append(view.rawValue)
+            return NodeResult(text: "Shown")
+        }
+        let (results, replies) = AsyncStream<Bool>.makeStream()
+        link.frames = { frame in
+            if frame["id"] as? String == "first-call", let ok = frame["ok"] as? Bool { replies.yield(ok) }
+        }
+        link.handle(.object(["type": .string("call"), "id": .string("first-call"), "run": .string(run),
+                             "tool": .string("remy_show_view"), "args": .object(["view": .string("chat")])]))
+        #expect(link.runs[run] == nil)
+        if stopAll { link.stopRun() }
+        else { link.handle(.object(["type": .string("run.stopped"), "id": .string(run)])) }
+
+        var result = results.makeAsyncIterator()
+        #expect(await result.next() == false)
+        let late = await link.dispatchCall("type_text", [:], run: run, slot: 0, label: "Stopped") { _, _, _ in
+            actions.append("write")
+            return NodeResult(text: "Typed")
+        }
+        #expect(!late.ok)
+        #expect(actions.isEmpty)
+        #expect(link.runs[run] == nil)
+    }
+
+    @Test func aStopBroadcastOnlyRevokesRequestsKnownOnThisConnection() async {
+        let link = BrainLink(tools: NodeTools())
+        link.recordRequest("sent")
+        for id in ["sent", "elsewhere"] {
+            link.handle(.object(["type": .string("run.stopped"), "id": .string(id)]))
+        }
+        var writes: [String] = []
+        for id in ["sent", "elsewhere"] {
+            _ = await link.dispatchCall("type_text", [:], run: id, slot: 0, label: "Test") { _, _, _ in
+                writes.append(id)
+                return NodeResult(text: "Typed")
+            }
+        }
+        #expect(writes == ["elsewhere"])
+        link.disconnect(message: "Fixture disconnected")
+        let fresh = await link.dispatchCall("test", [:], run: "sent", slot: 0, label: "Test") { _, _, _ in NodeResult(text: "New connection") }
+        #expect(fresh.ok)
+    }
+
     @Test func stopAfterSpeechSettlesStillInvalidatesTheCodeGate() async {
         let consent = LocalConsent()
         let link = BrainLink(tools: NodeTools())
@@ -339,6 +389,216 @@ struct AgentRunsTests {
         AppLocks.release("desk-batch")
         try table.claimTargets(["observe": .object(["pid": pid]), "window": .string("Untitled"), "pid": pid])
         AppLocks.release("table-batch")
+    }
+
+    private func currentButton(_ tools: NodeTools, pid: Int32, target: JSONValue) -> JSONValue {
+        let token = JSONValue.string("s00000001:1")
+        let row = JSONValue.object([
+            "element_token": token, "role": .string("AXButton"), "label": .string("Details"),
+            "frame": .object(["x": .number(10), "y": .number(20), "w": .number(50), "h": .number(20)])
+        ])
+        tools.remember(.object(["snapshot_id": .string("s00000001"), "elements": .array([row])]), pid: Int(pid), window: target["window_id"]?.integer)
+        return .object(["target": target, "element_token": token])
+    }
+
+    @Test func aTypedWindowHonorsTheSameAppLockDirectlyAndInBothBatchForms() async throws {
+        let desk = NodeTools(run: AgentRun(id: "desk-window", label: "Desk", slot: 0))
+        let table = NodeTools(run: AgentRun(id: "table-window", label: "Table", slot: 1))
+        defer { AppLocks.release("desk-window"); AppLocks.release("table-window") }
+        let pid: Int32 = 1_500_000_011
+        let flat: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
+        let target = JSONValue.object(flat.merging(["kind": .string("window")]) { $1 })
+        let typed: [String: JSONValue] = ["target": target, "x": .number(10), "y": .number(20)]
+        let button = currentButton(table, pid: pid, target: target)
+        let scroll = JSONValue.object(typed.merging(["direction": .string("down")]) { $1 })
+        let calls: [(String, [String: JSONValue])] = [
+            ("click", typed),
+            ("run_steps", ["steps": .array([.object(["tool": .string("click"), "args": button])])]),
+            ("run_steps", ["steps": .array([.object(["click": button])])]),
+            ("run_steps", ["steps": .array([.object(["tool": .string("scroll"), "args": scroll])])]),
+            ("run_steps", ["steps": .array([.object(["scroll": scroll])])]),
+        ]
+        var sent: [JSONValue] = []
+        func record(_ tool: String, _ args: [String: JSONValue]) -> NodeResult {
+            sent.append(.object([tool: .object(args.filter { $0.key != "session" })]))
+            return NodeResult()
+        }
+        try desk.claimTargets(flat)
+        for (tool, args) in calls {
+            await #expect(throws: AppTaken.self) { try await table.passthrough(tool, args, approval: nil, dispatch: record) }
+        }
+        #expect(sent.isEmpty)
+        #expect(AppLocks.owner(of: pid) == "desk-window")
+        AppLocks.release("desk-window")
+        for (tool, args) in calls {
+            let result = try await table.passthrough(tool, args, approval: nil, dispatch: record)
+            #expect(result.ok)
+            #expect(AppLocks.owner(of: pid) == "table-window")
+            #expect(throws: AppTaken.self) { try desk.claimTargets(flat) }
+            AppLocks.release("table-window")
+        }
+        #expect(sent == calls.map { .object([$0.0: .object($0.1)]) })
+        for point: JSONValue in [.object(["tool": .string("click"), "args": .object(typed)]), .object(["click": .object(typed)])] {
+            let result = try await table.passthrough("run_steps", ["steps": .array([point])], approval: nil, dispatch: record)
+            #expect(!result.ok && result.resultCode == "batch_needs_target")
+            #expect(AppLocks.owner(of: pid) == nil)
+        }
+        #expect(sent.count == calls.count)
+    }
+
+    @Test func aTypedWindowCannotMixIdentitiesOrBorrowAnotherAppsToken() async throws {
+        let tools = NodeTools(run: AgentRun(id: "window-mismatch", label: "Desk", slot: 0))
+        let peer = NodeTools(run: AgentRun(id: "window-peer", label: "Table", slot: 1))
+        defer { AppLocks.release("window-mismatch"); AppLocks.release("window-peer") }
+        let target: JSONValue = .object(["kind": .string("window"), "pid": .number(1_500_000_002), "window_id": .number(23)])
+        tools.remember(.object(["snapshot_id": .string("other")]), pid: 1_500_000_003, window: 24)
+        for args: [String: JSONValue] in [
+            ["target": target, "element_token": .string("other:1")],
+            ["target": target, "pid": .number(1_500_000_003), "x": .number(10), "y": .number(20)],
+            ["target": .object(["kind": .string("window"), "pid": .number(Double(1 << 40)), "window_id": .number(23)])],
+        ] {
+            for (tool, request): (String, [String: JSONValue]) in [
+                ("click", args),
+                ("run_steps", ["steps": .array([.object(["tool": .string("click"), "args": .object(args)])])]),
+                ("run_steps", ["steps": .array([.object(["click": .object(args)])])]),
+            ] {
+                let result = try await tools.passthrough(tool, request, approval: nil) { _, _ in
+                    Issue.record("Dispatched a conflicting or invalid window")
+                    return NodeResult()
+                }
+                #expect(!result.ok)
+                #expect(result.resultCode != "batch_needs_target")
+                #expect(throws: Never.self) { try peer.claim(1_500_000_002) }
+                AppLocks.release("window-peer")
+                AppLocks.release("window-mismatch")
+            }
+        }
+    }
+
+    @Test func aTypedWindowInARefusedBatchDoesNotReserveTheApp() async throws {
+        let first = NodeTools(run: AgentRun(id: "window-first", label: "First", slot: 0))
+        let second = NodeTools(run: AgentRun(id: "window-second", label: "Second", slot: 1))
+        defer { AppLocks.release("window-first"); AppLocks.release("window-second") }
+        let pid: Int32 = 1_500_000_012
+        let flat: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
+        let target = JSONValue.object(flat.merging(["kind": .string("window")]) { $1 })
+        let click = currentButton(first, pid: pid, target: target)
+        for step: JSONValue in [.object(["tool": .string("click"), "args": click]), .object(["click": click])] {
+            let previous: JSONValue = .object(["scroll": .object(flat.merging(["direction": .string("down")]) { $1 })])
+            for request: [String: JSONValue] in [
+                flat.merging(["steps": .array([step])]) { $1 },
+                ["steps": .array([previous, step])],
+                ["steps": .array([step]), "observe": .bool(true)],
+                ["steps": .array([step]), "observe": .object([:])],
+            ] {
+                let result = try await first.passthrough("run_steps", request, approval: nil) { _, _ in
+                    Issue.record("Left an incompatible window for the driver to reject")
+                    return .failed("No action ran")
+                }
+                #expect(!result.ok)
+                #expect(result.resultCode != "batch_needs_target")
+                #expect(AppLocks.owner(of: pid) == nil)
+                #expect(throws: Never.self) { try second.claimTargets(flat) }
+                AppLocks.release("window-first")
+                AppLocks.release("window-second")
+            }
+            let explicit: [String: JSONValue] = ["steps": .array([step]), "observe": .object(flat)]
+            let allowed = try await first.passthrough("run_steps", explicit, approval: nil) { _, args in
+                #expect(args["observe"] == .object(flat))
+                return NodeResult()
+            }
+            #expect(allowed.ok)
+            #expect(AppLocks.owner(of: pid) == "window-first")
+            AppLocks.release("window-first")
+        }
+    }
+
+    @Test func aTypedWindowDoesNotImplicitlyTargetBatchChecks() async throws {
+        let first = NodeTools(run: AgentRun(id: "check-first", label: "First", slot: 0))
+        let second = NodeTools(run: AgentRun(id: "check-second", label: "Second", slot: 1))
+        defer { AppLocks.release("check-first"); AppLocks.release("check-second") }
+        let pid: Int32 = 1_500_000_013
+        let window: [String: JSONValue] = ["pid": .number(Double(pid)), "window_id": .number(456)]
+        let target = JSONValue.object(window.merging(["kind": .string("window")]) { $1 })
+        let point: [String: JSONValue] = ["x": .number(10), "y": .number(20)]
+        let wheel = point.merging(["direction": .string("down")]) { $1 }
+        let scroll = JSONValue.object(wheel.merging(["target": target]) { $1 })
+        let flat = JSONValue.object(["scroll": .object(wheel.merging(window) { $1 })])
+        let check: [String: JSONValue] = ["role": .string("button")]
+        let addressed = JSONValue.object(check.merging(window) { $1 })
+        let noWindow = JSONValue.object(["scroll": .object(wheel.merging(["window": .null]) { $1 })])
+        for action: [String: JSONValue] in [["tool": .string("scroll"), "args": scroll], ["scroll": scroll]] {
+            let step = JSONValue.object(action)
+            let titleOnly = check.merging(["window": .string("Untitled")]) { $1 }
+            let addressedTitle = JSONValue.object(titleOnly.merging(["pid": .number(Double(pid))]) { $1 })
+            let titled = JSONValue.object(action.merging(["expect": .object(titleOnly)]) { $1 })
+            func laterScroll(_ fields: [String: JSONValue]) -> JSONValue {
+                let args = JSONValue.object(wheel.merging(fields) { $1 })
+                return action["tool"] == nil ? .object(["scroll": args]) : .object(["tool": .string("scroll"), "args": args])
+            }
+            let laterTitle = laterScroll(["window": .string("Untitled")])
+            let laterWithPID = laterScroll(["window": .string("Untitled"), "pid": .number(Double(pid))])
+            for request: [String: JSONValue] in [
+                ["steps": .array([titled])],
+                ["steps": .array([step, laterTitle]), "observe": .bool(true)],
+            ] {
+                await #expect(throws: WindowWithoutApp.self) {
+                    try await first.passthrough("run_steps", request, approval: nil) { _, _ in
+                        Issue.record("Dispatched a title-only target")
+                        return NodeResult()
+                    }
+                }
+                #expect(AppLocks.owner(of: pid) == nil)
+                let afterTitle = try? await second.passthrough("click", point.merging(window) { $1 }, approval: nil) { _, _ in
+                    NodeResult(text: "Recorded")
+                }
+                #expect(afterTitle?.text == "Recorded")
+                AppLocks.release("check-first")
+                AppLocks.release("check-second")
+            }
+            for request: [String: JSONValue] in [
+                ["steps": .array([.object(action.merging(["wait_for": .object(check)]) { $1 })])],
+                ["steps": .array([.object(action.merging(["expect": .object(check)]) { $1 })])],
+                ["steps": .array([step, .object(["wait_for": .object(check)])])],
+                ["steps": .array([step, .object(["expect": .array([addressed, .object(check)])])])],
+                ["steps": .array([step, noWindow]), "observe": .bool(true)],
+                ["steps": .array([step]), "observe": .object(["pid": .number(Double(pid)), "window_id": .null])],
+            ] {
+                let result = try await first.passthrough("run_steps", request, approval: nil) { _, _ in
+                    Issue.record("Dispatched a batch without an independent check window")
+                    return NodeResult()
+                }
+                #expect(!result.ok)
+                #expect(result.resultCode != "batch_needs_target")
+                #expect(AppLocks.owner(of: pid) == nil)
+                let next = try await second.passthrough("click", point.merging(window) { $1 }, approval: nil) { _, _ in
+                    NodeResult(text: "Recorded")
+                }
+                #expect(next.text == "Recorded")
+                #expect(AppLocks.owner(of: pid) == "check-second")
+                AppLocks.release("check-first")
+                AppLocks.release("check-second")
+            }
+            for request: [String: JSONValue] in [
+                ["steps": .array([step, .object(["wait_for": addressed])])],
+                ["steps": .array([.object(action.merging(["expect": addressed]) { $1 })])],
+                ["steps": .array([.object(action.merging(["expect": addressedTitle]) { $1 })])],
+                ["steps": .array([step, laterWithPID]), "observe": .bool(true)],
+                ["steps": .array([step, .object(["expect": .array([addressed])])])],
+                ["steps": .array([step, flat]), "observe": .bool(true)],
+                ["steps": .array([step]), "observe": .bool(false)],
+                ["steps": .array([flat, .object(["expect": .object(check)])]), "observe": .bool(true)],
+            ] {
+                let result = try await first.passthrough("run_steps", request, approval: nil) { _, args in
+                    #expect(args["steps"] == request["steps"])
+                    #expect(args["observe"] == request["observe"])
+                    return NodeResult(text: "Recorded")
+                }
+                #expect(result.ok && result.text == "Recorded")
+                #expect(AppLocks.owner(of: pid) == "check-first")
+                AppLocks.release("check-first")
+            }
+        }
     }
 
     @Test func aWindowIdOrPidNoAppCanHaveClaimsNothing() throws {

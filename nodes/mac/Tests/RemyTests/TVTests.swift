@@ -342,6 +342,25 @@ struct TVLinkTests {
         #expect(store.string(forKey: "tv.mac") == "1c:93:c4:8c:0a:c9")
     }
 
+    @Test func aReplacementDuringDialRejectsTheOldSessionBeforeAnyCommand() async {
+        let name = suite()
+        let store = defaults(name)
+        defer { store.removePersistentDomain(forName: name) }
+        store.set("192.168.1.154", forKey: "tv.host")
+        let device = FakeADBDevice(accepts: true)
+        let link = TVLink(defaults: defaults(name), keys: MemoryTVKeys(), dial: { host in
+            let replacement = UserDefaults(suiteName: name)!
+            TVPairingSlot.replace(replacement) {
+                replacement.set(host, forKey: "tv.host")
+                replacement.set("02:00:00:00:00:02", forKey: "tv.mac")
+            }
+            return device
+        }, discover: { _ in nil }, wakeOnLAN: { _, _ in }, macAddress: { _ in "02:00:00:00:00:01" })
+        await #expect(throws: TVError.pairingChanged) { _ = try await link.shell("echo") }
+        #expect(device.closed && device.opened.isEmpty)
+        #expect(store.string(forKey: "tv.mac") == "02:00:00:00:00:02")
+    }
+
     @Test func noAnswerAndNothingFoundMeansTheTVIsOff() async {
         let name = suite()
         let store = defaults(name)

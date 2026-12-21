@@ -18,6 +18,120 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe("RemyClient", () => {
+  it("retires a lookup that predates disconnect and keeps old apps out of a new Home", () => {
+    const { client, push, outbound } = harness()
+    const settings = { epoch: "old", account_key: "old", hotkey: "", apps: [] }
+    push({ type: "settings", settings })
+    push({ type: "connection", state: "online" })
+    const lookup = () => outbound.filter((m) => m.type === "apps.list").at(-1)!.id
+    const old = lookup()
+    const disconnect = client.send({ type: "apps.disconnect", slug: "slack" }, "settings")
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(lookup()).not.toBe(old)
+    const gmail = { name: "Gmail", slug: "gmail", status: "connected" }
+    push({ type: "apps", id: lookup(), apps: [gmail] })
+    push({ type: "apps", id: old, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    push({ type: "settings", settings: { ...settings, epoch: "new", account_key: "" } })
+    expect(client.state.apps).toEqual([])
+    expect(client.state.loaded.apps).toBe(false)
+    push({ type: "settings", settings: { ...settings, epoch: "new", account_key: "new" } })
+    push({ type: "apps", id: lookup(), apps: [] })
+    expect(client.state.loaded.apps).toBe(true)
+  })
+
+  it("settles a Settings disconnect without treating its old app list as current", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const lookup = () => outbound.filter((m) => m.type === "apps.list").at(-1)!.id
+    const gmail = { slug: "gmail", name: "Gmail", status: "connected" }
+    const slack = { slug: "slack", name: "Slack", status: "connected" }
+    push({ type: "apps", id: lookup(), apps: [slack] })
+    const disconnect = client.send({ type: "apps.disconnect", slug: "slack" }, "settings")
+    push({ type: "apps", apps: [gmail] })
+    const previous = lookup()
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    expect(client.state.stale.apps).toBeDefined()
+    expect(lookup()).not.toBe(previous)
+    push({ type: "apps", id: lookup(), apps: [gmail] })
+    push({ type: "apps", id: disconnect, apps: [] })
+    expect(client.state.apps).toEqual([gmail])
+    expect(client.state.stale.apps).toBeUndefined()
+    vi.advanceTimersByTime(16_000)
+    expect(client.state.errors.settings).toBeUndefined()
+  })
+
+  it("does not replace a Gmail link push with a superseded app list or a partial push", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "settings", settings: { epoch: "one", connect_email: true, hotkey: "", apps: [] } })
+    const lookup = () => outbound.filter((m) => m.type === "apps.list").at(-1)!.id
+    const old = lookup()
+    const gmail = { slug: "gmail", name: "Gmail", status: "connected" }
+    const slack = { slug: "slack", name: "Slack", status: "connected" }
+    push({ type: "apps", apps: [gmail] })
+    push({ type: "apps", id: old, apps: [slack] })
+    expect(client.state.apps).toEqual([gmail])
+    push({ type: "apps", apps: [slack] })
+    expect(lookup()).not.toBe(old)
+    expect(client.state.stale.apps).toBeDefined()
+    push({ type: "apps", id: lookup(), apps: [slack] })
+    expect(client.state.stale.apps).toBeUndefined()
+    expect(client.state.apps).toEqual([slack])
+  })
+
+  it.each(["timeout", "replacement", "disconnect", "page", "clear", "epoch", "account", "connected"])(
+    "ignores a late app sign-in URL after %s", (reason) => {
+      const { client, push, outbound } = harness()
+      const settings = { account_key: "one", epoch: "a", hotkey: "", apps: [] }
+      push({ type: "settings", settings })
+      push({ type: "connection", state: "online" })
+      const signIn = () => client.send({ type: "apps.connect", slug: "gmail" }, "connect-gmail")
+      const old = signIn()
+      switch (reason) {
+        case "timeout": vi.advanceTimersByTime(16_000); break
+        case "replacement": signIn(); break
+        case "disconnect": push({ type: "connection", state: "connecting" }); push({ type: "connection", state: "online" }); break
+        case "page": client.dispose(); client.start(); break
+        case "clear": push({ type: "snapshot.clear" }); break
+        case "epoch": push({ type: "settings", settings: { ...settings, epoch: "b" } }); break
+        case "account": push({ type: "settings", settings: { ...settings, account_key: "two" } }); break
+        case "connected": push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }); break
+      }
+      push({ type: "apps.connect", id: old, url: "https://example.com/late" })
+      expect(outbound.filter((m) => m.type === "open")).toEqual([])
+      expect(client.state.link).toBeFalsy()
+    },
+  )
+
+  it("opens each current app sign-in once, independently of other apps", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const signIn = (slug: string) => client.send({ type: "apps.connect", slug }, "settings")
+    const old = signIn("gmail")
+    const other = signIn("slack")
+    const current = signIn("gmail")
+    for (const id of [old, other, current, current]) push({ type: "apps.connect", id, url: "https://example.com/" + id })
+    expect(outbound.filter((m) => m.type === "open").map((m) => m.target)).toEqual([other, current].map((id) => "https://example.com/" + id))
+  })
+
+  it.each(["offline", "connecting"] as const)("says why an app sign-in pressed while %s didn't go out", (state) => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "connection", state })
+    const sent = outbound.length
+    client.send({ type: "apps.connect", slug: "slack" }, "settings")
+    client.connectApp("gmail")
+    expect(outbound.slice(sent).filter((m) => m.type === "apps.connect")).toEqual([])
+    expect(client.state.errors.settings).toMatch(/Can't reach Remy's servers/)
+    expect(client.state.errors["connect-gmail"]).toMatch(/Can't reach Remy's servers/)
+    push({ type: "connection", state: "online" })
+    client.connectApp("gmail")
+    expect(outbound.filter((m) => m.type === "apps.connect").map((m) => "slug" in m && m.slug)).toEqual(["gmail"])
+    expect(client.state.errors["connect-gmail"]).toBeUndefined()
+  })
+
   it("sends only the chosen mail action and blocks a second choice until the matching response", async () => {
     const { client, push, outbound } = harness()
     const suggestion = { id: "invite", kind: "offer", title: "Open house", at: 1, mail_actions: [{ kind: "rsvp", label: "RSVP" }, { kind: "calendar", label: "Add to Calendar" }] }
@@ -413,25 +527,44 @@ describe("RemyClient", () => {
   })
 
   it("streams a TV scan, names a pairing from it, and clears both on cancel", () => {
-    const { client, push } = harness()
+    const { client, push, outbound } = harness()
     client.scanTv()
-    push({ type: "tv.found", tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: false })
+    const id = outbound.at(-1)!.id
+    push({ type: "tv.found", id, tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: false })
     expect(client.state.tv).toMatchObject({ scanning: true, found: [{ host: "10.0.0.2" }] })
-    push({ type: "tv.found", tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: true })
+    push({ type: "tv.found", id, tvs: [{ name: "Living Room TV", host: "10.0.0.2" }], done: true })
     expect(client.state.tv.scanning).toBe(false)
     client.pairTv("10.0.0.2")
-    push({ type: "tv.pairing", host: "10.0.0.2", state: "needs_debugging" })
+    const pair = outbound.at(-1)!.id
+    push({ type: "tv.pairing", id: pair, host: "10.0.0.2", state: "needs_debugging" })
     expect(client.state.tv.pairing).toEqual({ host: "10.0.0.2", name: "Living Room TV", state: "needs_debugging", message: undefined })
     vi.advanceTimersByTime(20_000)
     expect(client.state.errors.tv).toBeUndefined()
     client.cancelTv()
+    push({ type: "tv.pairing", id: pair, host: "10.0.0.2", state: "connected" })
     expect(client.state.tv.pairing).toBeNull()
   })
 
+  it("accepts only the current TV request through code entry, even after acknowledgement", () => {
+    const { client, push, outbound } = harness()
+    const host = "10.0.0.2"
+    client.pairTv(host)
+    const pair = outbound.at(-1)!.id
+    push({ type: "tv.pairing", id: pair, host, state: "needs_code", length: 6 })
+    client.sendTvCode(host, "A1B2C3")
+    const id = outbound.at(-1)!.id
+    push({ type: "ok", id })
+    push({ type: "tv.pairing", host, state: "connected" })
+    push({ type: "tv.pairing", id: pair, host, state: "connected" })
+    expect(client.state.tv.pairing?.state).toBe("connecting")
+    push({ type: "tv.pairing", id, host, state: "connected" })
+    expect(client.state.tv.pairing?.state).toBe("connected")
+  })
+
   it("puts a failure for an address the Mac couldn't use on the pairing in flight", () => {
-    const { client, push } = harness()
+    const { client, push, outbound } = harness()
     client.pairTv("8.8.8.8")
-    push({ type: "tv.pairing", host: "", state: "failed", message: "That isn't an address on this Wi-Fi." })
+    push({ type: "tv.pairing", id: outbound.at(-1)!.id, host: "", state: "failed", message: "That isn't an address on this Wi-Fi." })
     expect(client.state.tv.pairing).toMatchObject({ host: "8.8.8.8", state: "failed", message: "That isn't an address on this Wi-Fi." })
   })
 

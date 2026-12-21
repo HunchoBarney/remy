@@ -17,7 +17,9 @@ const CATALOG = [
 ];
 
 function stripe(key, send) {
-  if (!/^rk_test_[A-Za-z0-9_]+$/.test(key ?? "")) throw new Error("A restricted Stripe test provisioning key is required.");
+  if (!/^rk_test_[A-Za-z0-9_]+$/.test(key ?? "")) {
+    throw new Error("Stopped locally before any Stripe request. Use a restricted Stripe test key (rk_test_) from the sandbox account’s API keys → Create secret key → Choose how you’ll use this key → Assign permissions to your key → Custom permissions. Do not use a default or full-access key.");
+  }
   return (path, form, operation) => send(`https://api.stripe.com/v1/${path}`, {
     method: form ? "POST" : "GET",
     redirect: "error",
@@ -57,9 +59,12 @@ export async function provision(key, send = fetch) {
     if (interval === "month") {
       const body = { id, name: label, tax_code: "txcd_10103100" };
       const existing = await request(`products/${id}`);
+      if (!existing.ok && existing.status !== 404) {
+        throw new Error(`find-product-${product}: Stripe returned HTTP ${existing.status}.`);
+      }
       const saved = existing.status === 404
         ? await json("products", `product-${product}`, body)
-        : existing.ok ? await existing.json() : null;
+        : await existing.json();
       if (!saved || saved.id !== id || saved.livemode !== false || saved.active !== true ||
           saved.name !== label || saved.tax_code !== body.tax_code) {
         throw new Error(`Check the sandbox product for ${label}.`);

@@ -1,0 +1,343 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound, Outbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { CalendarView } from "./calendar"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }) }))
+
+const cleanup: (() => void)[] = []
+afterEach(() => {
+  cleanup.splice(0).forEach(fn => fn())
+  vi.clearAllMocks()
+  vi.useRealTimers()
+})
+
+async function open(id = "mac:work", manual = true) {
+  vi.useFakeTimers().setSystemTime(new Date(2026, 5, 17, 12))
+  const sent: Outbound[] = []
+  let receive!: (m: Inbound) => void
+  const client = new RemyClient({ send: m => sent.push(m), subscribe: fn => { receive = fn; return () => {} } })
+  client.start()
+  receive({ type: "settings", settings: { epoch: "initial", hotkey: "", apps: [] } })
+  receive({ type: "connection", state: "online" })
+  const source = { id, name: "Studio", source: id.split(":")[0], writable: true, shown: true, color: "#507EEC", manual }
+  const read = sent.find(m => m.type === "calendar.get")!
+  receive({ ...read, type: "calendar", events: [], calendars: [source] })
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  cleanup.push(() => { act(() => root.unmount()); client.dispose(); el.remove() })
+  await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><CalendarView /></TooltipProvider></RemyProvider>))
+  expect(el.querySelector('button[aria-label="New event"]')).not.toBeNull()
+  const draft = async () => {
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.click())
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
+    const enter = (text: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    })
+    const confirm = [...document.querySelectorAll("button")].find(b => b.textContent === "Add event")!
+    return { enter, confirm }
+  }
+  const creates = () => sent.filter(m => m.type === "calendar.create")
+  const reply = (message: Inbound) => act(async () => receive(message))
+  const refresh = () => {
+    const read = sent.filter(m => m.type === "calendar.get" && m.check_today).at(-1)!
+    return reply({ ...read, type: "calendar", events: [], calendars: [source] } as Inbound)
+  }
+  return { ...await draft(), draft, creates, reply, refresh, sent }
+}
+
+it("previews the title, local time and calendar without writing until Add event", async () => {
+  const { enter, confirm, creates } = await open()
+  expect(confirm.disabled).toBe(true)
+  enter("Friday at 3")
+  expect(confirm.disabled).toBe(true)
+  enter("Guitar lesson Friday at 3")
+  expect(document.querySelector('[role="dialog"]')!.textContent).toMatch(/Guitar lesson/)
+  expect(document.querySelector('[role="dialog"]')!.textContent).toMatch(/Studio/)
+  expect(creates()).toHaveLength(0)
+  act(() => { confirm.click(); confirm.click() })
+  expect(creates()).toHaveLength(1)
+  expect(creates()[0]).toMatchObject({ dedupe: true, event: { title: "Guitar lesson", start: +new Date(2026, 5, 19, 15), end: +new Date(2026, 5, 19, 15, 30), calendar: "mac:work" } })
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it.each(["mac:work", "remy"])("offers only the verified create's Undo for %s", async id => {
+  const { enter, confirm, creates, reply, sent } = await open(id)
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  const made = { activity: "created", undo: true, verified: true }
+  await reply({ type: "ok", id: "unrelated", made })
+  expect(toast.success).not.toHaveBeenCalled()
+  await reply({ type: "ok", id: creates()[0].id, made: { ...made, request: creates()[0].id } })
+  if (id !== "remy") {
+    expect(toast.success).toHaveBeenCalledWith("Added Guitar lesson", expect.objectContaining({
+      action: undefined, description: expect.stringContaining("Undo unavailable"),
+    }))
+    expect(sent.some(m => m.type === "undo" || m.type === "activity.undo")).toBe(false)
+    return
+  }
+  expect(toast.success).toHaveBeenCalledWith("Added Guitar lesson", expect.objectContaining({
+    action: expect.objectContaining({ label: "Undo" }), description: expect.stringContaining("Studio"),
+  }))
+  const action = vi.mocked(toast.success).mock.calls[0][1]!.action
+  if (!action || typeof action !== "object" || !("onClick" in action)) throw new Error("Missing Undo action")
+  act(() => { Reflect.apply(action.onClick, action, []) })
+  const undo = sent.at(-1)!
+  expect(undo).toMatchObject({ type: "activity.undo", activities: ["created"] })
+  expect(toast.success).toHaveBeenCalledTimes(1)
+  await reply({ type: "undone", id: undo.id, undone: ["created"], failed: [] })
+  expect(toast.success).toHaveBeenLastCalledWith("Event removed")
+})
+
+it("does not show an old account's event or Undo when its create reply arrives late", async () => {
+  const { enter, confirm, creates, reply } = await open()
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  expect(creates()[0].epoch).toBe("initial")
+  await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
+  await reply({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true, activity: "old", request: creates()[0].id } })
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
+})
+
+it("refuses an old Undo after switching accounts", async () => {
+  const { enter, confirm, creates, reply, sent } = await open("remy")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await reply({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true, activity: "old", request: creates()[0].id } })
+  const action = vi.mocked(toast.success).mock.calls[0][1]!.action
+  if (!action || typeof action !== "object" || !("onClick" in action)) throw new Error("Missing Undo action")
+  await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
+  act(() => { Reflect.apply(action.onClick, action, []) })
+  expect(sent.some(m => m.type === "activity.undo" || m.type === "undo")).toBe(false)
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Calendar changed"))
+})
+
+it.each(["refused", "unverified", "existing", "timeout"])("never claims creation or offers Undo when %s", async outcome => {
+  const { enter, confirm, creates, reply } = await open()
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  const id = creates()[0].id
+  if (outcome === "timeout") {
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
+    expect(document.body.textContent).toContain("Not confirmed")
+    await reply({ type: "ok", id, made: { verified: true, undo: true, activity: "late" } })
+  } else if (outcome === "refused") {
+    await reply({ type: "error", id, error: "Access denied" })
+    expect(document.body.textContent).toContain("Access denied")
+  } else {
+    await reply({ type: "ok", id, made: { activity: "a", undo: true, verified: outcome === "existing", existing: outcome === "existing" } })
+  }
+  expect(creates()).toHaveLength(1)
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("disables confirmation when the calendar goes offline", async () => {
+  const { enter, confirm, creates, reply } = await open()
+  enter("Guitar lesson Friday at 3")
+  await reply({ type: "connection", state: "offline" })
+  expect(confirm.disabled).toBe(true)
+  act(() => confirm.click())
+  expect(creates()).toHaveLength(0)
+})
+
+it("retries a lost remote reply under the same manual claim and never offers an unsupported Undo", async () => {
+  const { enter, confirm, creates, reply, refresh } = await open("googlecalendar:work")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  await refresh()
+  act(() => confirm.click())
+  expect(creates()[0]).toMatchObject({ recheck: true, manual_key: expect.stringMatching(/^manual:/) })
+  expect(creates()[1]).toMatchObject({ recheck: true, manual_key: creates()[0].manual_key })
+  await reply({ type: "ok", id: creates()[1].id, made: { verified: true, undo: false, activity: "cloud", request: creates()[1].id } })
+  expect(vi.mocked(toast.success).mock.calls[0][1]?.action).toBeUndefined()
+})
+
+it.each(["googlecalendar:work", "outlook:work"])("does not replay a confirmed %s receipt when recreating a deleted event", async id => {
+  const { enter, confirm, creates, reply, refresh, draft } = await open(id)
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await reply({ type: "calendar", id: creates()[0].id, from: 0, to: 1, calendars: [], events: [], made: { verified: true, undo: false, activity: "first", request: creates()[0].id } })
+  await refresh()
+  const next = await draft()
+  next.enter("Guitar lesson Friday at 3")
+  act(() => next.confirm.click())
+  expect(creates()[1].event).toEqual(creates()[0].event)
+  expect(creates()[1].recheck).toBe(true)
+  expect(creates()[1].manual_key).toBeTruthy()
+  expect(creates()[1].manual_key).toBe(creates()[0].manual_key)
+  await reply({ type: "ok", id: creates()[1].id, made: { verified: true, undo: true, activity: "first", request: creates()[0].id } })
+  expect(toast.success).toHaveBeenCalledTimes(1)
+})
+
+it("revokes a visible Undo on a same-epoch clear even after calendars return", async () => {
+  const { enter, confirm, creates, reply, sent, refresh } = await open("remy")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  const id = creates()[0].id
+  await reply({ type: "ok", id, made: { verified: true, undo: true, activity: "mine", request: id } })
+  const action = vi.mocked(toast.success).mock.calls[0][1]!.action
+  if (!action || typeof action !== "object" || !("onClick" in action)) throw new Error("Missing Undo action")
+  await reply({ type: "snapshot.clear" })
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  await refresh()
+  expect(toast.dismiss).toHaveBeenCalled()
+  act(() => { Reflect.apply(action.onClick, action, []) })
+  expect(sent.some(m => m.type === "activity.undo" || m.type === "undo")).toBe(false)
+})
+
+it("clears the draft and suppresses a late receipt on same-epoch snapshot reset", async () => {
+  const { enter, confirm, creates, reply } = await open("remy")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  const id = creates()[0].id
+  await reply({ type: "snapshot.clear" })
+  expect(document.body.textContent).not.toContain("Guitar lesson ·")
+  await reply({ type: "ok", id, made: { verified: true, undo: true, activity: "old", request: id } })
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("does not send manual events to a legacy Remy writer that skips Delete confirmation", async () => {
+  const { enter, confirm, creates } = await open("remy", false)
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  expect(confirm.disabled).toBe(true)
+  expect(creates()).toHaveLength(0)
+})
+
+it("does not send a preview with a title the writer would clip", async () => {
+  const { enter, confirm, creates } = await open("googlecalendar:work")
+  enter(`${"a".repeat(201)} Friday at 3`)
+  act(() => confirm.click())
+  expect(confirm.disabled).toBe(true)
+  expect(creates()).toHaveLength(0)
+  expect(document.body.textContent).toContain("200")
+})
+
+it("does not send an event that starts in or spans the repeated fall-back hour", async () => {
+  vi.stubEnv("TZ", "America/Los_Angeles")
+  try {
+    const { enter, confirm, creates } = await open()
+    enter("Guitar lesson Friday at 3 for 3 hours")
+    const set = (name: string, value: string) => act(() => {
+      const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`)!
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+    set("Date", "2026-11-01")
+    for (const [time, duration] of [["01:30", "30"], ["00:45", "30"], ["00:30", "180"]]) {
+      set("Time", time)
+      set("Duration", duration)
+      act(() => confirm.click())
+      expect(confirm.disabled).toBe(true)
+      expect(document.body.textContent).toContain("repeated hour")
+    }
+    expect(creates()).toHaveLength(0)
+    set("Time", "02:30")
+    set("Duration", "30")
+    act(() => confirm.click())
+    expect(creates()[0].event).toMatchObject({ start: Date.parse("2026-11-01T02:30:00-08:00"), end: Date.parse("2026-11-01T03:00:00-08:00") })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it("preserves the chosen date, time and duration when correcting a title", async () => {
+  const { enter, confirm, creates } = await open()
+  enter("Gitar lesson Friday at 3")
+  const set = (name: string, value: string) => act(() => {
+    const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`)!
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value)
+    field.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  set("Date", "2026-06-20")
+  set("Time", "16:15")
+  set("Duration", "90")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  expect(creates()[0].event).toMatchObject({ title: "Guitar lesson", start: +new Date(2026, 5, 20, 16, 15), end: +new Date(2026, 5, 20, 17, 45) })
+})
+
+it("keeps the manual claim after closing a pending draft and sends the new account's epoch", async () => {
+  const { enter, confirm, creates, reply, refresh, draft } = await open("googlecalendar:work")
+  const text = "Guitar lesson Friday at 3"
+  enter(text)
+  act(() => confirm.click())
+  act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Close")!.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  await refresh()
+  const retry = await draft()
+  retry.enter(text)
+  act(() => retry.confirm.click())
+  expect(creates()[1]).toMatchObject({ recheck: true, manual_key: creates()[0].manual_key })
+  await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
+  await reply({ type: "ok", id: creates()[1].id, made: { verified: false, undo: false, activity: "old" } })
+  expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  await refresh()
+  const next = await draft()
+  next.enter(text)
+  act(() => next.confirm.click())
+  expect(creates()[2].epoch).toBe("another")
+})
+
+it("does not carry a refusal or a pending write into the draft after a same-epoch clear", async () => {
+  const { enter, confirm, creates, reply, refresh, draft } = await open("remy")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await reply({ type: "error", id: creates()[0].id, error: "Access denied" })
+  expect(document.body.textContent).toContain("Access denied")
+  await refresh()
+  act(() => confirm.click())
+  expect(creates()).toHaveLength(2)
+  expect(document.body.textContent).toContain("Adding…")
+  await reply({ type: "snapshot.clear" })
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  await refresh()
+  expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.disabled).toBe(false)
+  const next = await draft()
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!.disabled).toBe(false)
+  expect(document.body.textContent).not.toContain("Access denied")
+  next.enter("Guitar lesson Friday at 3")
+  expect(next.confirm.disabled).toBe(false)
+})
+
+it.each([["googlecalendar", false], ["outlook", true]] as const)("names the destination unambiguously when two calendars share a label (%s)", async (other, distinct) => {
+  const { reply, sent, draft, creates } = await open("googlecalendar:work")
+  act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click())
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  const read = sent.filter(m => m.type === "calendar.get" && m.check_today).at(-1)!
+  const studio = { name: "Studio", writable: true, shown: true, color: "#507EEC", manual: true }
+  await reply({ ...read, type: "calendar", events: [], calendars: [
+    { ...studio, id: "googlecalendar:work", source: "googlecalendar" }, { ...studio, id: `${other}:copy`, source: other }] } as Inbound)
+  const { enter, confirm } = await draft()
+  enter("Guitar lesson Friday at 3")
+  const text = document.querySelector('[role="dialog"]')!.textContent!
+  if (distinct) {
+    expect(text).toContain("Add to Studio · Google Calendar")
+    act(() => confirm.click())
+    expect(creates()).toHaveLength(1)
+  } else {
+    expect(text).toContain("Two calendars share this name")
+    expect(confirm.disabled).toBe(true)
+    act(() => confirm.click())
+    expect(creates()).toHaveLength(0)
+  }
+})

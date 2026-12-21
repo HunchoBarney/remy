@@ -1,10 +1,11 @@
 import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
+import { dayScene, sampleWeather } from "./mock-day"
 import { mockMailOffers } from "./mock-mail"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
-export type MockMode = "live" | "empty" | "loading" | "offline" | "worst"
+export type MockMode = "live" | "empty" | "loading" | "offline" | "worst" | "lists" | "connections"
 /** The connection scan the preview plays after Gmail connects. */
 export const scanScenes = [["running", "Looking, then finds 3"], ["found", "Found offers"], ["nothing", "Found nothing"], ["partial", "Partial, can retry"], ["failed", "Failed, can retry"]] as const
 
@@ -40,7 +41,7 @@ function stoppedAt(now: number) {
   return at.getTime() <= now ? at.getTime() : at.getTime() - 86_400_000
 }
 
-function seed(now: number) {
+function seed(now: number, mode: MockMode = "live") {
   const today = new Date(now)
   const at = (h: number, m: number, dayOffset = 0) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset, h, m).getTime()
 
@@ -175,7 +176,7 @@ function seed(now: number) {
     { id: "t10", list: "mac:groceries", title: "Coffee beans" },
     { id: "t12", list: "remy", title: "Pick a standing desk under $600" },
     { id: "t11", list: "remy", title: "Passport photos", due: at(11, 0, 4), notes: "You said “remind me to get passport photos on Saturday”." },
-    { id: "t12", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
+    { id: "t15", list: "remy", title: "Send tax docs to Lena", due: at(0, 0, 9), due_all_day: true },
     { id: "t13", list: "linear:me", title: "REM-201 Fix wake word false positives", url: "https://linear.app", priority: "low" },
     { id: "t14", list: "mac:reminders", title: "Water the plants", due: at(9, 0), done: true },
   ]
@@ -224,7 +225,7 @@ function seed(now: number) {
     menu_events: true,
     alerts: { notify: true, speak: true, quiet_nights: true, permission: "on", focus_readable: true },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
-    tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
+    tv: { on: true, revision: "living", tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -421,6 +422,7 @@ function seed(now: number) {
   }
   for (const f of feed) if (ranks[f.id]) Object.assign(f, ranks[f.id])
   const drop = new Set(["s-leave", "s-join", "s-planning", "s-deck", "s-lease", "s-replies"])
+  if (mode === "lists") drop.delete("s-deck")
   const order = ["brief", "s-cleanup", "s-focus", "s-review", "s-standup", "s-passport", "s-jordan"]
   const kept = suggestions.filter((s) => !drop.has(s.id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   suggestions.splice(0, suggestions.length, ...kept)
@@ -466,8 +468,10 @@ export class MockBrain implements Bridge {
   private listeners = new Set<(message: Inbound) => void>()
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private data = seed(clock())
+  private checkedMail = false
   /** The brain prefetches weather after ready; the preview starts it as the page loads. */
-  private prefetched = brainWeather(this.data.place).catch(() => null)
+  private gallery = typeof location !== "undefined" && new URLSearchParams(location.search).get("gallery") === "notes"
+  private prefetched = this.gallery || import.meta.env.MODE === "day-strip" ? null : brainWeather(this.data.place).catch(() => null)
   private learning = true
   private hidden = new Set<string>()
   private parked = new Map<string, Suggestion>()
@@ -481,17 +485,18 @@ export class MockBrain implements Bridge {
   private cardMade = new Map<string, string>()
 
   /** A card's calendar add, answered the way each half answers it: the Mac with its event id, the brain with an activity id. */
-  private cardEvent(id: string, fields: NewEvent) {
+  private cardEvent(id: string, fields: NewEvent, recheck = false) {
     const d = this.data
     const mac = fields.calendar.startsWith("mac:")
-    const same = d.events.find((e) => e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
-    if (same) return this.emit({ type: "ok", id, made: { ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
+    const same = d.events.find((e) => e.calendar === fields.calendar && e.title.trim().toLowerCase() === fields.title.trim().toLowerCase() && e.start === fields.start && e.end === fields.end)
+    const receipt = recheck ? { request: id } : {}
+    if (same) return this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: same.id } : {}), activity: `a-${same.id}`, existing: true, verified: true, undo: false } }, 220)
     const event: CalEvent = { ...fields, id: `${mac ? "mac:" : ""}ev-${clock()}-${Math.random().toString(36).slice(2, 6)}` }
     d.events = [...d.events, event]
     const activity = `a-${event.id}`
     this.cardMade.set(activity, event.id)
     this.addActivity({ id: activity, at: clock(), app: mac ? "Calendar" : "Remy", text: `Added “${event.title}”`, undoable: false, verified: true })
-    this.emit({ type: "ok", id, made: { ...(mac ? { id: event.id } : {}), activity, verified: true, undo: true } }, 220)
+    this.emit({ type: "ok", id, made: { ...receipt, ...(mac ? { id: event.id } : {}), activity, verified: true, undo: !recheck || fields.calendar === "remy" } }, 220)
     this.emitCalendar(undefined, 0)
   }
 
@@ -508,9 +513,11 @@ export class MockBrain implements Bridge {
     this.emit({ type: "tasks", lists: d.lists, tasks: d.tasks }, 0)
   }
 
-  private emitCalendar(id?: string, delay = 260) {
+  private emitCalendar(id?: string, delay = 260, checkToday = false) {
     const { from, to } = this.calRange
-    this.emit({ type: "calendar", id, from, to, calendars: this.data.calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to) }, delay)
+    const calendars = checkToday ? this.data.calendars.map(c => ({ ...c, manual: true })) : this.data.calendars
+    const checks = this.data.calendars.filter(c => c.connection_key).map(c => ({ slug: c.source, key: c.connection_key, status: "ok" as const, checked_at: clock() }))
+    this.emit({ type: "calendar", id, from, to, checks, calendars, events: this.data.events.filter((e) => e.end >= from && e.start <= to), ...(checkToday && { incomplete: [] }) }, delay)
   }
   private pendingBoot: Outbound[] = []
   mode: MockMode = "live"
@@ -521,6 +528,8 @@ export class MockBrain implements Bridge {
   private paused = false
   private used = 0
   failWrites = false
+  private failTaskRead = false
+  private failMemorySearch = false
   private tvRun = 0
   private usage: PlanUsage | null = planUsage(45)
 
@@ -537,17 +546,32 @@ export class MockBrain implements Bridge {
     this.timers.add(timer)
   }
 
-  private tvConnected(run: number, tv: Tv, delay: number) {
+  private tvConnected(run: number, id: string, tv: Tv, delay: number) {
     this.later(() => {
       if (run !== this.tvRun) return
-      this.emit({ type: "tv.pairing", host: tv.host, state: "connected", brand: tv.brand }, 0)
-      this.data.settings = { ...this.data.settings, tv: { on: true, tv } }
+      this.emit({ type: "tv.pairing", id, host: tv.host, state: "connected", brand: tv.brand }, 0)
+      this.data.settings = { ...this.data.settings, tv: { on: true, tv, revision: `paired-${run}` } }
       this.emit({ type: "settings", settings: this.data.settings }, 0)
     }, delay)
   }
 
   private devices: Device[] = homeDevices()
+  private failDeviceList = new URLSearchParams(globalThis.location?.search).get("devices") === "error"
   private states: Record<string, DeviceState> = homeStates()
+  /** First run skipped email: no mail app, so Home leads with Connect your email; connecting Gmail takes it away. */
+  emailSkipped() {
+    const d = this.data
+    d.apps = d.apps.filter((a) => a.slug !== "gmail" && a.slug !== "outlook")
+    d.feed = d.feed.filter((f) => f.app !== "gmail")
+    const mail = d.confirms.filter((c) => /^(mail|gmail|outlook)$/i.test(c.app ?? ""))
+    for (const confirm of mail) this.emit({ type: "confirm.cleared", id: confirm.id, outcome: "no" }, 0)
+    d.confirms = d.confirms.filter((c) => !mail.includes(c))
+    d.settings = { ...d.settings, connect_email: true }
+    this.emit({ type: "settings", settings: d.settings }, 0)
+    this.emit({ type: "apps", apps: d.apps }, 0)
+    this.emit({ type: "feed", items: this.feedItems() }, 0)
+  }
+
   /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
   worstDevices() {
     const now = clock()
@@ -560,7 +584,7 @@ export class MockBrain implements Bridge {
       { id: "studio", kind: "mac", name: "Studio", online: false, linked_at: now - 9 * 86_400_000 },
     ]
     this.states = { ...this.states, tv: { device_id: "tv", playing: { app: "Prime Video", title: "The Lord of the Rings: The Rings of Power — Season 2, Episode 8: “Shadow and Flame” (Extended Director's Cut)", paused: true }, volume: { muted: true }, power: true, can: { playback: true, volume: "steps", mute: "toggle", power: true } } }
-    this.data.settings = { ...this.data.settings, tv: { on: true, tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
+    this.data.settings = { ...this.data.settings, tv: { on: true, revision: "worst", tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
     this.emit({ type: "settings", settings: this.data.settings }, 0)
     this.emit({ type: "device.state", states: Object.values(this.states) }, 0)
     this.emit({ type: "devices", devices: this.devices }, 0)
@@ -628,7 +652,18 @@ export class MockBrain implements Bridge {
     this.mode = mode
     this.mailScene = Boolean(mailScene)
     this.travelProfileAsked = false
-    this.data = seed(clock())
+    this.data = seed(clock(), mode)
+    this.failTaskRead = this.failMemorySearch = mode === "lists"
+    if (import.meta.env.MODE === "day-strip") {
+      dayScene(this.data, clock())
+      this.drafted = new Set(this.data.feed.filter(item => item.draft).map(item => item.id))
+    }
+    if (mode === "lists") {
+      this.data.feed = this.data.feed.filter((f) => f.id !== "promise:sam-deck")
+      this.data.tasks = this.data.tasks.filter((t) => !t.done).map((t) => ({ ...t, due: undefined, due_all_day: undefined }))
+      this.data.facts.push({ id: "checkout-note", kind: "note", source: "saved", at: clock(), text: "Checkout retries: preserve the existing order ID." })
+      this.data.turns.push({ id: "checkout-turn", who: "you", conversation: "checkout", at: clock(), text: "Check the checkout retries before release." })
+    }
     this.calendarDelete = undefined
     this.devices = homeDevices()
     this.states = homeStates()
@@ -639,6 +674,18 @@ export class MockBrain implements Bridge {
       this.data = { ...this.data, facts: [], older: [], turns: [], agenda: [], activity: [], runs: [], confirms: [], suggestions: [], quick: [], apps: [], feed: [], calendars: this.data.calendars.filter((c) => c.source === "remy"), events: [], lists: this.data.lists.filter((l) => l.source === "remy").map((l) => ({ ...l, default: true })), tasks: [] }
     }
     if (mode === "worst") this.data = worstCase(this.data, clock())
+    this.checkedMail = false
+    if (mode === "connections") {
+      const gmail = { slug: "gmail", name: "Gmail", status: "connected" as const, accounts: [
+        { account: "Personal", status: "connected" as const, key: "a".repeat(64) },
+        { account: "Work", status: "connected" as const, key: "b".repeat(64) },
+      ] }
+      const discord = { slug: "discord", name: "Discord", status: "needs_auth" as const, accounts: [
+        { account: "Studio", status: "needs_auth" as const, key: "c".repeat(64), stopped_at: stoppedAt(clock()) },
+      ] }
+      this.data = { ...this.data, apps: [gmail, discord], turns: [], runs: [], confirms: [], feed: [], suggestions: [],
+        calendars: this.data.calendars.filter(c => c.source === "mac"), events: [] }
+    }
     if (mailScene) {
       this.data = { ...this.data, turns: [], older: [], runs: [], confirms: [], feed: [], suggestions: mockMailOffers(mailScene, clock()) }
     }
@@ -678,7 +725,13 @@ export class MockBrain implements Bridge {
   }
 
   private async locate() {
+    if (this.gallery) return
     let place = this.data.place
+    if (import.meta.env.MODE === "day-strip") {
+      this.emit({ type: "place", ...place }, 0)
+      if (this.mode !== "offline") this.emit({ type: "weather", ...sampleWeather(clock()) }, 0)
+      return
+    }
     try {
       const res = await fetch("./geo")
       if (res.ok) {
@@ -699,7 +752,7 @@ export class MockBrain implements Bridge {
       return
     }
     const writes = ["device.control", "reminder.complete", "feed.act", "apps.connect", "apps.disconnect", "history.delete", "request", "memory.update", "memory.forget", "memory.learning", "confirm.answer", "stop", "undo", "permission.request", "suggestion.act", "voice.start", "feed.send", "place.set", "quick.pin", "quick.remove", "pause", "suggestions.settings", "calendar.create", "calendar.update", "calendar.delete", "feed.unmute", "tasks.create", "tasks.update", "tasks.complete", "tv.settings", "tv.forget", "feedback.send", "settings.set", "update.check", "logs.export", "account.sign_out", "remy.remove"]
-    if (writes.includes(message.type) && (this.failWrites || this.mode === "offline")) {
+    if ((message.type === "apps.remove" || writes.includes(message.type)) && (this.failWrites || this.mode === "offline")) {
       const text = this.mode === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : "Couldn't do that: Remy's servers didn't answer in time. Try again in a minute."
       return this.emit({ type: "error", id: message.id, error: text }, 420)
     }
@@ -715,9 +768,9 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
+        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
-        this.emit({ type: "settings", settings: d.settings }, 60)
+        this.later(() => this.emit({ type: "settings", settings: d.settings }, 0), 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
         this.emit({ type: "activity", items: d.activity }, 90)
         this.emit({ type: "quick", items: d.quick }, 120)
@@ -725,7 +778,7 @@ export class MockBrain implements Bridge {
         d.runs.forEach((run) => this.emit({ type: "run", ...run }, 260))
         this.playScan()
         d.confirms.forEach((confirm) => {
-          this.emit({ type: "confirm", ...confirm }, 280)
+          this.later(() => { if (d.confirms.includes(confirm)) this.emit({ type: "confirm", ...confirm }, 0) }, 280)
           this.later(() => this.clearConfirm(confirm.id, "expired"), confirm.expires_at - clock())
         })
         if (d.runs.some((r) => r.id === "run-desk")) this.tickDesk(0)
@@ -735,6 +788,10 @@ export class MockBrain implements Bridge {
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "devices.list":
+        if (this.failDeviceList) {
+          this.failDeviceList = false
+          return this.emit({ type: "error", id: message.id, error: "unavailable" }, 200)
+        }
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
       case "device.control": {
@@ -767,7 +824,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 220)
       case "apps.list":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Connected apps are unavailable while Remy is offline." }, 400)
-        return this.emit({ type: "apps", id: message.id, apps: d.apps }, 300)
+        return this.later(() => this.emit({ type: "apps", id: message.id, apps: d.apps }, 0), 300)
       case "apps.catalog": {
         const { apps: all, names } = await loadCatalog()
         const q = message.query?.toLowerCase() ?? ""
@@ -920,13 +977,18 @@ export class MockBrain implements Bridge {
         this.emit({ type: "settings", settings: d.settings }, 120)
         return this.emit({ type: "ok", id: message.id }, 120)
       case "tv.forget":
+        if (message.revision !== d.settings.tv?.revision) return this.emit({ type: "error", id: message.id, error: "The paired TV changed. Check it before trying again." }, 160)
         d.settings = { ...d.settings, tv: { on: d.settings.tv?.on ?? false } }
         this.emit({ type: "settings", settings: d.settings }, 160)
         return this.emit({ type: "ok", id: message.id }, 160)
       case "tv.scan": {
         const run = ++this.tvRun
         const tvs = mockTvs.slice(0, Number(new URLSearchParams(globalThis.location?.search).get("tvs") ?? mockTvs.length))
-        const found = (n: number, done: boolean, delay: number) => this.later(() => run === this.tvRun && this.emit({ type: "tv.found", tvs: tvs.slice(0, n), done }, 0), delay)
+        const found = (n: number, done: boolean, delay: number) => this.later(() => {
+          if (run !== this.tvRun) return
+          this.emit({ type: "tv.found", id: message.id, tvs: tvs.slice(0, n), done }, 0)
+          if (done && tvs.length === 1) void this.send({ type: "tv.pair", host: tvs[0].host, id: message.id })
+        }, delay)
         tvs.forEach((_, i) => found(i + 1, false, 300 * (i + 1)))
         return found(tvs.length, true, 1500)
       }
@@ -934,28 +996,30 @@ export class MockBrain implements Bridge {
         const { host } = message
         const run = ++this.tvRun
         const tv = mockTvs.find((t) => t.host === host)
-        const step = (state: TvPairState, delay: number, extra?: { message?: string; length?: number }) => this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host, state, brand: tv?.brand, ...extra }, 0), delay)
+        const step = (state: TvPairState, delay: number, extra?: { message?: string; length?: number }) => this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", id: message.id, host, state, brand: tv?.brand, ...extra }, 0), delay)
         step("connecting", 60)
         if (!tv) return step("failed", 1400, { message: `Nothing answers at ${host}.` })
         if (tv.brand === "google_tv") return step("needs_code", 1000, { length: 6 })
         const allowAt = tv.brand === "roku" ? 0 : host === "192.168.1.154" ? 1300 + 6000 : 1100
         if (host === "192.168.1.154") step("needs_debugging", 1300)
         if (allowAt) step("waiting_for_allow", allowAt)
-        return this.tvConnected(run, tv, allowAt ? allowAt + 3000 : 900)
+        return this.tvConnected(run, message.id, tv, allowAt ? allowAt + 3000 : 900)
       }
       case "tv.code": {
         const run = ++this.tvRun
         const tv = mockTvs.find((t) => t.host === message.host)
         if (!tv) return
-        if (message.code.length !== 6) return this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", host: tv.host, state: "needs_code", brand: tv.brand, length: 6, message: "That code didn't work." }, 0), 700)
-        return this.tvConnected(run, tv, 1200)
+        if (message.code.length !== 6) return this.later(() => run === this.tvRun && this.emit({ type: "tv.pairing", id: message.id, host: tv.host, state: "needs_code", brand: tv.brand, length: 6, message: "That code didn't work." }, 0), 700)
+        return this.tvConnected(run, message.id, tv, 1200)
       }
       case "tv.cancel":
         this.tvRun++
         return
       case "suggestions.settings": {
-        const { kinds, unmute, on, brief_at } = message
-        d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted: d.proactive.muted.filter((m) => m.id !== unmute) }
+        const { kinds, unmute, mute, on, brief_at } = message
+        const off = new Set([unmute ?? []].flat())
+        const muted = [...d.proactive.muted.filter((m) => !off.has(m.id)), ...[mute ?? []].flat().filter((id) => !d.proactive.muted.some((m) => m.id === id)).map((id) => ({ id, label: id }))]
+        d.proactive = { ...d.proactive, on: on ?? d.proactive.on, brief_at: brief_at ?? d.proactive.brief_at, kinds: { ...d.proactive.kinds, ...kinds }, muted }
         return this.emit({ type: "suggestions.settings", id: message.id, ...d.proactive }, 140)
       }
       case "quick.pin":
@@ -968,6 +1032,7 @@ export class MockBrain implements Bridge {
         this.paused = message.on
         return this.emit({ type: "paused", paused: message.on }, 120)
       case "place.set":
+        if (import.meta.env.MODE === "day-strip") return this.emit({ type: "error", id: message.id, error: "Sample location only" }, 0)
         d.place = message.place
         brainWeather(message.place).then((w) => this.emit({ type: "weather", ...w }, 0)).catch(() => {})
         return this.emit({ type: "place", ...message.place }, 160)
@@ -979,8 +1044,12 @@ export class MockBrain implements Bridge {
       case "feed.unmute":
         this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
         this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 120)
-        return this.emit({ type: "feed", items: this.feedItems() }, 160)
+        return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 160)
       case "tasks.get":
+        if (this.failTaskRead) {
+          this.failTaskRead = false
+          return this.emit({ type: "error", id: message.id, error: "Couldn't load tasks." }, 420)
+        }
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 420)
       case "tasks.create": {
         if (message.dedupe) return this.cardTask(message.id, message.task)
@@ -1001,12 +1070,12 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "tasks", id: message.id, lists: d.lists, tasks: d.tasks }, 200)
       case "calendar.get":
         this.calRange = { from: message.from, to: message.to }
-        return this.emitCalendar(message.id, 320)
+        return this.emitCalendar(message.id, 320, message.check_today)
       case "calendar.show":
         d.calendars = d.calendars.map((c) => (c.id === message.calendar ? { ...c, shown: message.shown } : c))
         return this.emitCalendar(message.id, 80)
       case "calendar.create": {
-        if (message.dedupe) return this.cardEvent(message.id, message.event)
+        if (message.dedupe) return this.cardEvent(message.id, message.event, message.recheck)
         const event: CalEvent = { ...message.event, id: `${message.event.calendar.startsWith("mac:") ? "mac:" : ""}ev-${clock()}` }
         d.events = [...d.events, event]
         this.addActivity({ id: `a-${event.id}`, at: clock(), app: d.calendars.find((c) => c.id === event.calendar)?.source === "mac" ? "Calendar" : "Remy", text: `Added “${event.title}” to your calendar`, undoable: false, verified: true })
@@ -1064,26 +1133,45 @@ export class MockBrain implements Bridge {
       case "apps.connect": {
         const known = (await loadCatalog()).apps.find((a) => a.s === message.slug)
         if (known?.a === "unavailable") return this.emit({ type: "apps.connect", id: message.id, error: "no_managed_auth", name: known.n }, 400)
-        this.emit({ type: "apps.connect", id: message.id, url: `https://connect.composio.dev/link/${message.slug}` }, 350)
+        const key = crypto.randomUUID().replaceAll("-", "").repeat(2)
+        this.emit({ type: "apps.connect", id: message.id, url: `https://example.test/sign-in/${message.slug}`, connection_key: key }, 350)
         this.later(() => {
-          const app = { slug: message.slug, name: known?.n ?? message.slug, logo: `https://logos.composio.dev/api/${message.slug}`, status: "connected" as const }
+          const app = { slug: message.slug, name: known?.n ?? message.slug, logo: `https://logos.composio.dev/api/${message.slug}`, status: "connected" as const, accounts: [{ key, account: "Studio", status: "connected" as const }] }
           d.apps = [...d.apps.filter((a) => a.slug !== message.slug), app]
+          if (app.slug === "googlecalendar") {
+            d.calendars.push({ id: key, connection_key: key, name: "Studio", source: app.slug, color: "#507EEC", writable: true, shown: true })
+            d.events.push({ calendar: key, id: "review", title: "Studio review", start: clock() + 30 * MIN, end: clock() + 60 * MIN })
+          }
           this.emit({ type: "apps", apps: d.apps }, 0)
           if (message.slug === "gmail" && !d.feed.length) {
-            d.feed = seed(clock()).feed.filter((f) => f.app === "gmail")
+            d.feed = seed(clock()).feed.filter((f) => f.app === "gmail").map(f => ({ ...f, connection_key: key }))
             this.emit({ type: "feed", items: d.feed }, 600)
           }
         }, 2200)
         return
       }
-      case "apps.disconnect":
-        d.apps = d.apps.filter((a) => a.slug !== message.slug)
-        d.feed = d.feed.filter((f) => f.app !== message.slug)
-        this.emit({ type: "feed", items: d.feed }, 200)
-        return this.emit({ type: "apps", id: message.id, apps: d.apps }, 200)
+      case "apps.remove": {
+        const { slug, key } = message
+        d.apps = d.apps.flatMap(a => {
+          if (a.slug !== slug || !a.accounts) return [a]
+          const accounts = a.accounts.filter(account => account.key !== key)
+          return accounts.length ? [{ ...a, accounts }] : []
+        })
+        d.feed = d.feed.filter(f => f.connection_key !== key)
+        d.calendars = d.calendars.filter(c => c.connection_key !== key)
+        d.events = d.events.filter(e => e.calendar !== key)
+        return this.emit({ type: "apps", id: message.id, apps: d.apps, removed: { slug, key } }, 400)
+      }
       case "feed.get":
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Can't check your apps while Remy is offline." }, 400)
-        return this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 700)
+        if (this.mode === "connections") {
+          const checks = d.apps.flatMap(a => a.accounts?.filter(account => account.status === "connected" && a.slug === "gmail").map(({ key, account }) => ({
+            slug: a.slug, key, checked_at: clock(), last_success: clock() - HOUR, status: !this.checkedMail && account === "Work" ? "partial" as const : "ok" as const,
+          })) ?? [])
+          this.checkedMail = true
+          return this.emit({ type: "feed", id: message.id, items: d.feed, checks, partial: checks.filter(c => c.status === "partial").map(c => c.slug) }, 500)
+        }
+        return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)
@@ -1111,8 +1199,18 @@ export class MockBrain implements Bridge {
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Memory is unavailable while Remy is offline." }, 500)
         {
           const q = message.query?.trim().toLowerCase()
+          if (q && this.failMemorySearch) {
+            this.failMemorySearch = false
+            return this.emit({ type: "error", id: message.id, error: "Couldn't search memory." }, 180)
+          }
           return this.emit({ type: "memory", id: message.id, facts: q ? d.facts.filter((f) => f.text.toLowerCase().includes(q)) : d.facts, learning: this.learning }, q ? 180 : 420)
         }
+      case "memory.remember": {
+        if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Memory is offline." })
+        const remembered = `fact-${Date.now()}`
+        d.facts = [{ id: remembered, source: "saved", fromNote: true, kind: "note", text: message.text, at: clock() }, ...d.facts.filter(f => f.text !== message.text)]
+        return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning, remembered }, 260)
+      }
       case "memory.update":
         d.facts = d.facts.map((f) => (f.id === message.fact ? { ...f, text: message.text, at: clock() } : f))
         return this.emit({ type: "memory", id: message.id, facts: d.facts, learning: this.learning }, 260)
@@ -1228,6 +1326,7 @@ export class MockBrain implements Bridge {
         return this.emit({ type: "travel", id: message.id, event: message.event, minutes, mode: "drive", leave_by: Math.floor((message.start - minutes * MIN) / (5 * MIN)) * 5 * MIN }, 300)
       }
       case "open":
+        return this.emit({ type: "ok", id: message.id }, 50)
       case "window.close":
         return
     }

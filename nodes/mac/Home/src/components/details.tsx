@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { addDays } from "date-fns"
 import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -14,6 +15,7 @@ import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
+import { StaleLine } from "./stale"
 import type { View } from "@/shell"
 import { AppLogo } from "./app-logo"
 import { DetailCard, Fact, Group } from "./detail-card"
@@ -81,10 +83,37 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
   )
 }
 
+function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
+  const [now, setNow] = useState(clock)
+  const evening = new Date(now).setHours(18, 0, 0, 0)
+  useEffect(() => {
+    const refresh = () => setNow(clock())
+    const next = evening > now ? evening : new Date(now).setHours(24, 0, 0, 0)
+    const timer = setTimeout(refresh, next - clock())
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [now, evening])
+  return (
+    <>
+      {evening > now && <DropdownMenuItem onSelect={event => {
+        if (evening > clock()) return snooze(evening)
+        event.preventDefault()
+        setNow(clock())
+      }}>Snooze until 6 PM</DropdownMenuItem>}
+      <DropdownMenuItem onSelect={() => snooze(addDays(clock(), 1).setHours(9, 0, 0, 0))}>Snooze until tomorrow</DropdownMenuItem>
+    </>
+  )
+}
+
 function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, errors, features, writing, replyEdits, unavailableFeedDetails } = useRemyState()
+  const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
@@ -93,7 +122,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
   const unavailable = unavailableFeedDetails[item.id]?.reason
-  const canLoadDetail = features.includes("feed.detail")
+  const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
   useEffect(() => {
@@ -104,8 +133,6 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
     if (result) closeDetail(detail)
     return result
   }
-  const tonight = new Date(clock()); tonight.setHours(18, 0, 0, 0)
-  const tomorrow = new Date(clock()); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(9, 0, 0, 0)
   const name = app?.name ?? appName(item.app)
   const send = async () => {
     await client.sendReplies([{ item: item.id, text: text.trim() }], target)
@@ -122,7 +149,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">due {dayLabel(item.due_at, clock())}</span></>}</>}
       title={item.title}
       info={item.why}
-      footer={!unavailable && (
+      footer={stale.feed !== undefined ? <StaleLine parts={["feed"]} /> : !unavailable && (
         <>
           {replyable && item.maybe_sent ? (
             <>
@@ -137,8 +164,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => act("snooze", { until: tonight.getTime() })}>Snooze until 6 PM</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => act("snooze", { until: tomorrow.getTime() })}>Snooze until tomorrow</DropdownMenuItem>
+            <SnoozeOptions snooze={until => act("snooze", { until })} />
             {item.from && (
               <>
                 <DropdownMenuSeparator />
@@ -180,7 +206,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : (
             <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
-          {!unavailable && replyExpected && !drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
+          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> Draft
             </Button>
@@ -195,12 +221,20 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
 function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view: View) => void } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, calendar, errors, writing } = useRemyState()
+  const { apps, calendar, errors, writing, stale, homeGeneration } = useRemyState()
   const k = suggestionKinds[s.kind]
   const [text, setText] = useState(s.draft?.text ?? "")
   const target = `suggestion-${s.id}`
   const mail = s.mail_actions !== undefined
-  const act = (action: "accept" | "dismiss" | "snooze" | "never", until?: number) => { client.actOnSuggestion(s.id, action, { until, draft: action === "accept" && s.draft ? text.trim() : undefined }); close() }
+  const sendOffer = !mail && s.offer?.label === "Send" && Boolean(s.draft)
+  const accept = async () => {
+    if (!s.offer || client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
+    const reply = await client.write({ type: "suggestion.act", suggestion: s.id, action: "accept", draft: s.draft ? text.trim() : undefined }, target, "suggestions", 120_000)
+    if (!reply || client.state.homeGeneration !== homeGeneration) return
+    closeDetail(detail)
+    toast(sendOffer ? "Send requested" : s.offer.label)
+  }
+  const act = (action: "dismiss" | "snooze" | "never", until?: number) => { client.actOnSuggestion(s.id, action, { until }); close() }
   const logo = new Map(apps.map((a) => [a.slug, a.logo]))
   const event = s.event ? calendar?.events.find((e) => e.id === s.event) : undefined
   const evidence = Boolean(s.source?.length || s.draft || event)
@@ -213,7 +247,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
       eyebrow={<>{mail ? <><Mail className="size-4 shrink-0" aria-hidden />{appName(s.source?.at(-1)?.app ?? "gmail")}</> : <><span className={cn("size-1.5 rounded-full", k.dot)} />{k.label}</>}{s.expires_at && <><span className="text-faint">·</span><span className="tabular">until {timeOf(s.expires_at)}</span></>}</>}
       title={s.title}
       info={s.why}
-      footer={
+      footer={stale.suggestions !== undefined ? <StaleLine parts={["suggestions"]} /> :
         <>
           {s.mail_actions?.map(({ kind, label }, i) => (
             <Button key={kind} size="sm" variant={i === 0 ? "default" : "pill"} className="h-auto min-h-7 max-w-full rounded-full px-3.5 py-1 wrap-anywhere whitespace-normal aria-disabled:opacity-50" aria-disabled={Boolean(writing[target])} onClick={async () => {
@@ -224,14 +258,14 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
               }
             }}>{label}</Button>
           ))}
-          {!mail && s.offer && <Button size="sm" className="rounded-full px-3.5" disabled={Boolean(s.draft) && !text.trim()} onClick={() => { act("accept"); toast(s.offer!.label === "Send" && s.draft ? `Sent to ${s.draft.to.map((p) => p.name).join(", ")}` : s.offer!.label) }}>{s.offer.label}</Button>}
+          {!mail && s.offer && <Button size="sm" className="rounded-full px-3.5" disabled={writing[target] || (Boolean(s.draft) && !text.trim())} onClick={accept}>{s.offer.label}</Button>}
           {event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => openDetail({ kind: "event", id: event.id })}>{event.title} <ArrowUpRight /></Button>}
-          {s.kind !== "brief" && !event && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => act("snooze", clock() + 3_600_000)}>In an hour</Button>}
-          <More>
+          {s.kind !== "brief" && !event && <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={writing[target]} onClick={() => act("snooze", clock() + 3_600_000)}>In an hour</Button>}
+          {!writing[target] && <More>
             {s.kind !== "brief" && event && <DropdownMenuItem onSelect={() => act("snooze", clock() + 3_600_000)}>Remind me in an hour</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => act("dismiss")}>Dismiss</DropdownMenuItem>
             {s.rule && <DropdownMenuItem onSelect={() => { act("never"); toast(`Remy won't suggest ${s.rule!.label}`, { action: { label: "Settings", onClick: () => go("settings") } }) }}>Stop suggesting {s.rule.label}</DropdownMenuItem>}
-          </More>
+          </More>}
         </>
       }
       aside={
@@ -245,7 +279,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
         )
       }
     >
-      {s.catchup && <CatchUp s={s} />}
+      {s.catchup && stale.suggestions === undefined && <CatchUp s={s} />}
       {(mail || !evidence) && !s.catchup && s.detail && <p className={cn("text-body text-muted-foreground", mail && "mb-3 wrap-anywhere text-pretty")}>{s.detail}</p>}
       {!evidence && s.detail && <SourceChips sources={s.detail_sources} className="mt-2" />}
       {event && <EventFacts e={event} />}
@@ -286,8 +320,8 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
           </Group>
         </div>
       )}
-      {mail && <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />}
-      {!mail && s.draft && <div className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></div>}
+      {!mail && s.draft && <fieldset disabled={writing[target]} className="mt-5"><DraftBox draft={s.draft} text={text} onText={setText} /></fieldset>}
+      <InlineError message={sendOffer && errors[target] ? `Send not confirmed. ${errors[target]}` : errors[target]} onDismiss={() => client.clearError(target)} />
       {s.items && (
         <ul className="-mx-3 mt-1">
           {s.items.map((i) => (
@@ -309,8 +343,9 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
 
 function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { tasks, features, errands, errors } = useRemyState()
+  const { tasks, features, errands, errors, stale, macFresh } = useRemyState()
   const list = tasks?.lists.find((l) => l.id === task.list)
+  const saved = stale.tasks !== undefined && !(macFresh.tasks && list?.source === "mac")
   const app = taskApps[list?.source ?? "remy"] ?? list?.source ?? "Tasks"
   const now = clock()
   const due = taskDeadline(task.due, task.due_all_day, now)
@@ -318,7 +353,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
   const ref: TaskRef = { id: task.id, title: task.title, notes: task.notes, due: task.due, due_all_day: task.due_all_day }
   const target = `errand-${task.id}`
   const helping = `task-help-${task.id}`
-  const looks = !task.done && features.includes("task.errand")
+  const looks = !saved && !task.done && features.includes("task.errand")
   const kept = looks ? errands[task.id] : undefined
   const found = kept && now - kept.checked_at < ERRAND_KEEP ? kept : undefined
   const answered = Boolean(found && (found.facts.length || found.options.length))
@@ -340,7 +375,7 @@ function TaskDetail({ task, container, open, go }: { task: Task; go: (view: View
       layoutId={morphId({ kind: "task", id: task.id })}
       eyebrow={<><SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" /><span className="truncate">{list?.source === "mac" || list?.source === "remy" ? list.name : `${app} · ${list?.name ?? ""}`}</span></>}
       title={<span className={cn(task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</span>}
-      footer={
+      footer={saved ? <StaleLine parts={["tasks"]} /> :
         <>
           {next && <Button size="sm" className="rounded-full px-3.5" disabled={started} onClick={() => { client.send({ type: "task.help", task: ref, step: true }, helping); setStarted(true) }}>{started ? "On it" : next}</Button>}
           <Button size="sm" variant={next ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => { client.completeTask(task.id, !task.done); if (!task.done) close() }}><Check /> {task.done ? "Mark not done" : "Complete"}</Button>
@@ -433,7 +468,7 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
 
 function EventDetail({ id, container, go, open }: { id: string; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { calendar, agenda, features } = useRemyState()
+  const { calendar, agenda, features, stale } = useRemyState()
   const full = calendar?.events.find((e) => e.id === id)
   const brief = agenda.find((a) => a.id === id)
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
@@ -453,7 +488,7 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
       title={e.title}
       footer={
         <>
-          {pending && (
+          {pending && (stale.calendar !== undefined ? <StaleLine parts={["calendar"]} /> :
             <>
               <Button size="sm" className="rounded-full px-3.5" onClick={() => rsvp("yes")}>Going</Button>
               <Button size="sm" variant="outline" className="rounded-full px-3" onClick={() => rsvp("maybe")}>Maybe</Button>

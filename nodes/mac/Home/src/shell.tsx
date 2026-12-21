@@ -1,23 +1,21 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
-import { CalendarDays, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
+import { ConnectionProgress } from "@/components/app-browser"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
-import { CalendarView } from "@/views/calendar"
 import { Tasks } from "@/views/tasks"
 import { Inbox as InboxView } from "@/views/inbox"
 import { Chat } from "@/views/chat"
-import { Memory } from "@/views/memory"
-import { DevicesView } from "@/views/devices"
 import { Activity } from "@/views/activity"
 import { type SettingsSection, SettingsView } from "@/views/settings"
 import { FeedbackDialog } from "@/components/feedback"
@@ -25,24 +23,57 @@ import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
+import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
+import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
-export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "devices" | "memory" | "activity" | "settings"
+/** Views first paint never needs load on their own, then once the page is idle, so opening one never waits. */
+const later = {
+  calendar: () => import("@/views/calendar").then((m) => ({ default: m.CalendarView })),
+  devices: () => import("@/views/devices").then((m) => ({ default: m.DevicesView })),
+  memory: () => import("@/views/notes").then((m) => ({ default: m.NotesView })),
+}
+const CalendarView = lazy(later.calendar)
+const DevicesView = lazy(later.devices)
+const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
+const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
+const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
+const contacts = Object.values(import.meta.glob<{ ContactsView: ComponentType }>("./views/contacts.tsx")).at(0)
+const Memory = lazy<ComponentType<{ openCode?: () => void; target?: { id: string } }>>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
+const Code = code && lazy(async () => ({ default: (await code()).CodeView }))
+const Bots = bots && lazy(async () => ({ default: (await bots()).BotsView }))
+const Contacts = contacts && lazy(async () => ({ default: (await contacts()).ContactsView }))
+const ChatView: ComponentType<{ openCode: () => void; target?: { id: string } }> = Chat
+
+export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
 
 const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "home", label: "Home", icon: House },
+  { view: "chat", label: "Chat", icon: MessageCircle },
+  { view: "code", label: "Code", icon: CodeXml },
+  { view: "memory", label: "Notes & Memory", icon: NotebookText },
   { view: "calendar", label: "Calendar", icon: CalendarDays },
+  { view: "bots", label: "Bots", icon: Bot },
+  { view: "contacts", label: "Contacts", icon: BookUser },
   { view: "tasks", label: "Tasks", icon: ListChecks },
   { view: "inbox", label: "Inbox", icon: Inbox },
-  { view: "chat", label: "Chat", icon: MessageCircle },
-  { view: "devices", label: "Devices", icon: MonitorSmartphone },
-  { view: "memory", label: "Memory", icon: NotebookText },
   { view: "activity", label: "Activity", icon: History },
+  { view: "devices", label: "Devices", icon: MonitorSmartphone },
   { view: "settings", label: "Settings", icon: Settings2 },
 ]
+
+function Unavailable({ name, back }: { name: string; back: () => void }) {
+  return (
+    <div className="flex flex-1 flex-col items-start gap-2 px-5 py-4 text-body">
+      <p>{name} isn’t available in this build.</p>
+      <Button size="sm" variant="secondary" onClick={back}>Back to Home</Button>
+    </div>
+  )
+}
 
 function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
   const { connection } = useRemyState()
@@ -94,7 +125,7 @@ function useSidebar() {
     try { localStorage.setItem(STORED, pref ? "expanded" : "collapsed") } catch { /* private mode */ }
     setPref(!pref)
   }
-  return { collapsed, toggle }
+  return { collapsed, toggle, narrow, setPeek }
 }
 
 /** Labels leave before the sidebar narrows and come back once it has opened, so no text is squeezed. */
@@ -108,10 +139,9 @@ function useMotions(reduce: boolean) {
 
 function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (view: View) => void; openApps: () => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
-  const { tasks, feed, confirms } = useRemyState()
+  const { feed, confirms, stale } = useRemyState()
   const m = useMotions(Boolean(useReducedMotionConfig()))
-  const end = new Date(); end.setHours(23, 59, 59, 999)
-  const badge: Partial<Record<View, number>> = { tasks: tasks?.tasks.filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).length, inbox: feed.length + confirms.length }
+  const decisions = confirms.length + (stale.feed === undefined ? feed.filter(f => !f.bundle && f.kind !== "waiting" && f.kind !== "promised" && f.kind !== "due" && f.reply_expected !== false).length : 0)
   const label = { initial: false as const, animate: { opacity: collapsed ? 0 : 1 }, transition: collapsed ? m.hide : m.show }
   return (
     <motion.aside
@@ -122,22 +152,27 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       className="relative flex shrink-0 flex-col overflow-hidden"
     >
       <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
-      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px]">
+      <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px] [@media(max-height:600px)]:hidden">
         <RemyMark size={26} className="shrink-0" />
         <motion.span {...label} className="font-heading text-[15px] font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
       </div>
-      <nav className="flex flex-col gap-0.5 px-2" aria-label="Sections">
+      <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Sections">
         {nav.map(({ view: v, label: name, icon: Icon }, i) => {
-          const count = badge[v]
+          const count = v === "inbox" ? decisions : 0
+          const shortcut = i < 9 ? `⌘${i + 1}` : ""
           const item = (
             <button
               key={v}
               onClick={() => go(v)}
               aria-current={view === v ? "page" : undefined}
-              aria-label={collapsed && count ? `${name}, ${count}` : name}
-              title={collapsed ? undefined : `${name} (⌘${i + 1})`}
+              aria-label={name}
+              data-decisions={count || undefined}
+              aria-description={count ? `${count} decisions` : undefined}
+              title={collapsed ? undefined : shortcut ? `${name} (${shortcut})` : name}
               className={cn(
                 "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors duration-150 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                "shrink-0",
+                (v === "activity" || v === "tasks") && "mt-2",
                 view === v && "text-sidebar-foreground"
               )}
             >
@@ -148,7 +183,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               {count ? <motion.span initial={false} animate={{ opacity: collapsed ? 1 : 0, scale: collapsed ? 1 : 0.5 }} transition={collapsed ? m.show : m.hide} className="absolute top-[7px] left-[25px] size-[7px] rounded-full bg-coral shadow-[0_0_0_1.5px_var(--sidebar)]" aria-hidden /> : null}
             </button>
           )
-          return collapsed ? <Tip key={v} label={`${name}${count ? ` · ${count}` : ""}  ⌘${i + 1}`}>{item}</Tip> : item
+          return collapsed ? <Tip key={v} label={`${name}${count ? ` · ${count}` : ""}  ${shortcut}`}>{item}</Tip> : item
         })}
       </nav>
       <div className="mt-auto p-2">
@@ -162,16 +197,38 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
   )
 }
 
-const titles: Record<View, string> = { home: "Home", calendar: "Calendar", tasks: "Tasks", inbox: "Inbox", chat: "Chat", devices: "Devices", memory: "Memory", activity: "Activity", settings: "Settings" }
+const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
 
-export function Shell({ native }: { native: boolean }) {
+function NoteResults({ query, select }: { query: string; select: (id: string) => void }) {
+  const { notes } = useNotebook()
+  const matches = matchingNotes(notes, query).slice(0, 6)
+  return matches.length > 0 && <CommandGroup heading="Notes on this Mac">
+    {matches.map(note => <CommandItem key={note.id} value={`note ${note.id} ${query}`} onSelect={() => select(note.id)}>
+      <NotebookText /><span className="truncate">{noteTitle(note)}</span>
+    </CommandItem>)}
+  </CommandGroup>
+}
+
+export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
   const client = useClient()
-  const { learning, link, quick, settings, paused } = useRemyState()
+  const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
   const { resolvedTheme, setTheme } = useTheme()
-  const [view, setView] = useState<View>("home")
+  const [view, setView] = useState<View>(() => !native && new URLSearchParams(location.search).get("gallery") === "notes" ? "memory" : "home")
+  const [memoryTarget, setMemoryTarget] = useState<{ tab?: "notes"; id: string; query?: string }>()
+  useEffect(() => {
+    const lookup = (event: Event) => {
+      event.preventDefault()
+      setMemoryTarget({ tab: "notes", id: "", query: (event as CustomEvent<string>).detail })
+      setView("memory")
+    }
+    window.addEventListener("remy:find-note", lookup)
+    return () => window.removeEventListener("remy:find-note", lookup)
+  }, [])
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
+  const sidebar = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
   const openSettings = (section?: SettingsSection) => {
+    sidebar.setPeek(false)
     if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
     setView("settings")
   }
@@ -180,9 +237,37 @@ export function Shell({ native }: { native: boolean }) {
   const [palette, setPalette] = useState(false)
   const [feedback, setFeedback] = useState(false)
   const [query, setQuery] = useState("")
-  const sidebar = useSidebar()
+  const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
+  const sidebarButton = useRef<HTMLButtonElement>(null)
+  const [chatTarget, setChatTarget] = useState<{ id: string }>()
+  useEffect(() => {
+    if (view !== "memory") setMemoryTarget(undefined)
+    if (view !== "chat") setChatTarget(undefined)
+  }, [view])
+  useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
+
+  useLayoutEffect(() => {
+    sidebar.setPeek(false)
+  }, [view, nativeViewRevision, palette, sidebar.setPeek])
+
+  useLayoutEffect(() => {
+    if (!overlay || !root) return
+    const trigger = sidebarButton.current
+    root.querySelector<HTMLElement>("aside nav [aria-current=page]")?.focus()
+    return () => trigger?.focus({ preventScroll: true })
+  }, [overlay, root])
+
+  useEffect(() => {
+    const load = () => Object.values(later).forEach((view) => void view())
+    if (window.requestIdleCallback) {
+      const idle = window.requestIdleCallback(load, { timeout: 3000 })
+      return () => window.cancelIdleCallback(idle)
+    }
+    const timer = setTimeout(load, 2000)
+    return () => clearTimeout(timer)
+  }, [])
 
   useLayoutEffect(() => {
     if (!native) return
@@ -190,7 +275,7 @@ export function Shell({ native }: { native: boolean }) {
       const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; offer?: string; revision?: number }>
       if (detail?.type !== "navigate") return
       if (detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
-      else if (detail.view === "home" || detail.view === "chat" || detail.view === "activity") setView(detail.view)
+      else if (nav.some(item => item.view === detail.view)) setView(detail.view)
       else return
       if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
       setNativeViewRevision(detail.revision)
@@ -205,20 +290,24 @@ export function Shell({ native }: { native: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && sidebar.narrow && !sidebar.collapsed && !palette && (!e.defaultPrevented || e.target === sidebarButton.current)) {
+        sidebar.toggle()
+        return
+      }
       if (!e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented || e.isComposing) return
       const inDialog = Boolean((e.target as Element | null)?.closest?.("[role=dialog],[role=alertdialog]"))
       if (e.key === "k" && !e.ctrlKey && (palette || !inDialog)) { e.preventDefault(); setPalette((o) => !o); return }
       if (inDialog) return
       if (e.ctrlKey && e.code === "KeyS") { e.preventDefault(); sidebar.toggle(); return }
       const n = Number(e.key)
-      if (!e.ctrlKey && n >= 1 && n <= nav.length) { e.preventDefault(); setView(nav[n - 1].view) }
+      if (!e.ctrlKey && n >= 1 && n <= 9) { e.preventDefault(); if (sidebar.narrow && !sidebar.collapsed) sidebar.toggle(); setView(nav[n - 1].view) }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [sidebar, palette])
 
   useEffect(() => {
-    const onFocus = () => client.refreshFeed()
+    const onFocus = () => { client.checkConnections(); client.refreshFeed() }
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
   }, [client])
@@ -230,15 +319,34 @@ export function Shell({ native }: { native: boolean }) {
     else if (link.error === "unknown") toast("Remy couldn't find that app")
     else if (link.error === "ambiguous") toast(`More than one app matches ${link.name ?? "that"}`)
     else if (link.error === "unavailable") toast("Connecting apps isn't available right now")
-    else if (link.url) toast("Finish signing in, in your browser")
   }, [link])
 
-  const run = (fn: () => void) => { setPalette(false); setQuery(""); fn() }
+  const run = (fn: () => void) => {
+    if (client.state.homeGeneration !== homeGeneration) return
+    setPalette(false)
+    setQuery("")
+    fn()
+  }
+  const needle = query.trim().toLowerCase()
+  const matches = (text?: string) => text?.toLowerCase().includes(needle)
+  const memories = needle ? facts.filter((fact) => matches(fact.text)) : []
+  const conversations = new Map<string, Turn>()
+  if (needle) {
+    for (const turn of turns) {
+      if (matches(turn.text)) conversations.set(turn.conversation, turn)
+    }
+  }
+  const threads = needle && stale.feed === undefined ? feed.filter((item) =>
+    matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
+  ) : []
+  const openCode = () => setView("code")
+  const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
 
   return (
-    <div ref={setRoot} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
+    <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
       {dither && <HomeDither />}
-      <Sidebar view={view} go={setView} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
+      {overlay && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={sidebar.toggle} />}
+      <Sidebar view={view} go={(to) => { if (sidebar.narrow && !sidebar.collapsed) sidebar.toggle(); setView(to) }} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
           <span className="size-3 rounded-full bg-[#FF5F57] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
@@ -248,11 +356,11 @@ export function Shell({ native }: { native: boolean }) {
       )}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
+          <Button ref={sidebarButton} variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
         </TooltipTrigger>
         <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
       </Tooltip>
-      <main className="relative isolate flex min-w-0 flex-1 flex-col">
+      <main inert={overlay} className="relative isolate flex min-w-0 flex-1 flex-col">
         <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
@@ -260,19 +368,23 @@ export function Shell({ native }: { native: boolean }) {
           </Button>
         </motion.div>
         <OfflineNotice />
+        <ConnectionProgress />
         {(view === "home" || view === "inbox") && <BrokenApps />}
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
-              {view === "calendar" && <CalendarView />}
+              {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
+              {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Tasks />}
               {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
-              {view === "chat" && <Chat />}
-              {view === "devices" && <DevicesView />}
-              {view === "memory" && <Memory />}
+              {view === "chat" && <ChatView openCode={openCode} target={chatTarget} />}
+              {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
+              {view === "bots" && <Suspense>{Bots ? <Bots openCode={openCode} openChat={() => setView("chat")} /> : unavailable}</Suspense>}
+              {view === "contacts" && <Suspense>{Contacts ? <Contacts /> : unavailable}</Suspense>}
+              {view === "devices" && <Suspense><DevicesView /></Suspense>}
+              {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
               {view === "activity" && <Activity />}
               {view === "settings" && <SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} />}
             </div>
@@ -282,15 +394,46 @@ export function Shell({ native }: { native: boolean }) {
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
-      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Jump to a section or run an action">
-        <Command filter={(value, search) => (value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 1 : 0)}>
+      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search memory, conversations and Inbox, or run an action">
+        <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
         <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
-        <CommandList>
+        <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
+          {memories.length > 0 && (
+            <CommandGroup heading="Memory">
+              {memories.map((fact) => (
+                <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
+                  <NotebookText /><span className="truncate">{fact.text}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          {conversations.size > 0 && (
+            <CommandGroup heading="Chat">
+              {[...conversations.values()].reverse().map((turn) => (
+                <CommandItem key={turn.id} value={`turn:${turn.id}`} keywords={[turn.text]} onSelect={() => run(() => { setChatTarget({ id: turn.id }); setView("chat") })}>
+                  <MessageCircle /><span className="truncate">{turn.text}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          {threads.length > 0 && (
+            <CommandGroup heading="Inbox">
+              {threads.map((item) => (
+                <CommandItem key={item.id} value={`feed:${item.id}`} keywords={[item.title]} onSelect={() => run(() => openDetail({ kind: "feed", id: item.id }))}>
+                  <Inbox /><span className="truncate">{item.title}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+          {palette && !!query.trim() && <NoteResults query={query} select={id => run(() => {
+            setMemoryTarget({ tab: "notes", id })
+            setView("memory")
+          })} />}
           <CommandGroup heading="Go to">
             {nav.map(({ view: v, label, icon: Icon }, i) => (
               <CommandItem key={v} value={label} onSelect={() => run(() => setView(v))}>
-                <Icon /> {label} <CommandShortcut>⌘{i + 1}</CommandShortcut>
+                <Icon /> {label} {i < 9 && <CommandShortcut>⌘{i + 1}</CommandShortcut>}
               </CommandItem>
             ))}
           </CommandGroup>
@@ -302,7 +445,7 @@ export function Shell({ native }: { native: boolean }) {
             </CommandGroup>
           )}
           <CommandGroup heading="Actions">
-            <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>
+            {!appOnly && <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
             <CommandItem value="Stop everything" onSelect={() => run(() => { void client.stopRun().then((ok) => { if (ok) toast("Stopped everything Remy was doing") }) })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
@@ -311,7 +454,7 @@ export function Shell({ native }: { native: boolean }) {
           {query.trim() && (
             <CommandGroup heading="Ask">
               <CommandItem value={`ask ${query}`} disabled={paused} onSelect={() => run(() => { client.ask(query.trim()); setView("chat") })}>
-                <MessageCircle /> Ask Remy “{query.trim()}”
+                <MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span>
               </CommandItem>
             </CommandGroup>
           )}

@@ -16,7 +16,26 @@ export interface PersonalApp {
   row?: ReactNode
 }
 
-function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
+export function ConnectionProgress() {
+  const client = useClient()
+  const { connectingApps, apps, errors, connection } = useRemyState()
+  if (!Object.keys(connectingApps).length) return null
+  return (
+    <div role="status" className="mx-5 mb-2 max-h-28 shrink-0 space-y-1 overflow-y-auto rounded-xl bg-muted px-3.5 py-2 text-[12.5px]">
+      {Object.entries(connectingApps).map(([slug, { name, phase }]) => (
+        <div key={slug} className="flex items-center gap-2">
+          <p className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium">{apps.find(a => a.slug === slug)?.name ?? name ?? (slug === "gmail" ? "Gmail" : slug === "googlecalendar" ? "Google Calendar" : slug)}</span>
+            <span className="text-muted-foreground"> · {phase === "opening" ? "Opening sign-in…" : phase === "browser" ? "Continue in your browser." : phase === "unverified" ? "Sign-in not confirmed." : errors[slug === "googlecalendar" ? "load-calendar" : "load-feed"] ? "Connected. Couldn't finish checking." : "Connected. Checking for updates…"}</span>
+          </p>
+          {(phase === "browser" || phase === "unverified") && <Button size="xs" variant="outline" className="rounded-full" disabled={connection !== "online"} onClick={() => client.checkConnections()}>Check again</Button>}
+          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => client.cancelCheck(slug)}>Dismiss</Button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Tile({ app, onConnect, disabled }: { app: CatalogApp; onConnect: () => void; disabled: boolean }) {
   const connected = app.status === "connected"
   const expired = app.status !== undefined && !connected
   return (
@@ -29,7 +48,7 @@ function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
       {connected ? (
         <span className="flex shrink-0 items-center gap-1 pt-0.5 text-[11.5px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
       ) : (
-        <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5 active:scale-[0.97]" onClick={onConnect}>{expired ? "Reconnect" : app.auth === "none" ? "Add" : "Connect"}</Button>
+        <Button size="xs" variant="outline" disabled={disabled} className="shrink-0 rounded-full px-2.5 active:scale-[0.97]" onClick={onConnect}>{expired ? "Reconnect" : app.auth === "none" ? "Add" : "Connect"}</Button>
       )}
     </div>
   )
@@ -37,7 +56,7 @@ function Tile({ app, onConnect }: { app: CatalogApp; onConnect: () => void }) {
 
 export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; onOpenChange: (open: boolean) => void; personal?: PersonalApp }) {
   const client = useClient()
-  const { catalog, connection, errors } = useRemyState()
+  const { catalog, connection, errors, apps: inventory, connectingApps, loaded } = useRemyState()
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState("")
   const more = useRef<HTMLDivElement>(null)
@@ -81,10 +100,19 @@ export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; on
             ))}
           </ToggleGroup>
         </DialogHeader>
+        <ConnectionProgress />
+        <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />
         <ScrollArea className="min-h-0 flex-1">
           <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
             {extra?.tile(() => onOpenChange(false))}
-            {apps.map((a) => <Tile key={a.slug} app={a} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />)}
+            {apps.map(a => {
+              const status = loaded.apps ? inventory.find(item => item.slug === a.slug)?.status : a.status
+              const phase = connectingApps[a.slug]?.phase
+              return <div key={a.slug}>
+                <Tile app={{ ...a, status: phase && phase !== "reading" ? undefined : status }} disabled={connection !== "online" || phase === "opening" || phase === "browser"} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />
+                <InlineError message={errors[`connect-${a.slug}`]} onDismiss={() => client.clearError(`connect-${a.slug}`)} />
+              </div>
+            })}
             {loading && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-[66px] rounded-xl" />)}
           </div>
           {offline ? (

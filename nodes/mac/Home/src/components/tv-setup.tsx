@@ -72,6 +72,21 @@ function CodeField({ length, digits, onCode }: { length?: number; digits: boolea
 /** Finds a TV and pairs with it, moving on by itself at every step. No chrome of its own: the Labs card and onboarding both wrap it. */
 export function TVSetup({ onDone }: { onDone: () => void }) {
   const client = useClient()
+  const { settings, writing, errors } = useRemyState()
+  if (settings?.tv?.on === false) {
+    return (
+      <div className="space-y-3">
+        <p className="text-body" role="status">TV control is off on this Mac.</p>
+        <Button size="sm" className="rounded-full px-3" disabled={writing["tv-control"]} onClick={() => client.changeTv(true)}>Turn on TV control</Button>
+        <InlineError message={errors["tv-control"]} />
+      </div>
+    )
+  }
+  return <SearchTV onDone={onDone} />
+}
+
+function SearchTV({ onDone }: { onDone: () => void }) {
+  const client = useClient()
   const { tv, errors } = useRemyState()
   const reduce = Boolean(useReducedMotionConfig())
   const field = useId()
@@ -95,13 +110,12 @@ export function TVSetup({ onDone }: { onDone: () => void }) {
     client.scanTv()
   }
 
-  const only = !tv.scanning && tv.found.length === 1 ? tv.found[0] : null
   useEffect(() => {
-    if (!only || picked || !auto.current) return
+    if (picked || !auto.current || tv !== client.state.tv) return
+    if (tv.scanning || tv.found.length !== 1 || tv.pairing?.host !== tv.found[0].host) return
     auto.current = false
-    setPicked(only)
-    client.pairTv(only.host, only.name)
-  }, [only, picked, client])
+    setPicked(tv.found[0])
+  }, [tv, picked, client])
 
   const pairing = picked && tv.pairing?.host === picked.host ? tv.pairing : null
   const state: TvPairState | null = !picked ? null : errors.tv ? "failed" : (pairing?.state ?? "connecting")

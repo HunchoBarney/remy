@@ -48,6 +48,18 @@ A device that is signed in to a home adds another device to it. The device being
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
+## Home connections (KAR-544)
+
+`apps.connect {id,slug}` opens one sign-in. The URL is not a receipt. An optional `connection_key` identifies the intended inventory row; the browser only confirms a connection after provider verification. Home checks `apps.list` on return and for a bounded period while waiting, never repeating consent. `apps` keeps its per-toolkit summary and adds `accounts?: [{key,account?,status,stopped_at?}]` for individually identifiable connections. Keys are opaque selectors, not credentials or authority.
+
+After confirmation Home refreshes the current calendar range, feed and suggestions independently of `scan.connect`. `feed` and `calendar` responses (including read errors when available) can carry `checks: [{slug,key?,status,checked_at,last_success?}]`. Each check is `ok`, `partial` or `failed`; times are milliseconds. A missing check is not success. Explicit `retry:true` on `feed.get` or `calendar.get` bypasses incomplete cache entries, not successful reads or usage limits. Where known, derived rows, scan and alert frames carry `connection_key`.
+
+Only after confirmation, Home sends `apps.remove {id,slug,key}`. Brain rechecks ownership and admission, records the exact pending target before dispatch, deletes that one connection and verifies absence against fresh inventory before replying `apps {id,apps,removed:{slug,key}}` and pushing the same inventory without `id` to other windows. Removal is from Remy, not deletion of the provider account. An error or timeout is not confirmation: refresh inventory, never replay automatically. Home withholds Remove for ambiguous accounts or missing keys and never falls back to the old slug-wide `apps.disconnect`.
+
+Home requests `apps.list {id,removal_history:true}` to receive `removals: [{slug,key}]` for deferred confirmations and removals it may have missed while closed. Brain keeps verified markers beyond the saved Home lifetime. Apply each receipt once within the same Home even if newer inventory has already arrived, without restoring the older list. An omitted row alone is not a removal.
+
+While a journaled removal is unresolved (an uncertain DELETE: timeout, network loss, 5xx, 408, 409 or 429), Brain reads nothing from that account, refuses unscoped calls to its app (they could reach the provider's default account) and its row carries `removal: "unconfirmed"` with its status and key. Home shows it as paused, offers no Remove or Reconnect and sends no further `apps.remove` for it. A documented refusal (400, 401, 403) releases it at once; otherwise `apps.list` releases it as not removed only when a complete owned inventory still lists the exact account 10 minutes after the DELETE exchange settled (start + 60 s if Brain restarted mid-flight). After release the flag drops, reads resume and one fresh confirmed Remove sends one new DELETE.
+
 ## Connection scan and Home briefing (KAR-432)
 
 A client advertises `scan.progress` in its hello before it can receive a `scan` frame. The Brain advertises `scan.connect` when it serves Gmail and Google Calendar connection scans. Clients that don't advertise progress still get the existing `suggestions` frames.

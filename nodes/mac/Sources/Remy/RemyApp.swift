@@ -27,9 +27,17 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--gaze-shots") { GazeHarness.shots(CommandLine.arguments) }
         if CommandLine.arguments.contains("--gaze-check") { GazeHarness.check(CommandLine.arguments) }
         if CommandLine.arguments.contains("--onboarding-shots") || CommandLine.arguments.contains("--onboarding-film") { OnboardingHarness.run(CommandLine.arguments) }
+        if Bundle.main.bundleIdentifier == "dev.remy.app-only-check", CommandLine.arguments.contains("--offscreen") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let delegate = RemyApp()
+            app.delegate = delegate
+            withExtendedLifetime(delegate) { app.run() }
+            return
+        }
         #endif
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
         if let installer = RemyInstall.intercept(Bundle.main) {
             app.delegate = installer
             withExtendedLifetime(installer) { app.run() }
@@ -37,37 +45,38 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let delegate = RemyApp()
         app.delegate = delegate
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
-    private let tools = NodeTools()
-    private let messages = MessagesVoiceLane()
-    private let handsFreeTouches = HandsFreeTouchMonitor()
+    private let appOnly = true
+    private lazy var tools = NodeTools()
+    private lazy var messages = MessagesVoiceLane()
+    private lazy var handsFreeTouches = HandsFreeTouchMonitor()
     private let tvPairing = TVPairing()
     private lazy var onboarding = Onboarding(tv: tvPairing, fresh: { _ in await ScreenRecordingGrant.fresh() })
     /// Other devices asking to join with this Mac's code.
-    private let deviceJoins = DeviceJoins()
-    private let remoteConfirmations = RemoteConfirmations()
-    private let resumeOffers = ResumeOffers()
+    private lazy var deviceJoins = DeviceJoins()
+    private lazy var remoteConfirmations = RemoteConfirmations()
+    private lazy var resumeOffers = ResumeOffers()
     private var checkingSignIn = false
     private var signInProblem: Account.Status?
     private var signInMessage: String? { signInProblem?.signInMessage }
     private lazy var recoveryOnboarding = Onboarding(tv: tvPairing)
     private lazy var recoveryItem = menuItem("Sign In…", #selector(recoverSignIn))
-    private let feedback = FeedbackWindow()
+    private lazy var feedback = FeedbackWindow()
     private var started = false
-    private lazy var brain = BrainLink(tools: tools)
+    private lazy var brain = BrainLink(tools: appOnly ? nil : tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
-    private let buddy = RemyBuddy()
-    private let buddyConfirmation = BuddyConfirmation()
+    private lazy var buddy = RemyBuddy()
+    private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
     private var relinkTask: Task<Void, Never>?
     private lazy var home = HomeLink(brain: brain)
-    private let nextEvent = NextEventItem()
-    private let offerAlerts = OfferAlerts()
-    private let localSpeech = LocalSpeech()
-    private let place = MacPlace.shared
-    private let eyes = Eyes()
+    private lazy var nextEvent = NextEventItem()
+    private lazy var offerAlerts = OfferAlerts()
+    private lazy var localSpeech = LocalSpeech()
+    private lazy var place = MacPlace.shared
+    private lazy var eyes = Eyes()
     /// Whether the brain offers TV control to this home, which shows it in Labs.
     private var tvAllowed = false
     private var hotKey: HotKey?
@@ -87,7 +96,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuItem("Stop", #selector(stopBuddyFromMenu(_:))),
     ]
     private let approvalDivider = NSMenuItem.separator()
-    private let wake = ListenForWake()
+    private lazy var wake = ListenForWake()
     private lazy var listenItem = menuItem("Listen for “Hey Remy”", #selector(toggleListen))
     private lazy var recalibrateItem = menuItem("Recalibrate Eyes…", #selector(recalibrateEyes))
     private var paused = UserDefaults.standard.bool(forKey: RemyApp.pausedKey)
@@ -102,6 +111,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var held: Bool { signInProblem != nil || signOutIntent.pending }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if appOnly {
+            launchWindow()
+            return
+        }
         Self.log.notice("launch mic=\(Permission.microphone.granted, privacy: .public) ax=\(Permission.accessibility.granted, privacy: .public) screen=\(Permission.screenRecording.granted, privacy: .public)")
         LegacyDefaults.migrateOnce()
         wireOfferAlerts()
@@ -134,8 +147,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.remoteConfirmations.disconnected()
                 self?.resumeOffers.disconnected()
             }
-            if up, self?.onboarding.step == .apps { self?.onboarding.apps.refresh() }
-            if up, self?.onboarding.step == .devices, self?.onboarding.devices.link == nil { self?.onboarding.devices.start() }
+            self?.onboarding.brainConnected(up)
             if up, let place = self?.place.cached { self?.reportPlace(place) }
             if up { self?.relinkIfNeeded() }
         }
@@ -144,7 +156,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
-                || self.onboarding.apps.fromBrain(object) || self.onboarding.devices.fromBrain(object) { return }
+                || self.onboarding.fromBrainLink(object) { return }
             if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
@@ -270,31 +282,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.onboarding.devicesEnabled = types.contains("devices.link")
             self?.home.settingsChanged()
         }
-        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings() : nil }
-        home.tvRequest = { [weak self] type, message in
-            guard let self else { return }
-            Task {
-                guard await self.tvPairing.handle(type, message) else { return }
-                self.home.settingsChanged()
-                if type == "tv.settings", !self.paused, !self.held {
-                    self.brain.stop()
-                    self.brain.start()
-                }
-            }
-        }
-        tvPairing.onChange = { [weak self] state in
-            guard let self else { return }
-            if let message = TVPairing.homeMessage(state) { self.home.window.send(message) }
-            guard case .connected = state else { return }
-            if !TVSettings(.standard).enabled {
-                UserDefaults.standard.set(true, forKey: "tv.enabled")
-                if !self.paused, !self.held {
-                    self.brain.stop()
-                    self.brain.start()
-                }
-            }
-            self.home.settingsChanged()
-        }
+        wireTV()
         Feedback.gaze = { [weak self] in self?.eyes.diagnostics ?? [:] }
         eyes.read = { [weak self] pid, window in await self?.tools.gazeTargets(pid: pid, window: window) ?? [] }
         home.pause = { [weak self] on in
@@ -328,6 +316,138 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .alertsQuietNights: self.offerAlerts.settings.quietNights = on
             }
         }
+        wireSettings()
+        hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
+        restoreAccount()
+    }
+
+    private func launchWindow() {
+        #if DEBUG
+        if Bundle.main.bundleIdentifier == "dev.remy.app-only-check" {
+            wireWindow()
+            HomeHarness.checkWindow(home, brain: brain, setup: showSetup, signOut: { [weak self] in
+                self?.holdForSignOut()
+                self?.requireSignIn(.signedOut)
+            })
+            return
+        }
+        #endif
+        LegacyDefaults.migrateOnce()
+        HandsFreeTouchStore().pruneOldFiles()
+        diagnostics.start()
+        wireWindow()
+        home.window.show()
+        restoreAccount()
+    }
+
+    private func wireWindow() {
+        guard let surface = home.window.surface else { return }
+        surface.installMenus(settings: menuItem("Settings…", #selector(openSettings), key: ","),
+                             updates: updates.available ? menuItem("Check for Updates…", #selector(checkForUpdates)) : nil,
+                             reopen: menuItem("Open Remy", #selector(openRemy), key: "n"))
+        wireOnboarding()
+        wireTV()
+        wireSettings()
+        home.paused(paused)
+        let forward: HomeLink.Forward = { [weak self] message, failed in
+            guard let self, !self.held, !self.paused, self.brain.connected else { return failed() }
+            self.brain.forward(message, failed: failed)
+        }
+        surface.joins.send = forward
+        surface.resumes.send = forward
+        surface.confirmations.send = forward
+        brain.onRetry = { [weak self] date in self?.home.retrying(at: date) }
+        brain.onConnected = { [weak self] up in
+            guard let self else { return }
+            home.connected(up)
+            onboarding.brainConnected(up)
+            guard up else { return surface.disconnected() }
+            relinkIfNeeded()
+        }
+        brain.onRefused = { [weak self] in self?.signInAgain() }
+        brain.onHome = { [weak self] message in
+            guard let self, !held, !paused else { return }
+            if let object = message.foundation as? [String: Any],
+               surface.confirmations.fromBrain(object) || surface.joins.fromBrain(object) || surface.resumes.fromBrain(object)
+                || onboarding.fromBrainLink(object) { return }
+            home.fromBrain(message)
+        }
+        brain.onRunStatus = { [weak self] message in self?.home.status(message) }
+        brain.onRunEnded = { [weak self] id in self?.home.replaced(id: id) }
+        brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
+        brain.onReply = { [weak self] id, text, state, _, _, _ in self?.home.replied(id: id, text: text, state: state) }
+        brain.onFeatures = { [weak self] types in
+            guard let self else { return }
+            tvAllowed = types.contains("tv") || types.contains("devices.pair")
+            onboarding.tvEnabled = tvAllowed || TVSettings(.standard).enabled
+            onboarding.devicesEnabled = types.contains("devices.link")
+            home.settingsChanged()
+        }
+        home.ask = { [weak self] id, text, receipt in
+            guard let self, !held, !paused else { return }
+            home.requested(id: id, text: text)
+            brain.request(id: id, text: text, receipt: receipt)
+        }
+        home.stop = { [weak self] run in self?.brain.stopRun(run) }
+        home.pause = { [weak self] on in
+            guard let self, on != paused else { return }
+            paused = on
+            UserDefaults.standard.set(on, forKey: Self.pausedKey)
+            home.paused(on)
+            if on { brain.stop(pausing: true) } else { startServices() }
+        }
+        home.native = {
+            SettingsSnapshot(mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
+                             version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
+                             login: OpenAtLogin.state,
+                             crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
+                             floating: false, menuEvents: false)
+        }
+        home.setNative = { [weak self] key, on in
+            switch key {
+            case .login:
+                if OpenAtLogin.state == .approvalRequired { OpenAtLogin.openApprovalSettings() } else { try OpenAtLogin.set(on) }
+            case .crashReports: self?.setCrashReports(on)
+            default: throw CocoaError(.featureUnsupported)
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if appOnly { home.window.show() }
+        return !appOnly
+    }
+
+    private func wireTV() {
+        home.tv = { [weak self] in self?.tvAllowed == true ? TVPairing.homeSettings(allowForget: true) : nil }
+        home.tvRequest = { [weak self] type, message in
+            guard let self else { return }
+            Task {
+                let changed = await self.tvPairing.handle(type, message, reply: { self.home.window.send($0) })
+                guard changed || type == "tv.forget" else { return }
+                self.home.settingsChanged()
+                if type == "tv.settings", !self.paused, !self.held {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+        }
+        tvPairing.onChange = { [weak self] state in
+            guard let self else { return }
+            if let message = self.tvPairing.homeEvent(state) { self.home.window.send(message) }
+            guard case .connected = state else { return }
+            if !TVSettings(.standard).enabled {
+                UserDefaults.standard.set(true, forKey: "tv.enabled")
+                if !self.paused, !self.held {
+                    self.brain.stop()
+                    self.brain.start()
+                }
+            }
+            self.home.settingsChanged()
+        }
+    }
+
+    private func wireSettings() {
         home.checkUpdates = { [weak self] in
             guard let self, self.updates.available else { return false }
             self.updates.checkForUpdates()
@@ -336,8 +456,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.exportLogs = { [weak self] in self?.diagnostics.exportLogs() }
         home.signOut = { [weak self] in await self?.signOut() ?? .failed }
         home.held = { [weak self] in self?.held ?? false }
-        home.remove = { Uninstaller.remove() }
-        hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
+        home.remove = { [weak self] in self?.home.window.closeBeforeRemoval(Uninstaller.remove) }
+    }
+
+    private func restoreAccount() {
         Task { [weak self] in
             guard let self else { return }
             if self.signOutIntent.pending {
@@ -367,10 +489,17 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showSetup(account: Account.Status) {
-        let steps = Onboarding.steps(account: account)
+        let steps = Onboarding.steps(account: account, appOnly: appOnly)
         if steps.isEmpty {
-            UserDefaults.standard.set(true, forKey: Onboarding.doneKey)
+            if account != .unknown { UserDefaults.standard.set(true, forKey: Onboarding.doneKey) }
             startAfterSetup()
+            if appOnly { home.window.present(.home) }
+        } else if appOnly {
+            onboarding.onSignedIn = { [weak self] in self?.clearSignInProblem() }
+            home.window.present(.setup(onboarding))
+            onboarding.embed(steps, start: { [weak self] in self?.startAfterSetup() }, completed: { [weak self] in
+                self?.home.window.present(.home)
+            })
         } else {
             onboarding.wakeEnabled = wake.on
             onboarding.onSignedIn = { [weak self] in self?.clearSignInProblem() }
@@ -385,14 +514,22 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func startServices() {
         guard started, !paused, !held else { return }
+        #if DEBUG
+        if brain.frames != nil { return }
+        #endif
         brain.start()
-        startVoice()
+        if !appOnly { startVoice() }
     }
 
     /// First run's steps that talk to the brain, over its socket.
     private func wireOnboarding() {
         onboarding.apps.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
         onboarding.devices.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        onboarding.watch.send = { [weak self] message, failed in self?.brain.forward(message, failed: failed) }
+        onboarding.scans = brain.scan
+        if !appOnly {
+            ScanSpeech.attach(localSpeech, to: brain.scan) { [weak self] in self.map { !$0.paused && !$0.held && !$0.voice.conversing } ?? false }
+        }
         recoveryOnboarding.onInstallRejected = { [weak self] in self?.requireSignIn($0) }
         onboarding.onInstallRejected = recoveryOnboarding.onInstallRejected
     }
@@ -440,6 +577,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func markSignInProblem(_ status: Account.Status) {
         guard let message = status.signInMessage else { return }
         signInProblem = status
+        onboarding.forgetAccount()
+        if appOnly {
+            home.accountChanged()
+            return
+        }
+        home.forgetSavedHome()
         recoveryItem.isHidden = false
         show(.error(message))
     }
@@ -447,7 +590,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func requireSignIn(_ status: Account.Status) {
         markSignInProblem(status)
         brain.stop()
-        voice.disarm()
+        if !appOnly { voice.disarm() }
         onboarding.suspend()
         recoverSignIn()
     }
@@ -456,6 +599,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         signInProblem = nil
         signedOutHere = false
         home.accountChanged()
+        if appOnly { return }
         recoveryItem.isHidden = true
         show(.idle)
     }
@@ -470,7 +614,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let result = await signOutIntent.begin()
         switch result {
         case .signedOut: signedOut()
-        case .unconfirmed: Task { await finishSignOut() }
+        case .unconfirmed:
+            if appOnly { home.window.present(.waiting(Self.signingOutMessage)) }
+            Task { await finishSignOut() }
         case .ownerHome, .failed: await resumeAfterRefusedSignOut()
         }
         return result
@@ -479,6 +625,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Closes this Mac's own connection without a stop frame, so runs another device asked for go on; the brain stops this
     /// install's own runs when it signs it out.
     private func holdForSignOut() {
+        if appOnly {
+            if signOutIntent.pending { home.window.present(.waiting(Self.signingOutMessage)) }
+            brain.stop()
+            return
+        }
         voice.disarm()
         cancelLocalWork("You signed out before this request finished.")
         brain.stop()
@@ -493,13 +644,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .ownerHome, .failed:
             Self.log.error("sign-out refused after an unconfirmed try")
             await resumeAfterRefusedSignOut()
-            show(.error("Remy couldn't sign out. Try again in Settings."))
+            if !appOnly { show(.error("Remy couldn't sign out. Try again in Settings.")) }
         case .unconfirmed: break
         }
     }
 
     private func resumeAfterRefusedSignOut() async {
-        if started { startServices() } else { await setUp() }
+        if started {
+            startServices()
+            if appOnly, case .waiting = home.window.surface?.page { home.window.present(.home) }
+        } else { await setUp() }
     }
 
     /// The signed-out hold is on disk before the intent goes, so no relaunch in between starts this Mac as signed in.
@@ -507,12 +661,22 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Services.forgetInstallToken()
         signedOutHere = true
         signOutIntent.end()
-        home.accountChanged()
+        if !appOnly { home.accountChanged() }
         requireSignIn(.signedOut)
     }
 
     @objc private func recoverSignIn() {
         guard let status = signInProblem, let message = status.signInMessage, !onboarding.focusSignIn() else { return }
+        if appOnly {
+            recoveryOnboarding.recoveryMessage = message
+            recoveryOnboarding.recoveryNeedsInvite = status.needsReplacement
+            recoveryOnboarding.embed([.signIn], start: { [weak self] in
+                self?.clearSignInProblem()
+                self?.showSetup(account: .signedIn)
+            }, completed: {})
+            home.window.present(.setup(recoveryOnboarding))
+            return
+        }
         recoveryOnboarding.showRecovery(message, requiresInvite: status.needsReplacement) { [weak self] in
             guard let self else { return }
             self.clearSignInProblem()
@@ -558,6 +722,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        if appOnly {
+            onboarding.cameBack()
+            home.refreshPermissions()
+            return
+        }
         Task { await offerAlerts.refreshPermission(); home.settingsChanged() }
         home.refreshPermissions()
     }
@@ -659,7 +828,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        home.window.shouldTerminate(sender)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if appOnly { return }
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
         handsFreeTouches.terminate()
     }
@@ -725,7 +899,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Recalibrate shows only while eyes are on and the camera is allowed and there.
     private func showEyesMenu() { recalibrateItem.isHidden = !(eyes.enabled && GazeCamera.status == "allowed") }
-    @objc private func removeRemy() { Uninstaller.confirmAndRemove() }
+    @objc private func removeRemy() {
+        if Uninstaller.confirmRemoval() { home.window.closeBeforeRemoval(Uninstaller.remove) }
+    }
 
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
     @objc private func togglePause() {
@@ -981,7 +1157,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stopScrolling:
                 tools.stopScrolling()
                 result = NodeResult(text: "Stopped scrolling.")
-            case .back: result = try await tools.goBack()
+            case .back: result = await tools.goBack()
             case .sleep: result = NodeResult(text: "Okay, going quiet. Say Hey Remy when you need me.")
             case .media(let key): result = await tools.media(key)
             case .system(let action): result = await SystemControls.run(["action": .string(action)]) { _ in .failed("That needs a yes first, so ask Remy for it.") }
@@ -1053,6 +1229,7 @@ extension RemyApp: NSMenuItemValidation {
     /// The toggles show what's true now, including a change made in System Settings.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(openSettings): return !appOnly || (started && !held && onboarding.steps.isEmpty)
         case #selector(toggleOpenAtLogin):
             let state = OpenAtLogin.state
             item.state = state == .on ? .on : state == .approvalRequired ? .mixed : .off

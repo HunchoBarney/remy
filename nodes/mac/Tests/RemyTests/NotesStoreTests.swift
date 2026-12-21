@@ -1,0 +1,278 @@
+import Foundation
+import Testing
+@testable import Remy
+
+struct NotesStoreTests {
+    private struct Document: Codable, Equatable {
+        var id = UUID().uuidString
+        var title = "Scratch"
+        var body = "First\n\n- [ ] test\n  indented 📝\n"
+        var createdAt = 1
+        var editedAt = 2
+        var version = 0
+        var pinned = false
+        var trashed = false
+        var links = ["event", "task", "code"].map { ["kind": $0, "id": "x", "label": "Test"] }
+    }
+
+    private struct Reply: Decodable {
+        let note: Document?
+        let notes: [Document]?
+        let error: String?
+    }
+
+    private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+
+    private func send(_ data: Data, as account: String = "A") async throws -> Reply {
+        let result = await NotesStore(root: root).handle(data: data, account: account)
+        return try JSONDecoder().decode(Reply.self, from: result)
+    }
+
+    private func save(_ note: Document, as account: String = "A") async throws -> Reply {
+        struct Request: Encodable {
+            let op = "save"
+            let note: Document
+        }
+        return try await send(JSONEncoder().encode(Request(note: note)), as: account)
+    }
+
+    private func list(as account: String = "A") async throws -> Reply {
+        try await send(Data(#"{"op":"list"}"#.utf8), as: account)
+    }
+
+    private func history(_ id: String, as account: String = "A") async throws -> Reply {
+        try await send(JSONEncoder().encode(["op": "history", "id": id]), as: account)
+    }
+
+    @Test func defaultNotebookIsASiblingOfCurrentAndLegacyRemovalTargets() {
+        let support = root.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        let notebook = NotesStore.defaultRoot(in: support).standardizedFileURL
+        #expect(notebook.deletingLastPathComponent().path == support.standardizedFileURL.path)
+        #expect(!["remy", "jarvis"].contains(notebook.lastPathComponent.lowercased()))
+    }
+
+    @Test func savesAndReopensWithTrashAndRecoverableRevisions() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let draft = Document()
+        let created = try await save(draft)
+        let first = try #require(created.note)
+        #expect(first.version == 1)
+        #expect(first.createdAt > 2)
+        #expect(first.editedAt == first.createdAt)
+        #expect(first.id == draft.id.lowercased())
+        #expect(first.body == draft.body)
+        #expect(first.links == draft.links)
+
+        var change = first
+        change.title = "Revised"
+        change.body = ""
+        change.createdAt = 0
+        change.editedAt = 0
+        change.trashed = true
+        change.pinned = true
+        let saved = try await save(change)
+        let second = try #require(saved.note)
+        #expect(second.version == 2)
+        #expect(second.createdAt == first.createdAt)
+        #expect(second.editedAt >= first.editedAt)
+        #expect(second.trashed && second.pinned)
+        #expect(second.title == change.title)
+        #expect(second.body.isEmpty)
+        #expect(try await list().notes == [second])
+
+        var recover = first
+        recover.version = second.version
+        let restored = try await save(recover)
+        let third = try #require(restored.note)
+        #expect(third.version == 3)
+        #expect(third.body == draft.body)
+        #expect(!third.trashed)
+        #expect(try await history(draft.id).notes == [third, second, first])
+        #expect(try await list().notes == [third])
+    }
+
+    @Test func scopesByHostOnlyAndFailsClosedWithoutAnAccount() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = Document()
+        let saved = try await save(draft)
+        let first = try #require(saved.note)
+        for other in ["a", "../A", "B"] {
+            let forged = Data(#"{"op":"list","account":"A"}"#.utf8)
+            #expect(try await send(forged, as: other).notes == [])
+            #expect(try await history(first.id, as: other).notes == [])
+            #expect(try await save(first, as: other).error == "conflict")
+            draft.body = other
+            #expect(try await save(draft, as: other).note?.version == 1)
+            #expect(try await list(as: other).notes?.map(\.body) == [other])
+        }
+        for missing in ["", " \n", String(repeating: "a", count: 121)] {
+            #expect(try await list(as: missing).error == "unavailable")
+            #expect(try await save(draft, as: missing).error == "unavailable")
+        }
+        #expect(try await list().notes == [first])
+    }
+
+    @Test func competingWritersCannotOverwriteOneAnother() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let draft = Document()
+        let saved = try await save(draft)
+        let first = try #require(saved.note)
+        #expect(try await save(draft).error == "conflict")
+        var ahead = first
+        ahead.version = 5
+        #expect(try await save(ahead).error == "conflict")
+        let replies = try await withThrowingTaskGroup(of: Reply.self) { group in
+            for index in 0..<12 {
+                group.addTask {
+                    var edit = first
+                    edit.body = "Change \(index)"
+                    return try await save(edit)
+                }
+            }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        let winners = replies.compactMap(\.note)
+        #expect(winners.count == 1)
+        #expect(replies.filter { $0.error == "conflict" }.count == 11)
+        #expect(try await save(first).error == "conflict")
+        #expect(try await history(first.id).notes == winners + [first])
+    }
+
+    @Test func simultaneousCreationAndRollingHistoryPreserveTheLatestTwentyRevisions() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let draft = Document()
+        async let a = save(draft)
+        async let b = save(draft)
+        let created = try await [a, b]
+        #expect(created.compactMap(\.error) == ["conflict"])
+        var current = try #require(created.compactMap(\.note).first)
+        var revisions = [current]
+        for i in 2...32 {
+            current.body = "Revision \(i)"
+            let reply = try await save(current)
+            current = try #require(reply.note)
+            revisions.insert(current, at: 0)
+        }
+        let other = try await save(Document())
+        let second = try #require(other.note)
+        #expect(try await history(draft.id).notes == Array(revisions.prefix(20)))
+        #expect(try await history(second.id).notes == [second])
+        let latest = try await list()
+        #expect(latest.notes?.count == 2)
+        #expect(latest.notes?.contains(current) == true)
+        #expect(latest.notes?.contains(second) == true)
+    }
+
+    @Test func largeMarkdownRoundTripsAndHistoryFitsItsDiskBudget() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = Document()
+        let image = "![sample](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVQYV2NgAAIAAAUAAarVyFEAAAAASUVORK5CYII=)\n"
+        draft.body = image + String(repeating: "x", count: 4 * 1024 * 1024 - image.utf8.count)
+        for i in 1...4 {
+            draft.title = "Edit \(i)"
+            let saved = try await save(draft)
+            let current = try #require(saved.note)
+            #expect(current.version == i)
+            #expect(current.body == draft.body)
+            draft.version = current.version
+        }
+        #expect(try await history(draft.id).notes?.map(\.version) == [4, 3, 2])
+        draft.body += "x"
+        #expect(try await save(draft).error == "invalid")
+        #expect(try await list().notes?.map(\.version) == [4])
+    }
+
+    @Test func newestTwoRevisionsSurviveEvenWhenJSONEscapingExceedsTheBudget() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = Document()
+        draft.body = String(repeating: "\u{0001}", count: 1_500_000)
+        for version in 1...3 {
+            draft.title = "Revision \(version)"
+            let saved = try await save(draft)
+            draft.version = try #require(saved.note?.version)
+        }
+        #expect(try await history(draft.id).notes?.map(\.version) == [3, 2])
+    }
+
+    @Test func limitsCountUTF8BytesRatherThanCharacters() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = Document()
+        draft.title = String(repeating: "📝", count: 256)
+        let label = String(repeating: "📝", count: 512)
+        draft.links = Array(repeating: ["kind": "code", "id": label, "label": label], count: 128)
+        #expect(try await save(draft).note?.version == 1)
+        draft.title += "a"
+        #expect(try await save(draft).error == "invalid")
+        draft.title = ""
+        draft.links.append(["kind": "task", "id": "x", "label": "label"])
+        #expect(try await save(draft).error == "invalid")
+        draft.links = [["kind": "event", "id": label + "x", "label": label]]
+        #expect(try await save(draft).error == "invalid")
+        draft.links = [["kind": "event", "id": "x", "label": label + "x"]]
+        #expect(try await save(draft).error == "invalid")
+    }
+
+    @Test func filesArePrivateAndIncompleteWritesNeverReplaceSavedContent() async throws {
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        let reply = try await save(Document())
+        let first = try #require(reply.note)
+        let scope = try #require(try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let directory = scope.appending(path: first.id)
+        for folder in [root, scope, directory] {
+            let attributes = try files.attributesOfItem(atPath: folder.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o700)
+        }
+        let children = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(children.count == 1)
+        let file = try #require(children.first)
+        let attributes = try files.attributesOfItem(atPath: file.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+
+        let partial = Data("{".utf8)
+        try partial.write(to: directory.appending(path: ".interrupted"))
+        #expect(try await list().notes == [first])
+        try partial.write(to: file)
+        #expect(try await list().error == "unavailable")
+        #expect(try await history(first.id).error == "unavailable")
+        #expect(try await save(first).error == "unavailable")
+        #expect(try Data(contentsOf: file) == partial)
+    }
+
+    @Test func symlinkedAccountCannotReadOrChangeAnotherAccount() async throws {
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        let draft = Document()
+        let saved = try await save(draft)
+        let first = try #require(saved.note)
+        let scope = try #require(try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        #expect(try await list(as: "B").notes == [])
+        let folders = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let other = try #require(folders.first { $0 != scope })
+        try files.removeItem(at: other)
+        try files.createSymbolicLink(at: other, withDestinationURL: scope)
+        #expect(try await list(as: "B").error == "unavailable")
+        #expect(try await history(first.id, as: "B").error == "unavailable")
+        #expect(try await save(first, as: "B").error == "unavailable")
+        #expect(try await list().notes == [first])
+    }
+
+    @Test func rejectsMalformedRequestsWithoutMutatingDocuments() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        for text in ["{", "[]", "{}", #"{"op":"delete"}"#, #"{"op":"save","note":{}}"#,
+                     #"{"op":"history","id":"../"}"#, #"{"op":"history"}"#] {
+            #expect(try await send(Data(text.utf8)).error == "invalid")
+        }
+        var draft = Document()
+        draft.links[0]["kind"] = "other"
+        #expect(try await save(draft).error == "invalid")
+        draft.links = []
+        draft.version = -1
+        #expect(try await save(draft).error == "invalid")
+        draft.version = 0
+        draft.id = "../"
+        #expect(try await save(draft).error == "invalid")
+        #expect(try await list().notes == [])
+    }
+}

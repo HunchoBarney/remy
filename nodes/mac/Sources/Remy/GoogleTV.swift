@@ -60,14 +60,15 @@ enum GoogleTV {
         try await MainActor.run {
             try Task.checkCancellation()
             guard pairingRevision == revision else { throw GoogleTVError.setupChanged }
-            guard store.save(record) else { throw GoogleTVError.identity }
-            invalidate()
-            defaults.set(tv.host, forKey: "tv.host")
-            defaults.set(tv.name, forKey: "tv.name")
-            defaults.set(TVFound.Brand.googleTV.rawValue, forKey: "tv.brand")
-            if let service = tv.service { defaults.set(service, forKey: "tv.service") }
-            else { defaults.removeObject(forKey: "tv.service") }
-            defaults.removeObject(forKey: "tv.mac")
+            try TVPairingSlot.replace(defaults) {
+                guard store.save(record) else { throw GoogleTVError.identity }
+                invalidate()
+                defaults.set(tv.host, forKey: "tv.host")
+                defaults.set(tv.name, forKey: "tv.name")
+                defaults.set(TVFound.Brand.googleTV.rawValue, forKey: "tv.brand")
+                defaults.set(tv.service, forKey: "tv.service")
+                defaults.removeObject(forKey: "tv.mac")
+            }
         }
     }
 

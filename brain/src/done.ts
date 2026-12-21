@@ -66,11 +66,16 @@ export function batchObservation(args: Record<string, unknown>, text: string | u
 
 interface Scope { pid: number; window_id: number }
 interface Snapshot extends Scope { rows: Set<number> }
+interface Outline extends Scope { controls: Controls }
+interface Control { label: string; role?: string; identifier?: string }
+type Controls = Map<string, { token: string; control: Control } | null>;
+interface Presses { scope: Scope; remaining: Control[]; consumed: Set<string>; token?: string }
+interface HeldPress extends Scope { token: string; last: boolean }
 interface MacWrite extends Write {
   node: NodeLink;
   settled: boolean;
   scope?: Scope;
-  outcome?: "ambiguous" | "unproven";
+  outcome?: "ambiguous" | "unproven" | "not-started";
   beforeConsent?: MacWrite;
 }
 
@@ -83,6 +88,88 @@ const windowScope = (args: Record<string, unknown>): Scope | undefined =>
     ? { pid: Number(args.pid), window_id: Number(args.window_id) } : undefined;
 const fullOutline = (args: Record<string, unknown>) =>
   args.full_output !== true && args.max_depth == null && args.include_accessibility_tree !== false && args.display_only !== true;
+
+const only = (value: unknown, ...keys: string[]): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key));
+const sameTarget = (args: Record<string, unknown>, scope: Scope) =>
+  (args.pid === undefined || args.pid === scope.pid) && (args.window_id === undefined || args.window_id === scope.window_id);
+const targetRead = (args: Record<string, unknown>) =>
+  only(args, "pid", "window_id", "include_screenshot", "include_accessibility_tree", "tree_format")
+  && args.include_accessibility_tree !== false && (args.tree_format === undefined || args.tree_format === "both");
+
+function controls(id: string, body: string) {
+  const rows: Controls = new Map();
+  const identifiers = new Map<string, number>();
+  let complete = true;
+  for (const line of body.split("\n").slice(1)) {
+    if (!line) continue;
+    const invalidated = /^Invalidated snapshots (s[0-9a-f]{8}(?:, s[0-9a-f]{8})*): their element_tokens are stale\.$/.exec(line);
+    if (invalidated && !invalidated[1].includes(id)) continue;
+    const hint = /^element_token for row \[N\] = (s[0-9a-f]{8}):N \(row \[(\d+)\] is "\1:\2"\)$/.exec(line);
+    if (hint?.[1] === id) continue;
+    const row = /^(?:[ \t]*-|[+~]) (?:\[(\d+)\] )?AX(\w+)(?: (.*))?$/.exec(line);
+    if (!row || line[0] === "+" || line[0] === "~") complete = false;
+    if (!row) continue;
+    if (!row[3] || (!row[1] && row[2] !== "Button" && row[2] !== "Link")) continue;
+    for (const [, id] of row[3].matchAll(/(?:^| )\[id=([\w.:-]+)(?= |\])/g)) {
+      identifiers.set(id, (identifiers.get(id) ?? 0) + 1);
+    }
+    const title = /^(?:"[^"]+"|\([^()]+\))(?: \[(?:id=([\w.:-]+)(?: actions=\[press\])?|actions=\[press\])\])?$/.exec(row[3]);
+    const identifier = title?.[1];
+    for (const field of row[3].matchAll(/"([^"]+)"|\(([^()]+)\)/g)) {
+      const label = field[1] ?? field[2];
+      const exact = title && row[1] && (row[2] === "Button" || row[2] === "Link") && !rows.has(label);
+      rows.set(label, exact ? { token: `${id}:${row[1]}`, control: { label, role: row[2].toLowerCase(), identifier } } : null);
+    }
+  }
+  for (const [label, row] of rows) {
+    if (row?.control.identifier && identifiers.get(row.control.identifier) !== 1) rows.set(label, null);
+  }
+  return { rows, complete };
+}
+
+function trackControls(remaining: Control[], rows: Controls): boolean {
+  for (const [index, step] of remaining.entries()) {
+    const match = rows.get(step.label);
+    if (match === undefined) continue;
+    if (!match || (step.role && step.role !== match.control.role)
+      || (step.identifier && step.identifier !== match.control.identifier)) return false;
+    remaining[index] = match.control;
+  }
+  return true;
+}
+
+function intendedPresses(batch: Record<string, unknown>, reads: Outline[], original?: Outline): Presses | null {
+  if (!only(batch, "pid", "window_id", "steps", "observe") || !Array.isArray(batch.steps) || !batch.steps.length
+    || (batch.observe !== undefined && !only(batch.observe, "include_screenshot"))) return null;
+  const remaining: Control[] = [];
+  let scope = windowScope(batch);
+  for (const step of batch.steps) {
+    const press = only(step, "tool", "args") && (step.tool === "click" || step.tool === "press") ? step.args
+      : only(step, "click") ? step.click : only(step, "press") ? step.press : undefined;
+    if (!only(press, "pid", "window_id", "name", "label", "role", "element_token")) return null;
+    if (press.element_token !== undefined) {
+      if (!original || typeof press.element_token !== "string" || !only(press, "pid", "window_id", "element_token")) return null;
+      const control = [...original.controls.values()].find((row) => row?.token === press.element_token)?.control;
+      if (!control?.identifier || (scope && !sameScope(scope, original))) return null;
+      scope = original;
+      remaining.push(control);
+    } else {
+      const label = press.name ?? press.label;
+      const role = typeof press.role === "string" ? press.role.toLowerCase().replace(/^ax/, "") : undefined;
+      if (typeof label !== "string" || !label.trim() || (press.name !== undefined && press.label !== undefined)
+        || (press.role !== undefined && role !== "button" && role !== "link")) return null;
+      scope ??= windowScope({ ...batch, ...press });
+      remaining.push({ label, role });
+    }
+    if (!scope || !sameTarget(batch, scope) || !sameTarget(press, scope)) return null;
+  }
+  if (!scope || new Set(remaining.map((step) => step.label)).size !== remaining.length) return null;
+  for (const read of reads) {
+    if (sameScope(read, scope) && !trackControls(remaining, read.controls)) return null;
+  }
+  return { scope, remaining, consumed: new Set() };
+}
 
 /** Cua 0.38.0's Markdown and the Mac node's 20,000-character projection; a diff or partial tree isn't a full read. */
 function snapshot(text: string, header: RegExpExecArray | null): Snapshot | undefined {
@@ -107,19 +194,50 @@ function exactNativeValue(write: MacWrite, result: NodeResult): boolean {
 
 export class MacScreenProof {
   write?: MacWrite;
-  private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot> }>();
+  private readonly snapshots = new Map<NodeLink, { latest: number; scopes: Map<string, Snapshot>; outlines: Outline[] }>();
   private inFlight = 0;
   private sequence = 0;
+  private lastRead?: { node: NodeLink; read: Outline };
+  private recovery?: Presses | null;
 
-  begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | undefined {
+  get recovering() { return this.recovery !== undefined; }
+  get incomplete() { return this.recovery === null || !!this.recovery?.remaining.length; }
+  get heldPress(): HeldPress | undefined {
+    if (!this.recovery?.token) return;
+    const { pid, window_id } = this.recovery.scope;
+    return { pid, window_id, token: this.recovery.token, last: this.recovery.remaining.length === 1 };
+  }
+
+  endBatchAfterApproval(held: HeldPress) {
+    this.recovery = null;
+    const write = this.write;
+    if (!held.last || write?.tool !== "click" || write.outcome !== "ambiguous" || write.args.element_token !== held.token
+      || !sameTarget(write.args, held) || (write.scope && !sameScope(write.scope, held))) return;
+    write.scope = { pid: held.pid, window_id: held.window_id };
+    this.recovery = { scope: write.scope, remaining: [], consumed: new Set() };
+  }
+
+  begin(node: NodeLink, tool: string, args: Record<string, unknown>): ((result?: NodeResult) => void) | NodeResult | undefined {
+    const recovery = this.recovery;
+    if (recovery !== undefined) {
+      this.recovery = null;
+      if (!recovery || this.inFlight || this.write?.node !== node || !sameTarget(args, recovery.scope)
+        || !(tool === "get_window_state" && targetRead(args) && sameScope(windowScope(args), recovery.scope)
+          || tool === "click" && only(args, "pid", "window_id", "element_token") && recovery.token && args.element_token === recovery.token)) {
+        this.sequence++;
+        return { ok: false, error: "Stopped: I couldn't verify the next exact control in the original window. Don't retry or substitute another action." };
+      }
+    }
     if ((node.kind ?? "mac") !== "mac") return;
     const writing = screenWrite(tool, args);
     if (!writing && tool !== "get_window_state") return;
-    const snapshots = this.snapshots.get(node) ?? { latest: 0, scopes: new Map<string, Snapshot>() };
+    const snapshots = this.snapshots.get(node) ?? { latest: 0, scopes: new Map<string, Snapshot>(), outlines: [] as Outline[] };
     this.snapshots.set(node, snapshots);
     const exclusive = this.inFlight++ === 0;
     const sequence = ++this.sequence;
     const previous = this.write;
+    const original = this.lastRead;
+    this.lastRead = undefined;
     const prior = previous?.settled && previous.node === node ? previous : undefined;
     const batch = tool === "run_steps" ? oneClick(args) : undefined;
     const batchScoped = batch && !batch.step.expect && args.reads === undefined
@@ -150,6 +268,14 @@ export class MacScreenProof {
       const raw = text.slice(hint?.[0].length ?? 0);
       if (write) {
         write.settled = true;
+        if (tool === "run_steps" && result?.ok === false && result.result_code === "batch_needs_target") {
+          this.recovery = null;
+          if (!previous && isolated && !result.unsure && !result.consent && !result.busy && !result.effect && !result.text) {
+            write.outcome = "not-started";
+            this.recovery = intendedPresses(args, snapshots.outlines, original?.node === node ? original.read : undefined);
+            return;
+          }
+        }
         if (result?.consent) {
           write.beforeConsent = previous;
           if (this.write === write) {
@@ -164,6 +290,11 @@ export class MacScreenProof {
           && tool !== "type_text" && (tool !== "set_value" || (isolated && exactNativeValue(write, result)))
           && (tool !== "run_steps" || (batchScoped && /^run_steps: 1\/1 steps ok\n1\. click ok(?:: |\n|$)/.test(raw)));
         write.outcome = mayInspect ? "ambiguous" : "unproven";
+        if (recovery && isolated && mayInspect && !result.error && !result.busy) {
+          const [pressed, ...remaining] = recovery.remaining;
+          if (pressed.identifier) recovery.consumed.add(pressed.identifier);
+          this.recovery = { scope: recovery.scope, remaining, consumed: recovery.consumed };
+        }
       }
       if (!result?.ok || result.unsure || result.consent || !result.text) return;
       const observation = tool === "run_steps"
@@ -177,13 +308,31 @@ export class MacScreenProof {
       snapshots.latest = ordinal;
       const read = (!hint || !header?.[4] || hint[1] === header[4]) && result.text.length < 20_000 && body !== undefined
         ? snapshot(body, header) : undefined;
+      const requested = windowScope(args);
+      if (!writing && isolated && requested && header?.index === 0 && Number(header[1]) === requested.window_id
+        && Number(header[2]) === requested.pid && !result.busy && !result.error && !result.effect) {
+        const { rows, complete } = controls(id, raw.slice(0, 20_000));
+        const usable = complete && read && targetRead(args) && read.rows.size === Number(header[3]);
+        if (!previous) {
+          const outline = { ...requested, controls: rows };
+          snapshots.outlines.push(outline);
+          if (usable) this.lastRead = { node, read: outline };
+        }
+        if (usable && recovery && sameScope(recovery.scope, requested) && trackControls(recovery.remaining, rows)) {
+          const next = recovery.remaining[0];
+          const token = next && rows.get(next.label)?.token;
+          const distinct = next?.identifier ? !recovery.consumed.has(next.identifier)
+            : recovery.remaining.length === 1 && recovery.consumed.size === 0;
+          if (!next || (token && distinct)) this.recovery = { ...recovery, token };
+        }
+      }
       if (!read) return;
       snapshots.scopes.set(id, read);
       const candidate = write ?? prior;
-      if (!isolated || !candidate || candidate !== this.write || candidate.outcome !== "ambiguous" || !sameScope(candidate.scope, read)
+      if (!isolated || !candidate || candidate !== this.write
         || (writing ? !batchScoped || !batchObservation(args, raw) || !fullOutline(batch.observe as Record<string, unknown>)
           : args.since != null || !sameScope(windowScope(args), read) || !fullOutline(args))) return;
-      candidate.observed = body;
+      if (candidate.outcome === "ambiguous" && sameScope(candidate.scope, read)) candidate.observed = body;
     };
   }
 }
@@ -191,11 +340,13 @@ export class MacScreenProof {
 export const MAC_UNCONFIRMED = "I attempted the action, but I couldn't confirm it worked.";
 
 export async function macWriteReply(turn: Turn, reply: string, check: Check): Promise<string> {
-  const write = turn.macProof.write;
+  const proof = turn.screenProof;
+  const write = proof.write;
+  if (proof.incomplete) return MAC_UNCONFIRMED;
   if (!write || turn.uncertain) return reply;
   if (write.outcome !== "ambiguous" || !write.scope) return MAC_UNCONFIRMED;
   const verdict = await check(write);
-  return verdict?.achieved && write.observed && turn.macProof.write === write ? reply : MAC_UNCONFIRMED;
+  return verdict?.achieved && write.observed && proof.write === write && !proof.incomplete ? reply : MAC_UNCONFIRMED;
 }
 
 export interface Verdict {
@@ -238,6 +389,11 @@ export async function checkedRun(turn: Turn, run: (input: AgentInputItem[]) => P
   if (turn.openItem) {
     const item = turn.openItem;
     for (let retried = false; ; retried = true) {
+      if (turn.screenProof.recovering) {
+        const reply = await macWriteReply(turn, `Opened ${item.label}.`, check);
+        item.verified = reply !== MAC_UNCONFIRMED;
+        return reply;
+      }
       const reply = String(result.finalOutput ?? "");
       if (item.verified || turn.uncertain) return reply;
       const claims = claimsDone(reply);
@@ -328,14 +484,14 @@ export function windowCheck(client: OpenAI, model: string, turn: Turn, goal: str
       }
     }
     try {
-      const mac = turn.macProof.write;
+      const mac = turn.screenProof.write;
       if (write === mac && mac.scope) {
         if (!mac.observed && !turn.screenFailed && mac.node.tools.some((tool) => tool.name === "get_window_state")) {
           const { pid, window_id } = mac.scope;
           await turn.call("get_window_state", { pid, window_id, include_screenshot: false }, "Checking it worked", mac.node);
         }
         const text = mac.observed;
-        if (!text || mac !== turn.macProof.write) return undefined;
+        if (!text || mac !== turn.screenProof.write || turn.screenProof.incomplete) return undefined;
         const verdict = await judge({ text }, mac.node.device, true);
         return mac.observed === text ? verdict : undefined;
       }

@@ -262,8 +262,10 @@ relaunches with every permission still allowed and no Keychain prompt.
 - **Remove Remy…** asks first, then unregisters Open at Login, deletes
   Remy's Keychain items, moves the app to the Trash and quits;
   `scripts/remove-remy.sh`, bundled in the app, then deletes preferences,
-  logs and caches. Run by hand it asks first; `--reset-permissions` also
-  clears the privacy grants.
+  logs and caches. Local notes, including trashed notes and saved versions,
+  stay in `~/Library/Application Support/Remy Notes`, outside the cleanup
+  paths used by current and older releases. Run by hand, the script asks
+  first; `--reset-permissions` also clears the privacy grants.
 
 ## Remy for Windows
 

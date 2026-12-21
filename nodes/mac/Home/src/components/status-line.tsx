@@ -7,6 +7,7 @@ import { AppLogo } from "@/components/app-logo"
 import { StatusDot } from "@/vendor/boardui/status-dot"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
+import { accountRows } from "@/bridge/connections"
 
 export function useCharacterState(): CharacterState {
   const { voice, runs, confirms, paused } = useRemyState()
@@ -20,8 +21,16 @@ export function useCharacterState(): CharacterState {
 }
 
 function useStatusLabel(state: CharacterState) {
-  const { voice, connection, paused, settings } = useRemyState()
-  return paused ? "Paused" : connection === "connecting" ? "Connecting…" : voice.state === "listening" ? "Listening" : voice.state === "thinking" ? "Thinking" : voice.state === "speaking" ? "Speaking" : state === "acting" ? "Working" : settings?.wake?.on === false ? "Not listening" : "Listening for you"
+  const { connection, paused, settings, appOnly } = useRemyState()
+  if (paused) return "Paused"
+  if (connection === "connecting") return "Connecting…"
+  if (appOnly && connection === "offline") return "Offline"
+  if (state === "thinking") return "Thinking"
+  if (state === "acting") return "Working"
+  if (appOnly) return "Online"
+  if (state === "listening") return "Listening"
+  if (state === "speaking") return "Speaking"
+  return settings?.wake?.on === false ? "Not listening" : "Listening for you"
 }
 
 function PauseButton() {
@@ -53,10 +62,13 @@ export function StatusMark() {
 }
 
 export function StatusLine({ onApps }: { onApps: () => void }) {
-  const { voice, paused, apps } = useRemyState()
+  const home = useRemyState()
+  const { voice, paused } = home
   const state = useCharacterState()
-  const connected = apps
-  const broken = apps.filter((a) => a.status !== "connected")
+  const connected = accountRows(home)
+  const broken = connected.find(row => !row.healthy && (row.account.status !== "connected" || row.check && row.check.status !== "ok") && !home.hiddenNotices.includes(row.account.key ?? ""))
+  const healthy = connected.every(row => row.healthy)
+  const count = `${connected.length} ${connected.length === 1 ? "account" : "accounts"}`
   const label = useStatusLabel(state)
   return (
     <div className="rounded-xl px-2 py-1.5">
@@ -72,19 +84,19 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
         <Popover>
           <PopoverTrigger asChild>
             <button className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-[11px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
-              <StatusDot color={broken.length ? "yellow" : "green"} />
-              <span className="min-w-0 flex-1 truncate">{broken.length ? `${broken[0].name} stopped working` : `${connected.length} ${connected.length === 1 ? "app" : "apps"} healthy`}</span>
+              <StatusDot color={healthy ? "green" : "yellow"} />
+              <span className="min-w-0 flex-1 truncate">{broken ? `${broken.label} · ${broken.account.status === "connected" ? "Not checked" : "Signed out"}` : healthy ? `${count} healthy` : count}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent side="top" align="start" className="w-60 p-1.5">
             <p className="px-2 pt-1 pb-1.5 text-[11.5px] font-semibold text-muted-foreground">Connected apps</p>
-            <ul>
-              {connected.map((a) => (
-                <li key={a.slug} className="flex items-center gap-2 rounded-md px-2 py-1.5">
-                  <AppLogo src={a.logo} name={a.name} className="size-4 rounded" />
-                  <span className="min-w-0 flex-1 truncate text-[12.5px]">{a.name}</span>
-                  <StatusDot color={a.status === "connected" ? "green" : "yellow"} />
-                  <span className="text-[11px] text-muted-foreground">{a.status === "connected" ? "OK" : a.status === "error" ? "Failed" : "Signed out"}</span>
+            <ul className="max-h-[50vh] overflow-auto">
+              {connected.map(({ app, account, label, healthy, check }) => (
+                <li key={account.key ?? app.slug} className="flex items-center gap-2 rounded-md px-2 py-1.5">
+                  <AppLogo src={app.logo} name={app.name} className="size-4 rounded" />
+                  <span className="min-w-0 flex-1 text-[12.5px] [overflow-wrap:anywhere]">{label}</span>
+                  <StatusDot color={healthy ? "green" : "yellow"} />
+                  <span className="text-[11px] text-muted-foreground">{account.status !== "connected" ? "Signed out" : healthy ? "Checked" : check?.status === "partial" ? "Incomplete" : check?.status === "failed" ? "Failed" : "Not checked"}</span>
                 </li>
               ))}
             </ul>

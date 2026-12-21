@@ -6,7 +6,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
-import { afterUndo, applyCard, destinations, hasExact, loadApplied, saveApplied, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { afterUndo, applyCard, destinations, hasExact, loadApplied, loadExact, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
+import { openDetail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -32,7 +33,7 @@ export function appliedLine(applied: Applied): string {
     .filter(Boolean).join(" · ") || "Nothing was added"
 }
 
-function Facts({ card }: { card: TypedCard }) {
+function Facts({ card, suggestion }: { card: TypedCard; suggestion: string }) {
   return (
     <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-0.5 text-small">
       {card.facts.slice(0, 6).map((fact, n) => (
@@ -41,7 +42,7 @@ function Facts({ card }: { card: TypedCard }) {
           <dd className="min-w-0 wrap-anywhere text-pretty">
             {fact.quote ? (
               <Tooltip>
-                <TooltipTrigger asChild><span className="cursor-default underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2">{fact.value}</span></TooltipTrigger>
+                <TooltipTrigger className="relative z-[2] text-left underline decoration-dotted decoration-[var(--border-strong)] underline-offset-2" onClick={() => openDetail({ kind: "suggestion", id: suggestion })}>{fact.value}</TooltipTrigger>
                 <TooltipContent className="max-w-72 text-pretty">From the email: “{fact.quote}”</TooltipContent>
               </Tooltip>
             ) : fact.url ? (
@@ -57,24 +58,36 @@ function Facts({ card }: { card: TypedCard }) {
 /** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
 export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: TypedCard; feedback: ReactNode }) {
   const client = useClient()
-  const { calendar, tasks, settings } = useRemyState()
+  const { calendar, tasks, settings, stale, homeGeneration } = useRemyState()
   const account = settings?.epoch
+  const current = () => client.state.homeGeneration === homeGeneration && client.state.settings?.epoch === account
   const [chosen, setChosen] = useState(() => new Set(card.steps.filter((step) => step.checked).map((step) => step.id)))
+  const waitingForDestination = card.steps.some((step) =>
+    chosen.has(step.id) && stale[step.kind === "event" ? "calendar" : "tasks"] !== undefined)
   const [applied, setApplied] = useState<Applied | undefined>(() => loadApplied()[s.id])
   const [busy, setBusy] = useState<"adding" | "undoing">()
-  const [exact, setExact] = useState(false)
+  const owner = settings?.account_key || undefined
+  const [choice, setExact] = useState<{ owner?: string; epoch?: string; on: boolean }>()
+  const exact = choice && choice.owner === owner && choice.epoch === account ? choice.on : loadExact(owner)
   const { label, Icon } = TYPES[card.type]
   const app = s.source?.[0]?.app ?? "gmail"
   const count = card.steps.filter((step) => chosen.has(step.id)).length
+  const writing = exact && hasExact(card, chosen)
   const places = destinations(card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [] })
   const canUndo = applied && Date.now() - applied.at < UNDO_MS && (applied.account === undefined || applied.account === account) && applied.steps.some((step) => step.made.some((m) => m.undo))
   const toggle = (id: string, on: boolean) => setChosen((was) => { const next = new Set(was); if (on) next.add(id); else next.delete(id); return next })
   const add = async () => {
+    if (waitingForDestination) return
     if (busy || !count) return
+    const live = client.state.settings
+    if (!current() || (live?.account_key || undefined) !== owner) {
+      toast.error("Remy's Home changed", { description: "Check this card again, then add." })
+      return
+    }
     setBusy("adding")
-    const given = client.state.settings?.epoch
     const done = await applyCard(client, s.id, card, chosen, { calendars: calendar?.calendars ?? [], lists: tasks?.lists ?? [], tasks: tasks?.tasks ?? [] }, Date.now(),
-      { account: given, alive: () => client.state.settings?.epoch === given, progress: saveApplied, exact: exact && hasExact(card, chosen) })
+      { account, alive: current, progress: (receipt) => { if (current()) saveApplied(receipt) }, exact: writing })
+    if (!current()) return
     setBusy(undefined)
     setApplied(done)
     saveApplied(done)
@@ -82,9 +95,10 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
     toast[failed ? "error" : "success"](appliedLine(done), { description: card.title, ...(done.steps.some((step) => step.made.some((m) => m.undo)) ? { action: { label: "Undo", onClick: () => void undo(loadApplied()[s.id]) } } : {}) })
   }
   const undo = async (what = applied) => {
-    if (!what || busy) return
+    if (!current() || !what || busy) return
     setBusy("undoing")
     const { undone, failed, removed } = await undoCard(client, what, Date.now(), client.state.settings?.epoch)
+    if (!current()) return
     setBusy(undefined)
     const next = afterUndo(what, removed)
     if (failed) toast.error(plural(failed, "item") + " couldn't be removed", { description: "Remove it from Calendar or Reminders." })
@@ -98,7 +112,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
         <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{label}<span className="text-faint">·</span><Mail className="size-3 shrink-0" aria-hidden />{appName(app)}</p>
         <p className="mt-1.5 pr-14 text-body font-medium wrap-anywhere text-pretty">{card.title}</p>
         {card.subtitle && <p className="mt-0.5 text-small text-muted-foreground wrap-anywhere text-pretty">{card.subtitle}</p>}
-        <Facts card={card} />
+        <Facts card={card} suggestion={s.id} />
         <RowActions className="mt-2.5 flex-col items-stretch gap-0 cursor-default">
           {applied ? (
             <ul className="grid gap-1 @[640px]/home:grid-cols-2" aria-label="What Remy added">
@@ -125,6 +139,9 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
                     <span className="min-w-0">
                       <span className="block">{step.label}</span>
                       {step.detail && <span className="block line-clamp-2 text-meta text-muted-foreground wrap-anywhere">{step.detail}</span>}
+                      {chosen.has(step.id) && stepWrites(step, writing).map((entry, i) => (
+                        <span key={i} data-writes="" className="block text-meta text-faint wrap-anywhere">{"“" + entry.title + "”" + (entry.place ? " at " + entry.place : "")}</span>
+                      ))}
                     </span>
                   </label>
                 </li>
@@ -133,12 +150,15 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
           )}
           {!applied && hasExact(card, chosen) && (
             <label className="mt-1.5 flex min-w-0 cursor-pointer items-start gap-2 rounded-md py-0.5 text-small">
-              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => setExact(on === true)} disabled={Boolean(busy)} />
+              <Checkbox className="mt-px" checked={exact} onCheckedChange={(on) => { setExact({ owner, epoch: account, on: on === true }); saveExact(owner, on === true) }} disabled={Boolean(busy)} />
               <span className="min-w-0">
-                <span className="block">Include names, places, amounts and email links</span>
+                <span className="block">Include amounts and email links</span>
                 <span className="block text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.length ? places.join(" or ") : "that calendar or list"} will see them</span>
               </span>
             </label>
+          )}
+          {!applied && !hasExact(card, chosen) && places.length > 0 && (
+            <p className="mt-1.5 text-meta text-muted-foreground wrap-anywhere">Anyone who shares {places.join(" or ")} will see these entries</p>
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {applied ? (
@@ -148,7 +168,7 @@ export function TypedCardView({ s, card, feedback }: { s: Suggestion; card: Type
               </>
             ) : (
               <>
-                <Button size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy)} onClick={() => void add()}>
+                <Button key={waitingForDestination ? "saved" : "live"} size="xs" variant="pill" className="rounded-full px-3" disabled={!count || Boolean(busy) || waitingForDestination} onClick={() => void add()}>
                   {busy === "adding" && <Spinner />}{busy === "adding" ? "Adding…" : count ? "Add " + plural(count, "item") : "Nothing checked"}
                 </Button>
                 <span className="min-w-0 text-meta text-faint wrap-anywhere">{[places.length ? "To " + places.join(" and ") : "", "Undo for 24 hours"].filter(Boolean).join(" · ")}</span>

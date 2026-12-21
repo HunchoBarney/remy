@@ -20,8 +20,8 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <ToggleGroupItem value="dark" className="px-2.5 text-[12px]">Dark</ToggleGroupItem>
       </ToggleGroup>
       <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={mode} onValueChange={(v) => v && setMode(v as MockMode)} aria-label="Data">
-        {(["live", "empty", "loading", "offline", "worst"] as const).map((m) => (
-          <ToggleGroupItem key={m} value={m} className="px-2.5 text-[12px] capitalize">{m === "live" ? "Typical day" : m === "empty" ? "New user" : m === "worst" ? "Worst case" : m}</ToggleGroupItem>
+        {(["live", "empty", "connections", "loading", "offline", "worst", "lists"] as const).map((m) => (
+          <ToggleGroupItem key={m} value={m} className="px-2.5 text-[12px] capitalize">{m === "live" ? "Typical day" : m === "empty" ? "New user" : m === "worst" ? "Worst case" : m === "lists" ? "List errors" : m}</ToggleGroupItem>
         ))}
       </ToggleGroup>
       <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={hour} onValueChange={(v) => v && setHour(v)} aria-label="Time of day">
@@ -53,6 +53,7 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.manyRuns()}>Six at once</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.togglePC()}>PC on/off</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.worstDevices()}>Worst-case devices</Button>
+        <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.emailSkipped()}>Email skipped</Button>
         <Button size="xs" variant="secondary" className="rounded-full" onClick={() => mock.meetingSoon()}>Meeting soon</Button>
         <Button size="xs" variant="secondary" className="rounded-full" disabled={mode !== "live"} onClick={() => mock.signOut()}>Gmail signs out</Button>
         <Button size="xs" variant="secondary" className="rounded-full" disabled={mode !== "live"} onClick={() => mock.quietDay()}>Nothing waiting</Button>

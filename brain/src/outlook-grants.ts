@@ -36,6 +36,7 @@ export interface OutlookLink extends OutlookGrantRequest, OutlookGrantIdentity {
 }
 
 export interface OutlookConnectAttempt extends OutlookGrantRequest {
+  linkId: string;
   audience: string;
   started: number;
   keys: OutlookProjectKeys;
@@ -104,9 +105,13 @@ export class OutlookLinks {
     if (!this.sql.exec("DELETE FROM outlook_mail_pending WHERE slot = 1 AND attempt = ? RETURNING slot", attempt).toArray().length) return false;
     if (!pending || !identity) return true;
     const { user, config, project, account, keys } = pending;
-    const link = { user, config, project, account, attempt, keys, ...identity, id: crypto.randomUUID() } satisfies OutlookLink;
+    const link = { user, config, project, account, attempt, keys, ...identity, id: pending.linkId ?? crypto.randomUUID() } satisfies OutlookLink;
     this.sql.exec("INSERT OR REPLACE INTO outlook_mail_links (account, id, value) VALUES (?, ?, ?)", link.account, link.id, JSON.stringify(link));
     return true;
+  }
+
+  remove(id: string, account: string): boolean {
+    return this.sql.exec("DELETE FROM outlook_mail_links WHERE id = ? AND account = ? RETURNING id", id, account).toArray().length === 1;
   }
 
   clear(): void {

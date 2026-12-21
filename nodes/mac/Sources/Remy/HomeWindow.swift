@@ -19,13 +19,35 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     var onMessage: (([String: Any]) -> Void)?
+    let notes = NotesBridge()
     private var window: NSWindow?
     private(set) var webView: WKWebView?
-    private var pageReady = false
+    private(set) var pageReady = false
     private var requestedView: (view: View, live: () -> Bool)?
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
     private var requestedOffer: String?
+    let surface: AppSurface?
+
+    init(appOnly: Bool = false) {
+        surface = appOnly ? AppSurface() : nil
+    }
+
+    func present(_ page: AppSurface.Page) {
+        guard let surface else { return }
+        if case .setup(let model) = surface.page { model.hideSetup() }
+        surface.page = page
+        if window == nil, case .setup(let model) = page { model.hideSetup() }
+        if let window {
+            retirePage()
+            loadContent(in: window)
+        }
+    }
+
+    #if DEBUG
+    private var offDisplay: NSWindow?
+    #endif
+    private var dataStore: WKWebsiteDataStore?
 
     func show() {
         let window = window ?? make()
@@ -94,15 +116,53 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     /// The hot key: opens Home, or closes it when it's already in front.
     func toggle() {
-        if let window, window.isKeyWindow { window.close() } else { show() }
+        if window?.isKeyWindow == true { close() } else { show() }
     }
 
-    func close() { window?.close() }
+    func close() { window?.performClose(nil) }
+
+    func closeForSignOut() { window?.close() }
 
     func send(_ message: [String: Any]) {
         guard let webView, let data = try? JSONSerialization.data(withJSONObject: message),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.remy?.receive(\(json))")
+    }
+
+    /// Wipes what the page keeps between opens: the saved Home and the last
+    /// forecast. Tests replace it.
+    var forgetStoredPage: @MainActor () -> Void = {
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeLocalStorage], modifiedSince: .distantPast) {}
+    }
+
+    /// The signed-in home's key for the page's saved Home, read each time the
+    /// page loads; the page shows a saved Home only when it was saved under
+    /// this key. nil (signed out, or a sign-in problem) shows none.
+    var savedHomeKey: @MainActor () -> String? = { nil }
+
+    /// The saved Home's key as the page sees it from its first line of script.
+    static func savedHomeKeyScript(_ key: String?) -> WKUserScript {
+        let value = key.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+        return WKUserScript(source: "window.remyHomeKey = \(value);", injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
+    private func installSavedHomeKey(_ controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        if surface != nil {
+            controller.addUserScript(WKUserScript(source: "window.remyAppOnly = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        controller.addUserScript(Self.savedHomeKeyScript(savedHomeKey()))
+    }
+
+    /// Signed out, another account or a home no longer valid: the caller has
+    /// already dropped the key, so a page loaded from here on shows nothing
+    /// saved; then the open page lets go of it and the stored copy is purged.
+    func forgetSavedHome() {
+        cancelClose()
+        if let controller = webView?.configuration.userContentController { installSavedHomeKey(controller) }
+        send(["type": "snapshot.clear"])
+        forgetStoredPage()
     }
 
     /// Moves the window from the page's title areas, with the mouse-down the
@@ -112,13 +172,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.performDrag(with: event)
     }
 
-    private func make() -> NSWindow {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
-        config.userContentController.add(self, name: "remy")
-        let webView = HomeWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = self
-        webView.setValue(false, forKey: "drawsBackground")
+    private func make(dataStore: WKWebsiteDataStore? = nil) -> NSWindow {
+        self.dataStore = dataStore
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -129,19 +184,42 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 720, height: 540)
-        window.contentView = webView
+        loadContent(in: window)
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("RemyHome")
-        if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
         self.window = window
-        self.webView = webView
         return window
     }
 
+    private func loadContent(in window: NSWindow) {
+        if let surface {
+            if case .setup(let model) = surface.page { model.reopenSetup() }
+            switch surface.page {
+            case .waiting, .setup:
+                window.contentView = surface.host(webView: nil)
+                return
+            case .home: break
+            }
+        }
+        let config = WKWebViewConfiguration()
+        if let dataStore { config.websiteDataStore = dataStore }
+        config.setURLSchemeHandler(BundledFiles(), forURLScheme: Self.scheme)
+        config.userContentController.add(self, name: "remy")
+        config.userContentController.addScriptMessageHandler(notes, contentWorld: .page, name: "remyNotes")
+        installSavedHomeKey(config.userContentController)
+        let webView = HomeWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        self.webView = webView
+        notes.webView = webView
+        window.contentView = surface?.host(webView: webView) ?? webView
+        if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
+    }
+
     #if DEBUG
-    /// For the debug harness: the window renders but stays off screen and
-    /// never takes focus.
+    /// For the app-only check: the window renders but stays transparent, off
+    /// screen and never takes focus.
     func showHidden() {
         let window = window ?? make()
         window.alphaValue = 0
@@ -149,21 +227,113 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
         window.orderBack(nil)
     }
+
+    /// For the harnesses: the page in a borderless window placed off
+    /// every display, which macOS never pulls back onto a screen the way it
+    /// does a titled one, and never ordered to the front. WebKit stops
+    /// painting a page whose window is occluded, as one off every display
+    /// is, so the web view is told not to watch occlusion.
+    func showOffDisplay() {
+        let titled = window ?? make(dataStore: .nonPersistent())
+        guard let webView else { return }
+        let frame = Self.offDisplayFrame(CGSize(width: 1080, height: 720), screens: NSScreen.screens.map(\.frame))
+        let stage = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        stage.isReleasedWhenClosed = false
+        stage.ignoresMouseEvents = true
+        stage.appearance = NSAppearance(named: .aqua)
+        titled.contentView = NSView()
+        stage.contentView = webView
+        if webView.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) {
+            webView.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+        }
+        precondition(stage.frame == frame && !NSScreen.screens.contains { $0.frame.intersects(stage.frame) }, "the harness's Home must stay off every display")
+        stage.orderBack(nil)
+        offDisplay = stage
+    }
     #endif
 
+    /// A frame left of and below every display, by twice its own size, so nothing of it can show on any of them.
+    nonisolated static func offDisplayFrame(_ size: CGSize, screens: [CGRect]) -> CGRect {
+        let left = screens.map(\.minX).min() ?? 0
+        let bottom = screens.map(\.minY).min() ?? 0
+        return CGRect(x: left - 2 * size.width - 1000, y: bottom - 2 * size.height - 1000, width: size.width, height: size.height)
+    }
+
+    private let closing = HomeClose()
+    private weak var discardSheet: NSWindow?
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window, let webView, pageReady else { return true }
+        requestClose(sender, webView)
+        return false
+    }
+
+    func shouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard let window, let webView, pageReady else { return .terminateNow }
+        let accepted = requestClose(window, webView) { app.reply(toApplicationShouldTerminate: $0) }
+        return accepted ? .terminateLater : .terminateCancel
+    }
+
+    func closeBeforeRemoval(_ remove: @escaping @MainActor () -> Void) {
+        guard closing.pending == nil else { return }
+        guard let window, let webView, pageReady else { return remove() }
+        requestClose(window, webView) { allowed in
+            guard allowed else { return }
+            window.close()
+            remove()
+        }
+    }
+
+    @discardableResult
+    private func requestClose(_ sender: NSWindow, _ webView: WKWebView, quit: ((Bool) -> Void)? = nil) -> Bool {
+        closing.request(quit: quit, flush: {
+            let saved = try? await webView.callAsyncJavaScript(
+                "return window.remyFlushNotes === undefined || (await window.remyFlushNotes()) === true",
+                in: nil, contentWorld: .page)
+            return saved as? Bool == true
+        }, confirmDiscard: { [self] in
+            show()
+            let alert = NSAlert()
+            alert.messageText = "Notes still has unsaved changes."
+            alert.informativeText = "Return to Notes to save them, or close and lose those edits."
+            alert.addButton(withTitle: "Keep Open")
+            alert.addButton(withTitle: "Close Without Saving")
+            discardSheet = alert.window
+            return await alert.beginSheetModal(for: sender) == .alertSecondButtonReturn
+        }, close: { sender.close() })
+    }
+
+    private func cancelClose() {
+        closing.cancel()
+        if let discardSheet { discardSheet.sheetParent?.endSheet(discardSheet, returnCode: .cancel) }
+    }
+
     func windowWillClose(_ notification: Notification) {
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
-        webView = nil
+        if let sender = notification.object as? NSWindow, sender !== window { return }
+        if case .setup(let model) = surface?.page { model.hideSetup() }
+        retirePage()
         window = nil
+    }
+
+    private func retirePage() {
+        cancelClose()
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remyNotes", contentWorld: .page)
+        notes.webView = nil
+        webView = nil
         pageReady = false
         requestedView = nil
+        requestedOffer = nil
         renderedView = nil
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.webView === webView, let body = message.body as? [String: Any] else { return }
+        guard let webView, message.webView === webView, message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url, url.scheme == Self.scheme, url.host == "app",
+              let body = message.body as? [String: Any] else { return }
         if body["type"] as? String == "view.rendered" {
-            guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == Self.scheme else { return }
             if let revision = body["revision"] as? Int,
                let view = (body["view"] as? String).flatMap(View.init(rawValue:)) {
                 renderedView = (view, revision)
@@ -187,10 +357,72 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
         Self.log.error("home_web_process_terminated")
+        cancelClose()
         pageReady = false
         renderedView = nil
         webView.reload()
+    }
+}
+
+@MainActor
+final class HomeClose {
+    private(set) var pending: Task<Void, Never>?
+    private var replyToQuit: ((Bool) -> Void)?
+    var flushLimit: Duration = .seconds(5)
+
+    func request(quit: ((Bool) -> Void)? = nil, flush: @escaping @MainActor () async -> Bool,
+                 confirmDiscard: @escaping @MainActor () async -> Bool, close: @escaping () -> Void) -> Bool {
+        guard replyToQuit == nil else { return false }
+        replyToQuit = quit
+        guard pending == nil else { return true }
+        pending = Task { [flushLimit] in
+            guard !Task.isCancelled else { return }
+            var allowed = await Self.answer(flush, within: flushLimit)
+            if !allowed && !Task.isCancelled { allowed = await confirmDiscard() }
+            guard !Task.isCancelled else { return }
+            finish(allowed, close: close)
+        }
+        return true
+    }
+
+    func cancel() {
+        guard let pending else { return }
+        pending.cancel()
+        finish(false)
+    }
+
+    private static func answer(_ flush: @escaping @MainActor () async -> Bool, within limit: Duration) async -> Bool {
+        let first = FirstAnswer()
+        return await withCheckedContinuation { continuation in
+            first.continuation = continuation
+            Task { @MainActor in first.give(await flush()) }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                first.give(false)
+            }
+        }
+    }
+
+    private func finish(_ allowed: Bool, close: () -> Void = {}) {
+        pending = nil
+        if let replyToQuit {
+            replyToQuit(allowed)
+            self.replyToQuit = nil
+        } else if allowed {
+            close()
+        }
+    }
+}
+
+@MainActor
+private final class FirstAnswer {
+    var continuation: CheckedContinuation<Bool, Never>?
+
+    func give(_ saved: Bool) {
+        continuation?.resume(returning: saved)
+        continuation = nil
     }
 }
 

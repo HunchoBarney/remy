@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useState } from "react"
+import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
@@ -12,7 +12,7 @@ import { Switch } from "@/components/ui/switch"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import type { ConnectedApp, FeedItem } from "@/bridge/types"
+import type { ConnectedApp, FeedItem, Settings } from "@/bridge/types"
 import { DRAFT_BATCH } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
@@ -22,11 +22,13 @@ import { AppLogo } from "./app-logo"
 import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
 import { emptyReason } from "./connection-notice"
+import { accountRows, issues } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
 import { appName } from "./evidence"
 import { AddToDo, asksForAToDo } from "./add-todo"
+import { homeCache } from "@/lib/home-cache"
 
 const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would" }
 const primary: Partial<Record<FeedItem["kind"], { label: string; action: "reply" | "rsvp" | "open" }>> = {
@@ -75,7 +77,7 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       {(main || asksForAToDo(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
-          {main && <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
+          {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
         </RowActions>
       )}
     </PressRow>
@@ -88,7 +90,7 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
   return (
     <Collapsible>
       <CollapsibleTrigger asChild>
-        <button className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button data-live className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="flex shrink-0 gap-1">{apps.slice(0, 3).map((a) => <AppLogo key={a} src={byApp.get(a)?.logo ?? logoOf(a)} name={a} className="size-4 rounded-[4px]" />)}</span>
           <span className="min-w-0 flex-1 truncate text-body text-muted-foreground"><span className="font-medium text-foreground tabular">{items.length} updates</span> · {apps.map((a) => byApp.get(a)?.name ?? appName(a).replace(/^./, (c) => c.toUpperCase())).join(", ")}</span>
           <ChevronRight className="size-3.5 shrink-0 text-faint transition-transform duration-200 group-data-[state=open]/b:rotate-90" />
@@ -101,9 +103,10 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
   )
 }
 
-function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+export function FeedRow({ item, app, stream }: { item: FeedItem; app?: ConnectedApp; stream?: boolean }) {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, replyEdits } = useRemyState()
+  const draft = stream && draftable(item) && !item.maybe_sent && (replyEdits[item.id] ?? item.draft)?.trim()
   const target = `feed-${item.id}`
   const main = primary[item.kind]
   const name = app?.name ?? item.app
@@ -118,7 +121,8 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
         <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
-        {item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
+        {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
+          item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item)) && (
@@ -126,12 +130,13 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
           {main && (
             <Button
+              data-live={main.action !== "rsvp" || undefined}
               size="xs"
               variant="secondary"
               className="rounded-full px-2.5"
               onClick={() => act(client, item, main)}
             >
-              {main.label}
+              {draft || (stream && item.kind === "waiting") ? "Review" : main.label}
             </Button>
           )}
         </RowActions>
@@ -144,16 +149,16 @@ const replies = new Set<FeedItem["kind"]>(["reply", "mention", "waiting", "promi
 /** The brain drafts replies for Gmail and Slack items (feed.draft), so only those get one on their card. */
 const draftable = (item: FeedItem) => item.reply_expected !== false && replies.has(item.kind) && (item.app === "gmail" || item.app === "slack")
 /** Items Home has asked to draft this session; the brain keeps a draft for 7 days, so each is asked for once. */
-const asked = new Set<string>()
+const askedFor = homeCache(() => new Set<string>())
 const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
 
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const client = useClient()
-  const { errors, writing, replyEdits } = useRemyState()
+  const { errors, writing, replyEdits, stale } = useRemyState()
   const to = item.from?.name ?? name
   const target = `feed-${item.id}`
-  const drafting = item.draft === undefined && asked.has(item.id) && writing["auto-drafts"]
+  const drafting = item.draft === undefined && askedFor(client).has(item.id) && writing["auto-drafts"]
   const draft = replyEdits[item.id] ?? item.draft
   const send = () => {
     if (draft?.trim()) void client.sendReplies([{ item: item.id, text: draft.trim() }], target)
@@ -176,20 +181,20 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           </div>
         )
       ) : (
-        <button onClick={editAt} aria-label={`Edit the draft to ${to}: ${draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button data-live onClick={editAt} aria-label={`Edit the draft to ${to}: ${draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="line-clamp-2">{draft}</span>
         </button>
       )}
       <div className="mt-auto flex w-full justify-end pt-2">
         <RowActions>
           {asksForAToDo(item) && <AddToDo item={item} look="short" />}
-          <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground" disabled={writing[target]} onClick={later}>Not now</Button>
+          <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground aria-disabled:opacity-50" disabled={writing[target]} aria-disabled={stale.feed !== undefined} onClick={later}>Not now</Button>
           {(draft === undefined && !drafting) || item.maybe_sent ? (
-            <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
+            <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
           ) : (
             <>
-              <Button size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
-              <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
+              <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
+              <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={stale.feed !== undefined || drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
             </>
           )}
         </RowActions>
@@ -233,7 +238,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         {(main || asksForAToDo(item)) && (
           <RowActions className="ml-auto">
             {asksForAToDo(item) && <AddToDo item={item} />}
-            {main && <Button size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
+            {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
           </RowActions>
         )}
       </div>
@@ -294,7 +299,7 @@ function useTriageKeys(on: boolean) {
       const t = e.target as HTMLElement
       return e.metaKey || e.ctrlKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || Boolean(document.querySelector("[role=dialog],[role=menu]"))
     }
-    const all = () => [...document.querySelectorAll<HTMLElement>("[data-item]")]
+    const all = () => [...document.querySelectorAll<HTMLElement>("[data-item]")].filter(row => !row.closest("[inert]"))
     const current = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-item]") ?? null
     const focus = (el?: HTMLElement) => el?.querySelector<HTMLElement>("[role=button]")?.focus()
     const move = (by: number) => (e: KeyboardEvent) => {
@@ -326,81 +331,103 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
-export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
+export function Approvals() {
+  const { confirms } = useRemyState()
+  return (
+    <AnimatePresence initial={false} mode="popLayout">
+      {confirms.map((c) => (
+        <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
+          <ConfirmCard confirm={c} />
+        </motion.div>
+      ))}
+    </AnimatePresence>
+  )
+}
+
+export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }) {
   const client = useClient()
-  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused } = useRemyState()
+  const state = useRemyState()
+  const { feed, apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale } = state
+  const incomplete = issues(state)
+  const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
-  const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite")).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+  const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite" && !(stream && theirs(f)))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
-  const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
+  const forYou = ranked.filter((f) => !theirs(f))
+  const items = tab === "waiting" && waiting.length ? waiting : forYou
+  useEffect(() => {
+    if (!waiting.length) setTab("you")
+  }, [waiting.length])
   const bundle = items.filter((f) => f.bundle)
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, more ? main.length : limit)
-  const count = ranked.filter((f) => !theirs(f)).length + confirms.length
+  const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
   const empty = items.length === 0 && confirms.length === 0
-  const checkingApps = Boolean(onConnect) && empty && !loaded.apps
+  const checkingApps = empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
-  const unasked = top.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
+  const current = stale.feed === undefined && stale.apps === undefined
+  const candidates = !current ? [] : stream ? main.slice(0, Math.min(2, limit)) : top
+  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !askedFor(client).has(i.id)).map((i) => i.id)
   useEffect(() => {
     if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
+    const asked = askedFor(client)
     unasked.forEach((id) => asked.add(id))
     void client.write({ type: "feed.draft", items: unasked }, "auto-drafts", "feed")
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, connection, writing["auto-drafts"], unasked.join()])
+  }, [client, connection, stale.feed, writing["auto-drafts"], unasked.join()])
   const draftAll = () => {
-    if (review || !drafts.length) return
+    if (!current || review || !drafts.length) return
     const batch = drafts.slice(0, DRAFT_BATCH)
     setReview(batch.map((i) => i.id))
     const missing = batch.filter((i) => !i.draft && replyEdits[i.id] === undefined).map((i) => i.id)
     if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
   }
-  useTriageKeys(Boolean(cards))
+  useTriageKeys(current && Boolean(cards || onSeeAll))
   useEffect(() => {
     const open = () => draftAll()
     window.addEventListener("remy:draft-all", open)
     return () => window.removeEventListener("remy:draft-all", open)
   })
   const enter = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: spring, className: "overflow-hidden" } as const
+  if (stream && empty && (loaded.feed || connection === "offline" || errors["load-feed"])) {
+    return decisions ? <Section title={title} className="day-optional"><div data-live className="day-slot">{decisions}</div></Section> : null
+  }
   return (
     <Section
       title={title}
       action={
-        <span className="flex items-center gap-2 text-small text-muted-foreground">
-          {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>Draft {Math.min(DRAFT_BATCH, drafts.length)} replies</Button>}
+        <span className="flex flex-wrap items-center gap-2 text-small text-muted-foreground">
+          {tab === "you" && drafts.length > 1 && <Button disabled={!current} size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
           {loaded.feed && waiting.length > 0 ? (
-            <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
+            <ToggleGroup data-live type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
               <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
               <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
-          ) : loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
       }
     >
       <div className="space-y-2">
-        {tab === "you" && (
-          <AnimatePresence initial={false} mode="popLayout">
-            {confirms.map((c) => (
-              <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
-                <ConfirmCard confirm={c} />
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        )}
+        {decisions && <div data-live className="day-slot">{decisions}</div>}
+        <Approvals />
         {connection === "offline" && empty ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
-        ) : empty ? (
+        ) : empty && (incomplete.size || errors["load-apps"]) ? null : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (
             <div className="flex flex-col items-start gap-2 px-3 py-3">
               <p className="text-small text-muted-foreground">No connected apps</p>
               <Button size="xs" variant="outline" className="rounded-full" onClick={onConnect}>Connect an app</Button>
             </div>
-          ) : <Empty>{tab === "waiting" ? "Nothing waiting on others" : emptyReason({ apps, connection, paused })}</Empty>
+          ) : !full && feed.length && onSeeAll ? (
+            <Button size="xs" variant="ghost" onClick={onSeeAll}>View in Inbox</Button>
+          ) : <Empty>{paused || checked ? emptyReason({ apps, connection, paused }) : "No items to show"}</Empty>
         ) : (
           <div>
             {top.length > 0 && (
@@ -417,28 +444,28 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             <AnimatePresence initial={false}>
               {rows.map((item) => (
                 <motion.div layout key={item.id} data-item={item.id} {...enter}>
-                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} />}
+                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} stream={stream} />}
                 </motion.div>
               ))}
             </AnimatePresence>
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
             {main.length > limit && (
               <div className="ml-1.5 flex items-center gap-1">
-                <ShowMore hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
-                {more && onSeeAll && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={onSeeAll}>Open Inbox</Button>}
+                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
               </div>
             )}
           </div>
         )}
-        {connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
-        {connection !== "offline" && checkingApps && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
-        {full && partial.length > 0 && (
-          <div className="space-y-1 pt-1">
-            {partial.map((slug) => (
-              <div key={slug} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
+        {connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
+        {!stream && connection !== "offline" && incomplete.size > 0 && (
+          <div role="status" className="space-y-1 pt-1">
+            {[...incomplete].map(([id, read]) => (
+              <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
                 <CloudOff className="size-3.5 shrink-0" />
-                <span className="flex-1">Couldn't check <span className="font-medium text-foreground">{byApp.get(slug)?.name ?? slug}</span></span>
-                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" onClick={() => client.refreshFeed()}>Try again</Button>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">{read.label}</span> · {read.status === "unchecked" ? "Not checked" : read.status === "partial" ? "Check incomplete" : "Couldn't check"}<br />
+                  {read.last ? `Last checked ${new Date(read.last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No successful check recorded"}
+                </span>
+                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" disabled={paused || connection !== "online"} onClick={() => read.channel === "calendar" ? client.refreshCalendar(true) : client.refreshFeed(false, true)}>Retry</Button>
               </div>
             ))}
           </div>
@@ -453,25 +480,57 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
 const popular = ["gmail", "googlecalendar", "slack", "notion", "linear", "github"]
 const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub" }
 
-export function ConnectApps({ compact, onBrowse }: { compact?: boolean; onBrowse: () => void }) {
+/** The mail apps Remy can read for what needs you. Outlook stays Coming soon until it's verified. */
+const mail = ["gmail", "outlook"]
+
+/** Home leads with Connect your email after first run skipped it, until a mail app is connected. */
+export const needsEmail = (settings: Settings | null | undefined, apps: ConnectedApp[]) =>
+  Boolean(settings?.connect_email) && !apps.some((a) => mail.includes(a.slug) && a.status === "connected")
+
+function ConnectButton({ slug, name }: { slug: string; name: string }) {
+  const client = useClient()
+  const { connectingApps, connection } = useRemyState()
+  return (
+    <Button size="sm" variant="outline" disabled={connection !== "online" || ["browser", "opening"].includes(connectingApps[slug]?.phase ?? "")} className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.connectApp(slug)}>
+      <AppLogo src={`https://logos.composio.dev/api/${slug}`} name={name} className="size-5 rounded-full" />
+      {name}
+    </Button>
+  )
+}
+
+export function ConnectApps({ compact, onBrowse, email }: { compact?: boolean; onBrowse?: () => void; email?: boolean }) {
   const client = useClient()
   const { apps, errors } = useRemyState()
   const connected = new Set(apps.map((a) => a.slug))
-  const left = popular.filter((slug) => !connected.has(slug))
+  const left = email ? ["gmail"] : popular.filter((slug) => !connected.has(slug))
   if (!left.length) return null
+  const failures = left.map((slug) => <InlineError key={slug} message={errors[`connect-${slug}`]} onDismiss={() => client.clearError(`connect-${slug}`)} />)
+  if (email) {
+    return (
+      <Section title="Connect your email">
+        <div className="px-3">
+          <p className="text-small text-pretty text-muted-foreground">Remy reads the last two weeks, read-only, to find what needs you. It never sends, deletes or changes anything without your OK.</p>
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            <ConnectButton slug="gmail" name={names.gmail} />
+            <Button size="sm" variant="outline" disabled aria-label="Outlook, coming soon" className="h-8 gap-2 rounded-full pr-3 pl-1.5">
+              <AppLogo src="https://logos.composio.dev/api/outlook" name="Outlook" className="size-5 rounded-full grayscale" />
+              Outlook <span className="text-faint">Coming soon</span>
+            </Button>
+          </div>
+          {errors["load-apps"] && <div data-live><InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} /></div>}
+          {failures}
+        </div>
+      </Section>
+    )
+  }
   return (
     <div className={cn("rounded-[14px] border bg-card", compact ? "p-3" : "p-4")}>
       <p className="text-[13.5px] font-medium">{compact ? "Connect more apps" : "Connect your apps"}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
-        {left.map((slug) => (
-          <Button key={slug} size="sm" variant="outline" className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.send({ type: "apps.connect", slug }, `connect-${slug}`)}>
-            <AppLogo src={`https://logos.composio.dev/api/${slug}`} name={names[slug]} className="size-5 rounded-full" />
-            {names[slug]}
-          </Button>
-        ))}
-        <Button size="sm" variant="ghost" className="h-8 rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>
+        {left.map((slug) => <ConnectButton key={slug} slug={slug} name={names[slug]} />)}
+        {onBrowse && <Button size="sm" variant="ghost" className="h-8 rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>}
       </div>
-      {left.map((slug) => <InlineError key={slug} message={errors[`connect-${slug}`]} onDismiss={() => client.clearError(`connect-${slug}`)} />)}
+      {failures}
     </div>
   )
 }

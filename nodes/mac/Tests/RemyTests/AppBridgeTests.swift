@@ -1,0 +1,194 @@
+import AppKit
+import XCTest
+@testable import Remy
+
+@MainActor
+final class AppBridgeTests: XCTestCase {
+    func testStaleHandsFreeControlsDoNothingButTypedChatAndSettingsWork() {
+        let home = HomeLink(brain: BrainLink())
+        var typed: [String] = []
+        var changed: [SettingsSnapshot.Key] = []
+        home.ask = { _, text, _ in typed.append(text) }
+        home.setNative = { key, _ in changed.append(key) }
+        home.setWake = { _ in XCTFail("wake") }
+        home.setEyes = { _ in XCTFail("camera") }
+        home.calibrateEyes = { XCTFail("gaze") }
+        home.listen = { XCTFail("voice"); return nil }
+        for type in ["wake.settings", "eyes.settings", "eyes.calibrate", "voice.start"] {
+            home.window.onMessage?(["type": type, "on": true])
+        }
+        for key in ["floating", "menu_events", "alerts_speak", "alerts_notify", "crash_reports"] {
+            home.window.onMessage?(["type": "settings.set", "key": key, "on": true])
+        }
+        for text in ["", "  ", "\n", " open Safari "] {
+            home.window.onMessage?(["type": "request", "id": "chat", "text": text])
+        }
+        XCTAssertEqual(changed, [.crashReports])
+        XCTAssertEqual(typed, ["open Safari"])
+    }
+
+    func testTypedOnlyHelloAndDeniedCallsOnEveryConnection() async throws {
+        let brain = BrainLink()
+        var sent: [[String: Any]] = []
+        brain.frames = { sent.append($0) }
+        for attempt in 1...2 {
+            let hello = await brain.hello()
+            XCTAssertEqual(hello["appOnly"] as? Bool, true)
+            for flag in ["screen", "remote_requester", "phone", "tv"] {
+                XCTAssertEqual(hello[flag] as? Bool, false)
+            }
+            XCTAssertEqual((hello["tools"] as? [Any])?.count, 0)
+            let capabilities = try XCTUnwrap(hello["capabilities"] as? [String])
+            XCTAssertTrue(capabilities.contains(BrainLink.receiptsCapability))
+            XCTAssertTrue(Set(capabilities).isDisjoint(with: BrainLink.localSpeechCapabilities + [BrainLink.windowLayoutCapability, BrainLink.typingVerifyCapability, BrainLink.offerAlertsCapability, SpokenConfirmations.capability]))
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+            brain.handle(.object(["type": .string("call"), "id": .string("old"), "tool": .string("computer")]))
+            XCTAssertEqual(sent.last?["type"] as? String, "result")
+            XCTAssertEqual(sent.last?["ok"] as? Bool, false)
+            brain.request(id: "typed-\(attempt)", text: "open Safari")
+            XCTAssertEqual(sent.last?["via"] as? String, "typed")
+            XCTAssertNil(sent.last?["apps"])
+            brain.stopRun()
+            XCTAssertEqual(sent.last?["type"] as? String, "stop")
+            brain.disconnect(message: "offline")
+        }
+    }
+
+    func testDisconnectedApprovalDoesNotSurviveToAnotherAccount() throws {
+        let surface = try XCTUnwrap(HomeLink(brain: BrainLink()).window.surface)
+        XCTAssertFalse(surface.joins.presents || surface.confirmations.presents || surface.resumes.presents)
+        let expiry = Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000
+        surface.joins.fromBrain(["type": "devices.join", "join": "test", "expires_at": expiry,
+                                 "device": ["name": "Test device", "fingerprint": "123"]])
+        XCTAssertNotNil(surface.joins.current)
+        surface.disconnected()
+        XCTAssertNil(surface.joins.current)
+    }
+
+    func testOldConfirmationCannotBecomeAnUnboundYes() {
+        let home = HomeLink(brain: BrainLink())
+        home.answer = { _, _ in XCTFail("Stale approval became a new request") }
+        home.window.onMessage?(["type": "confirm.answer", "id": "old", "yes": true])
+    }
+
+    func testOnlyTheCurrentInWindowConfirmationGoesToBrainOnce() {
+        let brain = BrainLink()
+        brain.handle(.object(["type": .string("ready")]))
+        var answers: [String] = []
+        let home = HomeLink(brain: brain, forward: { message, _ in
+            answers.append(message["id"] as? String ?? "")
+            XCTAssertNil(message["action"])
+            XCTAssertNil(message["signature"])
+        })
+        let expiry = Date.now.addingTimeInterval(30).timeIntervalSince1970 * 1000
+        for id in ["current", "cancelled"] {
+            home.fromBrain(.object(["type": .string("confirm"), "id": .string(id), "prompt": .string("Test"), "expires_at": .number(expiry)]))
+        }
+        home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("cancelled")]))
+        for id in ["cancelled", "other", "current", "current"] {
+            home.window.onMessage?(["type": "confirm.answer", "id": id, "yes": true, "action": "forged", "signature": "forged"])
+        }
+        XCTAssertEqual(answers, ["current"])
+    }
+
+    func testWorkerMustAcknowledgeModeOnEachSocketBeforeAgentWork() {
+        let brain = BrainLink()
+        var sent: [String] = []
+        brain.frames = { sent.append($0["type"] as? String ?? "") }
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+        brain.request(id: "one", text: "ask")
+        XCTAssertEqual(sent, ["request"])
+        brain.disconnect(message: "lost", reconnecting: true)
+        sent = []
+        brain.request(id: "two", text: "ask")
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string(BrainLink.receiptsCapability)])]))
+        brain.request(id: "three", text: "ask")
+        brain.handle(.object(["type": .string("call"), "id": .string("old"), "tool": .string("computer")]))
+        brain.forward(["type": "suggestion.act", "action": "accept"]) {}
+        brain.forward(["type": "confirm.answer", "yes": false]) {}
+        for type in ["resume.run", "task.help", "feed.act", "confirm.answer", "calendar.get", "apps.connect"] {
+            brain.forward(["type": type, "id": "test"]) {}
+        }
+        brain.stopRun()
+        XCTAssertEqual(sent, ["result", "confirm.answer", "calendar.get", "apps.connect", "stop"])
+    }
+
+    func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
+        for state in ["reserved", "unsent"] {
+            let brain = BrainLink()
+            var sent: [[String: Any]] = []
+            var errors: [String] = []
+            brain.frames = { sent.append($0) }
+            brain.onReply = { id, _, state, _, _, _ in if state == "error" { errors.append(id) } }
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1"), .string(BrainLink.receiptsCapability)])]))
+            brain.request(id: "typed", text: "open Safari")
+            let request = try XCTUnwrap(sent.last?["request"] as? String)
+            brain.disconnect(message: "lost", reconnecting: true)
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string(BrainLink.receiptsCapability)])]))
+            brain.handle(.object(["type": .string("request.receipt"), "request": .string(request), "state": .string(state)]))
+            XCTAssertEqual(sent.compactMap { $0["type"] as? String }, ["request.reserve", "request.status"])
+            XCTAssertEqual(errors, ["typed"])
+        }
+    }
+
+    func testStopAllRetiresApprovalsButTargetedStopDoesNot() {
+        let brain = BrainLink()
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+        var answers: [String] = []
+        let home = HomeLink(brain: brain, forward: { message, _ in answers.append(message["id"] as? String ?? "") })
+        let expires = Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000
+        for id in ["a", "b"] {
+            let card: JSONValue = .object(["type": .string("confirm"), "id": .string(id), "prompt": .string("Delete?"), "expires_at": .number(expires)])
+            home.fromBrain(card)
+            if id == "a" {
+                home.window.onMessage?(["type": "stop", "run": "other"])
+                home.connected(false)
+                home.connected(true)
+                home.fromBrain(card)
+            }
+            else {
+                home.window.onMessage?(["type": "stop"])
+                home.fromBrain(card)
+            }
+            home.window.onMessage?(["type": "confirm.answer", "id": id, "yes": true])
+        }
+        XCTAssertEqual(answers, ["a"])
+    }
+
+    func testClosingDeviceSetupRetiresMintAndTVSearch() throws {
+        let name = "AppBridgeTests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let tv = TVPairing(find: { _ in [] }, probe: { _ in nil }, pair: { _, _, _ in })
+        let model = Onboarding(defaults: defaults, tv: tv)
+        model.devicesEnabled = true
+        var asked: [String] = []
+        model.devices.send = { message, _ in
+            if message["type"] as? String == "devices.link", let id = message["id"] as? String { asked.append(id) }
+        }
+        let window = HomeWindow(appOnly: true)
+        window.present(.setup(model))
+        model.embed([.devices], start: {}, completed: {})
+        XCTAssertTrue(asked.isEmpty)
+        model.reopenSetup()
+        let first = try XCTUnwrap(asked.last)
+        tv.start()
+        window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        model.devices.fromBrain(["type": "devices.link", "id": first, "code": "ABCDEF", "url": "https://example.invalid/link"])
+        XCTAssertNil(model.devices.link)
+        XCTAssertEqual(tv.state, .idle)
+        model.reconnectDevices()
+        XCTAssertEqual(asked, [first])
+        model.reopenSetup()
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertNotEqual(first, asked.last)
+        model.devices.stop()
+        tv.cancel()
+    }
+}

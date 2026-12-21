@@ -5,15 +5,16 @@ import { useClient, useRemyState } from "@/state"
 
 export function CalendarView() {
   const client = useClient()
-  const { calendar, errors } = useRemyState()
-  const calendars = calendar?.calendars ?? []
+  const { calendar, calendarGrid, errors } = useRemyState()
+  const calendars = (calendarGrid ?? calendar)?.calendars ?? []
   const writable = calendars.filter((c) => c.writable)
   const fallback = writable.find((c) => c.source !== "remy")?.id ?? writable[0]?.id ?? "remy"
   return (
     <div className="flex h-full min-h-0 flex-col px-6 pt-1 pb-6">
       <InlineError message={errors["calendar-edit"] ?? errors.calendar} onDismiss={() => { client.clearError("calendar-edit"); client.clearError("calendar") }} />
+      <InlineError message={errors["load-grid"]} onRetry={() => client.refreshCalendar()} />
       <div className="min-h-0 flex-1">
-        <CalendarCN events={calendar?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail fallback={fallback} />} filter={<CalendarFilter />} />
+        <CalendarCN events={calendarGrid?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail />} filter={<CalendarFilter />} />
       </div>
     </div>
   )

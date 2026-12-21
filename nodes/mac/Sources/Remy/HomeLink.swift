@@ -1,5 +1,6 @@
 import AppKit
 import CoreFoundation
+import CryptoKit
 import EventKit
 
 /// What the Home window says and hears. Brain messages pass through
@@ -13,7 +14,7 @@ final class HomeLink {
     /// Home's requests the brain answers. Anything else stays on the Mac.
     private static let toBrain: Set<String> = [
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
-        "apps.list", "apps.connect", "apps.disconnect", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
+        "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
@@ -22,7 +23,7 @@ final class HomeLink {
     /// come back empty, since Home already shows it's connecting.
     private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
 
-    let window = HomeWindow()
+    let window: HomeWindow
     var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
@@ -53,6 +54,8 @@ final class HomeLink {
     var signOut: (() async -> Account.SignOut)?
     /// Signed out or signing out: Home looks up no account.
     var held: (() -> Bool)?
+    /// Who this Mac is signed in as: GET v1/account, which registers an install token when none is stored.
+    var accountDetails: @MainActor () async -> [String: Any]? = { await Account.details() }
     var remove: (() -> Void)?
 
     private let brain: BrainLink
@@ -68,6 +71,8 @@ final class HomeLink {
     private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
+    private var confirmations: [String: [String: Any]] = [:]
+    private var retiredConfirmations: [String: Int] = [:]
     private var voiceState = "standby"
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
@@ -82,12 +87,19 @@ final class HomeLink {
     /// Which Home a card's yes was given in: new whenever the account
     /// changes, sent in settings, and checked before each card write.
     private var homeEpoch = UUID().uuidString
+    /// An opaque key for the signed-in account, so Home keeps a card
+    /// preference per account and never carries it into another one.
+    private var accountKey: String?
+
+    static func accountKey(_ id: String) -> String {
+        SHA256.hash(data: Data(("remy-home-" + id).utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
     /// Card write keys this Mac has started, so a repeat never starts a second add.
     private var claimed: Set<String> = []
     /// Who this Mac is signed in as, read from the brain when Home starts.
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
-    private let eventKit = HomeEventKit()
+    private let eventKit: HomeEventKit
     /// The drive to the next event's place, for Home's Leave by.
     var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
@@ -97,15 +109,102 @@ final class HomeLink {
     /// Home's Working on: each request's run from the moment it's asked, with
     /// the brain's step, stage and changes and the Mac's latest screenshot of
     /// what Remy is driving. The newest 12 are kept for a window that opens later.
-    private var runs: [String: [String: Any]] = [:]
+    private(set) var runs: [String: [String: Any]] = [:]
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
-    init(brain: BrainLink, forward: Forward? = nil) {
+    init(brain: BrainLink, forward: Forward? = nil, defaults: UserDefaults = .standard, eventKit: HomeEventKit? = nil) {
         self.brain = brain
+        window = HomeWindow(appOnly: brain.appOnly)
         self.forward = forward ?? brain.forward
+        self.defaults = defaults
+        self.eventKit = eventKit ?? HomeEventKit(defaults: defaults)
         window.onMessage = { [weak self] message in self?.receive(message) }
+        window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
+        window.notes.identity = { [weak self] in self?.notesIdentity() }
     }
+
+    // MARK: the saved Home
+
+    private static let savedHomeKeyName = "RemySavedHomeKey"
+    private static let savedHomeAccountName = "RemySavedHomeAccount"
+    private static let savedHomeSignInName = "RemySavedHomeSignIn"
+    private let defaults: UserDefaults
+
+    /// This Mac's own sign-in, read from its Keychain when a page loads. Tests replace it.
+    var localSignIn: @MainActor () -> String? = { Services.storedInstallToken }
+
+    /// The key the page saves its Home under and must match to show it, bound to
+    /// the sign-in this Mac holds locally: none without one or while held by a
+    /// sign-in problem, and another sign-in never gets the old key back.
+    func savedHomeKey() -> String? {
+        guard held?() != true, let token = localSignIn() else { return nil }
+        let signIn = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        if defaults.string(forKey: Self.savedHomeSignInName) != signIn {
+            defaults.removeObject(forKey: Self.savedHomeKeyName)
+            defaults.removeObject(forKey: Self.savedHomeAccountName)
+            defaults.set(signIn, forKey: Self.savedHomeSignInName)
+        }
+        if let key = defaults.string(forKey: Self.savedHomeKeyName) { return key }
+        let key = UUID().uuidString
+        defaults.set(key, forKey: Self.savedHomeKeyName)
+        return key
+    }
+
+    /// Makes every saved Home unusable, durably and before anything else, then
+    /// clears the open page and purges the stored copy. What the Mac keeps for
+    /// a page that opens later (chats, runs and their screenshots, receipts,
+    /// a pending question, the place) goes too, so none of it replays.
+    func forgetSavedHome() {
+        defaults.removeObject(forKey: Self.savedHomeKeyName)
+        defaults.removeObject(forKey: Self.savedHomeAccountName)
+        defaults.removeObject(forKey: Self.savedHomeSignInName)
+        runs = [:]
+        runOrder = []
+        sessionChat = []
+        made = []
+        activity = []
+        typed = [:]
+        asked = [:]
+        question = nil
+        confirmations.removeAll()
+        retiredConfirmations.removeAll()
+        place = nil
+        window.forgetSavedHome()
+        window.send(["type": "activity", "items": activity])
+    }
+
+    /// The brain says which account this Mac is signed in to: a saved Home from
+    /// another account is forgotten before it could show.
+    func savedHome(account: String) {
+        if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
+        _ = savedHomeKey()
+        defaults.set(account, forKey: Self.savedHomeAccountName)
+    }
+
+    func notesIdentity() -> NotesBridge.Identity? {
+        guard held?() != true, let account = defaults.string(forKey: Self.savedHomeAccountName), !account.isEmpty,
+              let token = localSignIn(), !token.isEmpty,
+              defaults.string(forKey: Self.savedHomeSignInName) == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined()
+        else { return nil }
+        let key = Self.accountKey(account)
+        return .init(account: key, session: homeEpoch + ":" + key)
+    }
+
+    #if DEBUG
+    /// The harnesses' Home, on stand-in data only: held, so it looks up no
+    /// account, and it never reads this Mac's sign-in or its saved Home.
+    static func staged(brain: BrainLink? = nil) -> HomeLink {
+        let defaults = UserDefaults(suiteName: "RemyHomeHarness-\(UUID().uuidString)")!
+        let home = HomeLink(brain: brain ?? BrainLink(tools: NodeTools()), defaults: defaults,
+                            eventKit: HomeEventKit(defaults: defaults, access: false))
+        home.held = { true }
+        home.localSignIn = { nil }
+        home.window.forgetStoredPage = {}
+        home.travelTime = TravelTime(locate: { nil }, route: { _, _, _ in nil })
+        return home
+    }
+    #endif
 
     func isTyped(_ id: String) -> Bool { typed[id] != nil }
 
@@ -116,9 +215,18 @@ final class HomeLink {
 
     // MARK: from the Mac
 
+    private func clearConfirmations(stopped: Bool) {
+        for (id, card) in confirmations {
+            if stopped { retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue }
+            window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+        }
+        confirmations.removeAll()
+    }
+
     func connected(_ up: Bool) {
         if !up {
             features = nil
+            clearConfirmations(stopped: false)
             typed = typed.filter { $0.value != .mailOffer }
         }
         if up { retryAt = nil }
@@ -266,7 +374,15 @@ final class HomeLink {
             if let item = object["item"] as? [String: Any] { rememberActivity(item) }
         case "error":
             if let id = object["id"] as? String, typed[id] == .mailOffer { typed[id] = nil }
+        case "confirm" where brain.appOnly:
+            retiredConfirmations = retiredConfirmations.filter { $0.value > now }
+            guard let id = object["id"] as? String, retiredConfirmations[id] == nil, object["remote"] as? Bool != true,
+                  let expires = object["expires_at"] as? NSNumber, expires.intValue > now else { return }
+            confirmations[id] = object
         case "confirm.cleared":
+            if let id = object["id"] as? String, let card = confirmations.removeValue(forKey: id) {
+                retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            }
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
         default: break
@@ -279,6 +395,33 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        if brain.appOnly {
+            guard held?() != true else { return }
+            let allowed: Bool
+            switch type {
+            case "confirm.answer":
+                guard !paused, brain.connected, Self.wakeSetting(message["yes"]) != nil,
+                      let card = confirmations.removeValue(forKey: id),
+                      let expiry = card["expires_at"] as? NSNumber, expiry.intValue > now else {
+                    return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+                }
+                retiredConfirmations[id] = expiry.intValue
+                allowed = true
+            case "voice.start", "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
+            case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
+            case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
+            default: allowed = true
+            }
+            guard allowed else { return window.send(["type": "error", "id": id, "error": "That setting isn't available in this version of Remy."]) }
+        }
+        if type == "memory.remember" {
+            guard let identity = notesIdentity(), identity.session == message["session"] as? String,
+                  features?.contains(type) == true, let text = message["text"] as? String, (1...500).contains(text.utf16.count)
+            else { return window.send(["type": "error", "id": id, "error": "Memory is unavailable."]) }
+            return forward(["type": type, "id": id, "text": text]) { [weak self] in
+                self?.window.send(["type": "error", "id": id, "error": "Remy couldn't confirm the save. Check Memory before trying again."])
+            }
+        }
         if type == "history.delete", let conversation = message["conversation"] as? String, conversation.hasPrefix("mac-local-") {
             let turns = sessionChat.first(where: { $0.conversation == conversation })?.turns ?? []
             sessionChat.removeAll { $0.conversation == conversation }
@@ -296,7 +439,9 @@ final class HomeLink {
                 message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
-                if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+                if !brain.appOnly {
+                    if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+                }
             }
             return forward(message) { [weak self] in
                 if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
@@ -306,6 +451,8 @@ final class HomeLink {
         }
         if handleEventKit(type, id, message) { return }
         switch type {
+        case "apps.disconnect":
+            window.send(["type": "error", "id": id, "error": "Choose one account in Settings to remove."])
         case "hello":
             hello()
         case "pause":
@@ -343,9 +490,10 @@ final class HomeLink {
             Task {
                 switch await signOut?() ?? .failed {
                 case .signedOut, .unconfirmed:
+                    if brain.appOnly { return }
                     ok(id)
                     forgetHome()
-                    window.close()
+                    window.closeForSignOut()
                 case .ownerHome:
                     window.send(["type": "error", "id": id, "error": "This is the owner's Mac. Remove it from the dashboard instead."])
                 case .failed:
@@ -364,7 +512,15 @@ final class HomeLink {
             }
             tvRequest?(type, message)
             ok(id)
-        case "tv.settings", "tv.pair", "tv.code", "tv.cancel", "tv.forget":
+        case "tv.forget":
+            guard let revision = message["revision"] as? String, !revision.isEmpty,
+                  tv?()?["revision"] as? String == revision else {
+                window.send(["type": "error", "id": id, "error": "The paired TV changed. Check it before trying again."])
+                settingsChanged()
+                return
+            }
+            tvRequest?(type, message)
+        case "tv.settings", "tv.pair", "tv.code", "tv.cancel":
             tvRequest?(type, message)
             ok(id)
         case "request":
@@ -384,6 +540,7 @@ final class HomeLink {
             typed[request] = .home
             answer?(request, yes)
         case "stop":
+            if brain.appOnly, message["run"] as? String == nil { clearConfirmations(stopped: true) }
             stop?(message["run"] as? String)
             ok(id)
         case "voice.start":
@@ -473,6 +630,8 @@ final class HomeLink {
         window.send(["type": "activity", "items": activity])
         if let place { window.send(place) }
         made.forEach(window.send)
+        confirmations = confirmations.filter { ($0.value["expires_at"] as? NSNumber)?.intValue ?? 0 > now }
+        confirmations.values.forEach(window.send)
         for entry in sessionChat {
             for turn in entry.turns { window.send(["type": "turn", "turn": turn]) }
         }
@@ -492,30 +651,26 @@ final class HomeLink {
         guard held?() != true else { return }
         let session = homeSession
         Task {
-            guard let account = await Account.details(), session == homeSession, held?() != true,
-                  let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn else { return }
+            guard let account = await accountDetails(), session == homeSession, held?() != true else { return }
+            let id = account["id"] as? String
+            if let id { savedHome(account: id) }
+            let key = id.map(Self.accountKey)
+            guard let named = SettingsSnapshot.signedIn(account, fallback: NSFullUserName()), named != signedIn || key != accountKey else { return }
             signedIn = named
+            accountKey = key
             settingsChanged()
         }
     }
 
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
+        forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
-        UserDefaults.standard.removeObject(forKey: Self.undoKey)
-        UserDefaults.standard.removeObject(forKey: Self.receiptKey)
+        accountKey = nil
+        defaults.removeObject(forKey: Self.undoKey)
+        defaults.removeObject(forKey: Self.receiptKey)
         signedIn = nil
-        sessionChat = []
-        made = []
-        activity = []
-        window.send(["type": "activity", "items": activity])
-        runs = [:]
-        runOrder = []
-        typed = [:]
-        asked = [:]
-        question = nil
-        place = nil
         features = nil
     }
 
@@ -582,21 +737,26 @@ final class HomeLink {
     }
 
     private func settings() -> [String: Any] {
-        var apps = Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
-        apps.append(["app": "Calendar", "granted": EKEventStore.authorizationStatus(for: .event) == .fullAccess])
-        apps.append(["app": "Reminders", "granted": EKEventStore.authorizationStatus(for: .reminder) == .fullAccess])
+        var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
+        apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
+        apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])
         var settings: [String: Any] = [
-            "hotkey": "⌃⌥Space",
+            "appOnly": brain.appOnly,
+            "hotkey": brain.appOnly ? "" : "⌃⌥Space",
             "apps": apps,
-            "wake": ["on": wake?() ?? true],
+            "wake": ["on": !brain.appOnly && (wake?() ?? true)],
             "epoch": homeEpoch,
+            "account_key": accountKey ?? "",
         ]
+        if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
+        if window.webView != nil { settings["notes_session"] = notesIdentity()?.session }
         if let tv = tv?() ?? nil { settings["tv"] = tv }
         if var native = native?() {
             native.account = signedIn
             settings.merge(native.fields) { $1 }
         }
+        if brain.appOnly { settings["alerts"] = nil }
         return settings
     }
 
@@ -710,32 +870,32 @@ final class HomeLink {
     static let receiptKey = "home.cardReceipts"
 
     private func receipt(_ key: String) -> [String: Any]? {
-        let kept = (UserDefaults.standard.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
+        let kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
         guard let entry = kept[key], Date().timeIntervalSince1970 - ((entry["at"] as? Double) ?? 0) < Self.undoWindow else { return nil }
         return entry["made"] as? [String: Any]
     }
 
     private func keepReceipt(_ key: String, _ made: [String: Any]) {
-        var kept = (UserDefaults.standard.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
+        var kept = (defaults.dictionary(forKey: Self.receiptKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
         kept[key] = ["made": made, "at": now]
-        UserDefaults.standard.set(kept, forKey: Self.receiptKey)
+        defaults.set(kept, forKey: Self.receiptKey)
     }
 
     private func keepUndo(_ activity: String, kind: String, item: String, print: String) {
-        var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
+        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         kept = kept.filter { now - (($0.value["at"] as? Double) ?? 0) < Self.undoWindow }
         kept[activity] = ["kind": kind, "item": item, "print": print, "at": now]
-        UserDefaults.standard.set(kept, forKey: Self.undoKey)
+        defaults.set(kept, forKey: Self.undoKey)
     }
 
     /// Home's Undo for things this Mac added: each activity's own event or
     /// reminder is removed once, within the day; anything else is refused.
     @discardableResult
     private func undo(_ id: String?, _ activities: [String]) -> [String] {
-        var kept = (UserDefaults.standard.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
+        var kept = (defaults.dictionary(forKey: Self.undoKey) as? [String: [String: Any]]) ?? [:]
         let now = Date().timeIntervalSince1970
         var undone: [String] = [], failed: [String] = []
         var what: Set<String> = []
@@ -755,7 +915,7 @@ final class HomeLink {
                 failed.append(activity)
             }
         }
-        UserDefaults.standard.set(kept, forKey: Self.undoKey)
+        defaults.set(kept, forKey: Self.undoKey)
         if let id { window.send(["type": "undone", "id": id, "undone": undone, "failed": failed]) }
         if what.contains("event") { sendCalendar(id: nil) }
         if what.contains("task") { Task { await sendTasks(id: nil) } }
@@ -869,12 +1029,13 @@ final class HomeLink {
     /// Today's and tomorrow's events and the reminders due by then, read only
     /// when Remy already has full access, so opening Home never prompts.
     private func agenda() async -> [[String: Any]] {
+        guard eventKit.calendarAllowed || eventKit.remindersAllowed else { return [] }
         let store = EKEventStore()
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: Date())
         let end = calendar.date(byAdding: .day, value: 2, to: start)!
         var items: [[String: Any]] = []
-        if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+        if eventKit.calendarAllowed {
             let shown = eventKit.shownCalendars(in: store)
             let events = shown.isEmpty ? [] : store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: shown))
             for event in events where !event.isAllDay {
@@ -891,7 +1052,7 @@ final class HomeLink {
                 items.append(item)
             }
         }
-        if EKEventStore.authorizationStatus(for: .reminder) == .fullAccess {
+        if eventKit.remindersAllowed {
             let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: end, calendars: nil)
             let reminders = await withCheckedContinuation { (done: CheckedContinuation<[[String: Any]], Never>) in
                 store.fetchReminders(matching: predicate) { found in
@@ -908,7 +1069,7 @@ final class HomeLink {
     }
 
     private func complete(reminder: String, id: String) async {
-        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
+        guard eventKit.remindersAllowed else {
             return window.send(["type": "error", "id": id, "error": "Remy isn't allowed to use Reminders."])
         }
         let store = EKEventStore()

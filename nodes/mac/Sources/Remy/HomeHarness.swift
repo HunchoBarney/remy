@@ -1,5 +1,7 @@
 #if DEBUG
 import AppKit
+import AVFoundation
+import WebKit
 
 /// Debug builds only: opens the real Home window and bridge with canned brain
 /// messages, with no brain socket and no microphone, and saves a snapshot of
@@ -9,6 +11,142 @@ import AppKit
 ///     Remy --home-shots <dir> [--empty]
 @MainActor
 enum HomeHarness {
+    static func checkWindow(_ home: HomeLink, brain: BrainLink, setup: @escaping (Account.Status) -> Void, signOut: @escaping () -> Void) {
+        guard Bundle.main.bundleIdentifier == "dev.remy.app-only-check", let scenario = CommandLine.arguments.dropFirst().first,
+              ["fresh", "upgraded", "relaunch"].contains(scenario) else { exit(2) }
+        let defaults = UserDefaults.standard
+        if scenario == "fresh" {
+            defaults.removeObject(forKey: Onboarding.doneKey)
+            defaults.removeObject(forKey: Onboarding.stepKey)
+        } else if scenario == "upgraded" {
+            defaults.set(true, forKey: "wake.enabled")
+            defaults.set(true, forKey: Onboarding.doneKey)
+            defaults.set("permission.microphone", forKey: Onboarding.stepKey)
+            defaults.set(false, forKey: "buddy.hidden")
+        }
+        let permissions = { [AVCaptureDevice.authorizationStatus(for: .audio), AVCaptureDevice.authorizationStatus(for: .video)].map(\.rawValue) }
+        let before = permissions()
+        let hidden = CommandLine.arguments.contains("--offscreen")
+        let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let window = home.window
+        window.forgetStoredPage = {}
+        home.localSignIn = { nil }
+        var sent: [String] = []
+        var answers: [Bool] = []
+        brain.frames = {
+            sent.append($0["type"] as? String ?? "")
+            if $0["type"] as? String == "confirm.answer", let yes = $0["yes"] as? Bool { answers.append(yes) }
+        }
+        brain.onConnected = { home.connected($0) }
+        let receive = window.onMessage
+        var loaded = 0
+        window.onMessage = { message in
+            switch message["type"] as? String {
+            case "hello":
+                loaded += 1
+                window.send(["type": "settings", "settings": ["appOnly": true, "hotkey": "", "apps": []] as [String: Any]])
+                window.send(["type": "connection", "state": "online"])
+                if hidden {
+                    for frame in brainMessages() where ["calendar", "tasks", "history", "memory"].contains(frame["type"] as? String ?? "") {
+                        window.send(frame)
+                    }
+                    window.send(["type": "apps", "apps": []])
+                    window.send(["type": "feed", "items": []])
+                    window.send(["type": "devices", "devices": []])
+                }
+            case "request", "stop", "pause", "voice.start", "eyes.calibrate", "wake.settings", "confirm.answer":
+                receive?(message)
+            default: break
+            }
+        }
+        let interrupt = hidden ? NSApplication.didBecomeActiveNotification : NSApplication.didResignActiveNotification
+        _ = NotificationCenter.default.addObserver(forName: interrupt, object: nil, queue: .main) { _ in exit(3) }
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { _ in exit(3) }
+        func check(_ phase: String) {
+            let visible = NSApp.windows.filter(\.isVisible)
+            print("\(phase) regular=\(NSApp.activationPolicy() == .regular) windows=\(visible.count) permissions=\(permissions())")
+            if hidden {
+                guard !NSApp.isActive, visible.allSatisfy({ $0.alphaValue == 0 && $0.ignoresMouseEvents }),
+                      before == permissions() else { exit(4) }
+                return
+            }
+            guard NSApp.activationPolicy() == .regular, visible.count == 1, visible.first?.level == .normal,
+                  !(visible.first is NSPanel), before == permissions() else { exit(4) }
+        }
+        func connect() {
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
+        }
+        func open() {
+            if hidden { window.showHidden() } else { window.show() }
+        }
+        open()
+        setup(scenario == "fresh" ? .signedOut : .signedIn)
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            check(scenario)
+            if scenario == "fresh" {
+                guard case .setup(let model) = window.surface?.page, model.step == .signIn, window.webView == nil else { exit(5) }
+            } else {
+                connect()
+                for attempt in 1...2 {
+                    for _ in 0..<100 where loaded < attempt { try? await Task.sleep(for: .milliseconds(100)) }
+                    guard loaded == attempt, let web = window.webView else { exit(6) }
+                    let gallery = hidden && attempt == 1
+                    let views = gallery ? ["Home", "Chat", "Calendar", "Tasks", "Inbox", "Devices", "Memory", "Activity", "Settings"] : ["Chat", "Calendar", "Settings"]
+                    for view in views {
+                        let result = try? await web.evaluateJavaScript("""
+                            (() => { const b = [...document.querySelectorAll('nav button')].find(b => b.textContent.includes('\(view)'));
+                            b?.click(); return !!b && window.remyAppOnly === true; })()
+                            """)
+                        guard result as? Bool == true else { exit(7) }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        check(view)
+                        let active = try? await web.evaluateJavaScript("document.querySelector('nav button[aria-current=page]')?.textContent.includes('\(view)')")
+                        guard active as? Bool == true else { exit(10) }
+                        if gallery {
+                            if view == "Home" {
+                                home.fromBrain(.object(["type": .string("confirm"), "id": .string("fixture"), "kind": .string("other"),
+                                                        "prompt": .string("Move the design review to 3 pm?"),
+                                                        "expires_at": .number(Date.now.addingTimeInterval(180).timeIntervalSince1970 * 1000)]))
+                                try? await Task.sleep(for: .milliseconds(500))
+                            }
+                            await shot(home, directory, view)
+                            if view == "Home" {
+                                await window.evaluate("""
+                                    const button = [...document.querySelectorAll('[data-live] button')].find(b => b.textContent === 'Not now');
+                                    button?.click(); button?.click();
+                                    """)
+                                try? await Task.sleep(for: .milliseconds(200))
+                                guard answers == [false] else { exit(11) }
+                                home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("fixture"), "outcome": .string("no")]))
+                            }
+                        }
+                    }
+                    await post(home, ["type": "request", "id": "test\(attempt)", "text": "open Safari"])
+                    await post(home, ["type": "voice.start"])
+                    await post(home, ["type": "stop"])
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard sent.suffix(2) == ["request", "stop"] else { exit(8) }
+                    if attempt == 1 {
+                        brain.disconnect(message: "Offline")
+                        window.close()
+                        for _ in 0..<70 where window.webView != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                        guard window.webView == nil else { exit(12) }
+                        open()
+                        connect()
+                    }
+                }
+                signOut()
+                try? await Task.sleep(for: .milliseconds(300))
+                guard window.webView == nil, case .setup(let model) = window.surface?.page, model.step == .signIn else { exit(9) }
+                check("signed out")
+            }
+            print("PASS \(scenario) loaded=\(loaded) frames=\(sent)")
+            exit(0)
+        }
+    }
+
     static func run(_ arguments: [String]) -> Never {
         guard let index = arguments.firstIndex(of: "--home-shots"), arguments.indices.contains(index + 1) else {
             print("usage: --home-shots <dir>")
@@ -19,7 +157,7 @@ enum HomeHarness {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let home = HomeLink(brain: BrainLink(tools: NodeTools()))
+        let home = HomeLink.staged()
         home.ask = { id, text, receipt in
             home.requested(id: id, text: text)
             if receipt { home.ok(id) }
@@ -34,7 +172,7 @@ enum HomeHarness {
         }
         home.answer = { id, yes in home.replied(id: id, text: yes ? "Sent." : "Okay, I won't send it.", state: "done") }
         Task {
-            home.window.showHidden()
+            home.window.showOffDisplay()
             try? await Task.sleep(for: .seconds(3))
             for message in brainMessages() where !empty || !["calendar", "tasks"].contains(message["type"] as? String ?? "") {
                 home.window.send(message)
@@ -79,7 +217,11 @@ enum HomeHarness {
     }
 
     private static func shot(_ home: HomeLink, _ dir: URL, _ name: String) async {
-        guard let image = await home.window.snapshot(), let tiff = image.tiffRepresentation,
+        guard let image = await home.window.paintedSnapshot() else {
+            print("shot \(name) failed: Home never painted")
+            exit(1)
+        }
+        guard let tiff = image.tiffRepresentation,
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
             print("shot \(name) failed")
             return
@@ -146,6 +288,36 @@ extension HomeWindow {
 
     func snapshot() async -> NSImage? {
         try? await webView?.takeSnapshot(configuration: nil)
+    }
+
+    /// The page once it has painted: nil when every snapshot for `seconds`
+    /// stays one flat colour, as a page WebKit never drew does.
+    func paintedSnapshot(within seconds: Double = 10) async -> NSImage? {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        repeat {
+            if let image = await snapshot(), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+               !Self.isFlat(cgImage) {
+                return image
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        } while ContinuousClock.now < deadline
+        return nil
+    }
+
+    /// Whether an image is one colour throughout, read from a 64-point thumbnail.
+    nonisolated static func isFlat(_ image: CGImage) -> Bool {
+        let side = 64
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return true }
+        return stride(from: 0, to: pixels.count, by: 4).allSatisfy { pixel in
+            (0..<4).allSatisfy { abs(Int(pixels[pixel + $0]) - Int(pixels[$0])) <= 8 }
+        }
     }
 }
 #endif

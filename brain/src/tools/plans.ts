@@ -28,6 +28,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
   const write = async (step: string, what: "calendar" | "tasks", final: unknown, made: () => Promise<ActivityItem | string>): Promise<string> => {
     try {
       turn.abort.signal.throwIfAborted();
+      turn.onTool?.(step, final === true);
       const item = await made();
       if (typeof item === "string") return item;
       plans.changed(item, what);
@@ -44,7 +45,9 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
   return [
     tool({
       name: "add_event",
-      description: "Put an event on the person's calendar: their connected Google or Outlook calendar, or else the Mac's Calendar (Remy's own calendar on a device without one). Use it for \"put X on my calendar\" unless they name the Mac's Calendar app or an iCloud calendar (then use calendar's add). It never invites or notifies anyone, and an event already there isn't added twice.",
+      description: turn.node.appOnly
+        ? "Put an event on the person's connected Google or Outlook calendar, or else Remy's own calendar. It never invites or notifies anyone."
+        : "Put an event on the person's calendar: their connected Google or Outlook calendar, or else the Mac's Calendar (Remy's own calendar on a device without one). Use it for \"put X on my calendar\" unless they name the Mac's Calendar app or an iCloud calendar (then use calendar's add). It never invites or notifies anyone, and an event already there isn't added twice.",
       parameters: {
         type: "object",
         properties: {

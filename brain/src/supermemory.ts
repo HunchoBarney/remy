@@ -12,7 +12,7 @@ export function localDay(at: number, timeZone: string): string {
 
 /**
  * Memory in Supermemory, on top of the home's SQLite facts. Each home is one
- * Supermemory namespace. The facts table stays the exact record: every fact
+ * Supermemory namespace. The facts table stays the exact record: each eligible fact
  * is also a Supermemory document (`fact-<id>`), so the profile and search
  * see it, and switching vendors never starts from zero. Each finished
  * exchange goes in as its own conversation document, which is what the
@@ -36,6 +36,8 @@ const LISTED_KEPT = 1000;
 
 interface Entry { id: string; memory?: string }
 interface Learned extends Entry { createdAt?: string; updatedAt?: string; system?: { createdAt?: string; updatedAt?: string } }
+
+const quoteWords = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
 
 export class SupermemoryMemory implements Memory {
   private profile?: { at: number; text: string };
@@ -139,7 +141,7 @@ export class SupermemoryMemory implements Memory {
   private sync(): void {
     for (const { op } of this.local.sql.exec("SELECT op FROM supermemory_deletes").toArray()) this.retryDelete(String(op));
     const unsynced = this.local.sql.exec(
-      "SELECT id, kind, text FROM facts WHERE id NOT IN (SELECT fact FROM supermemory_facts) ORDER BY id").toArray();
+      "SELECT id, kind, text FROM facts WHERE from_note = 0 AND id NOT IN (SELECT fact FROM supermemory_facts) ORDER BY id").toArray();
     for (const fact of unsynced) {
       const id = Number(fact.id);
       if (this.sending.has(id) || passportFromFact(String(fact.text))) continue;
@@ -203,7 +205,6 @@ export class SupermemoryMemory implements Memory {
       return gone;
     }
     for (let i = 0; i < gone.length; i += 100) this.delete("/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
-    for (const fact of gone) if (!passportFromFact(fact.text)) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
     this.dropExchanges(gone.map((fact) => fact.text), gone.map((fact) => fact.id));
     return gone;
   }
@@ -266,6 +267,16 @@ export class SupermemoryMemory implements Memory {
 
   learn(exchange: string, timeZone: string, facts: number[] = []): string | undefined {
     if (SECRETS.test(exchange)) return undefined;
+    const excerpts = this.local.sql.exec("SELECT id, text FROM facts WHERE from_note = 1").toArray();
+    if (excerpts.length) {
+      const content = exchange.replace(/^user: /, "").replace("\nassistant: ", "\n");
+      const words = ` ${quoteWords(content)} `;
+      for (const excerpt of excerpts) {
+        if (facts.includes(Number(excerpt.id))) return undefined;
+        const quote = quoteWords(String(excerpt.text));
+        if (quote ? words.includes(` ${quote} `) : content.includes(String(excerpt.text))) return undefined;
+      }
+    }
     const at = this.now();
     const day = localDay(at, timeZone);
     const id = `chat-${day}-${at}`;
