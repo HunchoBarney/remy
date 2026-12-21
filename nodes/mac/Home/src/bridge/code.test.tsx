@@ -86,6 +86,41 @@ it("revokes drafts, data, late replies and delayed decisions on Home identity ch
   unbind()
 })
 
+it("follows the merged RemyClient reset contract: reconnect keeps Code, a new Home revokes it", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  const { RemyClient } = await import("./client")
+  let receive!: (m: import("./types").Inbound) => void
+  const home = new RemyClient({ send: () => {}, subscribe: f => { receive = f; return () => {} } })
+  home.start()
+  receive({ type: "settings", settings: { epoch: "one", account_key: "a", hotkey: "", apps: [] } })
+  let deliver!: (s: CodeSnapshot) => void
+  const post = vi.fn().mockResolvedValueOnce(state(4)).mockReturnValueOnce(new Promise(resolve => { deliver = resolve }))
+  const client = new LocalCode(post)
+  const unbind = client.bindHome(home)
+  await client.send({ type: "refresh" })
+  client.handoff = { nonce: 1, text: "Home A draft", folderId: "store" }
+  receive({ type: "connection", state: "offline" })
+  receive({ type: "connection", state: "online" })
+  receive({ type: "settings", settings: { epoch: "one", account_key: "a", hotkey: "", apps: [] } })
+  expect(client.getSnapshot().revision).toBe(4)
+  expect(client.handoff?.text).toBe("Home A draft")
+  const late = client.send({ type: "review", threadId: "c" })
+  receive({ type: "snapshot.clear" })
+  receive({ type: "settings", settings: { epoch: "two", account_key: "b", hotkey: "", apps: [] } })
+  expect(client.handoff).toBeUndefined()
+  expect(client.getSnapshot().threads).toEqual([])
+  const b = state(1)
+  b.threads[2] = { ...b.threads[2], title: "Home B returns", diff: undefined }
+  post.mockResolvedValueOnce(b)
+  await client.send({ type: "refresh" })
+  deliver({ ...state(9), threads: state(9).threads.map(t => ({ ...t, diff: "Home A private diff" })) })
+  await expect(late).rejects.toThrow()
+  expect(client.getSnapshot().revision).toBe(1)
+  expect(client.getSnapshot().threads[2].title).toBe("Home B returns")
+  expect(JSON.stringify(client.getSnapshot())).not.toContain("Home A")
+  unbind()
+})
+
 it("leaves only the displayed turn stoppable from Home when a reply is lost", async () => {
   const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
   const { CodeHome } = await modules["../views/code-home.tsx"]() as typeof import("../views/code-home")
