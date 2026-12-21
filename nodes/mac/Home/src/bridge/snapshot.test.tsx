@@ -332,6 +332,110 @@ describe("stale rows on screen (KAR-525)", () => {
     expect(sent.filter((m) => m.type === "memory.forget")).toEqual([])
   })
 
+  function reopenHome(waitingFor: "apps" | "feed") {
+    const first = open()
+    const feed = { type: "feed", items: [item("action", "Lunch Friday?"), { ...item("follow", "Waiting for a quote"), kind: "waiting" }, { ...item("review", "Spec"), kind: "review" }] }
+    const apps = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }
+    const tasks = [
+      { type: "tasks", part: "mac", lists: [{ id: "mac:l", name: "Reminders", source: "mac", writable: true, default: true }], tasks: [] },
+      { type: "tasks", part: "brain", lists: [], tasks: [] },
+    ] as const
+    first.push(feed)
+    first.push(apps)
+    tasks.forEach((t) => first.push(t))
+    vi.advanceTimersByTime(1000)
+    first.client.dispose()
+    vi.advanceTimersByTime(2 * 3_600_000)
+    const { client, sent, push } = open()
+    push({ type: "connection", state: "online" })
+    push(waitingFor === "apps" ? feed : apps)
+    tasks.forEach((t) => push(t))
+    const el = document.createElement("div")
+    document.body.append(el)
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+    const go = vi.fn()
+    act(() => root.render(<TooltipProvider><RemyProvider client={client}><Home go={go} /></RemyProvider></TooltipProvider>))
+    const button = (name: string) => [...el.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith(name) || b.textContent?.trim().startsWith(name))!
+    const press = (name: string) => act(() => button(name).click())
+    return { el, sent, push, button, press, feed, go }
+  }
+
+  it("keeps Waiting on and Open Inbox usable on a two-hour reopen even when only Apps is late", () => {
+    const { el, sent, press, go } = reopenHome("apps")
+    expect(el.querySelector('[aria-label="Waiting on"]')?.textContent).toContain("Waiting for a quote")
+    press("Open Inbox")
+    expect(go).toHaveBeenCalledWith("inbox")
+    act(() => vi.advanceTimersByTime(STALE_LINE_DELAY_MS))
+    expect(el.querySelector("[data-stale]")?.textContent).toContain("2 h ago")
+    expect([...el.querySelectorAll('button[aria-label^="Retry "]')].map((b) => b.getAttribute("aria-label"))).toEqual(["Retry Apps"])
+    const before = sent.length
+    press("Retry Apps")
+    expect(sent.slice(before).map((m) => m.type)).toEqual(["apps.list"])
+  })
+
+  it("keeps an Apps-only delay from blocking a live Inbox action", () => {
+    const { sent, press } = reopenHome("apps")
+    press("Add to to-dos")
+    expect(sent.filter((m) => m.type === "tasks.create")).toMatchObject([{ task: { list: "mac:l", title: "Review “Spec”" } }])
+  })
+
+  it("does not reuse draft requests across Homes with matching row IDs", () => {
+    const { sent, feed, push } = reopenHome("feed")
+    const drafts = () => sent.filter((m) => m.type === "feed.draft")
+    expect(drafts()).toHaveLength(0)
+    push(feed)
+    expect(drafts()).toHaveLength(1)
+    push({ type: "snapshot.clear" })
+    push({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
+    expect(drafts()).toHaveLength(1)
+    push(feed)
+    expect(drafts()).toHaveLength(2)
+  })
+
+  it("keeps saved sections independent when several reads are late", () => {
+    firstOpen()
+    const { client, push, sent } = open()
+    push({ type: "connection", state: "online" })
+    const el = document.createElement("div")
+    const root = createRoot(el)
+    unmounts.push(() => { act(() => root.unmount()); client.dispose() })
+    act(() => root.render(<TooltipProvider><RemyProvider client={client}><Home go={() => {}} /></RemyProvider></TooltipProvider>))
+    const retries = () => [...el.querySelectorAll<HTMLButtonElement>('button[aria-label^="Retry "]')]
+    expect(retries()).toEqual([])
+    act(() => vi.advanceTimersByTime(STALE_LINE_DELAY_MS))
+    const before = sent.length
+    for (const section of ["Calendar", "To-dos", "From Remy"]) {
+      act(() => retries().find((b) => b.getAttribute("aria-label") === `Retry ${section}`)!.click())
+    }
+    expect(sent.slice(before).map((m) => m.type)).toEqual(["calendar.get", "tasks.get", "suggestions.get"])
+    push({ type: "connection", state: "offline" })
+    expect(retries()).toHaveLength(0)
+    expect(el.textContent).toContain("Offline")
+  })
+
+  it("lets a saved queue browse, stops writes and retries only the failed read", async () => {
+    const { el, sent, push, press, feed, go } = reopenHome("feed")
+    press("Open Inbox")
+    expect(go).toHaveBeenCalledWith("inbox")
+    const old = sent.find((m) => m.type === "feed.get")!.id
+    const before = sent.length
+    press("Add to to-dos")
+    expect(sent.slice(before)).toEqual([])
+    expect([...el.querySelectorAll('button[aria-label^="Retry "]')].map((b) => b.getAttribute("aria-label"))).toEqual(["Retry Inbox"])
+    push({ type: "error", id: old, error: "No answer" })
+    expect(el.textContent).toContain("Refresh failed")
+    expect(el.querySelectorAll('button[aria-label="Retry Inbox"]')).toHaveLength(1)
+    press("Retry Inbox")
+    press("Retry Inbox")
+    expect(sent.slice(before).map((m) => m.type)).toEqual(["feed.get"])
+    push({ ...feed, id: sent.at(-1)!.id })
+    await act(async () => vi.advanceTimersByTimeAsync(500))
+    expect(sent.filter((m) => m.type === "tasks.create")).toEqual([])
+    press("Add to to-dos")
+    expect(sent.filter((m) => m.type === "tasks.create")).toMatchObject([{ task: { list: "mac:l", title: "Review “Spec”" } }])
+  })
+
   it("holds Slack catch-up Add task until a new press with the refreshed default list", () => {
     const first = open()
     const old = { id: "mac:old", name: "Old", source: "mac", writable: true }
