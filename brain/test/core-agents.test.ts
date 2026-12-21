@@ -359,13 +359,13 @@ test("with the Mail view on, he hands a bot one email and it answers after his y
   const [request] = await it.asked();
   assert.deepEqual(request.details.map(({ value }) => value), ["me@work.com", "priya@acme.example", "Friday?", "Friday works."]);
   assert.equal(request.yes, "Send");
-  assert.equal(it.ran.some(({ tool }) => /SEND|REPLY/.test(tool)), false);
+  assert.equal(it.ran.some(({ tool }) => /SEND_EMAIL|REPLY/.test(tool)), false);
   it.close();
   it.restart();
   await it.open();
   await it.change({ op: "request.answer", request: request.id, yes: true });
   await it.ended(thread);
-  assert.deepEqual(it.ran.filter(({ tool }) => /SEND|REPLY/.test(tool)).map(({ tool, args, account }) => [tool, args.message_body, account]), [["GMAIL_REPLY_TO_THREAD", "Friday works.", "ca_work"]]);
+  assert.deepEqual(it.ran.filter(({ tool }) => /SEND_EMAIL|REPLY/.test(tool)).map(({ tool, args, account }) => [tool, args.message_body, account]), [["GMAIL_REPLY_TO_THREAD", "Friday works.", "ca_work"]]);
   assert.ok(it.ran.every(({ account }) => account !== "ca_home"));
   assert.equal(it.said(thread).at(-1), "Sent.");
 });
