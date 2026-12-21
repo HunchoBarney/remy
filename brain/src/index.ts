@@ -64,7 +64,7 @@ import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
-import { spoken } from "./tools/web-search.ts";
+import { markdown, spoken, written } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { forecastSource, sourcesOf } from "./sources.ts";
@@ -3389,6 +3389,7 @@ export class Home extends DurableObject<Env> {
       case "mail.outbox.clear":
       case "mail.draft.save":
       case "mail.draft.discard":
+      case "mail.upload":
       case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
@@ -7388,6 +7389,12 @@ export class Home extends DurableObject<Env> {
     const contextReady = Date.now();
     link.status({ state: "thinking" });
     let reply: string;
+    let rich: { said: string; markdown: string } | undefined;
+    const fitted = (answer: string) => {
+      const said = (via === "typed" ? written : spoken)(answer);
+      rich = { said, markdown: markdown(answer) };
+      return said;
+    };
     let state: "done" | "confirm" | "error" = "done";
     let failure: string | undefined;
     let stopped = false;
@@ -7422,7 +7429,7 @@ export class Home extends DurableObject<Env> {
           [...input, system(screenlessNote(turn, turn.screenFailed))]);
       }
       if (answer === undefined && turn.macProof.write && !turn.uncertain) return MAC_UNCONFIRMED;
-      return spoken(answer ?? "") || "Done.";
+      return fitted(answer ?? "") || "Done.";
     };
     try {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
@@ -7533,7 +7540,7 @@ export class Home extends DurableObject<Env> {
           }
         }
       } else if (simple) {
-        reply = spoken(simple);
+        reply = fitted(simple);
         turn.sources = [forecastSource((await forecast)!)];
       }
       else {
@@ -7775,7 +7782,7 @@ export class Home extends DurableObject<Env> {
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
         ? { who: "remy", text: "Local answer not saved." }
-        : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
+        : { who: "remy", text: kept, ...(rich?.said === kept && rich.markdown !== kept && !turn.private ? { markdown: rich.markdown } : {}), actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
       ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
       if (state === "done" && !turn.abort.signal.aborted && learning && !view && !chosenRecipient && !turn.recipient && !mailScope && !passportExchange && !isolatedOpen
         && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
