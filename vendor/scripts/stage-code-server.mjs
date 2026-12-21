@@ -30,6 +30,9 @@ execFileSync(process.execPath, ["scripts/cli.ts", "build-exe"], {
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(join(outDir, "node_modules"), { recursive: true });
 cpSync(join(serverDir, "dist-exe/t3"), join(outDir, "remy-code-server"));
+// Remy's adapter bundle sits beside the executable, which runs it as `remy-code-server --remy-adapter`.
+const adapter = flag("--adapter");
+if (adapter !== undefined) cpSync(resolve(adapter), join(outDir, "remy-code-server-adapter.mjs"));
 
 const copied = new Set();
 const copyPackage = (name, fromDir) => {

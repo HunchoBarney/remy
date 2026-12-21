@@ -1381,47 +1381,6 @@ it.effect("preserves remote observation guards with no active parent run", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task named only by environment inherits the parent's model, within the link", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      // An explicit Standard must survive, or a Daybreak default there would replace it.
-      const parentModelSelection = {
-        ...modelSelection,
-        options: [
-          { id: "reasoningEffort", value: "high" },
-          { id: "cyberAccessProgram", value: "standard" },
-        ],
-      };
-      // The parent runs with full access; the link allows less.
-      const { thread, a } = yield* setupDelegation({
-        access: "auto-accept-edits",
-        parentModelSelection,
-      });
-
-      const result = yield* a.call("delegate_task", {
-        task: "Run the suite on the box.",
-        target: { environmentId: box.environmentId },
-      });
-      expect(result.isError, JSON.stringify(result.content)).toBe(false);
-      // The parent's model and options, and the link's modes rather than the parent's.
-      expect(yield* Ref.get(thread.launchedWith)).toEqual({
-        modelSelection: parentModelSelection,
-        runtimeMode: "auto-accept-edits",
-        interactionMode: "default",
-      });
-
-      // Asking for more than the link allows is still refused there.
-      const broader = yield* a.call("delegate_task", {
-        task: "Run the suite on the box.",
-        target: { environmentId: box.environmentId },
-        runtimeMode: "full-access",
-        clientRequestId: "broader",
-      });
-      expect(broader.isError).toBe(true);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect.each([
   { access: "auto-accept-edits", keepsMode: false },
   { access: "full-access", keepsMode: true },

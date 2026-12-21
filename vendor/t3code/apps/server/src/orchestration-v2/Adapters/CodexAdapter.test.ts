@@ -296,6 +296,50 @@ describe("CodexAdapter runtime policy", () => {
     }),
   );
 
+  it.effect("lets Remy's remySandbox option open only an approval-required working copy", () =>
+    Effect.gen(function* () {
+      const build = (
+        runtimeMode: "approval-required" | "auto-accept-edits" | "full-access",
+        remySandbox: string | undefined,
+      ) =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: `native-remy-${runtimeMode}`,
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app" },
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+            ...(remySandbox === undefined
+              ? {}
+              : { options: [{ id: "remySandbox", value: remySandbox }] }),
+          },
+          hasT3Mcp: false,
+        });
+
+      const write = yield* build("approval-required", "workspaceWrite");
+      assert.equal(write.approvalPolicy, "untrusted");
+      assert.equal(write.approvalsReviewer, "user");
+      assert.deepEqual(write.sandboxPolicy, {
+        type: "workspaceWrite",
+        writableRoots: [],
+        networkAccess: false,
+        excludeSlashTmp: true,
+        excludeTmpdirEnvVar: true,
+      });
+      for (const value of [undefined, "readOnly", "dangerFullAccess", "workspace-write"]) {
+        const params = yield* build("approval-required", value);
+        assert.equal(params.approvalPolicy, "untrusted");
+        assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
+      }
+      assert.deepEqual((yield* build("full-access", "workspaceWrite")).sandboxPolicy, {
+        type: "dangerFullAccess",
+      });
+      assert.deepEqual((yield* build("auto-accept-edits", "workspaceWrite")).sandboxPolicy, {
+        type: "workspaceWrite",
+      });
+    }),
+  );
+
   it.effect("sends MCP app model context as untrusted Codex context", () =>
     Effect.gen(function* () {
       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;
@@ -7206,7 +7250,7 @@ describe("CodexAdapter file-change approval paths", () => {
   );
 
   it.effect(
-    "shows what an approval grants apart from the model's reason and classifies sandbox entry permissions",
+    "shows what an approval grants apart from the model's reason and refuses permission requests unasked",
     () =>
       Effect.gen(function* () {
         const reason = "Needed to build the project.";
@@ -7226,20 +7270,25 @@ describe("CodexAdapter file-change approval paths", () => {
           ...addA,
           path: `/w/${String(index).padStart(2, "0")}.ts`,
         }));
+        const permissionAnswers = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const recordPermissionAnswer = (answer: unknown) =>
+          Ref.update(permissionAnswers, (answers) => [...answers, answer]);
         const { harness, thread } = yield* openCodexHarness({
           scenario: "approval-scope-and-entries",
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
-                yield* controller.sendServerRequest("item/permissions/requestApproval", {
-                  threadId,
-                  turnId,
-                  itemId: "permissions",
-                  cwd: "/w",
-                  startedAtMs: 2,
-                  reason,
-                  permissions,
-                });
+                yield* controller
+                  .sendServerRequest("item/permissions/requestApproval", {
+                    threadId,
+                    turnId,
+                    itemId: "permissions",
+                    cwd: "/w",
+                    startedAtMs: 2,
+                    reason,
+                    permissions,
+                  })
+                  .pipe(Effect.flatMap(recordPermissionAnswer));
                 yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
                   threadId,
                   turnId,
@@ -7275,49 +7324,50 @@ describe("CodexAdapter file-change approval paths", () => {
                   parsedCmd: [],
                   reason,
                 });
-                yield* controller.sendServerRequest("item/permissions/requestApproval", {
-                  threadId,
-                  turnId,
-                  itemId: "read-glob",
-                  cwd: "/w",
-                  startedAtMs: 2,
-                  permissions: {
-                    fileSystem: {
-                      entries: [
-                        { access: "read", path: { type: "glob_pattern", pattern: "/w/docs/**" } },
-                      ],
+                yield* controller
+                  .sendServerRequest("item/permissions/requestApproval", {
+                    threadId,
+                    turnId,
+                    itemId: "read-glob",
+                    cwd: "/w",
+                    startedAtMs: 2,
+                    permissions: {
+                      fileSystem: {
+                        entries: [
+                          { access: "read", path: { type: "glob_pattern", pattern: "/w/docs/**" } },
+                        ],
+                      },
                     },
-                  },
-                });
+                  })
+                  .pipe(Effect.flatMap(recordPermissionAnswer));
                 yield* controller.completeTurn({ threadId, turnId, status: "completed" });
               }),
           },
         });
         const turn = yield* thread.startTurn("Approve.");
         const seen: Array<OrchestrationV2RuntimeRequest> = [];
-        for (let i = 0; i < 5; i++) {
+        for (let i = 0; i < 3; i++) {
           const req = yield* turn.awaitRequest((r) => !seen.some((s) => s.id === r.id));
           seen.push(req);
           yield* turn.respond({ requestId: req.id, decision: "accept" });
         }
         yield* turn.awaitTerminal();
         assert.deepEqual(
-          seen.slice(0, 4).map((pending) => {
+          seen.map((pending) => {
             const item = approvalItem(harness, pending);
             return [item?.prompt, item?.reason];
           }),
           [
-            [
-              "write /w/out\nwrite / (entire filesystem)\nread /w/docs/**/*.md\nwrite unknown path\nnetwork",
-              reason,
-            ],
             ["pnpm install\ncwd /w/app\nnetwork https example.com", reason],
             [[...manyFiles.map((file) => `add ${file.path}`), "write /w"].join("\n"), reason],
             ["pnpm run build\ncwd /w/app", reason],
           ],
         );
-        assert.equal(seen[0]?.kind, "file-change");
-        assert.equal(seen[4]?.kind, "file-read");
+        // Both permission requests, a write and a read, were refused without a pending request.
+        assert.deepEqual(yield* Ref.get(permissionAnswers), [
+          { permissions: {}, scope: "turn" },
+          { permissions: {}, scope: "turn" },
+        ]);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

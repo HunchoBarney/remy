@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 08:22:39 +0000
+Subject: [PATCH 08/14] Brand: name the helper Remy to OpenAI, MCP peers, the
+ sign-in page and the OS through one constants file
+
+
+diff --git a/apps/server/src/auth/McpOAuth.ts b/apps/server/src/auth/McpOAuth.ts
+index 5661556..a562587 100644
+--- a/apps/server/src/auth/McpOAuth.ts
++++ b/apps/server/src/auth/McpOAuth.ts
+@@ -48,6 +48,7 @@ import {
+   timingSafeEqualBase64Url,
+ } from "./utils.ts";
+ import { requestUrl } from "../requestUrl.ts";
++import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ 
+ // Request-derived origins support loopback, Tailscale and tunnels.
+ // Signed client metadata keeps unauthenticated registration stateless.
+@@ -88,7 +89,7 @@ export const protectedResourceMetadata = (
+   authorization_servers: [urls.issuer],
+   scopes_supported: MCP_OAUTH_SCOPES,
+   bearer_methods_supported: ["header"],
+-  resource_name: "T3 Code",
++  resource_name: REMY_PRODUCT_NAME,
+ });
+ 
+ export const authorizationServerMetadata = (
+diff --git a/apps/server/src/background/KeepAwake.ts b/apps/server/src/background/KeepAwake.ts
+index ae38c9a..b0026ae 100644
+--- a/apps/server/src/background/KeepAwake.ts
++++ b/apps/server/src/background/KeepAwake.ts
+@@ -20,6 +20,7 @@ import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
+ import { forkParked } from "../serverActivation.ts";
+ import * as Settings from "../serverSettings.ts";
+ import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
++import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ 
+ // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
+ const RELEASE_GRACE = Duration.seconds(60);
+@@ -84,7 +85,7 @@ function inhibitorCommand(
+         command: "systemd-inhibit",
+         args: [
+           "--what=sleep",
+-          "--who=T3 Code",
++          `--who=${REMY_PRODUCT_NAME}`,
+           "--why=Agents are working",
+           "--mode=block",
+           // systemd-inhibit starts this only after logind grants the lock.
+diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
+index 04903a9..bc419f7 100644
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -131,6 +131,7 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
+ import { MCP_HTTP_PATH } from "../httpCors.ts";
+ import { requestUrl } from "../requestUrl.ts";
+ import { routineSpan } from "@t3tools/shared/observability";
++import { REMY_CLIENT_SLUG, REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ 
+ const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
+   requestUrl(request).pipe(
+@@ -1729,7 +1730,7 @@ export const layerInProcessMcpServer = McpServer.middleware<{
+ 
+ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
+   McpServer.layerHttp({
+-    name: "T3 Code",
++    name: REMY_PRODUCT_NAME,
+     version: packageJson.version,
+     path: MCP_HTTP_PATH,
+     protocols: mcpProtocols,
+@@ -1761,7 +1762,7 @@ export const layerTools = Layer.mergeAll(
+ const enabledWhenFallbackClient = {
+   protocolVersion: "2025-06-18",
+   capabilities: {},
+-  clientInfo: { name: "t3-code", version: packageJson.version },
++  clientInfo: { name: REMY_CLIENT_SLUG, version: packageJson.version },
+ } as const;
+ 
+ const isToolRegistrationEnabled = (
+diff --git a/apps/server/src/provider/CodexAuthCallbackPage.ts b/apps/server/src/provider/CodexAuthCallbackPage.ts
+index 66b5543..7f9c7d0 100644
+--- a/apps/server/src/provider/CodexAuthCallbackPage.ts
++++ b/apps/server/src/provider/CodexAuthCallbackPage.ts
+@@ -1,4 +1,5 @@
+ import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
++import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ 
+ export const codexAuthReturnUrl = providerAuthReturnUrl;
+ 
+@@ -18,12 +19,12 @@ export function codexAuthCallbackPage(
+   const title = success ? "You're signed in" : "Sign-in couldn't finish";
+   const description = success
+     ? destination
+-      ? "Returning to T3 Code. You're ready to continue."
+-      : "Return to T3 Code to continue. You can close this tab."
+-    : "Return to T3 Code and try signing in again.";
++      ? `Returning to ${REMY_PRODUCT_NAME}. You're ready to continue.`
++      : `Return to ${REMY_PRODUCT_NAME} to continue. You can close this tab.`
++    : `Return to ${REMY_PRODUCT_NAME} and try signing in again.`;
+   return `<!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+-<meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · T3 Code</title>
++<meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · ${REMY_PRODUCT_NAME}</title>
+ ${success && destination ? `<meta http-equiv="refresh" content="1;url=${escapeHtml(destination)}">` : ""}
+ <style>
+ :root{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#18181b;background:#fafafa;color-scheme:light dark}
+@@ -34,9 +35,9 @@ main{width:100%;max-width:440px;background:#fff;border:1px solid #e4e4e7;border-
+ h1{font-size:24px;font-weight:600;letter-spacing:-.7px;line-height:1.25;margin:0 0 12px}p{font-size:15px;line-height:1.6;color:#71717a;margin:0}
+ a{display:inline-flex;align-items:center;justify-content:center;margin-top:28px;padding:10px 16px;border-radius:8px;background:#2563eb;color:white;font-size:14px;font-weight:500;text-decoration:none}a:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}
+ @media(prefers-color-scheme:dark){:root{color:#fafafa;background:#09090b}main{background:#18181b;border-color:#27272a;box-shadow:0 12px 40px #0003}.brand,p{color:#a1a1aa}.brand strong{color:#fafafa}.status{background:${success ? "#064e3b" : "#450a0a"};color:${success ? "#34d399" : "#f87171"}}}
+-</style></head><body><main><div class="brand"><strong>T3</strong> Code</div>
++</style></head><body><main><div class="brand"><strong>${REMY_PRODUCT_NAME}</strong></div>
+ <div class="status" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${success ? '<path d="m5 12 4 4L19 6"/>' : '<path d="m6 6 12 12M6 18 18 6"/>'}</svg></div>
+ <h1>${escapeHtml(title)}</h1><p>${description}</p>
+-${destination ? `<a href="${escapeHtml(destination)}">Return to T3 Code</a>` : ""}
++${destination ? `<a href="${escapeHtml(destination)}">Return to ${REMY_PRODUCT_NAME}</a>` : ""}
+ </main><script nonce="${escapeHtml(nonce)}">history.replaceState(null,"","/auth/callback");</script></body></html>`;
+ }
+diff --git a/apps/server/src/provider/CodexChatGptAuth.test.ts b/apps/server/src/provider/CodexChatGptAuth.test.ts
+index a8d2e49..3be5e9d 100644
+--- a/apps/server/src/provider/CodexChatGptAuth.test.ts
++++ b/apps/server/src/provider/CodexChatGptAuth.test.ts
+@@ -27,6 +27,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+ import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
+ import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+ import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
++import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ 
+ const assertSameCallback = (actual: string | null, expected: string | null) => {
+   const left = new URL(actual!);
+@@ -570,7 +571,7 @@ it.effect(
+           "state",
+         ]);
+         assert.strictEqual(first.searchParams.get("client_id"), "dynamic_agent_client");
+-        assert.strictEqual(first.searchParams.get("agent_name_hint"), "T3 Code");
++        assert.strictEqual(first.searchParams.get("agent_name_hint"), REMY_PRODUCT_NAME);
+         assert.strictEqual(first.searchParams.get("response_type"), "code");
+         assert.strictEqual(
+           first.searchParams.get("scope"),
+diff --git a/apps/server/src/provider/CodexChatGptAuth.ts b/apps/server/src/provider/CodexChatGptAuth.ts
+index cf5ae51..e235047 100644
+--- a/apps/server/src/provider/CodexChatGptAuth.ts
++++ b/apps/server/src/provider/CodexChatGptAuth.ts
+@@ -33,6 +33,7 @@ import { TOKEN_RENEWAL_MARGIN_MS } from "./CodexManagedTokenProtocol.ts";
+ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
++import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ 
+ const isSetupError = Schema.is(ProviderSetupError);
+ const RESOURCE = "https://api.openai.com/v1";
+@@ -634,7 +635,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function*
+               ? { prompt: "consent" }
+               : {}),
+           }
+-        : { agent_name_hint: "T3 Code" }),
++        : { agent_name_hint: REMY_PRODUCT_NAME }),
+       ext_agent_host_id: hostId,
+       response_type: "code",
+       redirect_uri: redirectUri,
+diff --git a/apps/server/src/provider/CodexProvider.ts b/apps/server/src/provider/CodexProvider.ts
+index 45d2220..d10e76f 100644
+--- a/apps/server/src/provider/CodexProvider.ts
++++ b/apps/server/src/provider/CodexProvider.ts
+@@ -63,6 +63,7 @@ import {
+ } from "./codexUsageLimits.ts";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+ import packageJson from "../../package.json" with { type: "json" };
++import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
+ const isCodexAppServerSpawnError = Schema.is(CodexErrors.CodexAppServerSpawnError);
+ 
+ type CodexRateLimitsProbe =
+@@ -144,7 +145,7 @@ const CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER = "2 seconds" as const;
+ const CODEX_CATALOG_REFRESH_TIMEOUT_MS = 3_000;
+ const CODEX_CONFIG_PROBE_TIMEOUT_MS = 3_000;
+ const CODEX_CATALOG_REFRESH_POLL = "100 millis" as const;
+-const CODEX_CLIENT_NAME = "T3 Code";
++const CODEX_CLIENT_NAME = REMY_PRODUCT_NAME;
+ // Handshake plus account/models/skills requests can exceed the shared 10s probe budget.
+ const CODEX_AUTH_PROBE_TIMEOUT_MS = 20_000;
+ const CODEX_DISCOVERY_MARGIN_MS = 250;
+diff --git a/apps/server/src/remy/brand.test.ts b/apps/server/src/remy/brand.test.ts
+new file mode 100644
+index 0000000..478c440
+--- /dev/null
++++ b/apps/server/src/remy/brand.test.ts
+@@ -0,0 +1,14 @@
++import { assert, it } from "@effect/vitest";
++
++import {
++  buildCodexInitializeParams,
++  codexAppServerEnvironment,
++} from "../provider/CodexProvider.ts";
++
++// Codex replay fixtures ignore the client name, so this is the check that Codex is told it is Remy.
++it("names Remy to Codex as its client and originator", () => {
++  const { clientInfo } = buildCodexInitializeParams();
++  assert.strictEqual(clientInfo.name, "Remy");
++  assert.strictEqual(clientInfo.title, "Remy");
++  assert.strictEqual(codexAppServerEnvironment({}).CODEX_INTERNAL_ORIGINATOR_OVERRIDE, "Remy");
++});
+diff --git a/apps/server/src/remy/brand.ts b/apps/server/src/remy/brand.ts
+new file mode 100644
+index 0000000..255e6dc
+--- /dev/null
++++ b/apps/server/src/remy/brand.ts
+@@ -0,0 +1,5 @@
++/** The one place the helper names itself to people, the OS, OpenAI and MCP peers. */
++export const REMY_PRODUCT_NAME = "Remy";
++
++/** Machine-readable form of the name, for protocol client IDs. */
++export const REMY_CLIENT_SLUG = "remy";
+diff --git a/packages/effect-codex-app-server/src/replay.ts b/packages/effect-codex-app-server/src/replay.ts
+index 366d241..9687075 100644
+--- a/packages/effect-codex-app-server/src/replay.ts
++++ b/packages/effect-codex-app-server/src/replay.ts
+@@ -189,8 +189,11 @@ function normalizeReplayFrame(value: unknown): unknown {
+     if (typeof params.clientInfo === "object" && params.clientInfo !== null) {
+       normalized.params = {
+         ...params,
++        // Remy names its client itself (apps/server/src/remy/brand.ts); fixtures record T3's name.
+         clientInfo: {
+           ...(params.clientInfo as Record<string, unknown>),
++          name: "<ignored>",
++          title: "<ignored>",
+           version: "<ignored>",
+         },
+       };

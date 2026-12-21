@@ -66,4 +66,17 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 
 ## Patch series
 
-None.
+- `0001-Run-under-Remy-s-built-in-policy-Codex-only-approval.patch`
+- `0002-Codex-managed-Sign-in-with-ChatGPT-only-in-a-private.patch`
+- `0003-Claude-no-agent-SDK-driver-or-runner-SDK-not-bundled.patch`
+- `0004-Telemetry-analytics-is-a-no-op-that-records-and-send.patch`
+- `0005-Cloud-relay-no-build-time-relay-URL-or-cloud-public-.patch`
+- `0006-Model-manifest-use-only-the-bundled-manifest-never-f.patch`
+- `0007-Remote-open-targets-none-so-the-helper-never-probes-.patch`
+- `0008-Brand-name-the-helper-Remy-to-OpenAI-MCP-peers-the-s.patch`
+- `0009-Codex-sandbox-an-approval-required-run-whose-remySan.patch`
+- `0010-Entry-hidden-remy-adapter-runs-the-adapter-beside-th.patch`
+- `0011-Tests-the-helper-always-runs-under-Remy-s-built-in-p.patch`
+- `0012-Tests-Codex-never-resolves-to-the-person-s-own-.code.patch`
+- `0013-Codex-permissions-refuse-every-turn-time-permission-.patch`
+- `0014-Sign-in-URL-no-login_hint-or-id_token_hint-so-no-ide.patch`

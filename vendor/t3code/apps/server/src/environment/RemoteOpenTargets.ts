@@ -131,3 +131,14 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(RemoteOpenTargets, make);
+
+const NO_TARGETS: ReadonlyArray<RemoteOpenTarget> = [];
+
+/** Remy's helper serves one local client, so it never probes tailscaled, sshd or mDNS. */
+export const layerNone = Layer.succeed(
+  RemoteOpenTargets,
+  RemoteOpenTargets.of({
+    resolveTargets: () => Effect.succeed(NO_TARGETS),
+    resolveSettledTargets: () => Effect.succeed(NO_TARGETS),
+  }),
+);

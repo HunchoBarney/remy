@@ -27,6 +27,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
+import { REMY_PRODUCT_NAME } from "../remy/brand.ts";
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
   const left = new URL(actual!);
@@ -570,7 +571,7 @@ it.effect(
           "state",
         ]);
         assert.strictEqual(first.searchParams.get("client_id"), "dynamic_agent_client");
-        assert.strictEqual(first.searchParams.get("agent_name_hint"), "T3 Code");
+        assert.strictEqual(first.searchParams.get("agent_name_hint"), REMY_PRODUCT_NAME);
         assert.strictEqual(first.searchParams.get("response_type"), "code");
         assert.strictEqual(
           first.searchParams.get("scope"),
@@ -593,8 +594,10 @@ it.effect(
         const second = h.authorizationRequests[1]!;
         assert.strictEqual(second.searchParams.get("client_id"), "oaiapp_test");
         assert.isFalse(second.searchParams.has("agent_name_hint"));
-        assert.strictEqual(second.searchParams.get("login_hint"), "hidden@example.test");
-        assert.strictEqual(second.searchParams.get("id_token_hint"), originalIdToken);
+        // Remy: a sign-in URL carries no identity or token hint, on reauthorization or reconnect.
+        assert.isFalse(second.searchParams.has("login_hint"));
+        assert.isFalse(second.searchParams.has("id_token_hint"));
+        assert.notInclude(second.toString(), originalIdToken!);
         assert.strictEqual(
           second.searchParams.get("ext_agent_host_id"),
           first.searchParams.get("ext_agent_host_id"),
@@ -607,8 +610,6 @@ it.effect(
           Array.from(second.searchParams.keys()).sort(),
           [
             ...Array.from(first.searchParams.keys()).filter((key) => key !== "agent_name_hint"),
-            "login_hint",
-            "id_token_hint",
           ].sort(),
         );
         for (const key of ["state", "nonce", "code_challenge"]) {
@@ -625,7 +626,7 @@ it.effect(
         );
         assert.isFalse(reconnect.searchParams.has("agent_name_hint"));
         assert.isFalse(reconnect.searchParams.has("id_token_hint"));
-        assert.strictEqual(reconnect.searchParams.get("login_hint"), "hidden@example.test");
+        assert.isFalse(reconnect.searchParams.has("login_hint"));
         assert.strictEqual(
           reconnect.searchParams.get("ext_agent_host_id"),
           first.searchParams.get("ext_agent_host_id"),

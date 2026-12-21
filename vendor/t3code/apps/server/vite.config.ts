@@ -96,7 +96,8 @@ export default mergeConfig(
           load(id) {
             if (NodePath.resolve(id) !== serverManifestPath) return;
             return {
-              code: JSON.stringify({ ...packageJson, version: buildVersion }),
+              // Remy: embed only what the server reads, not the dependency list.
+              code: JSON.stringify({ name: packageJson.name, version: buildVersion }),
               moduleType: "json",
             };
           },
@@ -137,7 +138,14 @@ export default mergeConfig(
           }
         : {}),
       // jsonc-parser's UMD main requires its own files at runtime, which the bundle cannot follow.
-      alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
+      alias: {
+        "jsonc-parser": "jsonc-parser/lib/esm/main.js",
+        // Remy: Anthropic's agent SDK is not shipped; see src/remy/agentSdkUnavailable.ts.
+        "@anthropic-ai/claude-agent-sdk": NodePath.join(
+          import.meta.dirname,
+          "src/remy/agentSdkUnavailable.ts",
+        ),
+      },
       deps: {
         // alwaysBundle=false has no opinion; neverBundle must retain transitive native acceleration.
         alwaysBundle: shouldBundleCliDependency,

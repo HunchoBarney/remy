@@ -811,54 +811,6 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("launches in a linked environment with the caller's modes, retry-safe", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { a, b, seen } = yield* setupLinked("full-access");
-      const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
-      const launch = (caller: string, args: Record<string, unknown> = {}) =>
-        a.call(caller, "t3_thread_launch", {
-          environmentId: box.environmentId,
-          projectId: boxProject,
-          title: "Run the suite there",
-          modelSelection: codex,
-          message: "Run the suite.",
-          clientRequestId: "launch-1",
-          ...args,
-        });
-
-      const first = yield* launch("thread:laptop-plan");
-      expect(first.isError).toBe(false);
-      expect(first.structuredContent).toMatchObject({
-        projectId: boxProject,
-        modelSelection: codex,
-      });
-      const retried = yield* launch("thread:laptop-plan");
-      const [launched, relaunched] = (yield* Ref.get(seen)).launches;
-      // The thread there runs with the caller's own modes here, below the
-      // link's full access, and a retry asks for the same thread.
-      expect(launched).toMatchObject({ runtimeMode: "full-access", interactionMode: "plan" });
-      expect(relaunched?.threadId).toBe(launched?.threadId);
-      expect(retried.structuredContent).toEqual(first.structuredContent);
-
-      // An escalation past the caller's own modes is refused here.
-      const escalated = yield* launch("thread:laptop-plan", { interactionMode: "default" });
-      expect(failureOf(escalated)).toMatchObject({ code: "interaction_mode_escalation_denied" });
-      // A pending upload lives here, so it cannot go along.
-      yield* Ref.set(b.bearers, []);
-      const withUpload = yield* launch("thread:laptop-full", {
-        clientRequestId: "launch-2",
-        attachments: [
-          { type: "image", id: "upload-1", name: "a.png", mimeType: "image/png", sizeBytes: 1 },
-        ],
-      });
-      expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
-      expect((yield* Ref.get(seen)).launches).toHaveLength(2);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("brings a repository to a linked environment, only through full access", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -15,7 +15,6 @@ import * as SchemaIssue from "effect/SchemaIssue";
 import {
   buildTimeClerkCliOAuthClientId,
   buildTimeClerkPublishableKey,
-  buildTimeRelayUrl,
   hasCloudPublicConfig,
   readBuildTimeValue,
 } from "./hasCloudPublicConfig.ts";
@@ -88,14 +87,8 @@ export function resolveRelayClientTracingConfig(
     : null;
 }
 
-function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
-  const runtimeConfig = Config.NonEmptyString("T3CODE_RELAY_URL");
-  return (fallback ? runtimeConfig.pipe(Config.withDefault(fallback)) : runtimeConfig).pipe(
-    Config.mapEffect(validateRelayUrl),
-  );
-}
-
-export const relayUrlConfig = makeRelayUrlConfig();
+// Remy: no relay URL is ever accepted, so the T3 Connect link cannot be configured.
+export const relayUrlConfig = Config.succeed("").pipe(Config.mapEffect(validateRelayUrl));
 
 export const hostedAppUrlConfig = makePublicValueConfig(
   "T3CODE_HOSTED_APP_URL",

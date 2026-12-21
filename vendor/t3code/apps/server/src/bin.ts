@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The service launcher starts before the CLI runtime.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import * as NodeSea from "node:sea";
 import * as NodeURL from "node:url";
 
@@ -67,13 +68,37 @@ if (
   process.stdout.on("error", ignoreOutputError);
   process.stderr.on("error", ignoreOutputError);
 
+  // Remy: when the adapter that spawned this server holds its stdin open, end with the adapter,
+  // even one that was killed. Event-driven: EOF on the pipe is the only signal.
+  if (process.env.REMY_EXIT_ON_STDIN_CLOSE === "1") {
+    delete process.env.REMY_EXIT_ON_STDIN_CLOSE;
+    let parentGone = false;
+    const exitWithParent = () => {
+      if (parentGone) return;
+      parentGone = true;
+      process.kill(process.pid, "SIGTERM");
+    };
+    process.stdin.once("end", exitWithParent);
+    process.stdin.once("close", exitWithParent);
+    process.stdin.on("error", exitWithParent);
+    process.stdin.resume();
+  }
+
   // The launcher owns shutdown until its child exits, so it bypasses the Effect CLI runtime.
   // A service unit passes nothing, or on Windows the launcher's own flags; help and anything
   // else go through the full CLI.
   const launcher =
     process.argv[2] === "__service-launcher" ? await import("./cli/serviceLauncher.ts") : undefined;
   const launcherOptions = launcher?.parseServiceLauncherArgs(process.argv.slice(3));
-  if (launcher !== undefined && launcherOptions !== undefined) {
+  if (process.argv[2] === "--remy-adapter") {
+    // Remy's Code adapter ships beside this executable and drives this same binary as its server.
+    const adapter = NodePath.join(
+      NodePath.dirname(NodeFS.realpathSync(process.execPath)),
+      "remy-code-server-adapter.mjs",
+    );
+    // A single executable's main resolves only built-ins; a require made for a path loads from disk.
+    NodeModule.createRequire(adapter)(adapter);
+  } else if (launcher !== undefined && launcherOptions !== undefined) {
     await launcher.runServiceLauncherCli(launcherOptions);
   } else if (process.argv[2] === "__process-launcher") {
     // Single executables host the launcher here; other builds run it with `node -e`.

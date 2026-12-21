@@ -82,7 +82,6 @@ export const CLIENT_REQUEST_METHODS = {
   "mcpServer/tool/call": "mcpServer/tool/call",
   "windowsSandbox/setupStart": "windowsSandbox/setupStart",
   "windowsSandbox/readiness": "windowsSandbox/readiness",
-  "account/login/start": "account/login/start",
   "account/login/cancel": "account/login/cancel",
   "account/logout": "account/logout",
   "account/rateLimits/read": "account/rateLimits/read",
@@ -303,7 +302,6 @@ export interface ClientRequestParamsByMethod {
   readonly "mcpServer/tool/call": CodexSchema.V2McpServerToolCallParams;
   readonly "windowsSandbox/setupStart": CodexSchema.V2WindowsSandboxSetupStartParams;
   readonly "windowsSandbox/readiness": undefined;
-  readonly "account/login/start": CodexSchema.V2LoginAccountParams;
   readonly "account/login/cancel": CodexSchema.V2CancelLoginAccountParams;
   readonly "account/logout": undefined;
   readonly "account/rateLimits/read": CodexSchema.V2NullableGetAccountRateLimitsParams;
@@ -414,7 +412,6 @@ export interface ClientRequestResponsesByMethod {
   readonly "mcpServer/tool/call": CodexSchema.V2McpServerToolCallResponse;
   readonly "windowsSandbox/setupStart": CodexSchema.V2WindowsSandboxSetupStartResponse;
   readonly "windowsSandbox/readiness": CodexSchema.V2WindowsSandboxReadinessResponse;
-  readonly "account/login/start": CodexSchema.V2LoginAccountResponse;
   readonly "account/login/cancel": CodexSchema.V2CancelLoginAccountResponse;
   readonly "account/logout": CodexSchema.V2LogoutAccountResponse;
   readonly "account/rateLimits/read": CodexSchema.V2GetAccountRateLimitsResponse;
@@ -643,7 +640,6 @@ export const CLIENT_REQUEST_PARAMS = {
   "mcpServer/tool/call": CodexSchema.V2McpServerToolCallParams,
   "windowsSandbox/setupStart": CodexSchema.V2WindowsSandboxSetupStartParams,
   "windowsSandbox/readiness": undefined,
-  "account/login/start": CodexSchema.V2LoginAccountParams,
   "account/login/cancel": CodexSchema.V2CancelLoginAccountParams,
   "account/logout": undefined,
   "account/rateLimits/read": CodexSchema.V2NullableGetAccountRateLimitsParams,
@@ -755,7 +751,6 @@ export const CLIENT_REQUEST_RESPONSES = {
   "mcpServer/tool/call": CodexSchema.V2McpServerToolCallResponse,
   "windowsSandbox/setupStart": CodexSchema.V2WindowsSandboxSetupStartResponse,
   "windowsSandbox/readiness": CodexSchema.V2WindowsSandboxReadinessResponse,
-  "account/login/start": CodexSchema.V2LoginAccountResponse,
   "account/login/cancel": CodexSchema.V2CancelLoginAccountResponse,
   "account/logout": CodexSchema.V2LogoutAccountResponse,
   "account/rateLimits/read": CodexSchema.V2GetAccountRateLimitsResponse,

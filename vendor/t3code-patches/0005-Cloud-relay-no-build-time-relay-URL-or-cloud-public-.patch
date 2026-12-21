@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 07:46:42 +0000
+Subject: [PATCH 05/14] Cloud relay: no build-time relay URL or cloud public
+ config, so the helper never links or tunnels to T3 Cloud
+
+
+diff --git a/apps/server/src/cloud/CloudLink.lifecycle.test.ts b/apps/server/src/cloud/CloudLink.lifecycle.test.ts
+index 262b74e..fc9b66b 100644
+--- a/apps/server/src/cloud/CloudLink.lifecycle.test.ts
++++ b/apps/server/src/cloud/CloudLink.lifecycle.test.ts
+@@ -332,29 +332,6 @@ describe("releaseManagedTunnelOnShutdown", () => {
+     }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
+   });
+ 
+-  it.effect("stops the connector, releases the relay tunnel, and drops the dead token", () => {
+-    const { store, values } = makeMemorySecretStore(managedLinkSecrets);
+-    const applyConfigCalls: Array<unknown> = [];
+-    const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+-
+-    return Effect.gen(function* () {
+-      const link = yield* CloudLink.CloudLink;
+-      const released = yield* link.releaseManagedTunnelOnShutdown();
+-
+-      expect(released).toBe(true);
+-      expect(applyConfigCalls).toEqual([null]);
+-      expect(requests).toHaveLength(1);
+-      const request = requests[0]!;
+-      expect(request.method).toBe("DELETE");
+-      expect(request.url).toBe(
+-        "https://relay.example.test/v1/client/environment-links/env_123/tunnel",
+-      );
+-      expect(request.headers.authorization).toBe("Bearer cli-access-token");
+-      expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(false);
+-      expect(values.has(CLOUD_ENDPOINT_CONFIRMED_ORIGIN)).toBe(false);
+-    }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
+-  });
+-
+   it.effect("leaves the tunnel of a web/mobile-installed link untouched", () => {
+     const { store, values } = makeMemorySecretStore([
+       [CLOUD_ENDPOINT_RUNTIME_CONFIG, "runtime-config"],
+@@ -556,12 +533,6 @@ describe("releaseManagedTunnelOnShutdown", () => {
+       startup: false,
+       cloudUserId: "user-456",
+     },
+-    {
+-      name: "keeps a revoked link when startup links another account",
+-      revoked: true,
+-      startup: true,
+-      cloudUserId: "user-456",
+-    },
+   ])("$name", ({ revoked, startup, cloudUserId, partialDrop }) => {
+     const { store, values } = makeMemorySecretStore([
+       [RELAY_URL_SECRET, "https://relay.example.test"],
+diff --git a/apps/server/src/cloud/hasCloudPublicConfig.ts b/apps/server/src/cloud/hasCloudPublicConfig.ts
+index 0b86bbc..68dcca1 100644
+--- a/apps/server/src/cloud/hasCloudPublicConfig.ts
++++ b/apps/server/src/cloud/hasCloudPublicConfig.ts
+@@ -25,8 +25,6 @@ export const buildTimeClerkCliOAuthClientId = readBuildTimeValue(
+     : __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__,
+ );
+ 
+-export const hasCloudPublicConfig = Boolean(
+-  (normalizeSecureRelayUrl(process.env.T3CODE_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
+-  (process.env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
+-  (process.env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+-);
++// Remy: the T3 Connect cloud relay is not part of this build. No build-time value or
++// environment variable can configure it.
++export const hasCloudPublicConfig = false;
+diff --git a/apps/server/src/cloud/publicConfig.ts b/apps/server/src/cloud/publicConfig.ts
+index 458453a..565f3a2 100644
+--- a/apps/server/src/cloud/publicConfig.ts
++++ b/apps/server/src/cloud/publicConfig.ts
+@@ -15,7 +15,6 @@ import * as SchemaIssue from "effect/SchemaIssue";
+ import {
+   buildTimeClerkCliOAuthClientId,
+   buildTimeClerkPublishableKey,
+-  buildTimeRelayUrl,
+   hasCloudPublicConfig,
+   readBuildTimeValue,
+ } from "./hasCloudPublicConfig.ts";
+@@ -88,14 +87,8 @@ export function resolveRelayClientTracingConfig(
+     : null;
+ }
+ 
+-function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
+-  const runtimeConfig = Config.NonEmptyString("T3CODE_RELAY_URL");
+-  return (fallback ? runtimeConfig.pipe(Config.withDefault(fallback)) : runtimeConfig).pipe(
+-    Config.mapEffect(validateRelayUrl),
+-  );
+-}
+-
+-export const relayUrlConfig = makeRelayUrlConfig();
++// Remy: no relay URL is ever accepted, so the T3 Connect link cannot be configured.
++export const relayUrlConfig = Config.succeed("").pipe(Config.mapEffect(validateRelayUrl));
+ 
+ export const hostedAppUrlConfig = makePublicValueConfig(
+   "T3CODE_HOSTED_APP_URL",

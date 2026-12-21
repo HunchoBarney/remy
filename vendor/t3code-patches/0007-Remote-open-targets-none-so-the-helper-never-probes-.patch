@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 08:22:39 +0000
+Subject: [PATCH 07/14] Remote-open targets: none, so the helper never probes
+ tailscaled, sshd or mDNS when a client connects
+
+
+diff --git a/apps/server/src/environment/RemoteOpenTargets.ts b/apps/server/src/environment/RemoteOpenTargets.ts
+index 98c9391..79267c8 100644
+--- a/apps/server/src/environment/RemoteOpenTargets.ts
++++ b/apps/server/src/environment/RemoteOpenTargets.ts
+@@ -131,3 +131,14 @@ export const make = Effect.gen(function* () {
+ });
+ 
+ export const layer = Layer.effect(RemoteOpenTargets, make);
++
++const NO_TARGETS: ReadonlyArray<RemoteOpenTarget> = [];
++
++/** Remy's helper serves one local client, so it never probes tailscaled, sshd or mDNS. */
++export const layerNone = Layer.succeed(
++  RemoteOpenTargets,
++  RemoteOpenTargets.of({
++    resolveTargets: () => Effect.succeed(NO_TARGETS),
++    resolveSettledTargets: () => Effect.succeed(NO_TARGETS),
++  }),
++);
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index db50e19..49b4348 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -971,7 +971,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+   // Layers memoize by reference, so this is the same policy the settings layer reads.
+   Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
+   Layer.provideMerge(layerExternalLauncher),
+-  Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
++  Layer.provideMerge(RemoteOpenTargets.layerNone),
+   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
+   Layer.provideMerge(ServerLifecycleEvents.layer),
+   // GitVcsDriver.layer is memoized and some of its build sites live outside this file, so the
