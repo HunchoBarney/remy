@@ -36,10 +36,9 @@ async function open(id = "mac:work", manual = true) {
   const root = createRoot(el)
   cleanup.push(() => { act(() => root.unmount()); client.dispose(); el.remove() })
   await act(async () => root.render(<RemyProvider client={client}><TooltipProvider><CalendarView /></TooltipProvider></RemyProvider>))
-  const trigger = el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')
-  expect(trigger).not.toBeNull()
+  expect(el.querySelector('button[aria-label="New event"]')).not.toBeNull()
   const draft = async () => {
-    await act(async () => trigger!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.click())
     const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
     const enter = (text: string) => act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
@@ -109,7 +108,7 @@ it("does not show an old account's event or Undo when its create reply arrives l
   await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
   await reply({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true, activity: "old", request: creates()[0].id } })
   expect(toast.success).not.toHaveBeenCalled()
-  expect(document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!.value).toBe("")
+  expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
 })
 
 it("refuses an old Undo after switching accounts", async () => {
@@ -286,7 +285,10 @@ it("keeps the manual claim after closing a pending draft and sends the new accou
   expect(creates()[1]).toMatchObject({ recheck: true, manual_key: creates()[0].manual_key })
   await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
   await reply({ type: "ok", id: creates()[1].id, made: { verified: false, undo: false, activity: "old" } })
-  act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click())
+  expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  await refresh()
   const next = await draft()
   next.enter(text)
   act(() => next.confirm.click())
@@ -294,7 +296,7 @@ it("keeps the manual claim after closing a pending draft and sends the new accou
 })
 
 it("does not carry a refusal or a pending write into the draft after a same-epoch clear", async () => {
-  const { enter, confirm, creates, reply, refresh } = await open("remy")
+  const { enter, confirm, creates, reply, refresh, draft } = await open("remy")
   enter("Guitar lesson Friday at 3")
   act(() => confirm.click())
   await reply({ type: "error", id: creates()[0].id, error: "Access denied" })
@@ -307,17 +309,13 @@ it("does not carry a refusal or a pending write into the draft after a same-epoc
   await reply({ type: "connection", state: "offline" })
   await reply({ type: "connection", state: "online" })
   await refresh()
+  expect(document.querySelector('[aria-label="Event title and time"]')).toBeNull()
   expect(document.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.disabled).toBe(false)
-  const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
-  expect(input.value).toBe("")
-  expect(input.disabled).toBe(false)
+  const next = await draft()
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!.disabled).toBe(false)
   expect(document.body.textContent).not.toContain("Access denied")
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Guitar lesson Friday at 3")
-    input.dispatchEvent(new Event("input", { bubbles: true }))
-  })
-  const add = [...document.querySelectorAll("button")].find(b => b.textContent === "Add event")!
-  expect(add.disabled).toBe(false)
+  next.enter("Guitar lesson Friday at 3")
+  expect(next.confirm.disabled).toBe(false)
 })
 
 it.each([["googlecalendar", false], ["outlook", true]] as const)("names the destination unambiguously when two calendars share a label (%s)", async (other, distinct) => {

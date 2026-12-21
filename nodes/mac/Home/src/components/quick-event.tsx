@@ -117,8 +117,15 @@ function EventDraft({ close }: { close: () => void }) {
       goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))
     }
     const action = calendar.id === "remy" && made.undo && activity ? { label: "Undo", onClick: undo } : undefined
+    const revoke = client.subscribe(() => {
+      if (isCurrent()) return
+      revoke()
+      toast.dismiss("quick-event")
+    })
     toast.success(`Added ${event.title}`, {
       id: "quick-event",
+      onDismiss: () => { revoke() },
+      onAutoClose: () => { revoke() },
       description: `${format(start, "EEE, MMM d · h:mm a")} · ${name}${action ? "" : " · Undo unavailable"}`,
       duration: 10_000,
       action,
