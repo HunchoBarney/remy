@@ -1660,8 +1660,9 @@ export class RemyClient {
         for (const id of list(message.turns, [])) this.deletedTurns.add(id)
         return this.set({ turns: s.turns.filter((turn) => !this.deletedTurns.has(turn.id)) })
       case "apps": {
-        const current = message.id && this.pending.get(message.id) === "load-apps" && !this.priorUpdateRequests.has(message.id)
-        const relevant = !message.id || current || message.id === this.gmailUnlink
+        const loadReply = message.id && this.pending.get(message.id) === "load-apps"
+        const current = loadReply && !!message.id && !this.priorUpdateRequests.has(message.id)
+        const relevant = !message.id || loadReply || message.id === this.gmailUnlink
         const recovering = this.updatesBlocked
         if (message.id) this.pending.delete(message.id)
         if (message.id === this.gmailUnlink) this.gmailUnlink = undefined
@@ -1670,7 +1671,7 @@ export class RemyClient {
           else if (current && !this.gmailUnlink) {
             this.updateInventory = message.id
             this.updatesBlocked = false
-          } else if (!message.id && !this.updateInventory && !this.gmailUnlink && !this.appRemovals.size && s.connection === "online" && (recovering || s.settings?.account_key !== "")
+          } else if ((!message.id || loadReply) && !this.updateInventory && !this.gmailUnlink && !this.appRemovals.size && s.connection === "online" && (recovering || s.settings?.account_key !== "")
             && ![...this.pending].some(([id, target]) => target === "load-apps" && !this.priorUpdateRequests.has(id))) this.loadApps()
         }
         if (this.updatesBlocked) this.set({ updates: [] })

@@ -127,6 +127,21 @@ it("rechecks Gmail on a later push once another app's disconnect has failed", ()
   expect(el.textContent).toContain(summary)
 })
 
+it("rechecks a remaining Gmail account when a finished removal resets updates before this window's list", () => {
+  const { client, push, el, sent, confirmGmail } = mount()
+  push({ ...update, updates_for: confirmGmail() })
+  expect(el.textContent).toContain(summary)
+  act(() => client.loadApps())
+  const list = sent.filter((m) => m.type === "apps.list").at(-1)!.id
+  push({ type: "feed", updates_reset: true })
+  expect(el.textContent).not.toContain(summary)
+  push({ type: "apps", id: list, apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key: "two", status: "connected" }] }], removals: [{ slug: "gmail", key: "one" }] })
+  const inventory = confirmGmail()
+  expect(inventory).not.toBe(list)
+  push({ ...update, updates_for: inventory })
+  expect(el.textContent).toContain(summary)
+})
+
 it.each([true, false])("keeps Gmail updates cleared across unlink (late feed first: %s)", (first) => {
   const { client, push, el, sent, confirmGmail } = mount()
   const old = sent.find((m) => m.type === "feed.get")!
