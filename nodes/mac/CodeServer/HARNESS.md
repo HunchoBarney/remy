@@ -8,7 +8,7 @@ What Code needs to be a full coding agent: tasks in their own worktree and branc
 
 Off unless Swift starts the helper with `--worktrees <dir>`. `hello` then adds `features:["harness"]` to its result; without it every method here replies `unsupported` and the added `turn.start` fields reply `invalid`. Swift also passes `--user-home <dir>`, the person's real home, which the helper reads only to find tools and Git's name, email and LFS setup. It never reads `~/.codex`, `~/.claude`, the values in a shell profile, or any credential there.
 
-Ids: `threadId` is T3's thread id, `projectId` the helper's stable id for a repository. `commandId` is a string Swift makes once per person action. Repeating one never does the action twice; it returns the first reply.
+Ids: `threadId` is T3's thread id, `projectId` the helper's stable id for a repository. `commandId` is a string Swift makes once per person action. Repeating one never does the action twice; it returns the first reply, also after the helper restarted, so when the link breaks before a reply Swift repeats the call once with the same id. Only successes are remembered: an `error` means nothing happened, and a new try uses a new id.
 
 An error here may add `reason` (a stable word the app can phrase) and `detail` (one plain sentence, no secrets) beside `code` and `message`.
 
@@ -27,6 +27,7 @@ An error here may add `reason` (a stable word the app can phrase) and `detail` (
 `turn.start` takes more fields:
 
 - `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. The branch is `remy/<title>-<4 letters>`.
+- With `workspace` the reply is `{turnId, threadId}`.
 - A follow-up sends `threadId` without `cwd`; the helper knows its folder.
 - `title:String?`, `model:String?`, `effort:String?`, `commandId:String?`. An unknown model or effort replies `invalid`.
 - Past the machine's limit a turn waits rather than failing: `turn.queued {turnId, position, why:"memory"|"limit"}`. `turn.stop` works on a waiting turn.
@@ -36,15 +37,15 @@ More turn events, each with `turnId`:
 - `turn.workspace {threadId, path, branch, base, baseCommit}` once the worktree exists.
 - `turn.setup {stage:"worktree"|"uncommitted"|"install", status:"running"|"done"|"skipped"|"failed", detail:String?}`. A failed install doesn't stop the task: the agent is told.
 - `turn.approval` with `kind:"question"` adds `questions:[{id, header, question, options:[{label, description}], multiple:Bool, freeText:Bool}]`.
-- `turn.child {threadId, parentThreadId, title, status:"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"}` whenever a child agent of this thread changes.
+- `turn.child {threadId, parentThreadId, title, status:"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"}` whenever a child agent of this thread changes. A child's own turns, and queued and auto-fix turns when they begin, send the ordinary turn events with their own `turnId`, starting with `turn.thread`.
 
 Requests:
 
 - `turn.answer {turnId, approvalId, answers:{<questionId>:[String]}}` answers a question. `allow:false` still declines it.
-- `turn.message {threadId, text, delivery:"steer"|"queue", commandId}` → `{turnId}`. `steer` reaches the running turn and returns its id. `queue` runs after it and returns a new turn, whose events follow like any other's. With nothing running both start a turn.
+- `turn.message {threadId, text, delivery:"steer"|"queue", commandId}` → `{turnId, threadId}`. `steer` reaches the running turn and returns its id. `queue` runs after it and returns a new turn, whose events follow like any other's. With nothing running both start a turn.
 - `turn.unqueue {turnId}` → `{removed:Bool}`.
 - `models.list {}` → `{models:[{id, name, efforts:[String], defaultEffort:String?}], defaultModel:String?}`.
-- `thread.list {projectId?}` → `{threads:[Thread]}`, newest first. `Thread = {threadId, projectId, title, status, branch, base, path:String?, parentThreadId:String?, model, effort:String?, mode, createdAt, updatedAt, workspaceMissing:Bool}`. `status` is `"idle"|"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"`. Times are ISO 8601.
+- `thread.list {projectId?}` → `{threads:[Thread], more:Bool}`, newest first, at most 1,000. A thread waiting on an approval sends its `turn.approval` again after this reply on a fresh helper. `Thread = {threadId, projectId, title, status, branch, base, path:String?, parentThreadId:String?, model, effort:String?, mode, createdAt, updatedAt, workspaceMissing:Bool, turnId:String?, watching:{autoFix:Bool}?}`. `turnId` is its running or waiting turn. `status` is `"idle"|"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"`. Times are ISO 8601.
 - `thread.read {threadId, before:String?, limit:Int?}` → `{items:[Item], more:Bool}`, oldest first within the page. `Item = {id, at, kind:"user"|"assistant"|"step"|"output"|"notice", text, truncated:Bool?}`.
 - `thread.stop {threadId}` → `{stopped:Bool, unconfirmed:[threadId]}` stops its turn, its queue and every child.
 - `thread.forget` on a task also needs its worktree gone: it replies `busy` with `reason:"workspaceKept"` until `workspace.remove` removed it.
@@ -96,6 +97,7 @@ Every field and command here is optional and additive to `nodes/mac/Home/src/bri
 - `send` adds `base?`, `startFromOrigin?`, `includeUncommitted?`, `model?`, `effort?`, `mode?`.
 - New commands: `message {threadId, text, delivery}`, `unqueue {threadId, turnId}`, `answerQuestion {threadId, approvalId, answers}`, `open {threadId}`, `older {threadId}`, `changes {threadId}`, `diff {threadId, path?, offset?}`, `test {threadId, scope}`, `stopTest {threadId}`, `commit {threadId, message, paths?}`, `push {threadId}`, `openPullRequest {threadId, title, body, draft?}`, `pullRequest {threadId}`, `comments {threadId}`, `watch {threadId, autoFix}`, `merge {threadId, method?, expectedHead}`, `removeWorkspace {threadId, discard?}`, `restoreWorkspace {threadId}`, `saveSetup {folderId, install?, test?}`, `branches {folderId, query?}` (answers in `CodeFolder.branches`), `removeFolder {folderId}`, `openRepository {folderId, path}` (only a path in that folder's `problem.repositories`; a refused folder stays, with its `problem`, until removed or replaced), `connectGitHub`, `terminalOpen {threadId, cols, rows, terminalId?}`, `terminalWrite {terminalId, data}`, `terminalResize {terminalId, cols, rows}`, `terminalClose {terminalId}`. Terminal output arrives as `remy:code-terminal` window events `{terminalId, data?, exitCode?}`, not in the snapshot.
 - `diffs[path].diff` is everything read so far (Swift appends) and `next` the offset of the next part. `CodeFolder.branches?` is `{name, remote, current, default}[]`. A queued task or child has status `starting` plus `waitingFor`. A question is `approval` with `kind: "question"` and its `id` as `approvalId`. `mode` on `send` is the page's `ask` or `edit`. A step may carry `id?`, from `thread.read`. `headCommit` is the commit `merge` sends as `expectedHead`.
+- The reply to every command except `refresh` has the shape of `remy:code-update` below plus `rejection?`; `refresh` returns the full snapshot. `CodeThread` adds `readOnly?: boolean` for tasks from before the harness: they open and `review` works, but `send`, `message` and `forget` are refused.
 - Smaller updates: the window event `remy:code-update` with `{since, revision, threads?: [{id, stepsFrom?, steps?, ...changed fields, null clears}], removed?: threadId[], ...other changed snapshot fields}`. `stepsFrom: n` keeps the first n steps and appends these. The page applies it when `since` ≤ its revision ≤ `revision`, otherwise it sends one `refresh`. Full `remy:code` snapshots keep working.
 - With the harness on, a command is stale only when the thread or folder it names changed underneath it (its `turnId`, approval or `expectedHead`), never because another task streamed. Swift mints each `commandId`.
 - What asks first, once, in the page's own confirm and never a second native sheet: saving a setup command, discarding unmerged work, merging. A command leaving the sandbox keeps its approval. Commit, push and opening a pull request on the task's own branch don't ask.
