@@ -336,6 +336,15 @@ it.each(["write", "send"] as const)("shows or rechecks a feed action that succee
   expect(sent.filter((m) => m.type === "feed.act")).toHaveLength(2)
 })
 
+it("keeps a timed-out Unmute ordered through its mute list so its feed still lands", () => {
+  const { client, receive } = open()
+  const id = client.send({ type: "feed.unmute", app: "gmail", sender: "sender" }, "settings")
+  vi.advanceTimersByTime(16_000)
+  receive({ type: "feed.mutes", id, senders: [] })
+  receive({ type: "feed", id, items: [question] })
+  expect(client.state.feed).toEqual([question])
+})
+
 it("shows or rechecks a task creation that succeeds after its 15-second timeout", () => {
   const { client, read, receive, sent } = open()
   const task = { id: "new", title: "Call", done: false, list: "todoist" }

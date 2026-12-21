@@ -919,7 +919,7 @@ export class RemyClient {
         this.refreshSuggestions()
       }
     }
-    if (id && !this.pending.has(id)) {
+    if (id && !this.pending.has(id) && message.type !== "feed.mutes") {
       this.requested.delete(id)
       this.release(target)
     }
