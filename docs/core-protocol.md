@@ -99,6 +99,16 @@ What the brain does:
 - `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 
+## Agents on the Brain
+
+Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). They use Chat's model client, memory, connected apps, calendar and tasks (`brain/src/core/body.ts`).
+
+- **What a bot may use** is its `tools`, then its `connections`: which apps, which account of each and whether it may change things (`grants.ts`). It is checked at every call, and again after a yes, so taking an account away works at once.
+- **Approvals.** A change that Chat would ask about becomes a `request` with the exact action in `details`. A yes runs that action once, as shown. The agent isn't held up: it goes on, and the answer reaches it as news. If he writes in the thread instead, the open approval is canceled.
+- **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
+- **At once:** 16 runs. One that waits for him or its helpers gives up its place.
+- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+
 ## Not yet
 
-A run on the Brain itself (`runner: "brain"`) stays queued: the Brain's agents and issue import come in the changes that follow. Until they land, leave `CORE` unset.
+Agents can't start or follow other work, and issues aren't imported. Both come in the changes that follow. Words arrive as whole messages; `core.live` carries only the current step.
