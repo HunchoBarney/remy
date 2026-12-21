@@ -1,5 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
-import { FINAL, type Turn } from "../agent.ts";
+import { FINAL, object, type Turn } from "../agent.ts";
+import type { Ask } from "../core/agents.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
 import { typeToForget } from "../app-voice.ts";
@@ -22,6 +23,25 @@ const FORGET_YES = /^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|confirm(?:ed)?)\b[\s,.!-]
 export const forgetQuestion = (what: string) => `Forget ${what}? Say "yes, forget it" to go ahead.`;
 /** What Remy asks before forgetting everything. */
 export const FORGET_ALL_QUESTION = "That erases everything I remember about you and our conversation, for good. Say \"yes, forget everything\" to go ahead.";
+
+/** An action that waits for his yes: `{ids}`, the facts he saw. */
+export const REMY_FORGET = "REMY_FORGET";
+
+/** Forgetting for an agent, whose yes comes from Needs you instead of his next words. */
+export function forgetTool(memory: Memory, ask: (ask: Ask) => never): Tool {
+  return tool({
+    name: "forget",
+    description: "Forget facts, by their ids from recall, when he asked for that. He sees each one and says yes first.",
+    parameters: object({ ids: { type: "array", items: { type: "integer" }, minItems: 1 } }, ["ids"]),
+    strict: false,
+    execute: async (args: any) => {
+      const ids = new Set((Array.isArray(args.ids) ? args.ids : []).map(Number));
+      const facts = (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.has(fact.id));
+      if (!facts.length) return "Nothing matched. Call recall to find the fact first.";
+      return ask({ title: facts.length === 1 ? "Forget this?" : `Forget these ${facts.length} things?`, yes: "Forget", details: facts.map((fact) => ({ label: "Fact", value: fact.text })), action: { tool: REMY_FORGET, arguments: { ids: facts.map((fact) => fact.id) } } });
+    },
+  });
+}
 
 /** remember, forget and recall over the home's memory. */
 export function memoryTools(memory: Memory, turn: Turn): Tool[] {
