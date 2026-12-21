@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import RemyCode
 
 /// Starts Claude in a new pseudo-terminal as its own responsible process. macOS
 /// then attributes Claude's privacy access, and that of anything it runs, to
