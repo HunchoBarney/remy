@@ -49,12 +49,12 @@ node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
 - `--server-entry`: how to start T3. A `.mjs` or `.js` file runs with this Node (in development, `vendor/t3code/apps/server/dist/bin.mjs`). Anything else is run as an executable. The default is `process.execPath`, which is the T3 executable inside the shipped helper.
 - `--idle-exit-seconds`: defaults to 120. 0 turns idle exit off.
 
-T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
+T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. Its stdin is a pipe that the adapter holds open and never writes, and its environment has `REMY_EXIT_ON_STDIN_CLOSE=1`. With U2's patch, T3 exits on that end of input, so a SIGKILLed adapter takes T3 down with it. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
 
 ## Behaviour notes
 
 - **Lazy start.** Nothing starts until a request needs T3. `hello` needs it, because its reply carries the real `AuthState`. A helper that never receives a request starts nothing and exits at the idle deadline (tested).
-- **Idle exit.** With no request in flight and no running turn, a single timer is armed for `--idle-exit-seconds`. A pending approval counts as a running turn. Any request disarms the timer; it is re-armed when the helper goes idle again. When it fires, the helper writes `{"event":"idle.exit","params":{}}`, does what `shutdown` does (T3 exits) and exits with code 0. Swift ignores unknown events, so the notice is additive. Apart from the idle deadline, there are no other timers or polling loops: everything else is driven by T3's streams. Bounded timeouts exist only while work is in progress (T3 startup, Stop, a turn's diff, sign-in).
+- **Idle exit.** With no request in flight and no running turn, a single timer is armed for `--idle-exit-seconds`. A pending approval counts as a running turn. Any request disarms the timer; it is re-armed when the helper goes idle again. When it fires, the helper writes `{"event":"idle.exit","params":{}}`, does what `shutdown` does (T3 exits) and exits with code 0, as CONTRACT.md specifies. Any request read after `idle.exit` is answered `unavailable` with its id and never processed, including `hello` and `shutdown`. Apart from the idle deadline, there are no other timers or polling loops: everything else is driven by T3's streams. Bounded timeouts exist only while work is in progress (T3 startup, Stop, a turn's diff, sign-in).
 - **Turns.** `turn.start` creates one T3 project per working copy (keyed by its real path) and launches a thread or continues the given one. It always uses runtime mode `approval-required`. `mode` travels on the run as the model option `remySandbox` (see "Needs from U2"). Events follow the run whose user message the adapter created:
   - assistant messages become `turn.delta`;
   - reasoning summaries, commands and file edits become `turn.step`;
@@ -84,7 +84,8 @@ Covered:
 - 70 simultaneous requests (6 `busy`);
 - sign-in without network, disconnect plus the `auth` event, `authRequired`;
 - `shutdown` (every process in the tree gone, exit 0), shutdown during a pending approval, end of stdin;
-- idle exit with and without T3 running, and a pending approval blocking idle exit.
+- idle exit with and without T3 running, a request after `idle.exit` refused with its id, and a pending approval blocking idle exit;
+- `todo` until U2: a SIGKILLed helper taking the whole tree down within 10 s, and `workspaceWrite` reaching Codex as a workspace-write sandbox.
 
 ## Measured idle footprint
 
@@ -102,4 +103,4 @@ Almost all idle CPU is T3's own (up to 3.4%); the adapter uses 0–0.6%. `hello`
 ## Needs from U2 (vendor)
 
 - **Sandbox per turn.** T3 maps `approval-required` to Codex `approvalPolicy:"untrusted"` and a read-only sandbox, with no client-facing way to ask for `workspace-write`. The adapter already sends `modelSelection.options:[{id:"remySandbox", value:"readOnly"|"workspaceWrite"}]` on every launch and message, and T3 stores it on the run. `CodexAdapter.ts` needs to read it under `approval-required` only: `workspaceWrite` should become `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false}`, and anything else read-only. The matching end-to-end test is a `todo` until then.
-- **Parent watch.** If the adapter is SIGKILLed, T3 is left running in its own process group, because T3 has no parent-death check. A hidden flag that makes T3 exit when its parent goes away would close that gap.
+- **Parent watch.** U2 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`; the adapter side is in place. The SIGKILL test is a `todo` until U2's helper build lands. On today's unpatched vendor that test already passes: the whole tree was gone 1.4–2.2 s after the SIGKILL. The cause is not confirmed in T3's source, and closing T3's stdin alone did not stop it, so it is not something to rely on.

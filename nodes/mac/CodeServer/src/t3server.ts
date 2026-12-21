@@ -81,8 +81,8 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: { ...process.env, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1" },
-        stdio: ["ignore", "pipe", "pipe", "pipe"],
+        env: { ...process.env, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1", REMY_EXIT_ON_STDIN_CLOSE: "1" },
+        stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );
     const origin = `http://127.0.0.1:${port}`;
@@ -106,6 +106,8 @@ export class T3Server {
     });
     options.diagnostics.pipe(child.stdout!, "t3");
     options.diagnostics.pipe(child.stderr!, "t3");
+    // Held open and never written: if this process dies, T3 reads end of input and exits.
+    child.stdin!.on("error", () => {});
     const fd3 = child.stdio[3] as Writable;
     fd3.on("error", () => {});
     fd3.end(

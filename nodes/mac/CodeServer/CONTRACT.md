@@ -33,6 +33,7 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
     3. The helper is about to exit with code 0.
   - Swift counts Stop as confirmed only when it has `stopped:true` and has also observed the helper process exit. Anything else is unconfirmed, and Swift keeps the sessions.
 - If stdin reaches EOF, the helper does what `shutdown` does and exits without a reply.
+- `idle.exit {}` (event): the helper is exiting on its own after `--idle-exit-seconds` (default 120, 0 = never) with no request in flight, no running turn and no pending approval. It then does what `shutdown` does and exits with code 0. Swift may treat this exit as clean and respawn the helper on its next request. After sending `idle.exit`, the helper starts no new work: any request it reads before exiting is answered with error `unavailable`, never processed.
 
 ## Turns
 

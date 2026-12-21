@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import {
   codexFrames,
   codexPids,
@@ -22,7 +22,16 @@ const scratch = () => {
   scratches.push(made);
   return made;
 };
-after(() => scratches.forEach(removeScratch));
+const helpers = [];
+const start = (...args) => {
+  const helper = startHelper(...args);
+  helpers.push(helper);
+  return helper;
+};
+after(() => {
+  for (const helper of helpers) helper.child.kill("SIGKILL");
+  scratches.forEach(removeScratch);
+});
 
 const greet = async (helper) => {
   const hello = await helper.ok("hello", { protocol: 1 }, 60_000);
@@ -41,9 +50,12 @@ const assertAllGone = async (pids) => {
 const lineIndex = (helper, predicate) => helper.lines.findIndex(predicate);
 
 describe("a Swift session against the real T3 server and replayed Codex", { timeout: 240_000 }, () => {
-  const run = scratch();
-  const helper = startHelper(run);
-  let approvalTurn;
+  let run;
+  let helper;
+  before(() => {
+    run = scratch();
+    helper = start(run);
+  });
   let approvalThread;
 
   test("only hello is accepted first, and hello reports protocol, upstream and auth", async () => {
@@ -79,7 +91,6 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
 
   test("a turn runs, asks for approval, applies Swift's one-shot allow, diffs and completes", async () => {
     const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
-    approvalTurn = turnId;
     const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
     approvalThread = thread.params.threadId;
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
@@ -206,7 +217,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
 describe("shutdown and exits", { timeout: 180_000 }, () => {
   test("shutdown during a pending approval stops the turn first", async () => {
     const run = scratch();
-    const helper = startHelper(run);
+    const helper = start(run);
     await greet(helper);
     const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
     await helper.event("turn.approval", (params) => params.turnId === turnId);
@@ -222,7 +233,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
 
   test("end of stdin shuts down without a reply", async () => {
     const run = scratch();
-    const helper = startHelper(run);
+    const helper = start(run);
     await greet(helper);
     const pids = tree(helper, run);
     const before = helper.lines.length;
@@ -234,7 +245,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
 
   test("an untouched helper starts nothing and exits when idle", async () => {
     const run = scratch();
-    const helper = startHelper(run, { idleExitSeconds: 1 });
+    const helper = start(run, { idleExitSeconds: 1 });
     assert.deepEqual(await helper.exited, { code: 0, signal: null });
     assert.deepEqual(helper.lines, [{ event: "idle.exit", params: {} }]);
     assert.equal(existsSync(join(run.base, "userdata", "statev2.sqlite")), false, "T3 never started");
@@ -242,7 +253,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
 
   test("idle exit stops T3 and exits 0 after the idle deadline", async () => {
     const run = scratch();
-    const helper = startHelper(run, { idleExitSeconds: 2 });
+    const helper = start(run, { idleExitSeconds: 2 });
     await greet(helper);
     const pids = tree(helper, run);
     const repliedAt = Date.now();
@@ -252,9 +263,41 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
     await assertAllGone(pids);
   });
 
+  test("a request read after idle.exit is refused with its id and never processed", async () => {
+    const run = scratch();
+    const helper = start(run, { idleExitSeconds: 2 });
+    await greet(helper);
+    const pids = tree(helper, run);
+    await helper.event("idle.exit", () => true, 15_000);
+    const late = await helper.request("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" }, 15_000);
+    assert.deepEqual(late.error?.code, "unavailable");
+    assert.equal(helper.lines.filter((line) => line.event === "turn.thread").length, 0);
+    assert.deepEqual(await helper.exited, { code: 0, signal: null });
+    await assertAllGone(pids);
+    assert.equal(codexFrames(run).filter((entry) => entry.frame.method === "turn/start").length, 0);
+  });
+
+  test("a SIGKILLed helper takes T3 and Codex down with it", { todo: "needs U2's REMY_EXIT_ON_STDIN_CLOSE in T3" }, async () => {
+    const run = scratch();
+    const helper = start(run);
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    await helper.event("turn.approval", (params) => params.turnId === turnId);
+    const pids = tree(helper, run);
+    try {
+      process.kill(helper.pid, "SIGKILL");
+      await helper.exited;
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && pids.some(isAlive)) await sleep(100);
+      assert.deepEqual(pids.filter(isAlive), [], "the whole tree exits within 10 s");
+    } finally {
+      for (const pid of pids.filter(isAlive)) process.kill(pid, "SIGKILL");
+    }
+  });
+
   test("a pending approval blocks idle exit until the turn finishes", async () => {
     const run = scratch();
-    const helper = startHelper(run, { idleExitSeconds: 2 });
+    const helper = start(run, { idleExitSeconds: 2 });
     await greet(helper);
     const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);

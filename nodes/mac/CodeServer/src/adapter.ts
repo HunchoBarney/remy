@@ -107,6 +107,7 @@ export class Adapter {
   private lastAuth: string | undefined;
   private authRefresh: Promise<void> | undefined;
   private shutdownResult: Promise<boolean> | undefined;
+  private idleExiting = false;
   private idleTimer: NodeJS.Timeout | undefined;
   private approvalCounter = 0;
 
@@ -135,6 +136,7 @@ export class Adapter {
   };
 
   receive(line: Line) {
+    if (this.idleExiting) return this.refuseAfterIdleExit(line);
     if (line.kind === "tooLong") {
       if (line.id === undefined) return this.diagnostics.log("dropped a request line over 1 MiB without a visible id");
       return this.reply(line.id, { error: { code: "invalid", message: "Request line is longer than 1 MiB." } });
@@ -164,6 +166,13 @@ export class Adapter {
     this.inFlight++;
     this.disarmIdle();
     void this.dispatch(request);
+  }
+
+  /** After `idle.exit` nothing new starts: every request read until exit is refused with its id. */
+  private refuseAfterIdleExit(line: Line) {
+    const id = line.kind === "tooLong" ? line.id : probeId(line.text);
+    if (id === undefined) return;
+    this.reply(id, { error: { code: "unavailable", message: "The code server is exiting after being idle." } });
   }
 
   /** Stdin closed: do what `shutdown` does, without a reply. */
@@ -233,6 +242,7 @@ export class Adapter {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
       if (this.busy || this.shutdownResult) return;
+      this.idleExiting = true;
       this.emit("idle.exit", {});
       void this.endOfInput();
     }, this.options.idleExitSeconds * 1000);
