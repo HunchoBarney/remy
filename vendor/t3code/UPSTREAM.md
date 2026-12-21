@@ -76,3 +76,4 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0008-Brand-name-the-helper-Remy-to-OpenAI-MCP-peers-the-s.patch`
 - `0009-Codex-sandbox-an-approval-required-run-whose-remySan.patch`
 - `0010-Entry-hidden-remy-adapter-runs-the-adapter-beside-th.patch`
+- `0011-Tests-the-helper-always-runs-under-Remy-s-built-in-p.patch`
