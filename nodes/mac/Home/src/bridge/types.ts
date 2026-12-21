@@ -1,3 +1,6 @@
+import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
+export type { Bot, BotAccess, BotDraft, BotRun, BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
+
 export type Via = "voice" | "typed"
 export type FactKind = "preference" | "person" | "place" | "routine" | "note"
 export type ConfirmKind = "send" | "delete" | "pay" | "other"
@@ -34,6 +37,8 @@ export type DeviceAction = "play" | "pause" | "next" | "previous" | "volume" | "
 export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
 
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
+export interface ContactWork { app: string; handle: string; name: string; id: string; title: string; at: number }
+export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[] }
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */
@@ -128,6 +133,7 @@ export interface PlanUsage { plan: PlanId; month: string; budget: { cents: numbe
 export interface ScanFrame { connection_key?: string; scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
 
 export type BrainIn =
+  | ({ type: "bots"; id: string; waitingOn?: WaitingOn[] } & BotSnapshot)
   | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
@@ -138,11 +144,12 @@ export type BrainIn =
   | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[] }
+  | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string } }
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; checks?: SourceCheck[]; id?: string; items?: FeedItem[]; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; items?: FeedItem[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -160,6 +167,9 @@ export type BrainIn =
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
 
 export type NodeIn =
+  | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
+  | { type: "contacts.mac"; id: string; status: "denied" | "unavailable" }
+  | { type: "contacts.revoked" }
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
@@ -184,6 +194,8 @@ export type NodeIn =
 export type Inbound = BrainIn | NodeIn
 
 export type BrainOut =
+  | { type: "bots.get"; id: string }
+  | { type: "bots.change"; id: string; command: BotCommand }
   | { type: "request"; id: string; text: string; via: Via; receipt?: true }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
@@ -195,7 +207,7 @@ export type BrainOut =
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
-  | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true }
+  | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
@@ -236,6 +248,7 @@ export type BrainOut =
 
 export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
+  | { type: "contacts.mac"; id: string; requestAccess: boolean }
   | { type: "hello"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }

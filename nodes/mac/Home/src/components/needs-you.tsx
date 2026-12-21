@@ -507,7 +507,7 @@ const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google 
 const mail = ["gmail", "outlook"]
 
 /** Home leads with Connect your email after first run skipped it, until a mail app is connected. */
-export const needsEmail = (settings: Settings | null | undefined, apps: ConnectedApp[]) =>
+export const needsEmail = (settings: Settings | null | undefined, apps: ConnectedApp[] = []) =>
   Boolean(settings?.connect_email) && !apps.some((a) => mail.includes(a.slug) && a.status === "connected")
 
 function ConnectButton({ slug, name }: { slug: string; name: string }) {

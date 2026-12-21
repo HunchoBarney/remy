@@ -651,9 +651,9 @@ final class BrainLink {
             frame["tv_paired"] = tv.host != nil || tv.service != nil
             frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + [Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+                + ["bots.v1", Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = [Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
+            frame["capabilities"] = ["bots.v1", Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
         }
         return frame

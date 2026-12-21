@@ -5,6 +5,7 @@ import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ContactSearch } from "@/components/contact-search"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
@@ -341,6 +342,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   ) : []
   const openCode = () => setView("code")
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
+  const contacts = nav.find((item) => String(item.view) === "contacts")
 
   return (
     <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
@@ -399,6 +401,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
         <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
+          {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
           {memories.length > 0 && (
             <CommandGroup heading="Memory">
               {memories.map((fact) => (

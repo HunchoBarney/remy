@@ -7,6 +7,8 @@ import { Toaster } from "@/components/ui/sonner"
 import { RemyClient } from "@/bridge/client"
 import { codeClient } from "@/bridge/code"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
+import { withBotFixtures } from "@/bridge/mock-bots"
+import { withContactFixtures } from "@/bridge/mock-contacts"
 import { mailScenes } from "@/bridge/mock-mail"
 import { isNative, nativeBridge } from "@/bridge/native"
 import { RemyProvider } from "@/state"
@@ -66,7 +68,9 @@ function PreviewApp({ mock }: { mock: MockBrain }) {
     if (DayPreview) setClockHour(14, 0)
     else setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
-    return new RemyClient(mock)
+    const scene = params.get("contacts")
+    const contacts = withContactFixtures(mock, scene === "denied" || scene === "unavailable" ? scene : mode === "worst" ? "long" : mode === "empty" ? "empty" : "default")
+    return new RemyClient(withBotFixtures(contacts, mode === "empty"))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)
