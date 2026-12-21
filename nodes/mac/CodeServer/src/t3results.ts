@@ -1,0 +1,49 @@
+import type { OrchestrationGetTurnDiffResult } from "@t3tools/contracts";
+
+/** Paths in one file header of a Git patch, rewritten under `prefix` (`a/x` becomes `a/<prefix>x`). */
+const prefixHeader = (line: string, prefix: string): string => {
+  if (line.startsWith("diff --git ")) {
+    const rest = line.slice("diff --git ".length);
+    const half = (rest.length - 5) / 2;
+    if (Number.isInteger(half) && rest === `a/${rest.slice(2, 2 + half)} b/${rest.slice(2, 2 + half)}`) {
+      const path = rest.slice(2, 2 + half);
+      return `diff --git a/${prefix}${path} b/${prefix}${path}`;
+    }
+    const split = rest.lastIndexOf(" b/");
+    if (!rest.startsWith("a/") || split === -1) return line;
+    return `diff --git a/${prefix}${rest.slice(2, split)} b/${prefix}${rest.slice(split + 3)}`;
+  }
+  const side = /^(--- |\+\+\+ )("?)([ab])\//.exec(line);
+  if (side) return `${side[1]}${side[2]}${side[3]}/${prefix}${line.slice(side[0].length)}`;
+  const moved = /^(rename from |rename to |copy from |copy to )("?)/.exec(line);
+  if (moved) return `${moved[1]}${moved[2]}${prefix}${line.slice(moved[0].length)}`;
+  if (line.startsWith("Binary files ")) {
+    return line.replace(/^Binary files ("?)a\//, `Binary files $1a/${prefix}`).replace(/ and ("?)b\//, ` and $1b/${prefix}`);
+  }
+  return line;
+};
+
+/** A repository's patch, whose paths Git prints from the repository, with paths from the thread's folder. */
+const underFolder = (diff: string, folder: string): string => {
+  if (folder === "" || folder === ".") return diff;
+  const prefix = folder.endsWith("/") ? folder : `${folder}/`;
+  let header = false;
+  return diff
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("diff --git ")) header = true;
+      else if (line.startsWith("@@")) header = false;
+      return header ? prefixHeader(line, prefix) : line;
+    })
+    .join("\n");
+};
+
+/**
+ * One unified diff for a turn: T3's patch for the thread's folder, which leaves out
+ * tracked repositories inside it, followed by each changed repository's patch.
+ */
+export const turnDiffText = (result: Pick<OrchestrationGetTurnDiffResult, "diff" | "repositories">): string =>
+  [result.diff, ...(result.repositories ?? []).map((repository) => underFolder(repository.diff, repository.relativePath))]
+    .filter((part) => part !== "")
+    .map((part) => (part.endsWith("\n") ? part : `${part}\n`))
+    .join("");

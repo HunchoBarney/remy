@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
@@ -335,6 +336,38 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
       excludeSlashTmp: true,
       excludeTmpdirEnvVar: true,
     });
+    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
+    assert.deepEqual(await helper.exited, { code: 0, signal: null });
+  });
+});
+
+describe("turn diff", { timeout: 120_000 }, () => {
+  test("edits inside a submodule reach turn.diff beside the working copy's own, under the submodule's folder", async () => {
+    const run = scratch();
+    const git = (cwd, ...args) =>
+      execFileSync("git", ["-c", "user.name=Replay", "-c", "user.email=replay@example.invalid", "-c", "protocol.file.allow=always", ...args], {
+        cwd,
+        env: { PATH: process.env.PATH, HOME: run.home, GIT_CONFIG_GLOBAL: "/dev/null" },
+      });
+    const origin = join(run.root, "lib-origin");
+    mkdirSync(origin);
+    git(origin, "init", "-q");
+    writeFileSync(join(origin, "lib.c"), "int x;\n");
+    git(origin, "add", ".");
+    git(origin, "commit", "-qm", "lib");
+    git(run.workspace, "submodule", "add", "-q", origin, "lib");
+    git(run.workspace, "commit", "-qm", "lib");
+    const helper = start(run);
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "readOnly" });
+    const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+    writeFileSync(join(run.workspace, "lib", "lib.c"), "int x;\nint y;\n");
+    await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
+    await helper.event("turn.finished", (params) => params.turnId === turnId);
+    const [diff] = helper.events("turn.diff", turnId);
+    assert.match(diff.params.diff, /\+\+\+ b\/\.codex-probe-write-action\.txt/);
+    assert.match(diff.params.diff, /diff --git a\/lib\/lib\.c b\/lib\/lib\.c\n[^]*\n\+int y;/);
+    assert.equal(diff.params.truncated, undefined);
     assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
     assert.deepEqual(await helper.exited, { code: 0, signal: null });
   });

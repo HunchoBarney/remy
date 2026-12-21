@@ -25,6 +25,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
+import { turnDiffText } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { Turn } from "./turns.ts";
 
@@ -587,8 +588,7 @@ export class Adapter {
       });
     }
     if (!result) return;
-    const diff = result.diff || (result.repositories ?? []).map((repository) => repository.diff).join("");
-    turn.emitDiff(diff);
+    turn.emitDiff(turnDiffText(result));
   }
 
   private turnFor(params: Record<string, unknown>) {
