@@ -66,13 +66,16 @@ function Transcript({ thread }: { thread?: CodeThread }) {
 export function CodeWorkspace({ client }: { client: CodeClient }) {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const [target, setTarget] = useState<Destination>(() => {
+    if (client.handoff) return { folderId: client.handoff.folderId, handoff: client.handoff.nonce }
     const last = state.threads.at(-1)
     return { threadId: last?.id, folderId: last?.folderId ?? state.folders.at(-1)?.id }
   })
   const [panel, setPanel] = useState<"Changes" | "Context">()
   const panelTrigger = useRef<HTMLButtonElement | null>(null)
   const back = useRef<HTMLButtonElement>(null)
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => client.handoff
+    ? { [`chat:${client.handoff.nonce}`]: { ...empty, text: client.handoff.text } }
+    : {})
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState<string[]>([])
   const locks = useRef(new Set<string>())
@@ -82,6 +85,11 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const folder = state.folders.find(f => f.id === (thread?.folderId ?? target.folderId))
   const key = target.handoff != null ? `chat:${target.handoff}` : thread ? `thread:${thread.id}` : `new:${folder?.id ?? ""}`
   const draft = drafts[key] ?? empty
+  useLayoutEffect(() => {
+    if (target.handoff != null && drafts[key]) {
+      client.handoff = { nonce: target.handoff, folderId: target.folderId, text: drafts[key].text }
+    }
+  }, [client, target, drafts, key])
   const edit = (patch: Partial<Draft>) => setDrafts(all => ({ ...all, [key]: { ...draft, ...patch } }))
   const navigate = (next: Destination) => {
     navigation.current++
@@ -135,6 +143,9 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
       await client.send(command)
       const next = client.getSnapshot()
       if (command.type === "send" || command.type === "forget") {
+        if (command.type === "send" && target.handoff != null && client.handoff?.nonce === target.handoff) {
+          client.handoff = undefined
+        }
         setDrafts(all => {
           if (command.type === "send" && command.threadId && draft.selection && !draft.attached)
             return { ...all, [key]: { ...draft, text: "" } }
@@ -170,9 +181,9 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const choose = () => void run({ type: "chooseFolder" }, "choose")
   const refresh = () => void run({ type: "refresh" }, "refresh")
   const select = (folderId: string, threadId?: string) => {
-    if (target.handoff != null && !threadId && target.folderId !== folderId) {
-      edit({ selection: "", attached: false })
-      navigate({ folderId, handoff: target.handoff })
+    if (!threadId && client.handoff && (target.handoff != null || folderId === client.handoff.folderId)) {
+      if (target.folderId !== folderId) edit({ selection: "", attached: false })
+      navigate({ folderId, handoff: client.handoff.nonce })
     } else navigate({ folderId, threadId })
   }
   return (
@@ -188,7 +199,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               {unavailable && target.threadId ? "Thread unavailable" : thread?.title ?? "New task"}
             </h2>
             {folder && <Button variant="ghost" size="icon-lg" aria-label="New task" title="New task"
-              onClick={() => navigate({ folderId: folder.id })}><SquarePen /></Button>}
+              onClick={() => select(folder.id)}><SquarePen /></Button>}
             {(["Changes", "Context"] as const).map(name => (
               <Button key={name} variant="ghost" aria-label={name} title={name}
                 className="code-tab text-small aria-pressed:bg-accent" aria-pressed={panel === name}
@@ -256,8 +267,9 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
                 change={mode => void run({ type: "mode", mode, folderId: folder.id }, `mode:${folder.id}`)} />}
               {running && thread ?
                 <Button variant="destructive" className="ml-auto" disabled={stopping || thread.status === "stopping"}
-                  onClick={() => void run({ type: "stop", threadId: thread.id }, `stop:${thread.id}`)}><Square /> Stop</Button> :
-                <Button aria-label="Send" title="Send" size="icon-lg" className="ml-auto rounded-full" disabled={!canSend} onClick={send}><ArrowUp /></Button>}
+                  onClick={e => { if (e.detail < 2) void run({ type: "stop", threadId: thread.id }, `stop:${thread.id}`) }}><Square /> Stop</Button> :
+                <Button aria-label="Send" title="Send" size="icon-lg" className="ml-auto rounded-full" disabled={!canSend}
+                  onClick={e => { if (e.detail < 2) send() }}><ArrowUp /></Button>}
             </div>
           </div>
         </section>

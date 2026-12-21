@@ -62,10 +62,12 @@ it("revokes drafts, data, late replies and delayed decisions on Home identity ch
   changed()
   expect(client.getSnapshot().open?.draft).toBe("Old Home")
   const pending = client.send({ type: "refresh" })
+  client.handoff = { nonce: 3, text: "Old revision", folderId: "store" }
   home.state.homeGeneration++
   changed()
   client.receive(state(6))
   expect(client.getSnapshot().open).toBeUndefined()
+  expect(client.handoff).toBeUndefined()
   expect(client.getSnapshot().threads).toEqual([])
   await expect(client.send({ type: "answer", threadId: "a", approvalId: "req", allow: true })).rejects.toThrow()
   expect(post).toHaveBeenCalledTimes(2)

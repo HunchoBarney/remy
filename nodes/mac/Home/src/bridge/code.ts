@@ -35,6 +35,7 @@ export type CodeCommand =
   | { type: "forget"; threadId: string }
   | { type: "review"; threadId: string }
 export type CodeClient = {
+  handoff?: { nonce: number; folderId?: string; text: string }
   getSnapshot(): CodeSnapshot
   subscribe(listener: () => void): () => void
   send(command: CodeCommand): Promise<void>
@@ -56,6 +57,7 @@ const disconnected: CodeSnapshot = {
 }
 
 export class LocalCode implements CodeClient {
+  handoff?: CodeClient["handoff"]
   private state = disconnected
   private listeners = new Set<() => void>()
   private nonce = 0
@@ -75,6 +77,7 @@ export class LocalCode implements CodeClient {
       if (home === this.home && generation === this.generation) return
       this.home = home
       this.generation = generation
+      this.handoff = undefined
       this.awaitingRefresh = true
       this.update(disconnected)
     }

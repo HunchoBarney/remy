@@ -49,10 +49,45 @@ function mount(initial: Partial<CodeSnapshot> = {}) {
   })
   const enter = (init?: KeyboardEventInit) => field().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", ...init }))
   const click = (name: string) => act(async () => { button(name).click() })
-  return { el, send, consumeOpen, push, field, type, enter, click, button }
+  const reopen = async () => {
+    await act(async () => root.render(null))
+    await act(async () => root.render(<StrictMode><CodeWorkspace client={client} /></StrictMode>))
+  }
+  return { el, send, consumeOpen, push, field, type, enter, click, button, reopen }
 }
 
 describe("Code workspace", () => {
+  it("does not turn the second click of Send into Stop", async () => {
+    const v = mount()
+    v.type("Follow up")
+    v.send.mockImplementationOnce(async () => v.push({ threads: [{ ...thread, status: "running" }] }))
+    await v.click("Send")
+    await act(async () => {
+      v.button("Stop").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }))
+    })
+    expect(v.send).toHaveBeenCalledTimes(1)
+    await v.click("Stop")
+    expect(v.send.mock.lastCall?.[0]).toEqual({ type: "stop", threadId: thread.id })
+  })
+
+  it("keeps an edited Chat handoff on project reselection and same-Home remount, but not its context grant", async () => {
+    const v = mount({ open: { nonce: 3, draft: "From Chat" } })
+    await v.click("Store")
+    expect(v.field().value).toBe("From Chat")
+    v.type("Revision")
+    await v.click("Context")
+    v.type("One time", "Selection")
+    await v.click("Attach once")
+    await v.reopen()
+    await v.click("New task in Store")
+    expect(v.field().value).toBe("Revision")
+    await v.click("Send")
+    expect(v.send.mock.lastCall?.[0]).toEqual({ type: "send", text: "Revision", folderId: "store" })
+    await v.reopen()
+    await v.click("Store")
+    expect(v.field().value).toBe("")
+  })
+
   it("rebuilds the diff after a restart only on explicit local review", async () => {
     const v = mount()
     await v.click("Changes")
