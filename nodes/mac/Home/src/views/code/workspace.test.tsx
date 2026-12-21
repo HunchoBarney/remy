@@ -108,6 +108,16 @@ describe("Code workspace", () => {
     expect(v.send).not.toHaveBeenCalled()
   })
 
+  it("reopens on a waiting Chat handoff, not on the place Code kept", async () => {
+    const v = mount({ open: { nonce: 4, draft: "From Chat" } })
+    await v.click("Store")
+    expect(v.field().value).toBe("From Chat")
+    await v.click("Cart, Completed")
+    v.type("Thread follow-up")
+    await v.reopen()
+    expect(v.field().value).toBe("From Chat")
+  })
+
   it("keeps a pending ChatGPT sign-in across closing and reopening Code until Refresh", async () => {
     const v = mount({ codex: "signedOut" })
     await v.click("Engine")
