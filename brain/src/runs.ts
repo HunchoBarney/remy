@@ -954,6 +954,12 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   return selection();
 }
 
+/** Whether `text`, said while a question waits, starts like an answer to it: a yes, a no, a stop or a correction. */
+export const startsAnswer = (text: string) => {
+  const said = text.trim().replace(REQUEST_PREFIX, "");
+  return STOP.test(said) || REDIRECT.test(said) || NEGATED.test(said) || /^(?:yes|yeah|yep|yup|sure|ok|okay|no|nope)\b/i.test(said) || declines(said, [], true);
+};
+
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
   const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");
   if (/^(?:(?:no|nope) )?(?:no|nope|not (?:now|yet)|(?:don't|dont|do not)(?: (?:send|do) (?:it|that))?)$/.test(said)) return sending || !/\bsend\b/.test(said);
