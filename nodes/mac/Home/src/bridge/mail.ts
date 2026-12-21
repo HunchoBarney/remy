@@ -1432,6 +1432,7 @@ export class MailDesk {
     if (!composer) return
     this.sentFrom.set(key, composer)
     this.composer(key, null)
+    this.untoast()
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
     const compose = composeOf(composer)
     if (composer.kind === "new" && composer.thread) delete compose.thread
