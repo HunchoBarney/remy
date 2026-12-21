@@ -587,9 +587,9 @@ export class RemyClient {
     this.set({ runs: this.state.runs.map((row) => row.id === run ? this.withReviewReceipt(row) : row), errors })
   }
 
-  /** A task Add that answered after its timeout: its row is real, so retire the timeout error and count it as added, unless a newer Add is in flight. */
+  /** The latest task Add answered after its timeout: its row is real, so retire the timeout error and count it as added. */
   private settleLateAdd(id: string) {
-    if (!this.lateAdds.delete(id) || [...this.pending.values()].includes("tasks-add")) return
+    if (!this.lateAdds.delete(id)) return
     const { "tasks-add": _timedOut, ...errors } = this.state.errors
     this.set({ errors, sent: { ...this.state.sent, "tasks-add": Date.now() } })
   }
@@ -608,6 +608,7 @@ export class RemyClient {
     if (message.type === "open") target = "open"
     if (target) {
       this.pending.set(id, target)
+      if (target === "tasks-add") this.lateAdds.clear()
       if (message.type === "billing.open") this.billingPending.set(id, message.action)
       const { [target]: _cleared, ...errors } = this.state.errors
       this.set({ errors })

@@ -134,3 +134,52 @@ it("settles a task Add that succeeds after its timeout so a second press can't d
     vi.useRealTimers()
   }
 })
+
+function mountTasks() {
+  vi.useFakeTimers()
+  const sent: Outbound[] = []
+  let receive!: (m: Inbound) => void
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (f) => { receive = f; return () => {} } })
+  client.start()
+  const push = (m: Inbound) => act(() => receive(m))
+  const list = { id: "a-list", name: "Inbox", source: "remy", writable: true, default: true }
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  push({ type: "connection", state: "online" })
+  push({ type: "tasks", lists: [list], tasks: [] })
+  act(() => root.render(<TooltipProvider><RemyProvider client={client}><Tasks /></RemyProvider></TooltipProvider>))
+  const input = () => el.querySelector<HTMLInputElement>('input[aria-label="New task"]')!
+  const add = () => [...el.querySelectorAll("button")].find((b) => b.getAttribute("type") === "submit")!
+  const submit = (text: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), text)
+      input().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    act(() => add().click())
+    act(() => vi.advanceTimersByTime(16_000))
+  }
+  const row = (title: string) => ({ id: title, list: "a-list", title, done: false, due: Date.now() })
+  const unmount = () => {
+    act(() => root.unmount())
+    el.remove()
+    client.dispose()
+    vi.useRealTimers()
+  }
+  return { client, sent, push, list, el, input, add, submit, row, unmount }
+}
+
+it("keeps a newer timed-out Add's error and text when an older timed-out Add answers late", () => {
+  const t = mountTasks()
+  try {
+    t.submit("Call mom")
+    t.submit("Call dad")
+    const [mom] = t.sent.filter((m) => m.type === "tasks.create")
+    t.push({ type: "tasks", id: mom.id, lists: [t.list], tasks: [t.row("Call mom")] })
+    expect(t.el.textContent).toContain("Call mom")
+    expect(t.client.state.errors["tasks-add"]).toContain("Check whether it went through")
+    expect(t.input().value).toBe("Call dad")
+  } finally {
+    t.unmount()
+  }
+})
