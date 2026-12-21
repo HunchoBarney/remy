@@ -26,11 +26,14 @@ const freePort = () =>
     });
   });
 
-/** How to run T3: inside the shipped helper it is this executable itself; in development a bin.mjs. */
+/**
+ * How to run T3: inside the shipped helper it is this executable itself, which serves T3 only behind
+ * --remy-t3 (patch 0015); in development a bin.mjs.
+ */
 const command = (serverEntry: string | undefined): { file: string; args: string[] } => {
-  if (serverEntry === undefined) return { file: process.execPath, args: [] };
+  if (serverEntry === undefined) return { file: process.execPath, args: ["--remy-t3"] };
   if (/\.(?:mjs|cjs|js)$/.test(serverEntry)) return { file: process.execPath, args: [serverEntry] };
-  return { file: serverEntry, args: [] };
+  return { file: serverEntry, args: ["--remy-t3"] };
 };
 
 /**

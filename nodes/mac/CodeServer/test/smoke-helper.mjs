@@ -1,11 +1,13 @@
-// Runs the adapter the way Swift will: through the staged helper's hidden entry,
-// `remy-code-server --remy-adapter`, which serves T3 from that same executable.
-// Checks hello and shutdown over stdio JSONL in a scratch HOME.
+// Runs the staged helper the way Swift does (CodeHelper.swift, CONTRACT.md):
+// `remy-code-server --base-dir <dir> --allowed-root <path>` with HOME set to the
+// base dir, a fixed PATH and LANG. The executable runs the adapter beside it, which
+// serves T3 from that same executable behind --remy-t3.
+// Checks hello and shutdown over stdio JSONL in scratch directories.
 //   node test/smoke-helper.mjs <staged-helper-dir>/remy-code-server
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const [helper] = process.argv.slice(2);
 if (!helper) {
@@ -13,9 +15,10 @@ if (!helper) {
   process.exit(2);
 }
 const root = mkdtempSync(join(tmpdir(), "remy-adapter-smoke-"));
-for (const dir of ["home", "base", "workspace"]) mkdirSync(join(root, dir));
-const child = spawn(helper, ["--remy-adapter", "--base-dir", join(root, "base"), "--allowed-root", join(root, "workspace")], {
-  env: { PATH: process.env.PATH, HOME: join(root, "home") },
+for (const dir of ["base", "workspace"]) mkdirSync(join(root, dir));
+const child = spawn(resolve(helper), ["--base-dir", join(root, "base"), "--allowed-root", join(root, "workspace")], {
+  cwd: join(root, "base"),
+  env: { HOME: join(root, "base"), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "en_US.UTF-8" },
   stdio: ["pipe", "pipe", "inherit"],
 });
 const fail = (message) => {

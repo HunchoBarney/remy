@@ -84,13 +84,24 @@ if (
     process.stdin.resume();
   }
 
+  // Remy: as a single executable this is the shipped helper, `remy-code-server <adapter arguments>`
+  // (CONTRACT.md), so it runs the adapter beside it. The adapter starts this same executable as its
+  // T3 server behind --remy-t3, and T3 re-runs it only for its hidden `__` subcommands. A missing
+  // adapter fails the require rather than falling back to T3's own CLI.
+  const remyServer = process.argv[2] === "--remy-t3";
+  if (remyServer) process.argv.splice(2, 1);
+  const remyAdapter =
+    process.argv[2] === "--remy-adapter" ||
+    (NodeSea.isSea() && !remyServer && !process.argv[2]?.startsWith("__"));
+  if (remyAdapter && process.argv[2] !== "--remy-adapter") process.argv.splice(2, 0, "--remy-adapter");
+
   // The launcher owns shutdown until its child exits, so it bypasses the Effect CLI runtime.
   // A service unit passes nothing, or on Windows the launcher's own flags; help and anything
   // else go through the full CLI.
   const launcher =
     process.argv[2] === "__service-launcher" ? await import("./cli/serviceLauncher.ts") : undefined;
   const launcherOptions = launcher?.parseServiceLauncherArgs(process.argv.slice(3));
-  if (process.argv[2] === "--remy-adapter") {
+  if (remyAdapter) {
     // Remy's Code adapter ships beside this executable and drives this same binary as its server.
     const adapter = NodePath.join(
       NodePath.dirname(NodeFS.realpathSync(process.execPath)),

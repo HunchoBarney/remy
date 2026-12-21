@@ -15,6 +15,7 @@ case "$HARDENED_RUNTIME:$REMY_STRICT_LIBRARY_VALIDATION" in
 esac
 CUA_FETCH="$(cd "$(dirname "$0")/../ThirdParty/Cua" && pwd)/fetch.sh"
 CUA_DRIVER="$APP/Contents/Resources/cua-driver"
+CODE_SERVER="$APP/Contents/Resources/CodeServer/remy-code-server"
 if [ "${REMY_CUA_PEER_CHECK:-0}" = 1 ] && [ "$HARDENED_RUNTIME" != 1 ]; then
     echo "sign-app: the Cua peer-check build requires the hardened runtime" >&2
     exit 1
@@ -153,11 +154,15 @@ entitlements_for() {
     case "$file" in
         "$EXECUTABLE") base="$ENTITLEMENTS/remy.entitlements" ;;
         */Resources/cua-driver) base="$ENTITLEMENTS/cua-driver.entitlements" ;;
+        "$CODE_SERVER") base="$ENTITLEMENTS/code-server.entitlements" ;;
     esac
     out="$work/$(printf '%s' "$file" | shasum | cut -c1-16).entitlements"
     if [ "$developer_id" != 1 ]; then
         if [ "$file" = "$EXECUTABLE" ]; then
             if [ "$REMY_STRICT_LIBRARY_VALIDATION" = 0 ]; then dlv=1; fi
+        elif [ "$file" = "$CODE_SERVER" ]; then
+            # Code's helper loads its signed node-pty and fff-node addons with dlopen.
+            dlv=1
         else
             linked="$(otool -L "$file")" || return 1
             if awk '/^[[:space:]]/ && NF && $1 !~ /^\/(System\/|usr\/lib\/)/ { found=1 } END { exit !found }' <<<"$linked"; then

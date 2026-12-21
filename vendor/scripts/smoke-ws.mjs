@@ -68,7 +68,8 @@ const base = `http://127.0.0.1:${port}`;
 
 const command = entry.endsWith(".mjs") || entry.endsWith(".js") ? process.execPath : entry;
 const args = [
-  ...(command === process.execPath ? [entry] : []),
+  // The shipped helper serves T3 only behind --remy-t3; without it, it runs the adapter.
+  ...(command === process.execPath ? [entry] : ["--remy-t3"]),
   ...entryArgs,
   "--mode", "desktop",
   "--host", "127.0.0.1",

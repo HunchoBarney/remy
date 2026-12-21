@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Remy vendor <vendor@invalid>
 Date: Mon, 21 Dec 2026 08:22:39 +0000
-Subject: [PATCH 09/14] Codex sandbox: an approval-required run whose
+Subject: [PATCH 09/15] Codex sandbox: an approval-required run whose
  remySandbox option is workspaceWrite may write its working copy, with no
  extra roots or network
 
