@@ -1,0 +1,21 @@
+import { isNative } from "@/bridge/native"
+import { openCompose } from "@/lib/mail"
+import { webLink } from "@/lib/mail-html"
+
+/** Opens a page or a file in his browser. On the Mac the page never leaves: the window passes the address on. */
+export function openLink(url: string) {
+  const href = webLink(url)
+  if (!href) return
+  const link = document.createElement("a")
+  link.href = href
+  link.rel = "noopener noreferrer"
+  if (!isNative()) link.target = "_blank"
+  link.click()
+}
+
+/** An address in a message opens a new message to it. */
+export function openMailto(href: string) {
+  const url = new URL(href)
+  const people = [decodeURIComponent(url.pathname), url.searchParams.get("to") ?? ""].join(",").split(",").map((one) => one.trim()).filter(Boolean)
+  openCompose({ to: people, subject: url.searchParams.get("subject") ?? undefined, text: url.searchParams.get("body") ?? undefined })
+}

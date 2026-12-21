@@ -181,10 +181,16 @@ export function cleanMail(source: string, { pictures = false, dark = false }: { 
     painted ||= rules.some(paints) || (el.hasAttribute("bgcolor") && !clear(el.getAttribute("bgcolor")!))
     if (el.tagName === "A") {
       const href = webLink(el.getAttribute("href") ?? "")
-      if (href) {
+      if (href?.startsWith("mailto:")) {
+        el.removeAttribute("href")
+        el.setAttribute("data-mailto", href)
+        el.setAttribute("tabindex", "-1")
+      } else if (href) {
         el.setAttribute("href", href)
         el.setAttribute("target", "_blank")
         el.setAttribute("rel", "noopener noreferrer")
+        const host = pretends(el.textContent ?? "", href)
+        if (host) el.setAttribute("title", host)
       } else el.removeAttribute("href")
     } else el.removeAttribute("href")
     if (el.tagName !== "IMG") {
@@ -234,6 +240,22 @@ export function cleanMail(source: string, { pictures = false, dark = false }: { 
   }
 }
 
+const BLOCKS = new Set("P DIV LI TR H1 H2 H3 H4 H5 H6 BLOCKQUOTE PRE TABLE UL OL HR SECTION ARTICLE HEADER FOOTER".split(" "))
+
+/** A message's words alone, for a draft he goes on writing and for when its frame can't be shown. */
+export function mailText(html: string): string {
+  const read = (node: Node): string => {
+    if (node.nodeType === 3) return (node.textContent ?? "").replace(/\s+/g, " ")
+    if (node.nodeType !== 1) return ""
+    const el = node as Element
+    if (el.tagName === "BR") return "\n"
+    const inner = [...el.childNodes].map(read).join("")
+    return BLOCKS.has(el.tagName) ? "\n" + inner.trim() + "\n" : inner
+  }
+  const body = new DOMParser().parseFromString(cleanMail(html).html, "text/html").body
+  return read(body).replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+}
+
 /** What the page a link opens is really called, when its words say it's somewhere else. */
 export function pretends(text: string, href: string): string | undefined {
   let host: string
@@ -254,6 +276,9 @@ body{margin:0;color:#1b1e26;background:#fff;font:14px/1.55 -apple-system,BlinkMa
 img{max-width:100%}
 img[data-blocked],img[data-cid]:not([src]){background:rgb(127 127 140/.12);border-radius:4px}
 pre{white-space:pre-wrap}
+a[href],a[data-mailto]{cursor:pointer}
+a[data-mailto]{color:#2f5bd3;text-decoration:underline;outline:none}
+html.dark a[data-mailto]{color:#8fb0ff}
 html:not(.quotes) .remy-quote{display:none!important}
 html.plain body{background:transparent;color:#1b1e26}
 html.plain a{color:#2f5bd3}

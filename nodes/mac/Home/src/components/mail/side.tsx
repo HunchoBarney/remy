@@ -1,0 +1,142 @@
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PenLine, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
+import { RemyMark } from "@/components/remy-mark"
+import { Button } from "@/components/ui/button"
+import type { Sorted } from "@/bridge/mail"
+import type { MailAccount, MailChange, MailLabel, MailRow } from "@/lib/mail"
+import { FOLDERS, labelColor, leaf, mailboxColor, SORTED } from "@/lib/mail-words"
+import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
+import { change, dragging, moveTo } from "./actions"
+import { useDesk, useMail } from "./use-mail"
+
+const icons: Record<string, LucideIcon> = { INBOX: Inbox, STARRED: Star, SENT: Send, DRAFT: FileText, "": Archive, SPAM: ShieldAlert, TRASH: Trash2 }
+const drops: Record<string, MailChange> = { INBOX: "inbox", STARRED: "star", "": "archive", SPAM: "spam", TRASH: "trash" }
+const sorts: Record<Sorted, LucideIcon> = { reply: CornerUpLeft, matters: BadgeAlert, people: UsersRound, plans: CalendarRange, bills: Receipt, updates: RefreshCw, promotions: Megaphone }
+
+function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, lead, title, total }: {
+  icon: ReactNode; label: string; count?: number; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean
+}) {
+  const carried = useSyncExternalStore(dragging.subscribe, dragging.get, dragging.get)
+  const [over, setOver] = useState(false)
+  const able = onDrop !== undefined && carried.length > 0 && (!takes || carried.every(takes))
+  return (
+    <div className="relative">
+      <button type="button" onClick={onOpen} aria-current={active ? "page" : undefined} title={title ?? label} aria-label={count ? `${label}, ${count}${total ? "" : " unread"}` : label}
+        onDragOver={(e) => { if (able) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
+        onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
+        className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/60 @max-[120px]/side:justify-center @max-[120px]/side:px-0",
+          active ? "bg-sidebar-accent font-medium text-sidebar-foreground" : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60",
+          carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
+        style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}>
+        {icon}
+        <span className="min-w-0 flex-1 truncate @max-[120px]/side:hidden">{label}</span>
+        {count ? <span className="text-[11px] text-muted-foreground tabular @max-[120px]/side:hidden">{count.toLocaleString()}</span> : null}
+      </button>
+      {lead}
+    </div>
+  )
+}
+
+const Heading = ({ children }: { children: ReactNode }) => <h3 className="mt-4 mb-1 flex items-center gap-1.5 truncate px-3 text-meta font-medium text-muted-foreground @max-[120px]/side:hidden">{children}</h3>
+
+type Branch = { name: string; label?: MailLabel; inside: Branch[] }
+function tree(labels: MailLabel[]): Branch[] {
+  const top: Branch[] = []
+  for (const label of [...labels].sort((a, b) => a.name.localeCompare(b.name))) {
+    let level = top, path = ""
+    const parts = label.name.split("/")
+    parts.forEach((part, i) => {
+      path = path ? path + "/" + part : part
+      let branch = level.find((one) => one.name === path)
+      if (!branch) level.push(branch = { name: path, inside: [] })
+      if (i === parts.length - 1) branch.label = label
+      level = branch.inside
+    })
+  }
+  return top
+}
+
+/** Labels he folded away, for as long as Home is open. */
+const folded = new Set<string>()
+
+function Labels({ account, branches, depth = 0 }: { account: MailAccount; branches: Branch[]; depth?: number }) {
+  const desk = useDesk()
+  const list = useMail((state) => state.list)
+  const [, redraw] = useState(0)
+  return branches.map((branch) => {
+    const { label } = branch
+    const id = account.key + ":" + branch.name
+    const shut = folded.has(id)
+    const active = label !== undefined && list.account === account.key && list.view.label === label.id && !list.view.query
+    const flip = () => { shut ? folded.delete(id) : folded.add(id); redraw((n) => n + 1) }
+    return (
+      <div key={branch.name}>
+        <Place depth={depth} active={active} label={leaf(branch.name)} title={branch.name} count={label && desk.unread(label.id, account.key)}
+          icon={<span aria-hidden className="mx-1 size-2 shrink-0 rounded-[3px]" style={{ background: labelColor(branch.name) }} />}
+          onOpen={() => label ? desk.open({ label: label.id }, account.key) : flip()}
+          onDrop={label && ((rows) => moveTo(desk, label.id, rows))} takes={(row) => row.account === account.key}
+          lead={branch.inside.length > 0 && (
+            <button type="button" aria-label={(shut ? "Show labels in " : "Hide labels in ") + leaf(branch.name)} aria-expanded={!shut} onClick={flip} className="absolute top-[7px] grid size-4 place-items-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 @max-[120px]/side:hidden" style={{ left: -3 + depth * 14 }}>
+              <ChevronRight className={cn("size-3 transition-transform duration-150", !shut && "rotate-90")} />
+            </button>
+          )} />
+        {!shut && branch.inside.length > 0 && <Labels account={account} branches={branch.inside} depth={depth + 1} />}
+      </div>
+    )
+  })
+}
+
+/** Mail's own sidebar: where his mail is kept, and what Remy has sorted out of it. */
+export function MailSide() {
+  const desk = useDesk()
+  const client = useClient()
+  const on = useMail((state) => state.on)
+  const accounts = useMail((state) => state.accounts)
+  const mailbox = useMail((state) => state.mailbox)
+  const list = useMail((state) => state.list)
+  const sorting = useMemo(() => desk.sorting(), [desk, list, mailbox])
+  if (!on || !accounts?.length) return null
+  const plain = !list.view.query && !list.sorted
+  const shown = mailbox ? accounts.filter((account) => account.key === mailbox) : accounts
+  return (
+    <nav aria-label="Mail" className="@container/side flex h-full min-h-0 flex-col overflow-y-auto px-2 pt-1 pb-4 scrollbar-none">
+      <Button className="mb-3 w-full shrink-0 rounded-full" aria-label="Compose" onClick={() => desk.write()}><PenLine /><span className="@max-[120px]/side:hidden">Compose</span></Button>
+      {accounts.length > 1 && (
+        <div className="mb-3">
+          <Place active={!mailbox} label="All mailboxes" count={desk.unread("INBOX")} icon={<Mails aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.pick(undefined)} />
+          {accounts.map((account) => (
+            <Place key={account.key} active={mailbox === account.key} label={account.address ?? "Gmail"} count={desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
+              icon={<span aria-hidden className="mx-1 size-2 shrink-0 rounded-full" style={{ background: mailboxColor(accounts, account.key) }} />}
+              lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full bg-background px-1.5 text-meta font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 @max-[120px]/side:hidden" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
+          ))}
+        </div>
+      )}
+      {FOLDERS.map(([id, label]) => {
+        const Icon = icons[id]
+        const drop = drops[id]
+        return <Place key={label} label={label} active={plain && (list.view.label ?? "") === id} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />}
+          count={["", "SENT", "TRASH", "STARRED"].includes(id) ? undefined : desk.unread(id, mailbox)} onOpen={() => desk.open(id ? { label: id } : {}, mailbox)} onDrop={drop && ((rows) => change(desk, drop, rows))} />
+      })}
+      {sorting.length > 0 && (
+        <section aria-label="Sorted by Remy">
+          <Heading><RemyMark size={13} blink={false} />Remy</Heading>
+          {sorting.map(({ id, count }) => {
+            const Icon = sorts[id]
+            const active = list.sorted === id && !list.view.query
+            return <Place key={id} label={SORTED[id]} count={count} total active={active} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.open({ label: "INBOX" }, mailbox, active ? undefined : id)} />
+          })}
+        </section>
+      )}
+      {shown.map((account) => {
+        const own = account.labels.filter((label) => label.kind === "user")
+        return own.length > 0 && (
+          <section key={account.key} aria-label={"Labels in " + (account.address ?? "Gmail")}>
+            <Heading><span className="truncate">{shown.length > 1 ? account.address : "Labels"}</span></Heading>
+            <Labels account={account} branches={tree(own)} />
+          </section>
+        )
+      })}
+    </nav>
+  )
+}
