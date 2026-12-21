@@ -224,7 +224,7 @@ function seed(now: number) {
     menu_events: true,
     alerts: { notify: true, speak: true, quiet_nights: true, permission: "on", focus_readable: true },
     eyes: { on: false, calibrated: false, camera: globalThis.location?.search.includes("camera=none") ? "unavailable" : "ask" },
-    tv: { on: true, tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
+    tv: { on: true, revision: "living", tv: { name: "Living Room TV", host: "192.168.1.40", brand: "fire_tv" } },
   }
 
   const logo = (slug: string) => `https://logos.composio.dev/api/${slug}`
@@ -541,12 +541,13 @@ export class MockBrain implements Bridge {
     this.later(() => {
       if (run !== this.tvRun) return
       this.emit({ type: "tv.pairing", id, host: tv.host, state: "connected", brand: tv.brand }, 0)
-      this.data.settings = { ...this.data.settings, tv: { on: true, tv } }
+      this.data.settings = { ...this.data.settings, tv: { on: true, tv, revision: `paired-${run}` } }
       this.emit({ type: "settings", settings: this.data.settings }, 0)
     }, delay)
   }
 
   private devices: Device[] = homeDevices()
+  private failDeviceList = new URLSearchParams(globalThis.location?.search).get("devices") === "error"
   private states: Record<string, DeviceState> = homeStates()
   /** break-ui: the longest names, a device still setting up, one asleep for weeks, a Roku-style TV (steps, mute toggle) paused on a long title. */
   worstDevices() {
@@ -560,7 +561,7 @@ export class MockBrain implements Bridge {
       { id: "studio", kind: "mac", name: "Studio", online: false, linked_at: now - 9 * 86_400_000 },
     ]
     this.states = { ...this.states, tv: { device_id: "tv", playing: { app: "Prime Video", title: "The Lord of the Rings: The Rings of Power — Season 2, Episode 8: “Shadow and Flame” (Extended Director's Cut)", paused: true }, volume: { muted: true }, power: true, can: { playback: true, volume: "steps", mute: "toggle", power: true } } }
-    this.data.settings = { ...this.data.settings, tv: { on: true, tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
+    this.data.settings = { ...this.data.settings, tv: { on: true, revision: "worst", tv: { name: "Living Room TV (Fire TV Stick 4K Max, 2nd gen)", host: "192.168.1.40" } } }
     this.emit({ type: "settings", settings: this.data.settings }, 0)
     this.emit({ type: "device.state", states: Object.values(this.states) }, 0)
     this.emit({ type: "devices", devices: this.devices }, 0)
@@ -735,6 +736,10 @@ export class MockBrain implements Bridge {
         if (!message.before) return this.emit({ type: "history", id: message.id, turns: d.turns, more: d.older.length > 0 }, 380)
         return this.emit({ type: "history", id: message.id, turns: d.older, more: false }, 650)
       case "devices.list":
+        if (this.failDeviceList) {
+          this.failDeviceList = false
+          return this.emit({ type: "error", id: message.id, error: "unavailable" }, 200)
+        }
         if (this.mode === "offline") return this.emit({ type: "error", id: message.id, error: "Remy can't reach its home to check your devices." }, 400)
         return this.emit({ type: "devices", id: message.id, devices: this.devices }, 200)
       case "device.control": {
@@ -920,6 +925,7 @@ export class MockBrain implements Bridge {
         this.emit({ type: "settings", settings: d.settings }, 120)
         return this.emit({ type: "ok", id: message.id }, 120)
       case "tv.forget":
+        if (message.revision !== d.settings.tv?.revision) return this.emit({ type: "error", id: message.id, error: "The paired TV changed. Check it before trying again." }, 160)
         d.settings = { ...d.settings, tv: { on: d.settings.tv?.on ?? false } }
         this.emit({ type: "settings", settings: d.settings }, 160)
         return this.emit({ type: "ok", id: message.id }, 160)

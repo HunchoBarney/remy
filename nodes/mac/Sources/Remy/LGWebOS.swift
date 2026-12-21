@@ -50,14 +50,16 @@ enum LGWebOS {
         try await MainActor.run {
             try Task.checkCancellation()
             guard revision == attempt else { throw LGWebOSError.notPaired }
-            guard Keychain.write(account, encoded) else { throw LGWebOSError.storeFailed }
             let defaults = UserDefaults.standard
-            defaults.set(tv.host, forKey: "tv.host")
-            defaults.set(tv.name, forKey: "tv.name")
-            defaults.set(TVFound.Brand.lg.rawValue, forKey: "tv.brand")
-            defaults.removeObject(forKey: "tv.service")
-            defaults.removeObject(forKey: "tv.mac")
-            invalidate()
+            try TVPairingSlot.replace(defaults) {
+                guard Keychain.write(account, encoded) else { throw LGWebOSError.storeFailed }
+                defaults.set(tv.host, forKey: "tv.host")
+                defaults.set(tv.name, forKey: "tv.name")
+                defaults.set(TVFound.Brand.lg.rawValue, forKey: "tv.brand")
+                defaults.removeObject(forKey: "tv.service")
+                defaults.removeObject(forKey: "tv.mac")
+                invalidate()
+            }
         }
     }
 

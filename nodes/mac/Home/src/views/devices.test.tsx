@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { MotionConfig } from "motion/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound, Outbound, TvSettings } from "@/bridge/types"
+import { TVSetup } from "@/components/tv-setup"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { openDetail, useDetail } from "@/lib/detail"
+import { RemyProvider } from "@/state"
+import { DevicesView } from "./devices"
+import { SettingsView } from "./settings"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+
+const tv = { name: "Den TV", host: "10.0.0.2" }
+const devices = [{ id: "here", name: "Mac", this: true, kind: "mac" as const }]
+const unmounts: (() => void)[] = []
+afterEach(() => {
+  unmounts.splice(0).forEach((dispose) => dispose())
+  openDetail(null)
+  vi.useRealTimers()
+})
+
+function mount(view = <DevicesView />, initialTv?: TvSettings) {
+  let receive: (m: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { receive = l; return () => {} } })
+  const push = (m: Inbound) => act(() => receive(m))
+  const messages = (type: Outbound["type"]) => sent.filter((m) => m.type === type)
+  const settings = (tv: TvSettings) => push({ type: "settings", settings: { hotkey: "", apps: [], tv } })
+  client.start()
+  push({ type: "connection", state: "online" })
+  push({ type: "features", types: ["devices.link", "device.control"] })
+  if (initialTv) settings(initialTv)
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  act(() => root.render(<MotionConfig reducedMotion="always"><TooltipProvider><RemyProvider client={client}>{view}</RemyProvider></TooltipProvider></MotionConfig>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  const click = (label: string, detail = 1) => {
+    const button = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)
+    expect(button, `Missing ${label}: ${el.textContent}`).toBeDefined()
+    act(() => { button!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })) })
+  }
+  return { el, click, messages, push, settings, list: messages("devices.list")[0].id }
+}
+
+describe("Devices", () => {
+  it.each(["Set up…", "Change…", "Forget TV…"])("does not activate %s under the second click of a fast enable", (label) => {
+    function WithSetup() {
+      const detail = useDetail()
+      return <><DevicesView />{detail?.kind === "tv" && <TVSetup onDone={vi.fn()} />}</>
+    }
+    const { click, settings, push, list, messages } = mount(<WithSetup />)
+    push({ type: "devices", id: list, devices: [] })
+    const paired = label === "Set up…" ? undefined : tv
+    settings({ on: false, tv: paired, revision: "A" })
+    click("Turn on TV control")
+    settings({ on: true, tv: paired, revision: "A" })
+    click(label, 2)
+    expect(messages("tv.settings")).toHaveLength(1)
+    expect(messages("tv.scan")).toHaveLength(0)
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    click(label, 0)
+    if (label === "Forget TV…") expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
+    else expect(messages("tv.scan")).toHaveLength(1)
+  })
+
+  it("enables control only on request and waits for settings, not the Mac's immediate ok", () => {
+    const { el, list, push, settings, click, messages } = mount()
+    push({ type: "agenda", items: [] })
+    push({ type: "devices", id: list, devices: [] })
+    settings({ on: false })
+    expect(el.textContent).toContain("TV control is off")
+    expect(messages("tv.settings")).toHaveLength(0)
+    click("Turn on TV control")
+    const change = messages("tv.settings")[0]
+    expect(change).toMatchObject({ on: true })
+    push({ type: "ok", id: change.id })
+    expect(el.textContent).not.toContain("Set up…")
+    expect(messages("tv.scan")).toHaveLength(0)
+    settings({ on: true })
+    expect(el.textContent).toContain("Set up…")
+  })
+
+  it("hides stale playback and keeps the pairing when turned off; only a confirmed Forget removes it", () => {
+    const { el, list, push, settings, click, messages } = mount()
+    push({ type: "agenda", items: [] })
+    push({ type: "devices", id: list, devices: [] })
+    settings({ on: true, tv, revision: "A" })
+    push({ type: "device.state", states: [{ device_id: "tv", playing: { app: "Video", title: "Film" }, can: { playback: true } }] })
+    click("Turn off TV control")
+    expect(messages("tv.settings")).toMatchObject([{ on: false }])
+    settings({ on: false, tv, revision: "A" })
+    expect(el.textContent).toContain(tv.name)
+    expect(el.textContent).not.toMatch(/Playing|Film|Change…/)
+    expect(el.querySelector('[aria-label="Pause Film"]')).toBeNull()
+    click("Forget TV…")
+    click("Cancel")
+    expect(messages("tv.forget")).toHaveLength(0)
+    click("Forget TV…")
+    click("Forget TV")
+    expect(messages("tv.forget")).toMatchObject([{ revision: "A" }])
+    push({ type: "ok", id: messages("tv.forget")[0].id })
+    expect(el.textContent).toContain(tv.name)
+    settings({ on: false })
+    expect(el.textContent).not.toContain(tv.name)
+    expect(messages("tv.settings")).toHaveLength(1)
+  })
+
+  it("never scans on opening a disabled setup or after an unconfirmed enable", () => {
+    vi.useFakeTimers()
+    const { el, click, push, messages, settings } = mount(<TVSetup onDone={vi.fn()} />, { on: false })
+    expect(messages("tv.scan")).toHaveLength(0)
+    click("Turn on TV control")
+    push({ type: "ok", id: messages("tv.settings")[0].id })
+    act(() => vi.advanceTimersByTime(16_000))
+    expect(el.textContent).toContain("This Mac didn’t confirm the change")
+    expect(messages("tv.scan")).toHaveLength(0)
+    settings({ on: true })
+    expect(messages("tv.scan")).toHaveLength(1)
+  })
+
+  it("doesn't rescan or show Retry if the Mac reports control is disabled inside setup", () => {
+    const { el, push, settings, messages } = mount(<TVSetup onDone={vi.fn()} />)
+    settings({ on: true })
+    push({ type: "error", id: messages("tv.scan")[0].id, error: "TV control is off on this Mac." })
+    expect(el.textContent).not.toContain("Retry")
+    expect(el.textContent).toContain("Turn on TV control")
+    expect(messages("tv.settings")).toHaveLength(0)
+    expect(messages("tv.scan")).toHaveLength(1)
+  })
+
+  it("keeps Add usable after a failed read and retries the list independently of the agenda", () => {
+    const { el, click, list, messages, push } = mount()
+    push({ type: "error", id: list, error: "Device list failed" })
+    expect(el.textContent).toContain("Device list failed")
+    expect(el.querySelector('[data-slot="skeleton"]')).toBeNull()
+    click("Add a device")
+    expect(messages("devices.link")).toHaveLength(1)
+    push({ type: "devices.link", id: messages("devices.link")[0].id, error: "rate_limited" })
+    expect(el.textContent).toContain("Too many codes")
+    click("Done")
+    click("Retry")
+    expect(messages("devices.list")).toHaveLength(2)
+    push({ type: "devices", id: messages("devices.list")[1].id, devices })
+    expect(el.textContent).toContain("This Mac")
+    expect(el.textContent).not.toContain("Device list failed")
+  })
+
+  it("requests a code even when the list is still loading", () => {
+    const { click, messages } = mount()
+    click("Add a device")
+    expect(messages("devices.link")).toHaveLength(1)
+  })
+
+  it("doesn't show the old home's delayed code or its devices after sign-out", () => {
+    const { el, list, click, push, messages } = mount()
+    click("Add a device")
+    const id = messages("devices.link")[0].id
+    push({ type: "snapshot.clear" })
+    push({ type: "devices.link", id, code: "ABC123", url: "https://example.invalid/mock" })
+    push({ type: "devices", id: list, devices })
+    expect(el.textContent).not.toContain("ABC-123")
+    expect(el.textContent).not.toContain("This Mac")
+  })
+
+  it("doesn't let a list retry hide the selected local TV", () => {
+    const { el, list, settings, click, push } = mount()
+    settings({ on: false, tv })
+    push({ type: "error", id: list, error: "unavailable" })
+    expect(el.textContent).toContain("Couldn't load your devices.")
+    click("Retry")
+    expect(el.textContent).toContain("Turn on TV control")
+  })
+
+  it("keeps the TV on forget failure and drops a confirmation when the pairing changes", () => {
+    const { el, list, settings, click, push, messages } = mount()
+    push({ type: "devices", id: list, devices: [] })
+    settings({ on: true, tv })
+    expect(el.textContent).not.toContain("Forget TV…")
+    settings({ on: true, tv, revision: "A" })
+    click("Forget TV…")
+    settings({ on: true, tv: { name: "Hall TV", host: tv.host }, revision: "B" })
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(messages("tv.forget")).toHaveLength(0)
+    click("Forget TV…")
+    click("Forget TV")
+    expect(messages("tv.forget")).toMatchObject([{ revision: "B" }])
+    push({ type: "error", id: messages("tv.forget")[0].id, error: "Couldn't forget the TV." })
+    expect(el.textContent).toContain("Couldn't forget the TV.")
+    expect(el.textContent).toContain("Hall TV")
+  })
+
+  it("recovers in Settings from a timed-out read, ignoring the late reply", () => {
+    vi.useFakeTimers()
+    const { el, list, push, messages, click, settings } = mount(<SettingsView section="devices" />)
+    settings({ on: false, tv })
+    act(() => vi.advanceTimersByTime(16_000))
+    click("Retry")
+    push({ type: "devices", id: messages("devices.list")[1].id, devices })
+    push({ type: "devices", id: list, devices: [...devices, { id: "old", name: "Old phone" }] })
+    expect(el.textContent).toContain("Just this Mac")
+    expect(el.textContent).not.toContain("Old phone")
+  })
+})

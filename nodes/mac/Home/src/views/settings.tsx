@@ -67,7 +67,7 @@ function initials(name: string) {
   return (first(words[0] ?? "") + (words.length > 1 ? first(words[words.length - 1]) : "")).toUpperCase() || "?"
 }
 
-function Confirm({ label, title, text, action, onConfirm, destructive = true }: { label: string; title: string; text: string; action: string; onConfirm: () => void; destructive?: boolean }) {
+export function Confirm({ label, title, text, action, onConfirm, destructive = true }: { label: string; title: string; text: string; action: string; onConfirm: () => void; destructive?: boolean }) {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
@@ -75,7 +75,7 @@ function Confirm({ label, title, text, action, onConfirm, destructive = true }: 
       </AlertDialogTrigger>
       <AlertDialogContent size="sm">
         <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogTitle className="line-clamp-3 wrap-anywhere">{title}</AlertDialogTitle>
           <AlertDialogDescription>{text}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -313,11 +313,15 @@ function Apps() {
 
 function Devices({ go }: { go?: (view: View) => void }) {
   const client = useClient()
-  const { devices, settings } = useRemyState()
+  const { devices, settings, errors, writing, connection } = useRemyState()
   const others = devices?.filter((d) => !d.this) ?? []
   return (
     <Group title="Your devices">
-      {devices === null ? (
+      {connection === "offline" ? (
+        <Row label="Can't check your devices while offline"><span /></Row>
+      ) : errors["load-devices"] ? (
+        <div className="px-3.5 pb-2"><InlineError message={errors["load-devices"]} onRetry={() => client.loadDevices()} /></div>
+      ) : devices === null ? (
         <div className="flex items-center px-3.5 py-4"><Skeleton className="h-3 w-48" /></div>
       ) : (
         <Row label={others.length ? devices.length + " devices" : "Just this Mac"} hint={others.length ? devices.map((d) => d.name).join(", ") : "Add your iPhone, a PC or another Mac to ask Remy from there."}>
@@ -325,10 +329,11 @@ function Devices({ go }: { go?: (view: View) => void }) {
         </Row>
       )}
       {settings?.tv && (
-        <Row label="Control my TV" hint={settings.tv.tv ? settings.tv.tv.name + " is set up in Devices." : "Set up your TV in Devices."}>
-          <Switch checked={settings.tv.on} onCheckedChange={(on) => client.send({ type: "tv.settings", on }, "settings")} aria-label="Control my TV" />
+        <Row label="Control my TV" hint={settings.tv.tv ? `Turning this off keeps ${settings.tv.tv.name} paired.` + (settings.tv.revision ? " To remove it, choose Forget TV in Devices." : "") : "Set up your TV in Devices."}>
+          <Switch checked={settings.tv.on} disabled={writing["tv-control"]} onCheckedChange={(on) => client.changeTv(on)} aria-label="Control my TV" />
         </Row>
       )}
+      <InlineError message={errors["tv-control"]} onDismiss={() => client.clearError("tv-control")} />
     </Group>
   )
 }

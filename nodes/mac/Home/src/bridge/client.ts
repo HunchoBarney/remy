@@ -183,6 +183,7 @@ export class RemyClient {
   private browsing?: string
   private scanAsk?: string
   private tvAsk?: string
+  private tvChange?: { id: string; value: boolean | "forget" }
   private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
@@ -307,6 +308,9 @@ export class RemyClient {
     this.taskParts = {}
     this.calParts = {}
     this.onFreshFeed = []
+    this.cancelReads("load-devices", "device-link")
+    this.linking = undefined
+    this.set({ deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link") })
     this.set({ feed: [], partial: [], suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {}, loaded: { ...this.state.loaded, feed: false, tasks: false, apps: false } })
   }
 
@@ -327,8 +331,16 @@ export class RemyClient {
 
   /** Asks for a fresh code to add a device with; the answer replaces the last one. */
   linkDevice() {
+    if (this.state.connection !== "online" || !this.state.features.includes("devices.link")) return
+    if (this.linking && this.pending.has(this.linking)) return
     this.set({ deviceCode: null })
-    this.linking = this.send({ type: "devices.link" }, "devices")
+    this.linking = "device-link-" + nextId()
+    this.send({ type: "devices.link", id: this.linking }, "device-link")
+  }
+
+  loadDevices() {
+    this.cancelReads("load-devices")
+    this.send({ type: "devices.list", id: "devices-list-" + nextId() }, "load-devices")
   }
 
   refreshFeed() {
@@ -518,6 +530,7 @@ export class RemyClient {
           this.feedDetailPreviews.delete(id)
           if (!this.pending.delete(id)) return
           this.release(target)
+          if (target === "tv-control") return this.fail(target, "This Mac didn’t confirm the change. Check TV settings before trying again.")
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
           const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
@@ -657,6 +670,13 @@ export class RemyClient {
     this.send({ type: "apps.catalog", id: this.browsing, query: query.trim() || undefined, category: category || undefined, ready: true, cursor: more ? c?.next : undefined, limit: 60 }, "catalog")
   }
 
+  changeTv(value: boolean | { forget: string }) {
+    if (this.state.writing["tv-control"]) return
+    const id = nextId()
+    this.tvChange = { id, value: typeof value === "boolean" ? value : "forget" }
+    this.once(typeof value === "boolean" ? { type: "tv.settings", id, on: value } : { type: "tv.forget", id, revision: value.forget }, "tv-control")
+  }
+
   /** Browses the network for Fire TVs; the native side streams what it finds for about 4 s. */
   scanTv() {
     this.set({ tv: { found: [], scanning: true, pairing: null } })
@@ -728,6 +748,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     if (message.type === "tv.found" || message.type === "tv.pairing") {
       if (!this.tvAsk || message.id !== this.tvAsk) return
       this.pending.delete(message.id)
@@ -754,7 +775,7 @@ export class RemyClient {
             this.loadMemory()
             this.cancelReads("load-feed")
             this.loadApps()
-            this.send({ type: "devices.list" })
+            this.loadDevices()
             this.refreshFeed()
             this.send({ type: "suggestions.get", shape: 2 })
             this.scanStatus()
@@ -770,6 +791,7 @@ export class RemyClient {
           if (target) errors[target] = "Lost the connection to Remy's servers. Try again when it reconnects."
           this.pending.delete(id)
         }
+        this.cancelReads("load-devices", "device-link")
         this.billingPending.clear()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar")
         this.historyUpdates = undefined
@@ -934,8 +956,19 @@ export class RemyClient {
         const { catalog: _cleared, ...errors } = s.errors
         return this.set({ errors, catalog: { ...s.catalog, apps: [...s.catalog.apps, ...list(message.apps, [])], total: message.total, next: message.next, categories: message.categories ?? s.catalog.categories, loading: false } })
       }
-      case "settings":
-        return this.set({ settings: message.settings })
+      case "settings": {
+        const tv = message.settings.tv
+        const change = this.tvChange
+        if (change && tv && (change.value === "forget" ? !tv.tv : tv.on === change.value)) {
+          this.pending.delete(change.id)
+          this.tvChange = undefined
+          this.release("tv-control")
+          this.clearError("tv-control")
+        }
+        const { tv: previous, ...others } = s.deviceStates
+        const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
+        return this.set({ settings: message.settings, ...(reset ? { deviceStates: others } : {}) })
+      }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
       case "tv.pairing": {
@@ -986,7 +1019,10 @@ export class RemyClient {
         return this.set({ deviceStates: { ...s.deviceStates, ...Object.fromEntries(message.states.map((x) => [x.device_id, x])) } })
       case "devices":
         if (message.id) this.pending.delete(message.id)
-        return this.set({ devices: list(message.devices, s.devices ?? []) })
+        if (!Array.isArray(message.devices)) return this.fail("load-devices", "Couldn't read your devices.")
+        this.cancelReads("load-devices")
+        this.clearError("load-devices")
+        return this.set({ devices: message.devices })
       case "devices.link":
         this.pending.delete(message.id)
         if (message.id !== this.linking) return
@@ -1034,6 +1070,7 @@ export class RemyClient {
         return this.set({ weather })
       }
       case "ok": {
+        if (message.id === this.tvChange?.id) return
         if (message.id && message.id === this.scanAsk) {
           this.scanAsk = undefined
           return this.set({ scan: null })
@@ -1048,6 +1085,9 @@ export class RemyClient {
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
+        if (target === "tv" && message.error === "TV control is off on this Mac." && s.settings?.tv) {
+          this.set({ settings: { ...s.settings, tv: { ...s.settings.tv, on: false } } })
+        }
         const detailPreview = this.feedDetailPreviews.get(message.id)
         this.pending.delete(message.id)
         this.billingPending.delete(message.id)
@@ -1064,6 +1104,7 @@ export class RemyClient {
           const { [target.slice("task-help-".length)]: _stale, ...errands } = this.state.errands
           this.set({ errands })
         }
+        if (target === "load-devices" && message.error === "unavailable") return this.fail(target, "Couldn't load your devices.")
         return this.fail(target, message.error || "Remy's servers didn't say why that failed. Try again in a minute.")
       }
     }
