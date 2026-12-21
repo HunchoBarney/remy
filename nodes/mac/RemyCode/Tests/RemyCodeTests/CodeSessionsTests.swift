@@ -169,6 +169,55 @@ private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) asy
     #expect(await sessions.close())
 }
 
+@Test(.timeLimit(.minutes(1))) func signOutWhileConfirmingCannotAuthorizeAnotherTurn() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let other = try Fixture()
+    defer { try? FileManager.default.removeItem(at: other.directory) }
+    let confirmation = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Bool>.makeStream()
+    let folders = AsyncStream<URL>.makeStream()
+    folders.continuation.yield(trial.project)
+    folders.continuation.yield(other.project)
+    folders.continuation.finish()
+    let runners = AsyncStream<FixtureRunner>.makeStream()
+    var launched = runners.stream.makeAsyncIterator()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready, pick: {
+        await folders.stream.first(where: { _ in true })
+    }, confirm: { _ in
+        confirmation.continuation.yield()
+        return await release.stream.first(where: { _ in true }) ?? false
+    }, makeRunner: {
+        let runner = FixtureRunner()
+        runners.continuation.yield(runner)
+        return runner
+    })
+    let first = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: first.revision))
+    let id = try #require(picked.folders.first?.id)
+    let otherId = try #require(picked.folders.last?.id)
+    try await sessions.perform(request(["type": "send", "folderId": id, "text": "Test"], revision: picked.revision))
+    let runner = try #require(await launched.next())
+    let running = try await waitFor(.running, in: sessions)
+    let task = try #require(running.threads.first)
+    await runner.emit(.approval(.init(id: "request", command: "test", changes: nil, cwd: "/copy", reason: nil)))
+    let waiting = try await waitFor(.waiting, in: sessions)
+    let answer = try request(["type": "answer", "threadId": task.id, "approvalId": "request", "allow": true],
+                             revision: waiting.revision, turnId: task.turnId)
+    let response = Task { try await sessions.perform(answer) }
+    _ = await confirmation.stream.first(where: { _ in true })
+    try await sessions.perform(request(["type": "send", "folderId": otherId, "text": "Second"], revision: waiting.revision))
+    let second = try #require(await launched.next())
+    await second.emit(.finished(.authenticationRequired))
+    _ = await sessions.updates.first(where: { $0.codex == .signedOut })
+    release.continuation.yield(true)
+    release.continuation.finish()
+    await #expect(throws: CodeError.stale) { try await response.value }
+    await #expect(throws: CodeError.stale) { try await sessions.perform(answer) }
+    #expect(await runner.answers.isEmpty)
+    #expect(await sessions.close())
+}
+
 @Test func cancelledNativeConsentNeverElevatesOrAnswers() async throws {
     let trial = try Fixture()
     defer { try? FileManager.default.removeItem(at: trial.directory) }

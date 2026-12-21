@@ -155,6 +155,7 @@ public actor CodeSessions {
                 snapshot.threads[index].branch = workspace.branch
                 try store.save(.init(id: sessionId, folderId: folderId, workspace: workspace,
                                      providerId: session?.providerId, status: .starting, turnId: turnId))
+                guard !snapshot.offline, snapshot.codex == .ready else { throw CodeError.unavailable }
                 let runner = try makeRunner()
                 turns[sessionId]?.runner = runner
                 let prompt = text + (context.map { "\n\nSelected context:\n" + $0 } ?? "")
@@ -217,13 +218,15 @@ public actor CodeSessions {
     }
 
     private func answer(_ id: String, turnId: String?, approvalId: String, allow: Bool) async throws {
-        guard !snapshot.offline, let turn = turns[id], !turn.answering, turn.id == turnId,
+        guard !snapshot.offline, !allow || snapshot.codex == .ready,
+              let turn = turns[id], !turn.answering, turn.id == turnId,
               let runner = turn.runner, let i = position(id), let approval = snapshot.threads[i].approval,
               approval.id == approvalId, turn.requests.first?.id == approvalId else { throw CodeError.stale }
         turns[id]?.answering = true
         defer { if turns[id]?.id == turn.id { turns[id]?.answering = false } }
         if allow, !(await confirm(approval.detail)) { throw CodeError.cancelled }
-        guard !closed, turns[id]?.id == turn.id, turns[id]?.requests.first?.id == approvalId else {
+        guard !closed, !snapshot.offline, !allow || snapshot.codex == .ready,
+              turns[id]?.id == turn.id, turns[id]?.requests.first?.id == approvalId else {
             throw CodeError.stale
         }
         handle(.resolved(approvalId), for: id)
