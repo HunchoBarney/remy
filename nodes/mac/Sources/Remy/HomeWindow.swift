@@ -299,7 +299,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     private func stopCode() -> (@MainActor () async -> Bool)? {
-        codeHost.installed ? { [codeHost] in await codeHost.shutdown() } : nil
+        guard codeHost.installed else { return nil }
+        let host = codeHost
+        return { await host.shutdown() }
     }
 
     func closeBeforeRemoval(_ remove: @escaping @MainActor () -> Void) {
