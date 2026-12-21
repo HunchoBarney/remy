@@ -26,6 +26,7 @@ async function open(id = "mac:work") {
   let receive!: (m: Inbound) => void
   const client = new RemyClient({ send: m => sent.push(m), subscribe: fn => { receive = fn; return () => {} } })
   client.start()
+  receive({ type: "settings", settings: { epoch: "initial", hotkey: "", apps: [] } })
   receive({ type: "connection", state: "online" })
   const source = { id, name: "Studio", source: id.split(":")[0], writable: true, shown: true, color: "#507EEC" }
   const read = sent.find(m => m.type === "calendar.get")!
@@ -91,6 +92,30 @@ it.each(["mac:work", "remy"])("offers only the verified create's Undo for %s", a
   expect(toast.success).toHaveBeenCalledTimes(1)
   await reply({ type: "undone", id: undo.id, undone: ["created"], failed: [] })
   expect(toast.success).toHaveBeenLastCalledWith("Event removed")
+})
+
+it("does not show an old account's event or Undo when its create reply arrives late", async () => {
+  const { enter, confirm, creates, reply } = await open()
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  expect(creates()[0].epoch).toBe("initial")
+  await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
+  await reply({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true, activity: "old" } })
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!.value).toBe("")
+})
+
+it("refuses an old Undo after switching accounts", async () => {
+  const { enter, confirm, creates, reply, sent } = await open("remy")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await reply({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true, activity: "old" } })
+  const action = vi.mocked(toast.success).mock.calls[0][1]!.action
+  if (!action || typeof action !== "object" || !("onClick" in action)) throw new Error("Missing Undo action")
+  await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
+  act(() => { Reflect.apply(action.onClick, action, []) })
+  expect(sent.some(m => m.type === "activity.undo" || m.type === "undo")).toBe(false)
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Calendar changed"))
 })
 
 it.each(["refused", "unverified", "existing", "timeout"])("never claims creation or offers Undo when %s", async outcome => {
