@@ -63,6 +63,10 @@ export const say = (text: string) => `<Say voice="${SAY_VOICE}">${xml(text)}</Sa
 export const twiml = (...parts: string[]) => `<?xml version="1.0" encoding="UTF-8"?><Response>${parts.join("")}</Response>`;
 export const reject = (reason: "rejected" | "busy" = "rejected") => twiml(`<Reject reason="${reason}"/>`);
 export const hangup = (text?: string) => twiml(text ? say(text) : "", "<Hangup/>");
+export const pause = (seconds: number) => `<Pause length="${seconds}"/>`;
+/** Says `text` and waits for one key, twice; voicemail never presses one, so nothing after this reaches it. */
+export const pressKey = (text: string, then: string) =>
+  `<Gather input="dtmf" numDigits="1" timeout="6" method="POST" action="${xml(then)}">${say(text)}<Pause length="4"/>${say(text)}</Gather><Hangup/>`;
 /** Joins the call to Remy's audio, and asks `after` what to do when that ends. */
 export const connect = (stream: string, ticket: string, after: string) =>
   `<Connect><Stream url="${xml(stream)}"><Parameter name="ticket" value="${xml(ticket)}"/></Stream></Connect><Redirect method="POST">${xml(after)}</Redirect>`;
@@ -91,10 +95,14 @@ export class Twilio {
   }
 
   private async request(path: string, body?: Record<string, string | string[]>): Promise<any> {
-    const { sid, authToken, key, api } = this.account;
+    return this.ask(`${this.account.api}/2010-04-01/Accounts/${this.account.sid}${path}`, body);
+  }
+
+  private async ask(url: string, body?: Record<string, string | string[]>): Promise<any> {
+    const { sid, authToken, key } = this.account;
     const form = new URLSearchParams();
     for (const [name, value] of Object.entries(body ?? {})) for (const one of [value].flat()) form.append(name, one);
-    const reply = await this.send(`${api}/2010-04-01/Accounts/${sid}${path}`, {
+    const reply = await this.send(url, {
       method: body ? "POST" : "GET",
       headers: { authorization: `Basic ${btoa(key ? `${key.sid}:${key.secret}` : `${sid}:${authToken}`)}`, ...(body ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
       ...(body ? { body: form.toString() } : {}),
@@ -123,6 +131,13 @@ export class Twilio {
       if (error instanceof TwilioError && error.status === 404) return undefined;
       throw error;
     }
+  }
+
+  /** What kind of line this is, such as landline or mobile, when it's a US number Twilio knows. Costs under a cent. */
+  async lineType(number: string): Promise<string | undefined> {
+    const found = await this.ask(`https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(number)}?Fields=line_type_intelligence`);
+    const type = found?.line_type_intelligence?.type;
+    return found?.valid === true && found.country_code === "US" && typeof type === "string" ? type : undefined;
   }
 
   /** Ends a call. One that is already over is fine. */

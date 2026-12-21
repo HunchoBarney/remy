@@ -1,0 +1,353 @@
+import { z } from "zod";
+import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport } from "../core-contract.ts";
+import { type Changed, CoreError, type CoreStore } from "./store.ts";
+import { ACTIVE, BRAIN_RUNNER, isActive, type Work } from "./work.ts";
+
+export const RUNNER = "runner.v1";
+/** How deep runs may start runs: a lead, its helpers and theirs. */
+export const MAX_DEPTH = 3;
+const MAX_REPORTS = 200;
+const FETCH_MS = 15_000;
+
+const key = z.string().regex(/^[\w.-]{1,36}$/);
+const name = z.string().min(1).max(80);
+const line = z.string().trim().min(1).max(500);
+const count = z.number().nonnegative();
+const on = z.literal(true);
+const reports = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional() }),
+  z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
+  z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
+  z.object({
+    type: z.literal("request"), key, kind: z.enum(["approval", "question"]), title: line, expires_at: count.optional(),
+    details: z.array(z.object({ label: line, value: z.string().max(8000) })).max(20).optional(),
+    questions: z.array(z.object({ id: key, text: line, options: z.array(line).min(1).max(20).optional(), several: on.optional(), open: on.optional() })).min(1).max(10).optional(),
+  }),
+  z.object({ type: z.literal("request.closed"), key }),
+  z.object({
+    type: z.literal("result"), key, result: z.object({
+      kind: z.enum(["draft", "diff", "pull_request", "file", "call", "note"]), title: line, summary: z.string().max(8000).optional(), full: on.optional(),
+      url: z.url({ protocol: /^https$/ }).max(2000).optional(), stats: z.object({ files: count, added: count, removed: count }).optional(),
+      pull_request: z.object({
+        state: z.enum(["draft", "open", "merged", "closed"]).optional(), checks: z.enum(["pending", "passing", "failing"]).optional(), head: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
+      }).optional(),
+    }),
+  }),
+  z.object({ type: z.literal("workspace"), id: line, repo: line.optional(), branch: line.optional(), base: line.optional() }),
+  z.object({ type: z.literal("usage"), usage: z.object({ input: count, output: count, cached: count.optional(), cents: count.optional() }) }),
+]) satisfies z.ZodType<RunnerReport>;
+
+const inbound = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
+    folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
+    runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
+  }),
+  z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional() }),
+  z.object({
+    type: z.literal("runner.begin"), run: z.string().regex(/^run_[0-9a-f-]{36}$/), thread: z.string().regex(/^thr_[0-9a-f-]{36}$/), parent: name.optional(), title: line, reason: line.optional(),
+    by: z.enum(["me", "agent"]).optional(), text: z.string().min(1).max(64_000).optional(), folder: line.optional(), access: z.enum(["read", "write"]).optional(),
+    model: name.optional(), effort: z.enum(["low", "medium", "high"]).optional(),
+  }),
+  z.object({ type: z.literal("runner.report"), run: name, seq: z.number().int().positive(), reports: z.array(z.unknown()).min(1).max(MAX_REPORTS) }),
+  z.object({ type: z.literal("runner.live"), run: name, step: line.optional(), text: z.string().max(16_000).optional() }),
+  z.object({ type: z.literal("runner.part"), fetch: name, text: z.string().optional(), next: count.optional(), error: line.optional() }),
+]);
+/** What a runner may send, with each report still unread: one bad report must not hold up the rest. */
+type Sent = Exclude<RunnerInbound, { type: "runner.report" }> | { type: "runner.report"; run: string; seq: number; reports: unknown[] };
+
+/** The devices that run things, by runner id. */
+export interface Devices {
+  online(): Iterable<string>;
+  /** False when it couldn't be sent. */
+  send(runner: string, message: RunnerOutbound): boolean;
+}
+interface Hub {
+  store: CoreStore;
+  devices: Devices;
+  change<T>(run: (work: Work) => T): Changed & { value: T };
+  live(message: { log: string; run: string; step?: string; text?: string }): void;
+}
+
+/**
+ * The brain's end of the runner protocol (docs/core-protocol.md). A command stays in storage until its device accepts
+ * it and a report counts once, by its number, so either side can disappear at any moment and pick up where it was.
+ */
+export class Runners {
+  /** The last command sent to each device on its present connection. */
+  private readonly sent = new Map<string, number>();
+  /** Runs each device began while it was away and hasn't told us about yet, with their threads: nothing else starts there. */
+  private readonly began = new Map<string, Map<string, string>>();
+  private readonly fetches = new Map<string, { runner: string; done(part: { text?: string; next?: number; error?: string }): void }>();
+
+  constructor(private readonly hub: Hub) {}
+
+  /** After a restart: a device whose socket is gone is offline, and one still connected says what it holds. */
+  restore(): void {
+    const online = new Set(this.hub.devices.online());
+    for (const { id } of this.devices()) if (online.has(id)) this.hub.devices.send(id, { type: "runner.ask" }); else this.gone(id);
+  }
+
+  private devices(): Runner[] {
+    return this.hub.store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.online);
+  }
+
+  handle(runner: string, kind: Runner["kind"], raw: unknown): void {
+    const parsed = inbound.safeParse(raw);
+    if (!parsed.success) return void console.warn(JSON.stringify({ event: "runner_message_invalid", type: String((raw as { type?: unknown } | null)?.type).slice(0, 40) }));
+    const message = parsed.data as Sent;
+    switch (message.type) {
+      case "runner.hello": return this.hello(runner, kind, message);
+      case "runner.accept": return this.accept(runner, message);
+      case "runner.begin": return this.begin(runner, message);
+      case "runner.report": return this.report(runner, message);
+      case "runner.live": {
+        const run = this.hub.store.get("run", message.run);
+        if (run && run.runner === runner && isActive(run)) this.hub.live({ log: run.thread, run: run.id, step: message.step, text: message.text });
+        return;
+      }
+      case "runner.part": {
+        const fetch = this.fetches.get(message.fetch);
+        if (fetch?.runner === runner) fetch.done({ text: message.text, next: message.next, error: message.error });
+        return;
+      }
+    }
+  }
+
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, runs }: Extract<Sent, { type: "runner.hello" }>): void {
+    const { store, devices } = this.hub;
+    const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
+    this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
+    this.hub.change((work) => {
+      const about = { kind, name, engines, parallel, folders, online: true, seen_at: store.now };
+      const known = store.get("runner", runner);
+      if (known) store.set("runner", known, about);
+      else store.add("runner", { id: runner, ...about });
+      for (const run of work.activeRuns()) {
+        if (run.runner !== runner || !run.sent) continue;
+        const waiting = store.ordersFor(run.id);
+        if (held.has(run.id)) {
+          if (run.lost) store.set("run", run, { lost: undefined });
+        } else if (!waiting.some((command) => command.op === "start" || command.op === "stop")) {
+          work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
+        }
+      }
+      for (const [id, active] of held) {
+        const run = store.get("run", id);
+        const wanted = run && run.runner === runner && isActive(run) && !run.stopping;
+        if (active && !wanted && !store.ordersFor(id).some((command) => command.op === "stop")) store.order(runner, { command: crypto.randomUUID(), run: id, op: "stop" });
+      }
+    });
+    const orders = store.orders(runner);
+    this.sent.set(runner, orders.at(-1)?.n ?? 0);
+    devices.send(runner, { type: "runner.ready", runner, commands: orders.map(({ command }) => command), acked: Object.fromEntries([...held.keys()].map((id) => [id, store.reported(id)])) });
+  }
+
+  /** A device's connection ended. Its work goes on there, so its runs keep their state and are marked `lost`. */
+  gone(runner: string): void {
+    const { store } = this.hub;
+    this.sent.delete(runner);
+    this.began.delete(runner);
+    for (const fetch of this.fetches.values()) if (fetch.runner === runner) fetch.done({ error: "That device went offline." });
+    const known = store.get("runner", runner);
+    if (!known?.online) return;
+    this.hub.change((work) => {
+      store.set("runner", known, { online: false, seen_at: store.now });
+      for (const run of work.activeRuns()) if (run.runner === runner && run.sent && !run.lost) store.set("run", run, { lost: true });
+    });
+  }
+
+  private accept(runner: string, { command: id, waiting, error }: Extract<Sent, { type: "runner.accept" }>): void {
+    const { store } = this.hub;
+    this.hub.change((work) => {
+      const command = store.accepted(runner, id);
+      const run = command && store.get("run", command.run);
+      if (!run) return;
+      if (error === undefined) {
+        if (command.op === "start" && waiting && run.state === "queued") store.set("run", run, { reason: waiting });
+        return;
+      }
+      if (command.op === "start") work.moveRun(run.id, "failed", { reason: error });
+      else if (command.op === "stop") store.set("run", run, { reason: error });
+      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: true });
+      else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
+    });
+  }
+
+  private begin(runner: string, message: Extract<Sent, { type: "runner.begin" }>): void {
+    const { run: id, thread, parent, title, reason, text } = message;
+    const his = message.by === "me" && !parent;
+    const { store, devices } = this.hub;
+    this.began.get(runner)?.delete(id);
+    const known = store.get("run", id);
+    if (known?.runner === runner) return void devices.send(runner, { type: "runner.ack", run: id, seq: store.reported(id) });
+    try {
+      this.hub.change((work) => {
+        const above = parent ? store.need("run", parent) : undefined;
+        const refuse = () => { throw new CoreError("refused", "That work may not start."); };
+        if (known || (above && (above.runner !== runner || !isActive(above) || above.stopping || above.depth + 1 > MAX_DEPTH))) refuse();
+        const place = store.get("thread", thread);
+        if (his) {
+          if (place && ![place.runner, place.workspace?.runner].includes(runner)) refuse();
+          const { model, effort, access } = message;
+          if (place?.archived) store.set("thread", place, { archived: undefined });
+          else if (!place) {
+            const project = store.all("project").find(({ folders }) => folders.some((folder) => folder.runner === runner && folder.folder === message.folder));
+            work.createThread({ id: thread, title, project: project?.id, runner, model, effort, read_only: access === "read" || undefined });
+          }
+          if (text) work.say(thread, text, "me");
+          work.startRun(thread, { title, text, runner, begun: id, access });
+          return;
+        }
+        if (!place) {
+          if (!above) refuse();
+          const from = store.need("thread", above!.thread);
+          work.createThread({ id: thread, title, agent: above!.agent, project: from.project, parent: from.id, runner, read_only: from.read_only });
+        } else if (above ? place.id !== above.thread && place.parent !== above.thread : place.workspace?.runner !== runner || place.state === "stopped" || place.archived) refuse();
+        if (work.activeRuns(thread).some((other) => other.sent && other.runner !== runner)) refuse();
+        const run = work.startRun(thread, { title, parent, runner, begun: id, agent: above?.agent, issue: above?.issue });
+        if (reason) store.set("run", run, { reason });
+      });
+      devices.send(runner, { type: "runner.ack", run: id, seq: 0 });
+    } catch (error) {
+      if (!(error instanceof CoreError)) throw error;
+      this.hub.change(() => store.order(runner, { command: crypto.randomUUID(), run: id, op: "stop" }));
+      this.settle();
+    }
+  }
+
+  private report(runner: string, { run: id, seq, reports: sent }: Extract<Sent, { type: "runner.report" }>): void {
+    const { store, devices } = this.hub;
+    const run = store.get("run", id);
+    const ack = (seq: number) => void devices.send(runner, { type: "runner.ack", run: id, seq });
+    if (run?.runner !== runner) return ack(seq + sent.length - 1);
+    const last = store.reported(id);
+    const fresh = seq > last + 1 ? [] : sent.slice(last + 1 - seq);
+    if (!fresh.length) return ack(last);
+    this.hub.change((work) => {
+      for (const raw of fresh) {
+        const parsed = reports.safeParse(raw);
+        if (parsed.success) this.apply(work, store.need("run", id), parsed.data);
+        else this.unread(work, run, raw);
+      }
+      store.setReported(id, last + fresh.length);
+    });
+    ack(last + fresh.length);
+  }
+
+  /** A report the brain can't read is passed over, but its run is never left waiting for an answer nobody will be asked for. */
+  private unread(work: Work, run: Run, raw: unknown): void {
+    const { type, key: asked } = (raw ?? {}) as { type?: unknown; key?: unknown };
+    console.warn(JSON.stringify({ event: "runner_report_invalid", type: String(type).slice(0, 40) }));
+    if (type === "state") work.moveRun(run.id, "failed", { reason: "Remy couldn't read how this ended. Update Remy on that device." });
+    else if (type === "request" && key.safeParse(asked).success && isActive(run)) this.decline(work, run, String(asked), "Remy couldn't read what it asked, so the answer was no.");
+  }
+
+  private decline(work: Work, run: Run, asked: string, why: string): void {
+    work.decline(run, asked);
+    this.hub.store.append(run.thread, { type: "step", step: asked, title: why, state: "failed" }, run.id);
+  }
+
+  private apply(work: Work, run: Run, report: RunnerReport): void {
+    const { store } = this.hub;
+    /** What a finished run may still say: how its pull request is doing, and what it used. */
+    if (!isActive(run) && !["result", "workspace", "usage"].includes(report.type)) return;
+    switch (report.type) {
+      case "state":
+        if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
+        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason });
+        return;
+      case "message": return work.say(run.thread, report.text, report.from ?? "agent", run);
+      case "step": {
+        const { type, key, ...step } = report;
+        return void store.append(run.thread, { type, step: key, ...step }, run.id);
+      }
+      case "request": {
+        const { type: _, key, ...request } = report;
+        const id = `${run.id}:${key}`;
+        if (run.stopping || store.get("request", id)) return;
+        if ((request.kind === "question") !== Boolean(request.questions)) return this.decline(work, run, key, "It asked nothing Remy could show, so the answer was no.");
+        if (run.state === "queued") work.moveRun(run.id, "running");
+        return void work.ask({ ...request, id, run: run.id });
+      }
+      case "request.closed": return work.withdraw(`${run.id}:${report.key}`);
+      case "result": {
+        const id = `${run.id}:${report.key}`;
+        const known = store.get("result", id);
+        const { url, title, pull_request } = report.result;
+        if (known) store.set("result", known, { ...report.result, pull_request: pull_request && { ...known.pull_request, ...pull_request } });
+        else {
+          store.add("result", { ...report.result, id, run: run.id, thread: run.thread });
+          store.append(run.thread, { type: "result", result: id }, run.id);
+        }
+        if (report.result.kind === "pull_request" && url && run.issue && store.get("issue", run.issue)) {
+          work.link(run.issue, { kind: "pull_request", url, title, ...(pull_request as PullRequest | undefined) });
+        }
+        return;
+      }
+      case "workspace": {
+        const { type: _, ...workspace } = report;
+        if (store.all("run", { thread: run.thread }).some((other) => other.runner !== run.runner && other.started_at && other.created_at > run.created_at)) return;
+        return void store.set("thread", store.need("thread", run.thread), { workspace: { runner: run.runner!, ...workspace } });
+      }
+      case "usage": return void store.set("run", run, { usage: report.usage });
+    }
+  }
+
+  /** After a change: starts what can start and sends each device what it hasn't been sent. */
+  settle(): void {
+    const { store, devices } = this.hub;
+    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && run.runner !== BRAIN_RUNNER).reverse();
+    if (queued.length) {
+      const active = store.all("run", { state: ACTIVE });
+      const busy = new Map<string, number>();
+      const threads = new Set<string>();
+      for (const run of active) if (run.sent) {
+        busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
+        threads.add(run.thread);
+      }
+      for (const [runner, began] of this.began) {
+        busy.set(runner, (busy.get(runner) ?? 0) + began.size);
+        for (const thread of began.values()) threads.add(thread);
+      }
+      const plans = queued.map((run) => {
+        const runner = store.get("runner", run.runner!);
+        const taken = busy.get(run.runner!) ?? 0;
+        const agent = store.need("agent", run.agent);
+        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : !runner ? "Waiting for a device to run it."
+          : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel ? `Waiting for other work on ${runner.name} to finish.` : undefined;
+        threads.add(run.thread);
+        if (!wait) busy.set(run.runner!, taken + 1);
+        return { run, wait };
+      }).filter(({ run, wait }) => !wait || wait !== run.reason);
+      if (plans.length) this.hub.change((work) => {
+        for (const { run, wait } of plans) if (wait) store.set("run", run, { reason: wait }); else work.dispatch(run);
+      });
+    }
+    for (const [runner, last] of this.sent) {
+      for (const { n, command } of store.orders(runner, last)) {
+        if (!devices.send(runner, { type: "runner.command", command })) break;
+        this.sent.set(runner, n);
+      }
+    }
+  }
+
+  /** One part of a result its runner keeps. */
+  fetch(result: string, offset: number): Promise<{ text?: string; next?: number; error?: string }> {
+    const { store, devices } = this.hub;
+    const run = store.get("run", store.need("result", result).run ?? "");
+    const runner = run?.runner && store.get("runner", run.runner);
+    if (!run || !runner || !runner.online) return Promise.resolve({ error: `${runner ? runner.name : "The device that has this"} is offline. Open it there to see this.` });
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => done({ error: `${runner.name} didn't answer. Try again.` }), FETCH_MS);
+      const done = (part: { text?: string; next?: number; error?: string }) => {
+        clearTimeout(timer);
+        this.fetches.delete(id);
+        resolve(part);
+      };
+      this.fetches.set(id, { runner: runner.id, done });
+      if (!devices.send(runner.id, { type: "runner.fetch", fetch: id, run: run.id, key: result.slice(run.id.length + 1), offset })) done({ error: `${runner.name} is offline.` });
+    });
+  }
+}

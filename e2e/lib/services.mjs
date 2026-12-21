@@ -1,0 +1,207 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { ME, SLACK, makeWorld } from "./life.mjs"
+
+const NAMES = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub", spotify: "Spotify", googledrive: "Google Drive", todoist: "Todoist", asana: "Asana", outlook: "Outlook", figma: "Figma", discord: "Discord" }
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
+
+/** `file`: where the accounts and everything in them are kept, so a rig started again on the same folder finds them as they were left. */
+export async function makeServices({ model, file, now = Date.now(), mailbox, log = () => {} }) {
+  const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
+  now = kept?.now ?? now
+  const { world, CATALOG } = await makeWorld(now, mailbox)
+  if (kept) {
+    Object.assign(world, kept.world)
+    for (const [box, label] of [["inbox", "INBOX"], ["spam", "SPAM"]]) world.gmail[box] = world.gmail.all.filter((one) => one.labelIds.includes(label))
+  }
+  const rows = kept?.rows ?? []
+  const links = new Map(kept?.links)
+  const calls = []
+  const faults = []
+  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], brainURL: "" }
+  let made = kept?.made ?? 0
+
+  const persona = (text) => text.replaceAll("karan@example.com", ME.email).replaceAll("Karanvir", "Sam").replaceAll("Karan ", "Sam ")
+  const active = (user, app) => rows.find((row) => row.user_id === user && row.toolkit.slug === app && row.status === "ACTIVE")
+  const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
+  const deliver = (to, subject, body, threadId) => {
+    const messageId = "19sent" + (++made).toString(16).padStart(6, "0")
+    const at = Date.now()
+    world.gmail.all.unshift({ messageId, threadId: threadId ?? messageId, sender: ME.name + " <" + ME.email + ">", to, subject, labelIds: ["SENT"], messageTimestamp: new Date(at).toISOString(), at, body, from: ME.email, curated: true })
+    state.outbox.push({ to, subject, body, threadId, at })
+    return { id: messageId, threadId: threadId ?? messageId, labelIds: ["SENT"] }
+  }
+
+  /** A new email arriving now. */
+  state.deliver = ({ from, subject, body, labels = ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"] }) => {
+    const messageId = "19new" + (++made).toString(16).padStart(6, "0")
+    const at = Date.now()
+    const one = { messageId, threadId: messageId, sender: from, to: ME.email, subject, labelIds: labels, messageTimestamp: new Date(at).toISOString(), at, body, from: /<([^>]+)>/.exec(from)?.[1] ?? from, curated: true }
+    world.gmail.all.unshift(one)
+    world.gmail.inbox.unshift(one)
+    changed()
+    return one
+  }
+
+  const said = kept?.said ?? []
+  const slackIn = (channel) => [...SLACK.filter(([, , , id]) => id === channel).map(([hours, who, , , text]) => ({ type: "message", user: "U0" + who.toUpperCase(), text, ts: ((now - hours * 3_600_000) / 1000).toFixed(6) })), ...said.filter((one) => one.channel === channel)].sort((a, b) => b.ts - a.ts)
+
+  const own = {
+    SLACK_WHO_AM_I: () => ({ data: { user_id: "U0ME", user: "sam" } }),
+    SLACK_SEARCH_MESSAGES: ({ query = "" }) => {
+      const words = query.toLowerCase().replace("<@u0me>", "").split(/\s+/).filter((word) => word && !word.includes(":"))
+      const matches = SLACK.filter(([, , , , text]) => words.every((word) => text.toLowerCase().includes(word)))
+        .map(([hours, who, channel, id, text]) => ({ ts: ((now - hours * 3_600_000) / 1000).toFixed(6), user: "U0" + who.toUpperCase(), username: who, text, channel: { id, name: channel }, permalink: "https://acme.slack.com/archives/" + id + "/p" + Math.round((now - hours * 3_600_000) * 1000) }))
+      return { messages: { matches, total: matches.length } }
+    },
+    SLACK_FETCH_CONVERSATION_HISTORY: ({ channel }) => ({ messages: slackIn(channel) }),
+    SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: ({ channel }) => ({ messages: slackIn(channel) }),
+    SLACK_SEND_MESSAGE: ({ channel, markdown_text, text }) => {
+      const sent = { type: "message", user: "U0ME", text: markdown_text ?? text, ts: (Date.now() / 1000).toFixed(6) }
+      said.push({ channel, ...sent })
+      state.outbox.push({ to: channel, body: sent.text, at: Date.now() })
+      return { ok: true, channel, ts: sent.ts, message: sent }
+    },
+    GOOGLECALENDAR_EVENTS_LIST: async (args) => {
+      if (!["primary", undefined, ME.email].includes(args.calendarId)) return { items: [] }
+      const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_EVENTS_LIST", arguments: args }) })
+      return (await reply.json()).data
+    },
+    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
+    GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),
+    GMAIL_REPLY_TO_THREAD: (args) => {
+      const first = world.gmail.all.find((one) => one.threadId === args.thread_id)
+      return deliver(args.recipient_email ?? first?.sender, "Re: " + (first?.subject ?? "").replace(/^Re: /, ""), args.message_body ?? args.body, args.thread_id)
+    },
+  }
+
+  async function execute(user, slug, args) {
+    const def = CATALOG.find((tool) => tool.slug === slug)
+    const app = def?.app ?? slug.split("_")[0].toLowerCase()
+    calls.push({ at: Date.now(), tool: slug, args })
+    if (!active(user, app)) return [400, { error: { message: "No connected account found for user " + user + " for toolkit " + app } }]
+    if (own[slug]) return [200, { result_type: "completed", data: await own[slug](args), error: null }]
+    const reply = await world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
+    const body = await reply.json()
+    for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
+      const real = world.gmail.all.find((found) => found.messageId === one.messageId && found.curated)
+      if (real && one.messageText) one.messageText = real.body
+    }
+    return [reply.status, body]
+  }
+
+  const sessions = new Map(kept?.sessions)
+  let saving
+  const save = () => {
+    clearTimeout(saving)
+    saving = undefined
+    if (!file) return
+    const { fetch, calls, faults, ...things } = world
+    writeFileSync(file, JSON.stringify({ now, made, rows, said, outbox: state.outbox, links: [...links], sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
+  }
+  const changed = () => { saving ??= setTimeout(save, 300) }
+  async function composio(method, path, query, body) {
+    if (path === "/tool_router/session") { const id = "trs_" + ++made; sessions.set(id, body.user_id); return [201, { session_id: id }] }
+    if (path === "/connected_accounts") {
+      const mine = rows.filter((row) => row.user_id === query.get("user_ids") && (!query.get("toolkit_slugs") || row.toolkit.slug === query.get("toolkit_slugs")) && (!query.get("connected_account_ids") || row.id === query.get("connected_account_ids")))
+      return [200, { items: mine, next_cursor: null, total_items: mine.length, total_pages: mine.length ? 1 : 0 }]
+    }
+    if (method === "DELETE" && path.startsWith("/connected_accounts/")) { const at = rows.findIndex((row) => row.id === path.split("/")[2]); if (at < 0) return [404, {}]; rows.splice(at, 1); return [200, { success: true }] }
+    if (path === "/toolkits/categories") return [200, { items: [{ id: "email", name: "Email" }, { id: "productivity", name: "Productivity" }, { id: "developer-tools", name: "Developer tools" }] }]
+    if (path === "/toolkits") {
+      const search = (query.get("search") ?? "").toLowerCase().replace(/\s/g, "")
+      const wanted = query.get("toolkits")?.split(",")
+      const items = Object.entries(NAMES).filter(([slug, name]) => wanted ? wanted.includes(slug) : !search || slug.includes(search) || name.toLowerCase().replace(/\s/g, "").includes(search))
+        .map(([slug, name]) => ({ slug, name, composio_managed_auth_schemes: ["OAUTH2"], meta: { description: name + " for Remy", categories: [{ id: "productivity", name: "Productivity" }], tools_count: 40 } }))
+      return [200, { items, total_items: items.length, next_cursor: null }]
+    }
+    if (path === "/auth_configs") return method === "GET" ? [200, { items: [{ id: "ac_" + query.get("toolkit_slug"), status: "ENABLED", toolkit: { slug: query.get("toolkit_slug") } }] }] : [201, { auth_config: { id: "ac_new" } }]
+    if (path.startsWith("/tools/")) { const def = CATALOG.find((tool) => tool.slug === path.slice(7)) ?? (own[path.slice(7)] && { slug: path.slice(7), app: "gmail" }); return def ? [200, { slug: def.slug, toolkit: { slug: def.app, name: NAMES[def.app] } }] : [404, { error: { message: "Tool not found" } }] }
+    const session = /^\/tool_router\/session\/([^/]+)(\/\w+)$/.exec(path)
+    if (!session) return [404, { error: { message: "not in the rig: " + path } }]
+    const user = sessions.get(session[1])
+    if (!user) return [404, { error: { message: "Session not found" } }]
+    switch (session[2]) {
+      case "/toolkits": {
+        const wanted = query.get("toolkits")?.split(",")
+        const items = wanted ? wanted.map((slug) => ({ slug, name: NAMES[slug] ?? slug })) : rows.filter((row) => row.user_id === user && row.status === "ACTIVE").map((row) => ({ slug: row.toolkit.slug, name: NAMES[row.toolkit.slug], connected_account: { id: row.id } }))
+        return [200, { items }]
+      }
+      case "/link": {
+        const id = "ca_" + body.toolkit + "_" + ++made
+        rows.push({ id, user_id: user, status: "INITIATED", toolkit: { slug: body.toolkit }, state: { val: {} }, updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
+        links.set(id, { app: body.toolkit, callback: body.callback_url })
+        return [201, { redirect_url: "https://connect.composio.dev/link/" + id, connected_account_id: id }]
+      }
+      case "/search": {
+        const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/search", { method: "POST", body: JSON.stringify(body) })
+        const found = await reply.json()
+        found.toolkit_connection_statuses = found.toolkit_connection_statuses.map(({ toolkit }) => ({ toolkit, has_active_connection: Boolean(active(user, toolkit)) }))
+        return [200, found]
+      }
+      case "/execute": return execute(user, body.tool_slug, body.arguments ?? {})
+    }
+    return [404, { error: { message: "not in the rig: " + path } }]
+  }
+
+  function connect(user, app, label = app === "github" ? "samrivera" : ME.email) {
+    rows.push({ id: "ca_" + app + "_" + ++made, user_id: user, status: "ACTIVE", toolkit: { slug: app }, state: { val: { displayName: label } }, updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
+    changed()
+  }
+
+  function forecast(url) {
+    const start = Math.floor(Date.now() / 3_600_000) * 3_600_000
+    return { type: "Feature", geometry: { type: "Point", coordinates: [Number(url.searchParams.get("lon")), Number(url.searchParams.get("lat")), 10] }, properties: {
+      meta: { updated_at: new Date(start).toISOString(), units: { air_temperature: "celsius", precipitation_amount: "mm", wind_speed: "m/s", relative_humidity: "%" } },
+      timeseries: Array.from({ length: 24 * 8 }, (_, hour) => {
+        const at = start + hour * 3_600_000
+        const wet = Math.floor(hour / 24) === 2
+        const summary = { summary: { symbol_code: wet ? "rain" : "partlycloudy_day" }, details: { precipitation_amount: wet ? 0.8 : 0, probability_of_precipitation: wet ? 80 : 5, air_temperature_max: 14, air_temperature_min: 8 } }
+        return { time: new Date(at).toISOString().replace(".000", ""), data: { instant: { details: { air_temperature: 11 + 3 * Math.sin((hour % 24) / 4), relative_humidity: 70, wind_speed: 3, wind_from_direction: 270, cloud_area_fraction: 40, dew_point_temperature: 6, air_pressure_at_sea_level: 1016 } }, next_1_hours: summary, next_6_hours: summary, next_12_hours: summary } }
+      }),
+    } }
+  }
+
+  async function outbound(request, Response) {
+    const url = new URL(request.url)
+    const text = request.method === "GET" || request.method === "HEAD" ? "" : await request.text()
+    let body
+    try { body = JSON.parse(text) } catch {}
+    const target = url.hostname + url.pathname + (body?.tool_slug ? "#" + body.tool_slug : "")
+    const started = Date.now()
+    const fault = faults.find((one) => (one.times === undefined || one.times > 0) && target.includes(one.match))
+    if (fault) {
+      if (fault.times !== undefined) fault.times--
+      if (fault.delay) await sleep(fault.delay)
+      if (fault.status) return Response.json({ error: { message: fault.message ?? "The rig broke this on purpose" } }, { status: fault.status })
+    }
+    let status = 200, reply
+    if (url.hostname === "backend.composio.dev") { [status, reply] = await composio(request.method, url.pathname.replace("/api/v3.1", ""), url.searchParams, body); changed() }
+    else if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") [status, reply] = await model.respond(body, state)
+    else if (url.hostname === "api.met.no") reply = forecast(url)
+    else { status = 503; reply = { error: { message: "The rig has no stand-in for " + url.hostname } } }
+    log(request.method + " " + target + " " + status + " " + (Date.now() - started) + "ms")
+    return new Response(persona(JSON.stringify(reply)), { status, headers: { "content-type": "application/json", date: new Date().toUTCString(), expires: new Date(Date.now() + 1_800_000).toUTCString() } })
+  }
+
+  /** The sign-in pages a person's browser would show. */
+  function browser(request, response) {
+    const url = new URL(request.url, "http://web")
+    const id = url.pathname.split("/").pop()
+    const link = links.get(id)
+    const row = rows.find((one) => one.id === id)
+    if (!link || !row) return response.writeHead(404, { "content-type": "text/html" }).end(html("<h1>This link has expired</h1>"))
+    const answer = url.searchParams.get("answer")
+    if (!answer) return response.writeHead(200, { "content-type": "text/html" }).end(html("<h1>" + NAMES[link.app] + "</h1><p>Remy wants to use your " + NAMES[link.app] + " account <b>" + ME.email + "</b></p><p><a id=allow href='?answer=yes'>Allow</a> &nbsp; <a id=deny href='?answer=no'>Cancel</a></p>"))
+    row.status = answer === "yes" ? "ACTIVE" : "FAILED"
+    if (answer === "yes") row.state.val.displayName = link.app === "github" ? "samrivera" : ME.email
+    row.updated_at = new Date().toISOString()
+    changed()
+    const back = new URL(link.callback)
+    back.searchParams.set("status", answer === "yes" ? "success" : "failed")
+    back.searchParams.set("connected_account_id", id)
+    response.writeHead(302, { location: String(back) }).end()
+  }
+
+  return Object.assign(state, { outbound, browser, connect, active, save })
+}
