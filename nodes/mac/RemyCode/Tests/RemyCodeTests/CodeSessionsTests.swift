@@ -421,3 +421,24 @@ private actor HeldRunner: CodexRunning {
     #expect(retried.threads.first?.status == .interrupted)
     #expect(await sessions.close())
 }
+
+@Test func unconfirmedCloseKeepsOnlyRefreshAndStop() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = HeldRunner(confirms: [false])
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { runner })
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Held"], revision: picked.revision))
+    let task = try #require(try await waitFor(.running, in: sessions).threads.first)
+    #expect(await !sessions.close())
+    let kept = try await sessions.perform(request(["type": "refresh"], revision: 0))
+    for command: [String: Any] in [["type": "chooseFolder"], ["type": "send", "folderId": folder, "text": "Again"],
+                                   ["type": "mode", "folderId": folder, "mode": "auto"], ["type": "forget", "threadId": task.id]] {
+        await #expect(throws: CodeError.unavailable) { try await sessions.perform(request(command, revision: kept.revision)) }
+    }
+    let stopped = try await sessions.perform(request(["type": "stop", "threadId": task.id], revision: 0, turnId: task.turnId))
+    #expect(stopped.threads.first?.status == .interrupted)
+    #expect(await sessions.close())
+}

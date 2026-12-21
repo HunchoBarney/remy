@@ -74,6 +74,12 @@ public actor CodeSessions {
     @discardableResult
     public func perform(_ request: CodeRequest) async throws -> CodeSnapshot {
         guard !closed else { throw CodeError.unavailable }
+        if kept {
+            switch request.command {
+            case .refresh, .stop: break
+            default: throw CodeError.unavailable
+            }
+        }
         switch request.command {
         case .refresh: return snapshot
         case .stop(let id):
@@ -338,10 +344,14 @@ public actor CodeSessions {
         return turns.isEmpty && reviews.values.allSatisfy(\.isCancelled) && inspecting?.isCancelled != false
     }
 
+    /// A close that couldn't confirm every Stop leaves the sessions able to refresh and Stop, nothing else.
+    private var kept = false
+
     public func close() async -> Bool {
         closed = true
         guard await stopAll() else {
             closed = false
+            kept = true
             return false
         }
         changes.finish()
