@@ -28,6 +28,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private var showRevision = 0
     private var requestedOffer: String?
     let surface: AppSurface?
+    let codeHost = CodeHost()
 
     init(appOnly: Bool = false) {
         surface = appOnly ? AppSurface() : nil
@@ -160,6 +161,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// saved; then the open page lets go of it and the stored copy is purged.
     func forgetSavedHome() {
         cancelClose()
+        if codeHost.installed {
+            codeHost.retire()
+            webView?.reload()
+        }
         if let controller = webView?.configuration.userContentController { installSavedHomeKey(controller) }
         send(["type": "snapshot.clear"])
         forgetStoredPage()
@@ -214,7 +219,18 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         self.webView = webView
         notes.webView = webView
         window.contentView = surface?.host(webView: webView) ?? webView
-        if let url = URL(string: "\(Self.scheme)://app/index.html") { webView.load(URLRequest(url: url)) }
+        guard let url = URL(string: "\(Self.scheme)://app/index.html") else { return }
+        guard surface != nil, let key = savedHomeKey(), let account = UUID(uuidString: key) else {
+            webView.load(URLRequest(url: url))
+            return
+        }
+        Task { [weak self, weak webView] in
+            guard let self, let webView, self.webView === webView else { return }
+            let stopped = await codeHost.shutdown()
+            guard self.webView === webView else { return }
+            if stopped, savedHomeKey() == key { try? codeHost.install(on: webView, account: account) }
+            webView.load(URLRequest(url: url))
+        }
     }
 
     #if DEBUG
@@ -269,9 +285,23 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     func shouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        guard let window, let webView, pageReady else { return .terminateNow }
-        let accepted = requestClose(window, webView) { app.reply(toApplicationShouldTerminate: $0) }
+        guard let window, let webView, pageReady else { return stopCodeBeforeQuit(app) }
+        let accepted = requestClose(window, webView) { [self] allowed in
+            HomeClose.quit(after: allowed, stopping: stopCode()) { app.reply(toApplicationShouldTerminate: $0) }
+        }
         return accepted ? .terminateLater : .terminateCancel
+    }
+
+    private func stopCodeBeforeQuit(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard let stop = stopCode() else { return .terminateNow }
+        HomeClose.quit(after: true, stopping: stop) { app.reply(toApplicationShouldTerminate: $0) }
+        return .terminateLater
+    }
+
+    private func stopCode() -> (@MainActor () async -> Bool)? {
+        guard codeHost.installed else { return nil }
+        let host = codeHost
+        return { await host.shutdown() }
     }
 
     func closeBeforeRemoval(_ remove: @escaping @MainActor () -> Void) {
@@ -317,6 +347,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     private func retirePage() {
         cancelClose()
+        codeHost.retire()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
@@ -351,6 +382,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     /// The page never navigates away: a web link opens in the browser.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if surface != nil, action.request.url?.scheme == Self.scheme {
+            return CodeHost.trusted(action.request.url) && action.targetFrame?.isMainFrame == true ? .allow : .cancel
+        }
         guard let url = action.request.url, url.scheme != Self.scheme else { return .allow }
         if ["http", "https", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
         return .cancel
@@ -385,6 +419,13 @@ final class HomeClose {
             finish(allowed, close: close)
         }
         return true
+    }
+
+    /// Quit goes ahead only once Notes allows it and any Code work has confirmed it stopped.
+    static func quit(after allowed: Bool, stopping stop: (@MainActor () async -> Bool)?,
+                     reply: @escaping @MainActor (Bool) -> Void) {
+        guard allowed, let stop else { return reply(allowed) }
+        Task { @MainActor in reply(await stop()) }
     }
 
     func cancel() {
