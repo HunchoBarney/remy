@@ -200,7 +200,8 @@ struct ConnectionLogTests {
     }
 
     @Test func hasItsOwnFile() {
-        #expect(RequestLog.connections.file.lastPathComponent == "connections.jsonl")
-        #expect(RequestLog.connections.file.deletingLastPathComponent() == RequestLog.shared.file.deletingLastPathComponent())
+        let own = FileManager.default.temporaryDirectory.appending(path: "remy-log-\(UUID().uuidString)")
+        #expect(RequestLog(directory: own, name: "connections").file == own.appending(path: "connections.jsonl"))
+        #expect(RequestLog(directory: own).file == own.appending(path: "requests.jsonl"))
     }
 }

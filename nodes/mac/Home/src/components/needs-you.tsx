@@ -506,7 +506,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
 }
 
 const popular = ["gmail", "googlecalendar", "slack", "notion", "linear", "github"]
-const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub" }
+export const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub" }
 
 /** The mail apps Remy can read for what needs you. Outlook stays Coming soon until it's verified. */
 const mail = ["gmail", "outlook"]
