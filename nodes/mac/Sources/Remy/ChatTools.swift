@@ -30,6 +30,9 @@ final class ChatTools {
     var recipient: (String) async -> MessagesTool.Recipient? = { await MessagesTool.recipient($0, onScreen: nil, recent: []) }
     /// How long one call may take, under the brain's own 30 s, so a step the brain has given up on never starts here.
     var budget: Duration = .seconds(25)
+    /// The question asked last, until its card is up, and the card that is.
+    private var unshown: String?
+    private var card: String?
     private var going: [UUID: (run: String?, task: Task<NodeResult, Never>)] = [:]
 
     init(consent: LocalConsent = .shared) { self.consent = consent }
@@ -71,7 +74,22 @@ final class ChatTools {
         if consent.approves(approval, question: question, step: step, run: run, tier: .tap) { return nil }
         let token = consent.ask(question, step: step, by: run, tier: .tap)
         if approval != token { consent.drop(approval) }
+        unshown = token
         return NodeResult(ok: false, consent: question, consentToken: token, consentTier: LocalConsent.Tier.tap.rawValue)
+    }
+
+    /// The brain put a card in the window, or put it back after a reconnect. It keeps one at a time.
+    func shown(_ id: String?) {
+        guard id != card else { return }
+        card = id
+        cleared()
+        unshown = nil
+    }
+
+    /// The brain took a card away, so nothing asked before can be approved. A spoken request replaces the waiting card
+    /// only once its own step has asked, so a question with no card yet stays for the card that follows.
+    func cleared() {
+        for token in consent.openTokens where token != unshown { consent.drop(token) }
     }
 
     private static func refused(_ app: String, pane: String) -> String {

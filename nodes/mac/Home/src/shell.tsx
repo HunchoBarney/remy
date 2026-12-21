@@ -464,7 +464,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
             </CommandGroup>
           )}
           <CommandGroup heading="Actions">
-            {!appOnly && <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
+            {(!appOnly || settings?.talk) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
             <CommandItem value="Stop everything" onSelect={() => run(() => { void client.stopRun().then((ok) => { if (ok) toast("Stopped everything Remy was doing") }) })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>

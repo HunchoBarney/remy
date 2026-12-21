@@ -27,9 +27,9 @@ function useStatusLabel(state: CharacterState) {
   if (appOnly && connection === "offline") return "Offline"
   if (state === "thinking") return "Thinking"
   if (state === "acting") return "Working"
-  if (appOnly) return "Online"
   if (state === "listening") return "Listening"
   if (state === "speaking") return "Speaking"
+  if (appOnly) return "Online"
   return settings?.wake?.on === false ? "Not listening" : "Listening for you"
 }
 

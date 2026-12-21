@@ -29,6 +29,8 @@ final class BrainLink {
     /// offer into a notification (OfferAlerts). See docs/node-protocol.md.
     static let localSpeechCapabilities = ["speech.local", "speech.items.v1"]
     static let offerAlertsCapability = "offers.alert"
+    /// Shared threads, runs, issues and agents for the Home window; the brain offers them only when its `CORE` is on.
+    static let coreCapability = "core.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -124,7 +126,17 @@ final class BrainLink {
     var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
     private var acknowledgedAppOnly = false
+    /// Whether an app-only link offers speech (`AppVoice`), and whether the brain took the offer. The answer stands through a
+    /// reconnect, so the talk button doesn't come and go with the connection.
+    var offerVoice = false
+    private(set) var appVoice = false
     private var canStartWork: Bool { !appOnly || (connected && acknowledgedAppOnly) }
+    /// This connection, not an earlier one, takes speech.
+    var takesVoice: Bool { connected && acknowledgedAppOnly && appVoice }
+    /// Whether `request` may go out now. A held or resent one is asked again: the brain can have stopped taking speech since.
+    private func canSend(_ request: [String: Any]?) -> Bool {
+        canStartWork && (!appOnly || request?["via"] as? String != "voice" || takesVoice)
+    }
     private var receipts = false
     /// Whether it also echoed `pipelineCapability`.
     private var pipelined = false
@@ -291,7 +303,13 @@ final class BrainLink {
             var frame: [String: Any] = ["type": "request", "id": id, "text": text, "via": "typed"]
             if receipt { frame["receipt"] = true }
             recordRequest(id)
-            chatTools?.consent.heard(text, run: id)
+            if speech != nil {
+                guard appVoice else { return settle(id, "Talking to Remy isn't available yet.") }
+                frame["via"] = "voice"
+                frame["final"] = true
+            }
+            // A spoken request can't answer a card, so it leaves the question behind the card waiting too.
+            if speech == nil { chatTools?.consent.heard(text, run: id) }
             return submit(id, frame)
         }
         Self.log.notice("request id=\(id, privacy: .public)")
@@ -315,6 +333,12 @@ final class BrainLink {
             submit(id, message.merging(["type": "request", "id": id, "text": text, "via": "typed"]) { $1 })
         }
         if local, connected { MacPlace.shared.requestPermission() }
+    }
+
+    /// What he and Live said with no request, for the chat this Mac's typed and spoken requests share.
+    func keepSpoken(you: String, remy: String) {
+        guard connected, acknowledgedAppOnly, appVoice else { return }
+        send(["type": "voice.turns", "turns": [["who": "you", "text": you], ["who": "remy", "text": remy]]])
     }
 
     func captureConfirmation(began: TimeInterval?) -> SpokenConfirmations.Capture? {
@@ -385,7 +409,7 @@ final class BrainLink {
             if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
             return hold(id, message)
         }
-        guard canStartWork else { return settle(id, Self.notSentMessage) }
+        guard canSend(message) else { return settle(id, Self.notSentMessage) }
         let startedAt = sentAt[id]
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
@@ -488,7 +512,7 @@ final class BrainLink {
                 close(id, Self.disconnectedMessage)
                 continue
             }
-            if canStartWork, pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+            if canSend(receipt.frame), pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
                let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
@@ -517,7 +541,7 @@ final class BrainLink {
         switch state {
         case "reserved":
             guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
-            guard canStartWork else { return close(id, Self.notSentMessage) }
+            guard canSend(receipt.frame) else { return close(id, Self.notSentMessage) }
             if receipt.lost, frame["clarification"] != nil { return settle(id, "That clarification is no longer connected.") }
             if let confirmation = receipt.confirmation, captureConfirmation(began: confirmation.began) != confirmation {
                 return settle(id, Self.untakenMessage)
@@ -543,7 +567,7 @@ final class BrainLink {
             localOf[run] = id
         case "unsent":
             guard receipt.lost, !receipt.stopping, receipt.run == nil else { return }
-            guard canStartWork else { return close(id, Self.notSentMessage) }
+            guard canSend(receipt.frame) else { return close(id, Self.notSentMessage) }
             guard let frame = receipt.frame else { return settle(id, Self.untakenMessage) }
             if frame["clarification"] != nil {
                 return settle(id, "That clarification is no longer connected.")
@@ -626,6 +650,17 @@ final class BrainLink {
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 
+    /// Whether a change to the shared core (docs/core-protocol.md) sets an agent going. Stop, a no and edits never do.
+    static func startsCoreWork(_ message: [String: Any]) -> Bool {
+        guard message["type"] as? String == "core.change", let command = message["command"] as? [String: Any] else { return false }
+        switch command["op"] as? String {
+        case "thread.create": return command["text"] != nil
+        case "thread.send": return true
+        case "request.answer": return command["yes"] as? Bool != false
+        default: return false
+        }
+    }
+
     /// A Home window request for the brain, on this same socket. A run Home names goes by the brain's id for it.
     func forward(_ message: [String: Any], failed: @escaping () -> Void) {
         if !canStartWork {
@@ -634,6 +669,7 @@ final class BrainLink {
             case "feed.act" where !["done", "snooze", "mute"].contains(message["action"] as? String ?? ""): return failed()
             case "suggestion.act" where message["action"] as? String == "accept": return failed()
             case "confirm.answer" where message["yes"] as? Bool != false: return failed()
+            case "core.change" where Self.startsCoreWork(message): return failed()
             default: break
             }
         }
@@ -658,10 +694,12 @@ final class BrainLink {
             frame["tv_paired"] = tv.host != nil || tv.service != nil
             frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + ["bots.v1", Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+                + ["bots.v1", Self.coreCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
-                + (requiresReceipts ? [Self.requiredReceiptsCapability] : []) + (chatTools == nil ? [] : [ChatTools.capability])
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
+                + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
+                + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
+                + (chatTools == nil ? [] : [ChatTools.capability])
             if chatTools != nil { frame["tools"] = ChatTools.offer }
         }
         return frame
@@ -857,6 +895,7 @@ final class BrainLink {
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
+            appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)
             chatToolsOn = acknowledgedAppOnly && chatTools != nil && types.contains(ChatTools.capability)
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
@@ -883,7 +922,12 @@ final class BrainLink {
             received(message)
         case "confirm", "confirm.cleared":
             if voiceConfirmations { spokenQuestions.receive(message, at: voiceNow()) }
-            if message["type"]?.string == "confirm.cleared", message["outcome"]?.string != "yes" { (tools?.consent ?? chatTools?.consent)?.clear() }
+            if message["type"]?.string == "confirm" {
+                chatTools?.shown(message["id"]?.string)
+            } else if message["outcome"]?.string != "yes" {
+                tools?.consent.clear()
+                chatTools?.cleared()
+            }
             onHome?(message)
         default:
             onHome?(message)

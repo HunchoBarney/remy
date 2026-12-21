@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { Suspense, useEffect, useRef, useState } from "react"
 import { addDays } from "date-fns"
 import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
@@ -27,7 +27,9 @@ import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
-import { TVSetup } from "./tv-setup"
+import { retryableLazy, ViewBoundary } from "./view-boundary"
+
+const TVSetup = retryableLazy(async () => ({ default: (await import("./tv-setup")).TVSetup }))
 
 export const suggestionKinds = {
   nudge: { label: "Heads up", dot: "bg-blue" },
@@ -528,19 +530,19 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
 function TvCard({ container, open }: CardProps) {
   return (
     <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
-      <TVSetup onDone={close} />
+      <ViewBoundary><Suspense><TVSetup onDone={close} /></Suspense></ViewBoundary>
     </DetailCard>
   )
 }
 
 export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
   const current = useDetail()
-  const { feed, suggestions, tasks, unavailableFeedDetails } = useRemyState()
+  const { feed, mail, suggestions, tasks, unavailableFeedDetails } = useRemyState()
   const [last, setLast] = useState(current)
   useEffect(() => { if (current) setLast(current) }, [current])
   const detail = current ?? last
   const found = !detail ? undefined
-    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
+    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? mail?.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
     : detail.kind === "suggestion" ? suggestions.find((x) => x.id === detail.id)
     : detail.kind === "task" ? tasks?.tasks.find((x) => x.id === detail.id)
     : undefined

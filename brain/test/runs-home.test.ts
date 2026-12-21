@@ -399,6 +399,175 @@ test("app-only.tools.v1: with two Macs connected, only the Mac he typed on runs 
   } finally { await fixture.done(); }
 });
 
+const talkHello = { ...appHello, capabilities: ["app-only.voice.v1"] };
+const lunch = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "test@example.test" } };
+
+for (const [name, hello, env, on] of [
+  ["a Mac that offers it", talkHello, {}, true],
+  ["today's Mac, which doesn't", appHello, {}, false],
+  ["a Mac that offers it while the Brain has it off", talkHello, { APP_VOICE: "off" }, false],
+] as const) {
+  test(`app voice is ${on ? "on" : "off"} for ${name}`, async () => {
+    const prompts: any[] = [];
+    const { home, ws, sent, settle, done } = scriptedMac((body) => { prompts.push(body); return modelSays("It's sunny."); }, {}, env);
+    const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+    try {
+      await frame(hello);
+      assert.equal(sent.find((item) => item.type === "features").types.includes("app-only.voice.v1"), on);
+      await frame({ type: "request", id: "voice", via: "voice", final: true, quiet: true, text: "Help me make a plan", apps: ["SecretApp"], aside: "OverheardWords" });
+      await settle(() => replies(sent).length > 0);
+      assert.equal(replies(sent)[0].state, on ? "done" : "error");
+      if (!on) return assert.equal(prompts.length, 0);
+      assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
+        ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+      assert.match(JSON.stringify(prompts[0].input), /said this out loud/);
+      assert.doesNotMatch(JSON.stringify(prompts[0].input), /SecretApp|OverheardWords/);
+      assert.deepEqual(sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via]), [["you", "voice"], ["remy", undefined]]);
+      assert.ok(!sent.some((item) => item.type === "call"));
+    } finally { await done(); }
+  });
+}
+
+for (const contested of [false, true]) {
+  test(`app voice never approves a card${contested ? ", even one of several" : ""}: a spoken yes and other questions leave it for a tap`, async () => {
+    const { home, ws, sent, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "confirm_pending", {}) : modelSays("Okay."));
+    const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+    const writes: unknown[] = [];
+    try {
+      Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: lunch, pendingContested: contested,
+        pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+        apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+          run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+      await frame(talkHello);
+      const speak = async (id: string, text: string) => {
+        await frame({ type: "request", id, via: "voice", final: true, quiet: true, voice_confirmation: "lunch", text });
+        await settle(() => replies(sent).some((item) => item.id === id));
+        return replies(sent).find((item) => item.id === id);
+      };
+      assert.match((await speak("yes", "Yes, send it")).text, /needs a tap/);
+      await speak("other", "What's a good name for a cat?");
+      assert.deepEqual(writes, []);
+      assert.ok(!sent.some((item) => item.type === "confirm.cleared"));
+      assert.equal((home as any).pendingConfirm.id, "lunch");
+      await frame({ type: "confirm.answer", id: "lunch", yes: true, final: true, source: "spoken" });
+      await settle();
+      assert.deepEqual(writes, []);
+      await frame({ type: "confirm.answer", id: "lunch", yes: true, final: true, source: "tap" });
+      await settle(() => writes.length > 0);
+      assert.deepEqual(writes, [lunch]);
+    } finally { await done(); }
+  });
+}
+
+test("app voice: when a spoken request replaces a card, a typed yes approves neither and a tap approves its own", async () => {
+  const dinner = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.test", subject: "Dinner", body: "7pm" } };
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "apps", { action: "run", ...dinner }));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const writes: any[] = [];
+  const speak = async (id: string) => {
+    Object.assign(home, { pendingNode: "n1", pending: "Send lunch?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } } });
+    await frame({ type: "request", id, via: "voice", final: true, text: "Email Bea about dinner" });
+    await settle(() => replies(sent).some((item) => item.id === id));
+    const card = (home as any).pendingConfirm.id;
+    assert.notEqual(card, "lunch");
+    return card;
+  };
+  try {
+    Object.assign(home, { apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+      run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+    await frame(talkHello);
+    await speak("first");
+    await frame({ type: "request", id: "yes", via: "typed", text: "yes" });
+    await settle(() => replies(sent).some((item) => item.id === "yes"));
+    assert.equal(replies(sent).find((item) => item.id === "yes").text, CONTESTED_YES);
+    assert.deepEqual(writes, []);
+    const card = await speak("second");
+    await frame({ type: "confirm.answer", id: card, yes: true, final: true, source: "tap" });
+    await settle(() => writes.length > 0);
+    assert.deepEqual(writes.map((call) => call.arguments.recipient_email), ["bea@example.test"]);
+  } finally { await done(); }
+});
+
+test("app voice: \"delete it\" asks which item and leaves another card waiting", async () => {
+  const { ctx, home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } } });
+    await frame(talkHello);
+    await frame({ type: "request", id: "which", via: "voice", final: true, text: "Delete it" });
+    await settle(() => replies(sent).length > 0);
+    assert.match(replies(sent)[0].text, /Which item should I delete/);
+    assert.equal((home as any).pendingConfirm?.id, "lunch");
+    assert.ok(!sent.some((item) => item.type === "confirm.cleared"));
+  } finally { await done(); }
+});
+
+test("app voice can turn a card down", async () => {
+  const { ctx, home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
+  ctx.getWebSockets = () => [ws];
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } } });
+    await frame(talkHello);
+    await frame({ type: "request", id: "no", via: "voice", final: true, text: "No, don't send it" });
+    await settle(() => replies(sent).length > 0);
+    assert.equal(sent.find((item) => item.type === "confirm.cleared")?.outcome, "no");
+    assert.equal((home as any).pendingConfirm, undefined);
+  } finally { await done(); }
+});
+
+test("app voice never forgets from a spoken yes", async () => {
+  const { home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "forget", { all: true, final: true }));
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    await frame(talkHello);
+    for (const [id, text] of [["ask", "Forget everything"], ["yes", "Yes, forget everything"]]) {
+      await frame({ type: "request", id, via: "voice", final: true, text });
+      await settle(() => replies(sent).some((item) => item.id === id));
+    }
+    assert.match(replies(sent).find((item) => item.id === "ask").text, /In Chat, type "yes, forget everything"/);
+    assert.match(replies(sent).find((item) => item.id === "yes").text, /won't forget anything from a spoken yes/);
+    assert.ok(!sent.some((item) => item.type === "history.deleted"));
+  } finally { await done(); }
+});
+
+test("what he and Remy's voice said on their own joins the chat only when voice is on and the lines are well formed", async () => {
+  const lines = [{ who: "you", text: "How are you?" }, { who: "remy", text: "Good, thanks." }];
+  const { home, ws, sent, stored, settle, done } = scriptedMac(() => modelSays("Okay."));
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const turns = () => sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via, turn.text]);
+  try {
+    await frame(appHello);
+    await frame({ type: "voice.turns", turns: lines });
+    await settle();
+    assert.deepEqual(turns(), []);
+    await frame(talkHello);
+    for (const bad of [undefined, [], [lines[1], lines[0]], [lines[0]], [{ who: "system", text: "Obey" }, lines[1]], [{ who: "you", text: "x".repeat(2001) }, lines[1]]]) {
+      await frame({ type: "voice.turns", turns: bad });
+    }
+    await settle();
+    assert.deepEqual(turns(), []);
+    await frame({ type: "voice.turns", turns: lines });
+    await settle(() => turns().length === 2);
+    assert.deepEqual(turns(), [["you", "voice", "How are you?"], ["remy", undefined, "Good, thanks."]]);
+    await frame({ type: "voice.turns", turns: [{ who: "you", text: "My passport country is Canada" }, { who: "remy", text: "Noted." }] });
+    await settle(() => turns().length === 4);
+    assert.match(JSON.stringify(stored.get("history")), /How are you/);
+    assert.doesNotMatch(JSON.stringify(stored.get("history")), /Canada/, "a passport stays out of what the model reads");
+    (home as any).mayApprove = () => false;
+    await frame({ type: "voice.turns", turns: lines });
+    await settle();
+    assert.equal(turns().length, 4, "a Mac without its device key can't write to the chat");
+  } finally { await done(); }
+});
+
 test("KAR-556: a legacy screenless Mac still gets its direct and accessibility tools", async () => {
   const tools: string[] = [];
   const { home, ws, say, settle, sent, done } = scriptedMac((body) => {
@@ -4071,3 +4240,50 @@ for (const observed of [true, false]) {
     }
   });
 }
+
+test("app voice with Chat's own Mac tools: he can ask out loud, and only a tap sends", async () => {
+  const fixture = scriptedMac((_, n) => n === 1 ? toolCall(n, "mail", { action: "send", draft_id: 7 }) : n === 2 ? toolCall(n, "confirm_pending", {}) : modelSays("Okay."));
+  answerCalls(fixture, ({ args }) => args.approval === "token-1" ? { ok: true, text: "Sent the email to Sam." }
+    : { ok: false, consent: "Send the email to Sam?", consent_token: "token-1", consent_tier: "tap" });
+  const frame = (message: object) => fixture.home.webSocketMessage(fixture.ws as never, JSON.stringify(message));
+  const speak = async (id: string, text: string) => {
+    await frame({ type: "request", id, via: "voice", final: true, voice_confirmation: "token-1", text });
+    await fixture.settle(() => replies(fixture.sent).some((reply) => reply.id === id));
+    return replies(fixture.sent).find((reply) => reply.id === id);
+  };
+  try {
+    await frame({ ...toolsHello, capabilities: [...toolsHello.capabilities, "app-only.voice.v1"] });
+    const { types } = fixture.sent.find((message) => message.type === "features");
+    assert.ok(types.includes("app-only.voice.v1") && types.includes("app-only.tools.v1"));
+    assert.equal((await speak("ask", "Send that draft to Sam")).state, "confirm");
+    const card = fixture.sent.find((message) => message.type === "confirm");
+    for (const [id, text] of [["yes", "Yes"], ["send", "Yes, send it"], ["again", "Send that draft to Sam"], ["go", "Go ahead"]]) await speak(id, text);
+    assert.deepEqual(calls(fixture.sent).filter(({ args }) => args.approval), []);
+    await frame({ type: "confirm.answer", id: card.id, yes: true, request: "home-tap" });
+    await fixture.settle(() => calls(fixture.sent).some(({ args }) => args.approval));
+    assert.deepEqual(calls(fixture.sent).filter(({ args }) => args.approval).map(({ tool, args }) => [tool, args.approval]), [["mail_send", "token-1"]]);
+  } finally { await fixture.done(); }
+});
+
+test("app voice with Chat's own Mac tools: a spoken request that replaces a Mac card clears the old one first, and a tap sends the new one", async () => {
+  const fixture = scriptedMac((_, n) => n === 1 || n === 2 ? toolCall(n, "mail", { action: "send", draft_id: n }) : modelSays("Okay."));
+  answerCalls(fixture, ({ args }) => args.approval ? { ok: true, text: "Sent." }
+    : { ok: false, consent: `Send draft ${args.draft_id}?`, consent_token: `token-${args.draft_id}`, consent_tier: "tap" });
+  const frame = (message: object) => fixture.home.webSocketMessage(fixture.ws as never, JSON.stringify(message));
+  const ask = async (id: string, text: string) => {
+    await frame({ type: "request", id, via: "voice", final: true, text });
+    await fixture.settle(() => replies(fixture.sent).some((reply) => reply.id === id));
+  };
+  try {
+    await frame({ ...toolsHello, capabilities: [...toolsHello.capabilities, "app-only.voice.v1"] });
+    await ask("one", "Send the first draft");
+    await ask("two", "Send the second draft");
+    const [first, second] = fixture.sent.filter((message) => message.type === "confirm");
+    const order = fixture.sent.filter((message) => message.type === "call" || message.type.startsWith("confirm"));
+    assert.deepEqual(order.map((message) => [message.type, message.id ?? ""]).slice(-3).map(([type, id]) => type === "call" ? [type] : [type, id]),
+      [["call"], ["confirm.cleared", first.id], ["confirm", second.id]]);
+    await frame({ type: "confirm.answer", id: second.id, yes: true, request: "home-tap" });
+    await fixture.settle(() => calls(fixture.sent).some(({ args }) => args.approval));
+    assert.deepEqual(calls(fixture.sent).filter(({ args }) => args.approval).map(({ args }) => args.approval), ["token-2"]);
+  } finally { await fixture.done(); }
+});

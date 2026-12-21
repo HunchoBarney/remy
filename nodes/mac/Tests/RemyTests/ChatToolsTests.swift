@@ -214,6 +214,44 @@ struct ChatToolsTests {
         #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "tap") != nil, "signing out or pausing drops it")
     }
 
+    /// The brain takes the old card down only once the spoken request's own step has asked (docs/node-protocol.md, "Talking in the app").
+    @Test(arguments: ["b", "a"])
+    func aCardThatReplacesAnotherIsTheOneATapApproves(_ second: String) {
+        let tools = tools()
+        func step(_ event: String, _ approval: String? = nil) -> NodeResult? {
+            tools.confirm("Delete “\(event)”?", step: "delete_event|\(event)", approval: approval, run: "tap")
+        }
+        let old = step("a")?.consentToken
+        tools.shown("card-1")
+        let new = step(second)?.consentToken
+        tools.cleared()
+        tools.shown("card-2")
+        tools.shown("card-2")
+        tools.consent.tapped(run: "tap")
+        if old != new { #expect(tools.consent.openTokens == [new]) }
+        #expect(step(second, new) == nil)
+        let last = step("a")?.consentToken
+        tools.shown("card-3")
+        tools.cleared()
+        tools.consent.tapped(run: "tap")
+        #expect(step("a", last) != nil, "its card is gone")
+    }
+
+    @Test func aSpokenRequestLeavesTheWaitingCardForATap() {
+        let tools = tools()
+        let (link, wire) = link(tools)
+        link.offerVoice = true
+        connect(link, ["app-only.v1", ChatTools.capability, AppVoice.capability])
+        let token = tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: nil, run: "r")?.consentToken
+        link.handle(.object(["type": .string("confirm"), "id": .string("card")]))
+        link.request(id: "yes", text: "Yes, delete it", speech: .final(quiet: true, confirmation: nil))
+        #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "yes") != nil, "a spoken yes never approves")
+        link.request(id: "next", text: "What's the weather?", speech: .final(quiet: true, confirmation: nil))
+        #expect(wire.frames.filter { $0["via"] as? String == "voice" }.count == 2)
+        tools.consent.tapped(run: "tap")
+        #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "tap") == nil)
+    }
+
     @Test func everyMoveAsksInChatButOnlyOneWithGuestsAsksOtherwise() {
         #expect(CalendarTool.moveQuestion("Gym", to: "Fri", guests: 0, alwaysAsk: false) == nil)
         #expect(CalendarTool.moveQuestion("Gym", to: "Fri", guests: 0, alwaysAsk: true) == "Move “Gym” to Fri?")

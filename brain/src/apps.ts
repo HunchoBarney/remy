@@ -137,6 +137,9 @@ export interface ActivityItem {
   existing?: true;
   /** A link to the exact result, never an app's home page. */
   proof?: { label: string; url: string };
+  /** The agent that did it on the shared core, and the thread it did it in. */
+  agent?: string;
+  thread?: string;
 }
 
 /** Where an app's answer links to the thing it made or changed. */
@@ -168,6 +171,8 @@ export interface Apps {
   /** The app a tool belongs to, or undefined if there's no such tool. */
   appOf(tool: string): Promise<App | undefined>;
   run(action: AppAction, signal?: AbortSignal, gmailAccount?: string): Promise<{ ok: boolean; text: string; data?: unknown }>;
+  /** The account a call goes to, when these apps choose one: the one named, or the one this agent may use. */
+  route?(tool: string, args: Record<string, unknown>, account?: string): Promise<AccountRoute | undefined>;
   /** Runs `tool` and returns its data alone, throwing on a failure: for reads the brain does itself, such as a scan. */
   execute?(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
@@ -464,6 +469,8 @@ export interface SessionStore {
   get(): Promise<string | undefined>; put(id: string | undefined): Promise<void>;
   /** The ids of this home's connected accounts Remy has seen working. Without it, no account reads as lost. */
   worked?: { get(): Promise<string[] | undefined>; put(ids: string[]): Promise<void> };
+  /** Each account's own session, kept so its next call after a restart doesn't have to make one. */
+  accounts?: { get(key: string): Promise<string | undefined>; put(key: string, id: string | undefined): Promise<void> };
   /** Accounts whose removal isn't resolved, and their apps: never read, routed or offered as connected, and no unscoped call reaches those apps. */
   suspended?: () => { accounts: Set<string>; apps: Set<string> };
 }
@@ -488,6 +495,15 @@ export class ComposioApps implements Apps {
     private readonly callback?: string,
     private readonly timeout = COMPOSIO_TIMEOUT_MS,
   ) {}
+
+  /** Where one file for `tool` goes: the address takes the bytes once, and `key` then names the file in that tool's arguments. */
+  async upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }> {
+    const reply = await this.request("POST", "/files/upload/request", { toolkit_slug: file.app, tool_slug: tool, filename: file.name, mimetype: file.mime, md5: file.md5 });
+    if (!reply.ok) throw new ComposioError(reply.status, "/files/upload/request", await failure(reply));
+    const made = (await reply.json()) as { key?: string; new_presigned_url?: string; metadata?: { storage_backend?: string } };
+    if (!made.key || !URL.canParse(made.new_presigned_url ?? "") || new URL(made.new_presigned_url!).protocol !== "https:") throw new Error("Composio gave nowhere to put the file");
+    return { key: made.key, url: made.new_presigned_url!, ...(made.metadata?.storage_backend === "azure_blob_storage" ? { headers: { "x-ms-blob-type": "BlockBlob" } } : {}) };
+  }
 
   /** Every call to Composio, abandoned with a TimeoutError once `timeout` passes, so a hung read can't hold up the home. */
   private request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
@@ -553,13 +569,25 @@ export class ComposioApps implements Apps {
     const key = JSON.stringify([account.app, account.id]);
     let session = this.accountSessions.get(key);
     if (!session) {
-      session = this.createSession(signal, account).catch((error) => {
+      session = (async () => {
+        const saved = await this.store.accounts?.get(key);
+        if (saved) return saved;
+        const id = await this.createSession(signal, account);
+        await this.store.accounts?.put(key, id);
+        return id;
+      })().catch((error) => {
         this.accountSessions.delete(key);
         throw error;
       });
       this.accountSessions.set(key, session);
     }
     return session;
+  }
+
+  private async dropAccountSession({ app, id }: AccountRoute): Promise<void> {
+    const key = JSON.stringify([app, id]);
+    this.accountSessions.delete(key);
+    await this.store.accounts?.put(key, undefined);
   }
 
   /** Calls the home's session, starting a new one once if Composio has dropped it. */
@@ -575,8 +603,9 @@ export class ComposioApps implements Apps {
       if (signal?.aborted) throw stoppedBeforeDispatch();
       if (quarantined()) throw new ComposioError(409, path, "That connection is being removed.");
       const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
-      if (!account && (reply.status === 404 || reply.status === 410) && attempt === 0) {
-        await this.store.put(undefined);
+      if ((!account || this.store.accounts) && (reply.status === 404 || reply.status === 410) && attempt === 0) {
+        if (account) await this.dropAccountSession(account);
+        else await this.store.put(undefined);
         continue;
       }
       if (!reply.ok) throw new ComposioError(reply.status, path, await failure(reply));
@@ -850,7 +879,7 @@ export class ComposioApps implements Apps {
       if (error instanceof ComposioError && DELETE_REFUSED.has(error.status)) journal.refused();
       throw error;
     } finally {
-      this.accountSessions.delete(JSON.stringify([slug, account]));
+      await this.dropAccountSession({ app: slug, id: account });
       await this.store.put(undefined);
     }
     const after = await this.accountRows(undefined, "removal");

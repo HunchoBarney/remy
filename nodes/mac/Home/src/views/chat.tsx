@@ -7,6 +7,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
+import { ConfirmCard } from "@/components/cards"
 import { Composer } from "@/components/composer"
 import { AppIcon } from "@/components/app-icon"
 import { RemyCharacter } from "@/components/remy-character"
@@ -20,7 +21,8 @@ import { spring, useClient, useRemyState } from "@/state"
 
 export function Chat({ openCode, target }: { openCode?: () => void; target?: { id: string } } = {}) {
   const client = useClient()
-  const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
+  const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing, settings, confirms } = useRemyState()
+  const waiting = settings?.talk ? confirms : []
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
   const firstMessage = useRef<HTMLLIElement>(null)
@@ -52,7 +54,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
   const followLatest = useEffectEvent(() => {
     if (following && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   })
-  useLayoutEffect(() => { followLatest() }, [last])
+  useLayoutEffect(() => { followLatest() }, [last, waiting.length, voice.state === "standby"])
   useLayoutEffect(() => {
     if (!target) return
     anchor.current = null
@@ -176,6 +178,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
         </Button>
       )}
       <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-5">
+        {waiting.length > 0 && <div className="mb-2 space-y-2 px-1">{waiting.map((confirm) => <ConfirmCard key={confirm.id} confirm={confirm} />)}</div>}
         <Composer autoFocus onSend={latest} />
       </div>
       <AlertDialog open={doomed !== null} onOpenChange={(open) => !open && setDoomed(null)}>

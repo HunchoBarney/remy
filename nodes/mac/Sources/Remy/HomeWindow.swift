@@ -19,8 +19,11 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     var onMessage: (([String: Any]) -> Void)?
+    var onClose: (() -> Void)?
     let notes = NotesBridge()
     private var window: NSWindow?
+    /// Which page is showing, so something a closed one asked for never starts.
+    private(set) var page = 0
     private(set) var webView: WKWebView?
     private(set) var pageReady = false
     private var requestedView: (view: View, live: () -> Bool)?
@@ -545,12 +548,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     func windowWillClose(_ notification: Notification) {
         if let sender = notification.object as? NSWindow, sender !== window { return }
+        onClose?()
         if case .setup(let model) = surface?.page { model.hideSetup() }
         retirePage()
         window = nil
     }
 
     private func retirePage() {
+        page += 1
         cancelClose()
         codeHost.retire()
         webView?.stopLoading()

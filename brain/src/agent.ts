@@ -2,15 +2,17 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
-import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
+import { type ActivityItem, type App, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import { jcs } from "./approval-keys.ts";
+import { TAP_TO_APPROVE } from "./app-voice.ts";
 import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
 import { appsOf, appToolsGuide } from "./app-tools.ts";
+import { CHAT_WORK_GUIDE } from "./tools/work.ts";
 import { ERRAND_GUIDE, WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 import { calendarTool } from "./tools/calendar.ts";
 import { mailTool } from "./tools/mail.ts";
@@ -182,6 +184,8 @@ export class Turn {
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
   uncertain = false;
+  /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
+  scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
   /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
   midStep?: string;
@@ -193,6 +197,8 @@ export class Turn {
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
+  /** Spoken in the app window (src/app-voice.ts): it can start work, never approve it. */
+  tapOnly = false;
   /** This turn asked the person to confirm forgetting everything. */
   asksForgetAll = false;
   /** What Remy asked the person, in the last few minutes, to confirm forgetting. */
@@ -633,7 +639,7 @@ const spoken = (text: string) => text.replace(/https?:\/\/[^\s;,)]+/g, "the page
 
 const compareToolNames = (a: Tool, b: Tool) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
-export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup): Agent {
+export function buildAgent(client: OpenAI, model: string, turn: Turn, env: BrainEnv, timeZone: string, memory: Memory, apps?: Apps, plans?: Plans, cleanup?: Cleanup, work: Tool[] = []): Agent {
   const windowLayout = turn.node.windowLayout === true;
   const report = (result: NodeResult, device = turn.node.device) => result.unsure ? result.error ?? "Outcome unknown. Don't run it again."
     : result.ok
@@ -815,6 +821,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
       parameters: object({}), strict: false,
       execute: async () => {
+        if (turn.tapOnly) return `Nothing is approved by voice. Say: ${TAP_TO_APPROVE}`;
         if (!turn.pending) return answered ? `That yes already ran; don't run it again. ${answered}` : "Nothing is waiting for approval.";
         const action = turn.pendingAction;
         turn.pendingAction = undefined;
@@ -895,7 +902,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(plans ? planTools(plans, turn, mac || appApps?.includes("new_event") ? direct : undefined) : []),
     ...(reaches.has("Mail") ? [mailTool(direct, turn, appApps)] : []), ...(reaches.has("Messages") ? [messagesTool(direct, appApps)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
-    ...(cleanup ? [inboxTool(cleanup, turn)] : []),
+    ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...work,
     ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(screens ? [screens] : []),
   ];
   const tools = [...core, ...passthrough, ...elsewhere];
@@ -932,12 +939,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : appOnly ? [
-        `You are Remy in typed Chat. Use only the available tools. ${appApps ? "You cannot see or control the screen, or open apps or links." : "You cannot see or control devices or open apps or links."} For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.`,
+        `You are Remy in the app's Chat. Use only the available tools. ${appApps ? "You cannot see or control the screen, or open apps or links." : "You cannot see or control devices or open apps or links."} For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.`,
         "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
         appApps ? appToolsGuide(appApps) : "",
-        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "",
+        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "",
       ].filter(Boolean).join("\n\n")
-      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },

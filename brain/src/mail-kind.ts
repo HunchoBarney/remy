@@ -1,13 +1,12 @@
 import { gmailLabels, gmailHeaders, marketingAddress } from "./gmail-metadata.ts";
+import type { MailKind } from "./mail-contract.ts";
 import { humanMailSender, ownMail } from "./mail-source.ts";
 
 /**
  * What one email is, decided once for Home, the connect scan and the mail cards.
  * People and his real commitments earn a place in Needs you; promotions, newsletters, automated notices and cold outreach don't.
  */
-export type MailKind =
-  | "person" | "travel" | "event" | "appointment" | "bill" | "renewal" | "delivery" | "invite" | "account"
-  | "promotion" | "newsletter" | "notification" | "outreach";
+export type { MailKind };
 
 export interface MailEnvelope {
   from: { name: string; handle?: string };
@@ -92,7 +91,8 @@ function company(name: string, domain: string): boolean {
   return compact.length > 1 && labels.some((label) => label.replace(/[^a-z0-9]/g, "") === compact);
 }
 
-function personLike(mail: MailEnvelope): boolean {
+/** Whether a person, not a company's system or a list, wrote it. */
+export function personLike(mail: MailEnvelope): boolean {
   const address = (mail.from.handle ?? "").toLowerCase();
   const [local = "", domain = ""] = address.split("@");
   const labels = new Set(mail.labels ?? []);

@@ -1,10 +1,12 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, Issue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
 export const REMY_AGENT = "remy";
 export const BRAIN_RUNNER = "brain";
+/** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
+export const BRAIN_PARALLEL = 16;
 export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
 const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 /** What an issue with no project's key starts with. */
@@ -34,7 +36,16 @@ const listed = <T extends object>(set: Partial<T>, ...keys: (keyof T)[]) => {
   return set;
 };
 
-export interface NewRun { agent?: string; title?: string; parent?: string; issue?: string; runner?: string }
+/** `text`: what it is asked to do. */
+export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string;
+  /** The run its runner already began by itself. */
+  begun?: string;
+  /** What he chose on the device where he started it. */
+  access?: Run["access"];
+  /** He already asked for this, so it waits while its agent is paused instead of being refused. */
+  owed?: true }
+
+type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
@@ -46,9 +57,9 @@ export class Work {
     if (!store.get("agent", REMY_AGENT)) {
       store.add("agent", { id: REMY_AGENT, kind: "remy", name: "Remy", avatar: 0, instructions: "", tools: "all", connections: "all" });
     }
-    if (!store.get("runner", BRAIN_RUNNER)) {
-      store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: 0, online: true });
-    }
+    const brain = store.get("runner", BRAIN_RUNNER);
+    if (!brain) store.add("runner", { id: BRAIN_RUNNER, kind: "brain", name: "Remy", engines: [], parallel: BRAIN_PARALLEL, online: true });
+    else if (brain.parallel !== BRAIN_PARALLEL) store.set("runner", brain, { parallel: BRAIN_PARALLEL });
   }
 
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
@@ -59,26 +70,28 @@ export class Work {
     return object;
   }
 
-  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "base" | "read_only" | "model" | "effort">> & { text?: string }): Thread {
+  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
     store.need("agent", draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
+    if (draft.runner) store.need("runner", draft.runner);
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
     const thread = store.add("thread", {
-      id: id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
-      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent,
-      base: draft.base, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
+      id: draft.id ?? id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
+      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, about: draft.about, runner: draft.runner,
+      base: draft.base, include_uncommitted: draft.include_uncommitted, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
     return thread;
   }
 
-  updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
+  updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "runner" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
     const thread = this.current("thread", name, expect);
     const changed = cleared<Thread>(set);
     if ("agent" in changed) this.store.need("agent", (changed.agent ??= REMY_AGENT));
     if ("title" in changed) changed.title ||= "New thread";
     if (changed.project) this.store.need("project", changed.project);
+    if (changed.runner) this.store.need("runner", changed.runner);
     if (changed.issue && changed.issue !== thread.issue) this.link(changed.issue, { kind: "thread", id: name });
     if (changed.archived && thread.active) throw new CoreError("refused", "Stop its work before archiving this thread.");
     return this.store.set("thread", thread, changed);
@@ -86,36 +99,76 @@ export class Work {
 
   deleteThread(name: string): void {
     const { store } = this;
-    if (store.need("thread", name).active) throw new CoreError("refused", "Stop its work before deleting this thread.");
-    for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) store.remove(kind, id);
+    const { active, workspace } = store.need("thread", name);
+    if (active) throw new CoreError("refused", "Stop its work before deleting this thread.");
+    const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
+    if (last) this.order(last, { op: "close", thread: name, workspace });
+    for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
+      if (kind === "run") store.setBody(id, "");
+      store.remove(kind, id);
+    }
     store.dropLog(name);
     store.remove("thread", name);
   }
 
-  say(name: string, text: string, from: "me" | "agent", run?: Run): void {
+  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void {
     const { store } = this;
-    store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), text }, run?.id);
+    store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), text }, run?.id);
     store.set("thread", store.need("thread", name), { preview: firstLine(text, 160), last_at: store.now });
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, parent, issue, runner }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, owed }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = store.need("agent", agent ?? thread.agent);
-    if (who.paused) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
+    if (who.paused && !owed) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
-    const where = runner ?? thread.workspace?.runner ?? who.runner;
-    if (where) store.need("runner", where);
-    const run = id("run");
+    const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
+    store.need("runner", where);
+    const run = begun ?? id("run");
+    const may = access ?? (thread.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
     const started = store.add("run", {
-      id: run, thread: name, agent: who.id, title: firstLine(title ?? "", 80) || thread.title, state: "queued", runner: where,
+      id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, access: may, sent: begun ? true : undefined,
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
     });
+    store.setBody(run, text);
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
     return started;
+  }
+
+  /** Hands a queued run to its device. */
+  dispatch(run: Run): void {
+    const { store } = this;
+    const thread = store.need("thread", run.thread);
+    const agent = store.need("agent", run.agent);
+    const project = thread.project ? store.get("project", thread.project) : undefined;
+    this.order(store.set("run", run, { sent: true, reason: undefined }), {
+      op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
+      model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
+      project: project && { id: project.id, name: project.name, repos: project.repos }, folder: project?.folders.find((folder) => folder.runner === run.runner)?.folder,
+      ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, parent: run.parent,
+    });
+  }
+
+  /** What he adds to a run that is going. One nothing has started takes it with the rest of its text. */
+  steer(run: Run, text: string): void {
+    if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    else this.order(run, { op: "message", text });
+  }
+
+  /** Says no to something a device asked that he was never shown. */
+  decline(run: Run, request: string): void {
+    this.order(run, { op: "answer", request, yes: false });
+  }
+
+  /** Asks whoever runs `run` to do something. The Brain's own runs take it from storage the same way (agents.ts). */
+  private order(run: Run, order: Order): void {
+    if (run.sent && run.runner) {
+      this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, ...order } as RunnerCommand);
+    }
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
@@ -129,7 +182,13 @@ export class Work {
       ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
     });
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
-    if (ended) this.closeRequests(name);
+    if (ended) {
+      this.closeRequests(name);
+      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command.text] : []));
+      store.dropOrders(name);
+      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.join("\n\n"), runner: run.runner, owed: true });
+    }
+    if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     this.refresh(run.thread, state);
     return moved;
   }
@@ -147,17 +206,32 @@ export class Work {
       seen.add(name);
       queue.push(...this.store.all("run", { parent: name }).map((run) => run.id));
       const run = this.store.need("run", name);
-      if (run.state === "queued") this.moveRun(name, "stopped", { reason: "Stopped before it started." });
+      if (run.state === "queued" && !run.sent) this.moveRun(name, "stopped", { reason: "Stopped before it started." });
       else if (isActive(run)) {
         this.closeRequests(name);
+        this.store.dropOrders(name);
+        this.order(run, { op: "stop" });
         waiting.push(run.stopping ? run : this.store.set("run", run, { stopping: true }));
       }
     }
     return waiting;
   }
 
+  /** Every run that `name` led to. */
+  under(name: string): Run[] {
+    const found = this.store.all("run", { parent: name });
+    for (let n = 0; n < found.length; n++) found.push(...this.store.all("run", { parent: found[n].id }));
+    return found;
+  }
+
   activeRuns(thread?: string): Run[] {
     return this.store.all("run", { state: ACTIVE, thread });
+  }
+
+  /** The run that takes what is said in `thread`: the one at work, else the next to start. */
+  taker(thread: string): Run | undefined {
+    const active = this.activeRuns(thread).filter((run) => !run.stopping);
+    return active.find((run) => run.sent) ?? active.at(-1);
   }
 
   /** The thread's state is its runs': what needs him, then what is working, then `last`, how the one that just ended did. */
@@ -170,12 +244,12 @@ export class Work {
   }
 
   /** Asks him one thing. Its run waits in `needs_you` until it is answered. */
-  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "details" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
+  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "yes" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
     if ((request.kind === "question") !== Boolean(request.questions?.length)) throw new CoreError("invalid", "A question needs something to answer.");
     const run = request.run ? store.need("run", request.run) : undefined;
     if (run && (!isActive(run) || run.stopping)) throw new CoreError("refused", "That run has ended.");
-    const asked = store.add("request", { details: [], ...request, id: id("req"), state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
+    const asked = store.add("request", { id: id("req"), details: [], ...request, state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
     if (asked.thread) store.append(asked.thread, { type: "request", request: asked.id, state: "open" }, run?.id);
     if (run) this.moveRun(run.id, "needs_you", { reason: asked.title });
     return asked;
@@ -188,13 +262,19 @@ export class Work {
       throw new CoreError("conflict", request.state === "expired" ? "That question expired. Ask Remy again." : "That was already answered.", { kind: "request", object: request });
     }
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
-    if ("yes" in answer) return this.settle(request, answer.yes ? "approved" : "declined");
+    const run = request.run ? this.store.get("run", request.run) : undefined;
+    const tell = () => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };
+    if ("yes" in answer) {
+      tell();
+      return this.settle(request, answer.yes ? "approved" : "declined");
+    }
     const questions = request.questions ?? [];
     const fits = ({ id, options, several, open }: Question) => {
       const chosen = answer.answers[id] ?? [];
       return chosen.length > 0 && (several || chosen.length === 1) && (!options || open || chosen.every((choice) => options.includes(choice)));
     };
     if (Object.keys(answer.answers).length !== questions.length || !questions.every(fits)) throw new CoreError("invalid", "Answer each question with one of its choices.");
+    tell();
     return this.settle(request, "answered", answer.answers);
   }
 
@@ -213,6 +293,12 @@ export class Work {
       this.moveRun(run.id, "running");
     }
     return settled;
+  }
+
+  /** Whoever asked doesn't need the answer any more. */
+  withdraw(name: string): void {
+    const request = this.store.get("request", name);
+    if (request?.state === "open") this.settle(request, "canceled");
   }
 
   private closeRequests(run: string): void {
@@ -281,10 +367,27 @@ export class Work {
     this.store.set("issue", issue, {});
   }
 
+  /** Work on an issue began, so it is in progress and someone has it. */
+  private taken(name: string, agent: string): void {
+    const issue = this.store.get("issue", name);
+    if (!issue || (issue.state !== "todo" && issue.state !== "backlog")) return;
+    this.updateIssue(name, { state: "in_progress", ...(issue.assignee ? {} : { assignee: { agent } }) });
+  }
+
+  /** An issue follows its pull requests: in review while one is open, and done once none is and one was merged. */
+  follow(name: string): void {
+    const issue = this.store.need("issue", name);
+    if (!isOpen(issue)) return;
+    const states = issue.links.flatMap((link) => (link.kind === "pull_request" && link.state ? [link.state] : []));
+    if (states.includes("open")) { if (issue.state !== "in_review") this.updateIssue(name, { state: "in_review" }); }
+    else if (states.includes("merged") && !states.includes("draft")) this.updateIssue(name, { state: "done" });
+  }
+
   /** Adds a link, or brings the one to the same thing up to date. */
   link(name: string, link: Issue["links"][number]): Issue {
     const issue = this.store.need("issue", name);
-    const same = (other: Issue["links"][number]) => other.kind === link.kind && ("id" in other ? "id" in link && other.id === link.id : "url" in link && other.url === link.url);
+    const same = (other: Issue["links"][number]) => other.kind === link.kind && ("id" in other ? "id" in link && other.id === link.id
+      : "thread" in other ? "thread" in link && other.thread === link.thread && other.account === link.account : "url" in link && other.url === link.url);
     const at = issue.links.findIndex(same);
     return this.store.set("issue", issue, { links: at < 0 ? [...issue.links, link]
       : issue.links.map((other, n) => (n === at ? { ...other, ...link } as Issue["links"][number] : other)) });
@@ -351,6 +454,7 @@ export class Work {
     for (const key of ["name", "avatar"] as const) if (key in changed && changed[key] === undefined) delete changed[key];
     if ("instructions" in changed) changed.instructions ??= "";
     this.checkAgent(changed, name);
+    if (changed.schedule) this.store.setFired(name, this.store.now);
     return this.store.set("agent", agent, changed);
   }
 

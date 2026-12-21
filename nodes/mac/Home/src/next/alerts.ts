@@ -1,0 +1,41 @@
+import { useEffect, useEffectEvent, useRef } from "react"
+import { toast } from "sonner"
+import type { Work } from "@/work/model"
+import { useWork } from "@/work/store"
+import { nameOf } from "./bits"
+import { threadPlace, type Place, type Route } from "./route"
+
+export interface Alert { id: string; title: string; detail: string; place: Place }
+/** What changed between two looks that he should hear about: something needs him, finished or failed. A child reports to its parent, so only a child that needs him is news. */
+export function news(before: Work, after: Work): Alert[] {
+  const alerts: Alert[] = []
+  for (const request of after.requests) {
+    if (before.requests.some((r) => r.id === request.id)) continue
+    const thread = after.threads.find((t) => t.id === request.thread)
+    alerts.push({ id: "request:" + request.id, title: nameOf(after, request.agent) + " needs you", detail: request.title, place: thread ? threadPlace(thread) : { area: "home", page: "needs" } })
+  }
+  for (const thread of after.threads) {
+    const was = before.threads.find((t) => t.id === thread.id)
+    if (!was || was.state === thread.state || thread.parent || thread.about) continue
+    if (thread.state === "done" && was.state === "running") alerts.push({ id: "done:" + thread.id, title: nameOf(after, thread.agent) + " finished", detail: thread.title, place: threadPlace(thread) })
+    if (thread.state === "failed") alerts.push({ id: "failed:" + thread.id, title: nameOf(after, thread.agent) + " couldn’t finish", detail: thread.title, place: threadPlace(thread) })
+  }
+  return alerts
+}
+
+/** The one alert path: once per event, never for what is already on screen. */
+export function useAlerts(route: Route) {
+  const work = useWork()
+  const last = useRef(work)
+  const tell = useEffectEvent((next: Work) => {
+    const before = last.current
+    last.current = next
+    if (before === next || !before.agents.length) return
+    const here = route.read()
+    for (const alert of news(before, next)) {
+      if (here.area === alert.place.area && here.page === alert.place.page && here.id === alert.place.id) continue
+      toast(alert.title, { id: alert.id, description: alert.detail, action: { label: "Open", onClick: () => route.go(alert.place) } })
+    }
+  })
+  useEffect(() => { tell(work) }, [work])
+}
