@@ -251,6 +251,8 @@ export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
   | { type: "contacts.mac"; id: string; requestAccess: boolean }
   | { type: "hello"; id: string }
+  /** Try again while Remy's servers are out of reach: the Mac connects now instead of waiting. */
+  | { type: "reconnect"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }

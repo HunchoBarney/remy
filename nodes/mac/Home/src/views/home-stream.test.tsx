@@ -15,7 +15,7 @@ import { HomeStream } from "./home-stream"
 delete (Element.prototype as Partial<Element>).animate
 
 vi.mock("./settings", () => ({ SettingsView: () => null }))
-vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined }))
+vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined, BotApprovals: undefined }))
 vi.mock("@/lib/dither", () => ({ useDither: () => false }))
 vi.mock("@/components/details", () => ({ DetailHost: () => null }))
 

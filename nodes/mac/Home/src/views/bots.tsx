@@ -8,7 +8,8 @@ import { ConfirmCard } from "@/components/cards"
 import type { Bot, BotRun } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
-import { BotAccessSummary, BotEditor, routine } from "./bot-editor"
+import { BotAccessSummary } from "./bot-access"
+import { BotEditor, routine } from "./bot-editor"
 import { active, botAvatar, requestedBot, useBotWork } from "./bots-home"
 
 type OpenCode = { openCode: () => void }

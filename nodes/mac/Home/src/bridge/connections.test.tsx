@@ -167,6 +167,28 @@ describe("from sign-in to first read", () => {
     expect(client.state.connectingApps.gmail).toBeUndefined()
   })
 
+  it("says a slow sign-in page is still coming, and that the browser opens when it's ready", () => {
+    const { client, list } = harness(<Shell native={false} />)
+    list([])
+    act(() => { client.send({ type: "apps.connect", slug: "gmail" }) })
+    expect(document.body.textContent).toContain("Opening sign-in…")
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(document.body.textContent).toContain("Still opening sign-in. Your browser opens when it's ready.")
+  })
+
+  it("reconnects from the offline notice and the sidebar", () => {
+    const { sent, push } = harness(<Shell native={false} />)
+    push({ type: "agenda", items: [] })
+    push({ type: "settings", settings: { hotkey: "", apps: [] } })
+    push({ type: "connection", state: "connecting", retry_at: Date.now() + 30_000 })
+    const press = (name: string) => act(() => [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === name)!.click())
+    press("Try again")
+    press("Retry now")
+    expect(sent.filter(m => m.type === "reconnect")).toHaveLength(2)
+    expect(sent.filter(m => m.type === "hello")).toHaveLength(1)
+    expect(document.body.textContent).toContain("Retrying now…")
+  })
+
   it("keeps the open catalog in sync even when the catalog page is older", () => {
     const { client, last, push, list } = harness(<AppBrowser open onOpenChange={() => {}} />)
     list([])

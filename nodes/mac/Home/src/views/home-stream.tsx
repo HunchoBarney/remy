@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
-import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
+import { BotApprovals, BotWork, CodeHome, type CodeSlot } from "./home-slots"
 
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
@@ -77,6 +77,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Naviga
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const slot = (section: CodeSlot["section"]) => CodeHome ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
   const ready = done.length || CodeHome ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
+  const decisions = BotApprovals || CodeHome ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
   return (
     <>
       <div className="day-decisions">
@@ -85,7 +86,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit }: { go: Naviga
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={slot("decisions")} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={decisions} limit={limit} onSeeAll={() => go("inbox")} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || CodeHome || BotWork) && (
           <Section title="Working on" className="day-optional" action={live.length > 1

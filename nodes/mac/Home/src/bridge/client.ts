@@ -168,13 +168,18 @@ const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots)\.)/
 
+/** How long Home says Connecting before a connection that has already failed once shows as Offline. */
 const CONNECT_MS = 5_000
+/** How long the first connection may take with no failure reported before Home says Offline anyway. It took 7 s on a real Mac. */
+const FIRST_CONNECT_MS = 20_000
 /** How often, at most, the Home on screen is saved for the next open. */
 const SAVE_MS = 500
 /** Requests that may change something in an app, where asking again after a timeout could do it twice. */
 const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
+/** How long Connect waits for an app's sign-in page. The brain asks the app service several things first, each allowed 60 s. */
+const CONNECT_ANSWER_MS = 90_000
 const SEND_UNCONFIRMED = "Sending wasn't confirmed. Check the app before sending again."
 
 function homeChanged(previous: Settings | null, next: Settings) {
@@ -232,6 +237,8 @@ export class RemyClient {
   private billingPending = new Map<string, BillingAction>()
   private awaitingHello = false
   private connectionTimer?: ReturnType<typeof setTimeout>
+  /** The first connection has outlasted CONNECT_MS without failing, so its first failure shows at once. */
+  private connectingLong = false
   private historyUpdates?: Set<string>
   private deletedTurns = new Set<string>()
   private search?: { id: string; query: string }
@@ -437,9 +444,21 @@ export class RemyClient {
 
   private waitForConnection() {
     clearTimeout(this.connectionTimer)
-    this.connectionTimer = setTimeout(() => {
+    this.connectingLong = false
+    const offline = () => {
       if (this.state.connection === "connecting" && !this.state.paused) this.set({ connection: "offline" })
+    }
+    this.connectionTimer = setTimeout(() => {
+      if (this.state.retryAt !== null) return offline()
+      this.connectingLong = true
+      this.connectionTimer = setTimeout(offline, FIRST_CONNECT_MS - CONNECT_MS)
     }, CONNECT_MS)
+  }
+
+  /** Try again while Remy's servers are out of reach: the Mac connects now and starts its waits over. */
+  reconnect() {
+    this.set({ retryAt: Date.now() })
+    this.send({ type: "reconnect" })
   }
 
   /** Asks for a fresh code to add a device with; the answer replaces the last one. */
@@ -996,7 +1015,7 @@ export class RemyClient {
         return id
       }
       const startedEmpty = this.state.loaded.apps && this.state.stale.apps === undefined && !active(this.state.apps.find(a => a.slug === message.slug)).length
-      this.attempt(message.slug, { phase: "opening", id, startedEmpty })
+      this.attempt(message.slug, { phase: "opening", id, startedEmpty, at: Date.now() })
     }
     if (message.type === "apps.disconnect" || message.type === "apps.remove") this.appRemovals.add(id)
     if (message.type === "account.sign_out" || ((message.type === "apps.disconnect" || message.type === "apps.remove") && message.slug === "gmail")) {
@@ -1025,9 +1044,10 @@ export class RemyClient {
           this.retireAttempt(id)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
+          if (message.type === "apps.connect" && this.state.connection === "online") return this.fail(target, "The sign-in page didn't open in time. Try again in a minute.")
           const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
-          this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
-        }, ANSWER_MS)
+          this.fail(target, this.state.connection !== "online" && !this.state.paused ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
+        }, message.type === "apps.connect" ? CONNECT_ANSWER_MS : ANSWER_MS)
       }
     }
     if ((target || this.writes.has(id)) &&
@@ -1496,10 +1516,14 @@ export class RemyClient {
         }
         this.cancelReads("load-devices", "device-link")
         this.billingPending.clear()
+        for (const [slug, attempt] of Object.entries(s.connectingApps)) {
+          if (attempt.phase === "opening") errors[`connect-${slug}`] = "Remy lost its connection before the sign-in page opened. Try again once it's back."
+        }
         this.cancelSignIns()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
         this.historyUpdates = undefined
-        const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
+        const failedLate = this.connectingLong && message.retry_at !== undefined
+        const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
         const stale = this.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: this.freshAt.apps }
         this.set({ connection, stale, updates: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
         if (hello) {

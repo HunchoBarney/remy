@@ -90,7 +90,7 @@ describe("RemyClient", () => {
       const signIn = () => client.send({ type: "apps.connect", slug: "gmail" }, "connect-gmail")
       const old = signIn()
       switch (reason) {
-        case "timeout": vi.advanceTimersByTime(16_000); break
+        case "timeout": vi.advanceTimersByTime(91_000); break
         case "replacement": signIn(); break
         case "disconnect": push({ type: "connection", state: "connecting" }); push({ type: "connection", state: "online" }); break
         case "page": client.dispose(); client.start(); break
@@ -130,6 +130,77 @@ describe("RemyClient", () => {
     client.connectApp("gmail")
     expect(outbound.filter((m) => m.type === "apps.connect").map((m) => "slug" in m && m.slug)).toEqual(["gmail"])
     expect(client.state.errors["connect-gmail"]).toBeUndefined()
+  })
+
+  it("asks the Mac to reconnect now on Try again, instead of redrawing Home", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "connection", state: "connecting", retry_at: Date.now() + 30_000 })
+    expect(client.state).toMatchObject({ connection: "offline", retryAt: Date.now() + 30_000 })
+    const before = outbound.length
+    client.reconnect()
+    expect(outbound.slice(before).map((m) => m.type)).toEqual(["reconnect"])
+    expect(client.state.retryAt).toBe(Date.now())
+  })
+
+  it("says Connecting, not Offline, through a slow first connection that hasn't failed", () => {
+    const { client, push } = harness()
+    push({ type: "connection", state: "connecting" })
+    vi.advanceTimersByTime(7_000)
+    expect(client.state.connection).toBe("connecting")
+    push({ type: "connection", state: "online" })
+    vi.advanceTimersByTime(60_000)
+    expect(client.state.connection).toBe("online")
+  })
+
+  it("says Offline once the first connection has failed and 5 seconds have passed, in either order", () => {
+    const early = harness()
+    early.push({ type: "connection", state: "connecting", retry_at: Date.now() + 1_000 })
+    expect(early.client.state.connection).toBe("connecting")
+    vi.advanceTimersByTime(5_000)
+    expect(early.client.state.connection).toBe("offline")
+    const late = harness()
+    late.push({ type: "connection", state: "connecting" })
+    vi.advanceTimersByTime(8_000)
+    late.push({ type: "connection", state: "connecting", retry_at: Date.now() + 1_000 })
+    expect(late.client.state.connection).toBe("offline")
+  })
+
+  it("stops saying Connecting after 20 seconds when the Mac reports nothing at all", () => {
+    const { client } = harness()
+    vi.advanceTimersByTime(19_000)
+    expect(client.state.connection).toBe("connecting")
+    vi.advanceTimersByTime(1_000)
+    expect(client.state.connection).toBe("offline")
+  })
+
+  it("opens an app's sign-in page that took a minute to arrive, while he still waits for it", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const slow = client.send({ type: "apps.connect", slug: "github" })
+    const dismissed = client.send({ type: "apps.connect", slug: "slack" })
+    vi.advanceTimersByTime(60_000)
+    expect(client.state.connectingApps.github.phase).toBe("opening")
+    expect(client.state.errors["connect-github"]).toBeUndefined()
+    client.cancelCheck("slack")
+    push({ type: "apps.connect", id: slow, url: "https://example.com/github" })
+    push({ type: "apps.connect", id: dismissed, url: "https://example.com/slack" })
+    expect(outbound.filter((m) => m.type === "open").map((m) => m.target)).toEqual(["https://example.com/github"])
+  })
+
+  it("ends a sign-in page that never arrives, or that a dropped connection lost, and says so", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    const late = client.send({ type: "apps.connect", slug: "github" })
+    vi.advanceTimersByTime(90_000)
+    expect(client.state.connectingApps).toEqual({})
+    expect(client.state.errors["connect-github"]).toBe("The sign-in page didn't open in time. Try again in a minute.")
+    push({ type: "apps.connect", id: late, url: "https://example.com/late" })
+    client.send({ type: "apps.connect", slug: "slack" })
+    push({ type: "connection", state: "connecting", retry_at: Date.now() + 1_000 })
+    expect(client.state.connectingApps).toEqual({})
+    expect(client.state.errors["connect-slack"]).toMatch(/lost its connection before the sign-in page opened/)
+    expect(outbound.filter((m) => m.type === "open")).toEqual([])
   })
 
   it("sends only the chosen mail action and blocks a second choice until the matching response", async () => {
