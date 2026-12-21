@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
+import type { Agents } from "./agents.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, type Work } from "./work.ts";
 
 export const RUNNER = "runner.v1";
@@ -20,7 +21,7 @@ const reports = z.discriminatedUnion("type", [
   z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
   z.object({
     type: z.literal("request"), key, kind: z.enum(["approval", "question"]), title: line, expires_at: count.optional(),
-    details: z.array(z.object({ label: line, value: z.string().max(8000) })).max(20).optional(),
+    details: z.array(z.object({ label: line, value: z.string().max(8000) })).max(20).optional(), yes: z.string().trim().min(1).max(24).optional(),
     questions: z.array(z.object({ id: key, text: line, options: z.array(line).min(1).max(20).optional(), several: on.optional(), open: on.optional() })).min(1).max(10).optional(),
   }),
   z.object({ type: z.literal("request.closed"), key }),
@@ -65,6 +66,7 @@ export interface Devices {
 interface Hub {
   store: CoreStore;
   devices: Devices;
+  agents?: Agents;
   change<T>(run: (work: Work) => T): Changed & { value: T };
   live(message: { log: string; run: string; step?: string; text?: string }): void;
 }
@@ -295,14 +297,15 @@ export class Runners {
   /** After a change: starts what can start and sends each device what it hasn't been sent. */
   settle(): void {
     const { store, devices } = this.hub;
-    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && run.runner !== BRAIN_RUNNER).reverse();
+    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && (run.runner !== BRAIN_RUNNER || this.hub.agents)).reverse();
     if (queued.length) {
       const active = store.all("run", { state: ACTIVE });
       const busy = new Map<string, number>();
       const threads = new Set<string>();
       for (const run of active) if (run.sent) {
-        busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
         threads.add(run.thread);
+        if (run.runner === BRAIN_RUNNER && !this.hub.agents?.busy(run)) continue;
+        busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
       }
       for (const [runner, began] of this.began) {
         busy.set(runner, (busy.get(runner) ?? 0) + began.size);
