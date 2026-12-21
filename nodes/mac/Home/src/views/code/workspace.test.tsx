@@ -139,6 +139,41 @@ describe("Code workspace", () => {
     expect(v.field().value).toBe("Failed once")
   })
 
+  it("keeps a follow-up while another command on its thread is in flight", async () => {
+    const v = mount()
+    v.type("Unsent follow-up")
+    let resolve = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Changes")
+    await v.click("Compare working copy")
+    await v.click("New task in Store")
+    await v.reopen()
+    await v.click("Cart, Completed")
+    expect(v.field().value).toBe("Unsent follow-up")
+    await act(async () => { resolve() })
+  })
+
+  it("shows what a closed view's late answer means in the view that replaced it", async () => {
+    const v = mount({ codex: "signedOut" })
+    v.type("Fails late")
+    let reject = (_: Error) => {}
+    v.send.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    act(() => v.push({ codex: "ready" }))
+    await v.click("Send")
+    act(() => v.push({ codex: "signedOut" }))
+    let answer = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { answer = done }))
+    await v.click("Engine")
+    await v.click("Connect ChatGPT")
+    await v.reopen()
+    await act(async () => { reject(new Error("No reply")) })
+    await act(async () => { answer() })
+    expect(v.field().value).toBe("Fails late")
+    await v.click("Engine")
+    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(document.body.textContent).toContain("Finish signing in in your browser.")
+  })
+
   it("falls back to the latest thread when the kept one was forgotten while Code was closed", async () => {
     const other: CodeThread = { ...thread, id: "receipt", title: "Receipt" }
     const v = mount({ threads: [thread, other] })

@@ -39,7 +39,13 @@ export type CodeCommand =
   | { type: "connect" }
   | { type: "disconnect" }
 /** What the Code view keeps for this Home while it is closed: unsent text by draft, where it was, and a pending sign-in. Never a context grant. */
-export type CodeKept = { drafts: Record<string, string>; target?: { folderId?: string; threadId?: string }; signingIn?: boolean }
+export type CodeKept = {
+  drafts: Record<string, string>
+  target?: { folderId?: string; threadId?: string }
+  signingIn?: boolean
+  /** The open Code view, told about answers that reach a view already closed. */
+  view?: { restore(key: string, text: string): void; signingIn(): void }
+}
 export type CodeClient = {
   handoff?: { nonce: number; folderId?: string; text: string }
   kept?: CodeKept
