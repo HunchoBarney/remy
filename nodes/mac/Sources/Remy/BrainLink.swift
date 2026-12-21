@@ -81,7 +81,9 @@ final class BrainLink {
     /// The brain's answer to this socket's `device.relink`, while one is waiting.
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
-    private let tools: NodeTools
+    private let tools: NodeTools?
+    var appOnly: Bool { tools == nil }
+    private static let noControl = "Mac control isn't available in this version of Remy."
     private var socket: URLSessionWebSocketTask?
     private var connecting: Task<Void, Never>?
     private var calls: [String: (run: String?, task: Task<Void, Never>)] = [:]
@@ -159,7 +161,7 @@ final class BrainLink {
 
     private let requiresReceipts: Bool
 
-    init(tools: NodeTools, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts) {
+    init(tools: NodeTools? = nil, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts) {
         self.tools = tools
         self.requiresReceipts = requiresReceipts
         self.scheduleReceiptTimer = scheduleReceiptTimer ?? { delay, fire in
@@ -276,6 +278,12 @@ final class BrainLink {
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
     /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
     func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
+        if appOnly {
+            var frame: [String: Any] = ["type": "request", "id": id, "text": text, "via": "typed"]
+            if receipt { frame["receipt"] = true }
+            recordRequest(id)
+            return submit(id, frame)
+        }
         Self.log.notice("request id=\(id, privacy: .public)")
         RequestLog.shared.write("request", ["id": id, "text": text, "aside_chars": aside.count])
         recordRequest(id)
@@ -314,7 +322,7 @@ final class BrainLink {
             frame["voice_confirmation"] = confirmation.id
             answer = confirmation
         }
-        tools.consent.heard(text, run: id, spoken: true, quiet: quiet)
+        tools?.consent.heard(text, run: id, spoken: true, quiet: quiet)
         submit(id, frame, confirmation: answer)
     }
 
@@ -612,6 +620,30 @@ final class BrainLink {
         send(message, failed: failed)
     }
 
+    func hello() async -> [String: Any] {
+        var frame: [String: Any] = [
+            "type": "hello", "device": "mac", "appOnly": appOnly, "runs": true,
+            "time_zone": TimeZone.current.identifier, "remote_requester": !appOnly,
+            "screen": false, "tools": [], "phone": false, "tv": false, "tv_paired": false,
+        ]
+        if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { frame["onboarded"] = true }
+        if let tools {
+            let tv = TVSettings(.standard)
+            frame["tools"] = await tools.describeTools()
+            frame["screen"] = CGPreflightScreenCaptureAccess()
+            frame["phone"] = PhoneSettings(.standard).enabled
+            frame["tv"] = tv.enabled
+            frame["tv_paired"] = tv.host != nil || tv.service != nil
+            frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
+                + (offerClarification ? [ClarificationPrompt.capability] : [])
+                + [Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+        } else {
+            frame["capabilities"] = [Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
+                + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
+        }
+        return frame
+    }
+
     private func connect(_ generation: Int) async {
         while isCurrent(generation) {
             do {
@@ -625,16 +657,8 @@ final class BrainLink {
                 let socket = Services.session.webSocketTask(with: request)
                 self.socket = socket
                 socket.resume()
-                let tools = await self.tools.describeTools()
+                let hello = await hello()
                 guard isCurrent(generation), self.socket === socket else { return }
-                let tv = TVSettings(.standard)
-                var hello: [String: Any] = ["type": "hello", "device": "mac", "remote_requester": true, "tools": tools, "time_zone": TimeZone.current.identifier,
-                                            "screen": CGPreflightScreenCaptureAccess(), "runs": true, "phone": PhoneSettings(.standard).enabled,
-                                            "tv": tv.enabled, "tv_paired": tv.host != nil || tv.service != nil,
-                                            "capabilities": Self.capabilities(requiresReceipts: requiresReceipts)
-                                                + (offerClarification ? [ClarificationPrompt.capability] : [])
-                                                + [Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])]
-                if UserDefaults.standard.bool(forKey: Onboarding.doneKey) { hello["onboarded"] = true }
                 send(hello)
                 let ponged = OSAllocatedUnfairLock(initialState: true)
                 let pinger = Task { [weak socket] in
@@ -716,6 +740,9 @@ final class BrainLink {
             Self.log.notice("brain_ready")
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
+            guard !appOnly else {
+                return send(["type": "result", "id": id, "ok": false, "error": Self.noControl])
+            }
             guard !requiresReceipts || receipts else {
                 return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
             }
@@ -783,7 +810,7 @@ final class BrainLink {
             let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
             if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
-            let items = LocalSpeech.items(message["speak"])
+            let items = appOnly ? nil : LocalSpeech.items(message["speak"])
             onReply?(id, message["text"]?.string ?? "", message["state"]?.string ?? "done", total, message["quiet"]?.bool ?? false || items != nil, brain)
             if let items { onLocalSpeech?(id, items, message["text"]?.string ?? "") }
         case "run.stopped":
@@ -809,7 +836,7 @@ final class BrainLink {
             negotiated = true
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
-            voiceConfirmations = types.contains(SpokenConfirmations.capability)
+            voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
             onFeatures?(types)
@@ -832,7 +859,7 @@ final class BrainLink {
             received(message)
         case "confirm", "confirm.cleared":
             if voiceConfirmations { spokenQuestions.receive(message, at: voiceNow()) }
-            if message["type"]?.string == "confirm.cleared", message["outcome"]?.string != "yes" { tools.consent.clear() }
+            if message["type"]?.string == "confirm.cleared", message["outcome"]?.string != "yes" { tools?.consent.clear() }
             onHome?(message)
         default:
             onHome?(message)
@@ -841,6 +868,7 @@ final class BrainLink {
 
     func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String, localRequest: String? = nil,
                       execute: (NodeTools, String, [String: JSONValue]) async -> NodeResult = { await $0.run($1, $2) }) async -> NodeResult {
+        guard let tools else { return .failed(Self.noControl) }
         if let run, ended.contains(run) { return .failed("This request was stopped or ended.") }
         let callSocket = socket
         let target = run.map { runs[$0] ?? start($0, slot: slot, label: label) } ?? tools
@@ -862,7 +890,7 @@ final class BrainLink {
     func start(_ run: String, slot: Int, label: String) -> NodeTools {
         takeSlot(slot, for: run)
         let made = NodeTools(run: AgentRun(id: run, label: label, slot: slot, taken: sessions))
-        made.showRemyView = tools.showRemyView
+        made.showRemyView = tools?.showRemyView
         sessions.insert(made.run!.session)
         runs[run] = made
         if let asker = made.consent.asker(ofYes: run), let asked = askers.removeValue(forKey: asker) { asked.tools.handOff(to: made) }
