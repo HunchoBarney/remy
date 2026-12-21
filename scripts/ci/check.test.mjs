@@ -1,0 +1,134 @@
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { affected, filesOf, inputHash, reads, ROOT } from "./check.mjs"
+import { checks } from "./checks.mjs"
+import { runNodeTests } from "./node-tests.mjs"
+import { active } from "./quarantine.mjs"
+
+const tree = (files) => Object.entries(files).map(([path, sha]) => [path, `100644 blob ${sha}`])
+const base = { "brain/src/index.ts": "1", "brain/src/bot-templates.ts": "1", "nodes/mac/Sources/Remy/HomeLink.swift": "1", "nodes/mac/Home/src/shell.tsx": "1",
+  "nodes/mac/README.md": "1", "vendor/t3code/apps/server/src/x.ts": "1", "scripts/ci/check.mjs": "1" }
+const after = (changed) => affected(tree(base), tree({ ...base, ...changed })).sort()
+
+test("a change runs the checks that read it, and no others", () => {
+  assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "test-isolation"])
+  assert.deepEqual(after({ "nodes/mac/README.md": "2" }), ["test-isolation"])
+  assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), [])
+  assert.deepEqual(after({}), [])
+})
+
+test("a file two parts of the app share runs both parts' checks", () => {
+  assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "swift", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "test-isolation"])
+})
+
+test("adding, removing or changing the mode of a file counts as a change", () => {
+  const { "brain/src/index.ts": _, ...without } = base
+  assert.ok(affected(tree(base), tree(without)).includes("brain"))
+  assert.ok(affected(tree(without), tree(base)).includes("brain"))
+  assert.notEqual(inputHash(checks.brain, [["brain/run.sh", "100644 blob 1"]]), inputHash(checks.brain, [["brain/run.sh", "100755 blob 1"]]))
+})
+
+test("a change to how checks run runs every check", () => {
+  assert.deepEqual(after({ "scripts/ci/check.mjs": "2" }), Object.keys(checks).sort())
+})
+
+test("every input is a real path, so a rename can't quietly stop a check", () => {
+  const files = filesOf("HEAD")
+  for (const [id, check] of Object.entries(checks)) for (const input of check.inputs) {
+    const path = input.replace(/^!/, "")
+    assert.ok(files.some(([file]) => path === "" || file === path || (path.endsWith("/") && file.startsWith(path))), `${id} reads ${input}, which isn't in the repository`)
+  }
+})
+
+test("a check reads every repository file its own code imports", () => {
+  const files = filesOf("HEAD").map(([path]) => path), known = new Set(files)
+  const missing = []
+  for (const [id, check] of Object.entries(checks)) {
+    if (!check.cwd || check.os === "macos") continue
+    const code = /\.(m?[jt]sx?|cts)$/
+    const queue = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f)), queued = new Set(queue)
+    for (let file; (file = queue.shift());) {
+      for (const [, spec] of readFileSync(join(ROOT, file), "utf8").matchAll(/(?:from\s+|import\s*\(?\s*)["'](\.[^"']+)["']/g)) {
+        const target = join(file, "..", spec.replace(/\?.*$/, ""))
+        const found = [target, target + ".ts", target + ".tsx"].find((t) => known.has(t))
+        if (!found) continue
+        if (!reads(check, found)) missing.push(`${id}: ${file} imports ${found}`)
+        if (code.test(found) && !queued.has(found)) { queued.add(found); queue.push(found) }
+      }
+    }
+  }
+  assert.deepEqual(missing, [])
+})
+
+async function run(files, options) {
+  const cwd = mkdtempSync(join(tmpdir(), "remy-node-tests-"))
+  const lines = []
+  try {
+    mkdirSync(join(cwd, "test"))
+    for (const [name, code] of Object.entries(files)) writeFileSync(join(cwd, "test", name), `import { test } from "node:test"\nimport assert from "node:assert/strict"\n${code}`)
+    const result = await runNodeTests({ cwd, files: Object.keys(files).map((f) => "test/" + f), idleMs: 500, stuckMs: 1000, log: (line) => lines.push(line), ...options })
+    return { ...result, text: lines.join("\n") }
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+}
+
+test("a split file runs each of its tests once", async () => {
+  const { ok, tests } = await run({ "many.test.mjs": "for (let i = 0; i < 10; i++) test(`t${i}`, () => {})" }, { split: { "test/many.test.mjs": 3 } })
+  assert.equal(ok, true)
+  assert.deepEqual(tests.map((t) => t.name).sort(), Array.from({ length: 10 }, (_, i) => `t${i}`))
+})
+
+test("a failure in one part of a split file fails the check and is named", async () => {
+  const { ok, text } = await run({ "many.test.mjs": "for (let i = 0; i < 6; i++) test(`t${i}`, () => assert.notEqual(i, 4))" }, { split: { "test/many.test.mjs": 3 } })
+  assert.equal(ok, false)
+  assert.match(text, /✗ t4/)
+  assert.doesNotMatch(text, /flaky/)
+})
+
+test("a file that passes but doesn't exit fails quickly and says what holds it", async () => {
+  const started = Date.now()
+  const { ok, text } = await run({ "leak.test.mjs": "test('ok', () => { setTimeout(() => {}, 60_000) })" })
+  assert.equal(ok, false)
+  assert.match(text, /did not exit/)
+  assert.match(text, /setTimeout 60000 ms[\s\S]*leak\.test\.mjs/)
+  assert.ok(Date.now() - started < 20_000)
+})
+
+test("a file that crashes, or stops before its tests finish, fails", async () => {
+  assert.equal((await run({ "crash.test.mjs": "test('ok', () => {}); setImmediate(() => process.exit(0))\nawait new Promise(() => {})" })).ok, false)
+  assert.equal((await run({ "throws.test.mjs": "throw new Error('no')" })).ok, false)
+})
+
+test("a test that never ends fails and is named", async () => {
+  const { ok, text } = await run({ "pending.test.mjs": "test('never', () => new Promise(() => {}))" })
+  assert.equal(ok, false)
+  assert.match(text, /No test finished for 1 s. Still running: never/)
+})
+
+test("a failure that goes away on a second run still fails, and is called flaky", async () => {
+  const mark = join(mkdtempSync(join(tmpdir(), "remy-flaky-")), "ran")
+  const { ok, text } = await run({ "sometimes.test.mjs": `import { existsSync, writeFileSync } from "node:fs"\ntest("sometimes", () => { const again = existsSync(${JSON.stringify(mark)}); writeFileSync(${JSON.stringify(mark)}, ""); assert.ok(again) })` })
+  assert.equal(ok, false)
+  assert.match(text, /flaky/)
+})
+
+test("a quarantined test runs and is reported, and only it is forgiven", async () => {
+  const files = { "two.test.mjs": "test('known', () => assert.fail('x')); test('other', () => {})" }
+  const known = [{ test: "known", issue: "KAR-1" }]
+  const one = await run(files, { flaky: known })
+  assert.equal(one.ok, true)
+  assert.match(one.text, /Quarantined test failed: known/)
+  assert.equal((await run({ "two.test.mjs": files["two.test.mjs"].replace("() => {}", "() => assert.fail('y')") }, { flaky: known })).ok, false)
+})
+
+test("quarantine ends by itself within 14 days", () => {
+  const entry = { check: "brain", test: "t", issue: "KAR-1", since: "2026-12-01", until: "2026-12-10" }
+  assert.equal(active([entry], "brain", Date.parse("2026-12-10T12:00:00Z")).length, 1)
+  assert.equal(active([entry], "brain", Date.parse("2026-12-11T12:00:00Z")).length, 0)
+  assert.equal(active([entry], "home", Date.parse("2026-12-10T12:00:00Z")).length, 0)
+  assert.throws(() => active([{ ...entry, until: "2027-01-10" }], "brain"), /14 days/)
+  assert.throws(() => active([{ ...entry, issue: undefined }], "brain"), /needs "issue"/)
+})
