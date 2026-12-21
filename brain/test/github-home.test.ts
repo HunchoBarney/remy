@@ -13,6 +13,7 @@ registerHooks({
 });
 const index = await import("../src/index.ts");
 const { Home } = index;
+const { GrantedApps } = await import("../src/core/grants.ts");
 const worker = index.default;
 
 const BASE = "https://brain.example.test";
@@ -288,4 +289,27 @@ test("an approved GitHub change stopped, withdrawn or already used before it lea
   assert.equal(once.dispatched, true);
   assert.equal(await run(() => true, once), "Refusal");
   assert.equal(f.hub.seen(path), 1);
+});
+
+test("a bot uses the same connection only as far as he let it, and never the old account's grant", async () => {
+  const f = setup();
+  const mac = f.connect();
+  await f.say(mac, hello);
+  const old = (await f.say(mac, { type: "apps.list" })).apps[0].accounts[0].key;
+  await signIn(f, mac);
+  const { key } = (await f.say(mac, { type: "apps.list" })).apps[0].accounts[0];
+  const apps = await f.home.apps("owner");
+  const bot = (connections: object[]) => new GrantedApps(apps, { name: "Reviewer", tools: ["apps"], connections } as never);
+  const read = { tool: "GITHUB_GET_A_REPOSITORY", arguments: { owner: "octo-owner", repo: "first" } };
+  const write = { tool: "GITHUB_CREATE_AN_ISSUE_COMMENT", arguments: { owner: "octo-owner", repo: "first", issue_number: 1, body: "hi" } };
+  const reader = bot([{ app: "github", key, access: "read" }]);
+  assert.equal((await reader.run(read)).ok, true);
+  assert.deepEqual((await reader.connected()).map(({ slug }) => slug), ["github"]);
+  assert.match((await reader.run(write)).text, /may only read/);
+  assert.match((await bot([]).run(read)).text, /isn't allowed/);
+  await assert.rejects(bot([{ app: "github", key: old, access: "write" }]).run(write), /isn't connected any more/);
+  await assert.rejects(apps.execute(read.tool, read.arguments, undefined, { app: "github", id: "ca_old" }), /no longer available/);
+  assert.equal((await apps.run({ ...write, account: { app: "github", id: "ca_old" } })).ok, false);
+  assert.equal(f.hub.seen("/repos/octo-owner/first/issues/1/comments"), 0);
+  assert.deepEqual(f.composio.ran, []);
 });
