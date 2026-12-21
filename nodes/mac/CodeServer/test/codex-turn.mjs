@@ -1,11 +1,14 @@
-// Runs read-only turns through the staged Codex with no account and no network:
+// Runs turns through the staged Codex with no account and no network:
 // `codex app-server` talks to a local stand-in for the Responses API that asks for
 // commands. It fails if a turn needs a piece of the Codex package the build left out
 // (README "Bundled Codex").
 // - Turn 1 is T3's "Read-only + checks" turn (sandboxPolicy readOnly, approvalPolicy
 //   untrusted), with each check allowed: it reads the scratch note and runs the bundled rg
 //   from codex-path.
-// - Turn 2 asks for no approval, so the read-only sandbox itself must refuse a write.
+// - Turn 2 asks for no approval, so the read-only sandbox itself must refuse a write: the
+//   command runs in the sandbox and fails on the read-only file system, not on a sandbox
+//   that could not start.
+// - Turn 3 is a workspaceWrite turn with no approval: the sandbox lets it write in the workspace.
 //   node test/codex-turn.mjs <staged codex dir>
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -26,7 +29,7 @@ for (const dir of [home, workspace]) mkdirSync(dir);
 writeFileSync(join(workspace, "notes.txt"), "The launch code is 7341.\n");
 
 // What the stand-in model does next, by how many steps the request's history already holds.
-const steps = ["cat notes.txt", "command -v rg && rg -n launch notes.txt", null, "touch written.txt", null];
+const steps = ["cat notes.txt", "command -v rg && rg -n launch notes.txt", null, "touch written.txt", null, "touch wrote.txt", null];
 const outputs = [];
 let responses = 0;
 const model = http.createServer((req, res) => {
@@ -112,9 +115,9 @@ const request = async (method, params) => {
   if (reply.error) finish(`${method} failed: ${JSON.stringify(reply.error)}`);
   return reply.result;
 };
-const turn = async (threadId, approvalPolicy, text) => {
+const turn = async (threadId, approvalPolicy, text, sandboxPolicy = { type: "readOnly" }) => {
   const ended = new Promise((done) => (completed = done));
-  await request("turn/start", { threadId, cwd: workspace, sandboxPolicy: { type: "readOnly" }, approvalPolicy, input: [{ type: "text", text }] });
+  await request("turn/start", { threadId, cwd: workspace, sandboxPolicy, approvalPolicy, input: [{ type: "text", text }] });
   return ended;
 };
 
@@ -125,16 +128,18 @@ const checks = await turn(thread.id, "untrusted", "What is the launch code?");
 const asked = approvals.length;
 approve = false;
 const write = await turn(thread.id, "never", "Write a file.");
+const wrote = await turn(thread.id, "never", "Write a file.", { type: "workspaceWrite" });
 clearTimeout(timer);
 child.removeAllListeners("exit");
 
 const failed = [
-  [checks.status === "completed" && write.status === "completed", `a turn ended ${checks.status}/${write.status}: ${JSON.stringify(checks.error ?? write.error)}`],
+  [[checks, write, wrote].every((t) => t.status === "completed"), `a turn ended ${checks.status}/${write.status}/${wrote.status}: ${JSON.stringify(checks.error ?? write.error ?? wrote.error)}`],
   [asked === 2 && approvals.length === 2, `expected two allowed checks and no other approval, got ${approvals.length} (${asked} in turn 1)`],
-  [outputs.length === 3, `Codex returned ${outputs.length} of 3 command results`],
+  [outputs.length === 4, `Codex returned ${outputs.length} of 4 command results`],
   [/Process exited with code 0[\s\S]*The launch code is 7341\./.test(outputs[0] ?? ""), `reading notes.txt: ${outputs[0]}`],
   [outputs[1]?.includes(join(realpathSync(codexDir), "codex-path", "rg")) && outputs[1].includes("1:The launch code is 7341."), `the bundled rg: ${outputs[1]}`],
-  [!/Process exited with code 0\b/.test(outputs[2] ?? "Process exited with code 0") && !existsSync(join(workspace, "written.txt")), `the read-only sandbox let a write through: ${outputs[2]}`],
+  [/Process exited with code 1\b[\s\S]*(Read-only file system|Operation not permitted)/.test(outputs[2] ?? "") && !existsSync(join(workspace, "written.txt")), `the read-only sandbox did not refuse the write itself: ${outputs[2]}`],
+  [/Process exited with code 0\b/.test(outputs[3] ?? "") && existsSync(join(workspace, "wrote.txt")), `the workspaceWrite sandbox did not let the write through: ${outputs[3]}`],
 ].find(([ok]) => !ok);
 finish(failed?.[1]);
-console.log("codex-turn: the checks read the note and ran the bundled rg; the read-only sandbox refused a write");
+console.log("codex-turn: the checks read the note and ran the bundled rg; the read-only sandbox refused a write; the workspaceWrite sandbox allowed one");
