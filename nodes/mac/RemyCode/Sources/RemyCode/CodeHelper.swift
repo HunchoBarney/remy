@@ -85,6 +85,8 @@ public actor CodeHelper {
     private let authSink: AsyncStream<HelperAuth>.Continuation
     /// Every sign-in change the helper reports.
     public nonisolated let authUpdates: AsyncStream<HelperAuth>
+    /// The sign-in state the helper last reported.
+    public private(set) var auth: HelperAuth?
     private let callLimit: Duration
     var shutdownLimit: Duration = .seconds(30)
 
@@ -126,6 +128,7 @@ public actor CodeHelper {
             _ = await fail()
             throw HelperFailure.protocolError
         }
+        if self.auth == nil { self.auth = auth }
         return HelperHello(version: version, upstream: upstream, auth: auth)
     }
 
@@ -305,7 +308,10 @@ public actor CodeHelper {
             return true
         }
         if name == "auth" {
-            if let auth = HelperAuth(params) { authSink.yield(auth) }
+            if let auth = HelperAuth(params) {
+                self.auth = auth
+                authSink.yield(auth)
+            }
             return true
         }
         guard name.hasPrefix("turn."), let turn = params["turnId"]?.string else { return true }
@@ -373,7 +379,10 @@ public actor CodeHelper {
         }
         sinks.removeAll()
         early.removeAll()
-        if !(clean && gone) { authSink.yield(HelperAuth(state: .unavailable)) }
+        if !(clean && gone) {
+            auth = HelperAuth(state: .unavailable)
+            authSink.yield(HelperAuth(state: .unavailable))
+        }
         authSink.finish()
         return gone
     }

@@ -32,8 +32,8 @@ public actor CodeSessions {
     private let signIn: @Sendable () async throws -> URL
     private let signOut: @Sendable () async throws -> HelperAuth
     private let open: @Sendable (URL) async -> Void
-    /// Starts the helper if one can run; false when none came up.
-    private let wake: @Sendable () async -> Bool
+    /// Starts the helper if one can run: the sign-in it reports, nil when none came up.
+    private let wake: @Sendable () async -> HelperAuth?
     /// Codex waits on a helper that starts on demand.
     private let startsOnDemand: Bool
     /// A sign-in or sign-out is with the helper: no turn starts and no other auth change begins meanwhile.
@@ -92,7 +92,10 @@ public actor CodeSessions {
                       createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal,
                       forgetThread: { try await link.helper().forget(threadId: $0) }, finish: { await link.shutdown() },
                       signIn: { try await link.helper().connect() }, signOut: { try await link.helper().disconnect() },
-                      open: open, auth: link.authUpdates, wake: { (try? await link.helper()) != nil })
+                      open: open, auth: link.authUpdates, wake: {
+                          guard let helper = try? await link.helper() else { return nil }
+                          return await helper.auth
+                      })
     }
 
     /// The working copies directory for an account, the helper's only allowed root.
@@ -113,7 +116,7 @@ public actor CodeSessions {
         signOut: @escaping @Sendable () async throws -> HelperAuth = { throw CodeError.unavailable },
         open: @escaping @Sendable (URL) async -> Void = { _ in },
         auth: AsyncStream<HelperAuth>? = nil, codexAccount: String? = nil,
-        wake: (@Sendable () async -> Bool)? = nil
+        wake: (@Sendable () async -> HelperAuth?)? = nil
     ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
@@ -127,7 +130,7 @@ public actor CodeSessions {
         self.signIn = signIn
         self.signOut = signOut
         self.open = open
-        self.wake = wake ?? { false }
+        self.wake = wake ?? { nil }
         startsOnDemand = wake != nil
         self.pick = pick
         self.confirm = confirm
@@ -187,11 +190,8 @@ public actor CodeSessions {
                 snapshot.codex = .starting
                 publish()
             }
-            let started = await wake()
-            if !started, !closed, snapshot.codex == .starting {
-                snapshot.codex = .unavailable
-                publish()
-            }
+            let auth = await wake()
+            if snapshot.codex == .starting { follow(auth ?? HelperAuth(state: .unavailable)) }
             return snapshot
         case .stop(let id):
             guard turns[id]?.id == request.turnId, request.turnId != nil else { throw CodeError.stale }

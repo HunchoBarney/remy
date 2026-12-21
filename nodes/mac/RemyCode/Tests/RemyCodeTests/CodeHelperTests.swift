@@ -898,3 +898,34 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(try await perform(unbundled, ["type": "wake"]).codex == .unavailable)
     #expect(await unbundled.snapshot.revision == revision, "with no helper to start, nothing reads starting")
 }
+
+@Test func aWakeOnAnOpenHelperThatReadsUnavailableNeverLeavesCodexStarting() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.auth = ["state": "unavailable"] }
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .unavailable && spawned.count == 1 }
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "the open helper is reused")
+    #expect(try await until(sessions) { $0.codex != .starting }.codex == .unavailable,
+            "the helper already said Codex is unavailable")
+    #expect(await sessions.close())
+
+    let turned = try Trial()
+    defer { try? FileManager.default.removeItem(at: turned.directory) }
+    let unsupported = Spawned()
+    let refused = try linked(turned, unsupported)
+    try await perform(refused, ["type": "wake"])
+    _ = try await until(refused) { $0.codex == .ready }
+    unsupported[0].startError = "unsupported"
+    let picked = try await perform(refused, ["type": "chooseFolder"])
+    try await perform(refused, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(refused) { $0.codex == .unavailable }
+    try await perform(refused, ["type": "wake"])
+    #expect(unsupported.count == 1)
+    #expect(try await until(refused) { $0.codex != .starting }.codex == .ready,
+            "a wake on the open helper reads the sign-in it last reported")
+    #expect(await refused.close())
+}
