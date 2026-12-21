@@ -11,6 +11,8 @@ public actor HelperLink {
     private var starting: Task<(CodeHelper, HelperHello), Error>?
     /// The helper the start spawned, kept if its hello fails until its exit is confirmed.
     private var spawned: CodeHelper?
+    /// Set when shutdown begins: no helper starts after it.
+    private var sealed = false
     private let authSink: AsyncStream<HelperAuth>.Continuation
     /// The sign-in state of whichever helper is current.
     public nonisolated let authUpdates: AsyncStream<HelperAuth>
@@ -22,11 +24,13 @@ public actor HelperLink {
 
     /// The current helper, or a new one once its hello succeeds.
     public func helper() async throws -> CodeHelper {
+        guard !sealed else { throw HelperFailure.transport }
         if let current, await current.isOpen { return current }
         if let starting { return try await starting.value.0 }
         let old = current
         let task = Task { [spawn] in
             if let old, !(await old.ended()) { throw HelperFailure.transport }
+            guard !self.sealed else { throw HelperFailure.transport }
             let helper = try spawn()
             self.spawned = helper
             return (helper, try await helper.start())
@@ -58,8 +62,9 @@ public actor HelperLink {
     }
 
     /// Confirmed when no helper is running, or the current one, or the one
-    /// starting, confirms its exit.
+    /// starting, confirms its exit. The link starts no helper afterwards.
     public func shutdown() async -> Bool {
+        sealed = true
         let started = await (try? starting?.value)?.0
         guard let helper = started ?? spawned ?? current else { return true }
         guard await helper.shutdown() else { return false }
