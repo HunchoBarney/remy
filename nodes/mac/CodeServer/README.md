@@ -1,0 +1,105 @@
+# Code server helper
+
+`remy-code-server` is the helper Remy's Mac app (`nodes/mac/RemyCode`) talks to for Code. It speaks the JSONL protocol in [CONTRACT.md](CONTRACT.md) on stdin and stdout, and runs the vendored T3 Code server (`vendor/t3code`, MIT) behind it on `127.0.0.1`. This directory is the adapter between the two: TypeScript compiled against T3's own RPC contracts (`@t3tools/contracts` with effect's `RpcClient`), so an upstream change that breaks a call breaks the build.
+
+## Layout
+
+- `src/main.ts`: stdio wiring, signals, and the entry point.
+- `src/adapter.ts`: requests, the T3 lifecycle, turns, auth, Stop, Forget, the in-flight limit and idle exit.
+- `src/turns.ts`: one turn, from T3's thread stream to `turn.*` events.
+- `src/t3server.ts`: starts and stops the T3 child (ephemeral loopback port, one-time bootstrap token on fd 3).
+- `src/t3client.ts`: the typed RPC socket.
+- `src/jsonl.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
+- `test/`: unit tests, end-to-end tests, the idle measurement, and `fake-codex/`.
+
+## Build and test
+
+You need Node 26.14.0. The vendored server must be installed and bundled first:
+
+```sh
+cd vendor/t3code
+npx -y pnpm@12.26.0 install --frozen-lockfile --ignore-scripts --filter 't3...' --filter '@t3tools/scripts'
+cd apps/server && PATH=$PWD/node_modules/.bin:$PATH vp pack   # writes dist/bin.mjs
+
+cd nodes/mac/CodeServer
+npm ci
+npm run typecheck   # tsc against the vendored contracts
+npm run build       # dist/remy-code-server-adapter.mjs, one ESM file
+npm test            # node --test: unit tests and the end-to-end suite
+node test/measure-idle.mjs 30   # idle RSS and CPU of the whole process tree
+```
+
+The bundle includes the adapter, effect and the contracts it uses; nothing else is loaded at runtime. `npm run build -- <path>` writes it somewhere else.
+
+## Running it
+
+Swift spawns the shipped helper once per signed-in account:
+
+```
+remy-code-server --base-dir <dir> --allowed-root <path> [--allowed-root <path> ...]
+```
+
+Inside the helper, `remy-code-server --remy-adapter <args>` imports `remy-code-server-adapter.mjs` from the same folder. The adapter reads its arguments after `--remy-adapter` and starts T3 as `process.execPath` with T3's own arguments. Run directly, it takes the same arguments:
+
+```
+node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
+  [--server-entry <path>] [--idle-exit-seconds <n>]
+```
+
+- `--server-entry`: how to start T3. A `.mjs` or `.js` file runs with this Node (in development, `vendor/t3code/apps/server/dist/bin.mjs`). Anything else is run as an executable. The default is `process.execPath`, which is the T3 executable inside the shipped helper.
+- `--idle-exit-seconds`: defaults to 120. 0 turns idle exit off.
+
+T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
+
+## Behaviour notes
+
+- **Lazy start.** Nothing starts until a request needs T3. `hello` needs it, because its reply carries the real `AuthState`. A helper that never receives a request starts nothing and exits at the idle deadline (tested).
+- **Idle exit.** With no request in flight and no running turn, a single timer is armed for `--idle-exit-seconds`. A pending approval counts as a running turn. Any request disarms the timer; it is re-armed when the helper goes idle again. When it fires, the helper writes `{"event":"idle.exit","params":{}}`, does what `shutdown` does (T3 exits) and exits with code 0. Swift ignores unknown events, so the notice is additive. Apart from the idle deadline, there are no other timers or polling loops: everything else is driven by T3's streams. Bounded timeouts exist only while work is in progress (T3 startup, Stop, a turn's diff, sign-in).
+- **Turns.** `turn.start` creates one T3 project per working copy (keyed by its real path) and launches a thread or continues the given one. It always uses runtime mode `approval-required`. `mode` travels on the run as the model option `remySandbox` (see "Needs from U2"). Events follow the run whose user message the adapter created:
+  - assistant messages become `turn.delta`;
+  - reasoning summaries, commands and file edits become `turn.step`;
+  - finished command output becomes `turn.output` (last 64 KiB);
+  - T3 runtime requests become `turn.approval` and `turn.resolved`;
+  - on completion, `orchestration.getTurnDiff` becomes `turn.diff` (512 KiB cap);
+  - `turn.finished` is always last.
+  
+  A `threadId` whose project is not the given `cwd` replies `invalid`. If T3 reports the account signed out, `turn.start` replies `authRequired`.
+- **Approvals.** `allow:true` dispatches `runtime-request.respond` with `decision:"accept"`, and `allow:false` with `"decline"`. The adapter never sends `acceptForSession` or `acceptAlways`, and the tests check what Codex received. Declining a `question` dismisses it.
+- **Stop.** `run.interrupt`, a wait of up to 15 s for T3 to end the run, then `orchestration.forceStopThread`. `stopped:true` only after T3 accepted the force stop and `turn.finished {outcome:"stopped"}` was written. `shutdown`, end of stdin, SIGTERM and idle exit stop every active turn this way and then stop T3: SIGTERM to its process group, SIGKILL after 10 s, and a final SIGKILL to the group for anything it left behind.
+- **Auth.** `auth.status` and `hello` map T3's `codex` provider: `authenticated` becomes `connected` (with the account email as the label), `unauthenticated` becomes `signedOut`, and anything else becomes `unavailable`. `auth.connect` starts T3's managed Sign in with ChatGPT and returns only an `https://auth.openai.com` URL. `auth.disconnect` is T3's managed logout. `auth` events follow T3's provider status stream.
+
+## Tests
+
+`test/adapter.e2e.test.mjs` drives the bundled adapter over stdio as Swift would. It runs against the real T3 server (`dist/bin.mjs`) with `test/fake-codex/codex` first on `PATH`. That fake is a `codex app-server` stand-in that replays T3's recorded Codex transcripts from `vendor/t3code/apps/server/testkit/fixtures` (`tool_call_read_only_on_request`, `turn_interrupt`). It also performs the fixture's one approved file write, so T3's checkpoint diff is real.
+
+T3 runs in managed (Sign in with ChatGPT) mode. Each test seeds synthetic managed credentials into its scratch base dir, using T3's own settings and secret store with obviously fake values. Production code has no auth bypass. Every test has its own scratch `HOME`, base dir and git working copy, so nothing reads or writes the real `~/.codex` or `~/.claude`. Outbound network is closed for the whole tree (`NODE_USE_ENV_PROXY` pointing at a dead port, loopback excepted), so the synthetic token never leaves the machine.
+
+Covered:
+- hello first, protocol check, unknown method, malformed and over-1 MiB lines, cwd outside the allowed roots, a bad mode, a stale thread;
+- a full approval turn, with ordering checked;
+- one turn per thread (`busy`), and `busy` from Forget during a turn;
+- a second turn on the same thread, declined;
+- Stop with `turn.finished` before the reply;
+- Forget and Forget of an unknown thread;
+- 70 simultaneous requests (6 `busy`);
+- sign-in without network, disconnect plus the `auth` event, `authRequired`;
+- `shutdown` (every process in the tree gone, exit 0), shutdown during a pending approval, end of stdin;
+- idle exit with and without T3 running, and a pending approval blocking idle exit.
+
+## Measured idle footprint
+
+From `node test/measure-idle.mjs` on a 4-core Linux x64 cloud machine with Node 26.14.0: two runs, 20–30 s windows after a 5 s settle, ps RSS plus /proc CPU time for the helper and all descendants. These are not Mac numbers; rerun the script on the Mac for those.
+
+| State | Processes | RSS | CPU |
+| --- | --- | --- | --- |
+| Spawned, no request | adapter | 101–115 MiB | 0–0.5% |
+| After `hello` | adapter 108–113, T3 273–365, T3's process proxy 62–65 MiB | 448–538 MiB | 0.7–3.4% |
+| After a turn | the above plus Codex (here the fake, 62–64 MiB) | 532 MiB | 3.2–3.6% |
+| After idle exit or `shutdown` | none | 0 | 0 |
+
+Almost all idle CPU is T3's own (up to 3.4%); the adapter uses 0–0.6%. `hello` takes about 5 s, most of it T3's startup and first provider check. The default 120 s idle exit returns everything to zero.
+
+## Needs from U2 (vendor)
+
+- **Sandbox per turn.** T3 maps `approval-required` to Codex `approvalPolicy:"untrusted"` and a read-only sandbox, with no client-facing way to ask for `workspace-write`. The adapter already sends `modelSelection.options:[{id:"remySandbox", value:"readOnly"|"workspaceWrite"}]` on every launch and message, and T3 stores it on the run. `CodexAdapter.ts` needs to read it under `approval-required` only: `workspaceWrite` should become `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false}`, and anything else read-only. The matching end-to-end test is a `todo` until then.
+- **Parent watch.** If the adapter is SIGKILLed, T3 is left running in its own process group, because T3 has no parent-death check. A hidden flag that makes T3 exit when its parent goes away would close that gap.

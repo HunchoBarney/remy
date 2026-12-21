@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+// Stands in for `codex app-server`: replays T3's recorded Codex transcripts over
+// stdio JSON-RPC, so the real T3 server runs turns without a model or an account.
+// T3 shares one app-server between threads, so each native thread keeps its own cursor.
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  process.stdout.write("codex-cli 0.159.0\n");
+  process.exit(0);
+}
+if (args[0] !== "app-server" || args.includes("--help")) {
+  process.stdout.write("Usage: codex app-server [OPTIONS]\n");
+  process.exit(0);
+}
+
+const RECORDED_CWD = "/home/replay-user/t3code/packages/effect-codex-app-server";
+const fixtures = process.env.FAKE_CODEX_FIXTURES ?? "";
+const scenarios = (process.env.FAKE_CODEX_SCENARIOS ?? "").split(",").filter(Boolean);
+const log = process.env.FAKE_CODEX_LOG;
+const trace = (direction, frame) => {
+  if (log) appendFileSync(log, `${JSON.stringify({ pid: process.pid, direction, frame })}\n`);
+};
+
+const load = (name) => {
+  const entries = readFileSync(join(fixtures, name, "codex_transcript.ndjson"), "utf8")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === "emit_inbound" || entry.type === "expect_outbound");
+  const started = entries.find((entry) => entry.frame.result?.thread?.id);
+  return { name, entries, threadId: started?.frame.result.thread.id };
+};
+const transcripts = scenarios.map(load);
+const fallback = transcripts[0] ?? { name: "none", entries: [], threadId: undefined };
+
+const replace = (value, swaps) => {
+  if (typeof value === "string") {
+    let out = value;
+    for (const [from, to] of swaps) if (from) out = out.replaceAll(from, to);
+    return out;
+  }
+  if (Array.isArray(value)) return value.map((entry) => replace(entry, swaps));
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, replace(v, swaps)]));
+  return value;
+};
+
+const send = (frame) => {
+  trace("out", frame);
+  process.stdout.write(`${JSON.stringify(frame)}\n`);
+};
+
+const recordedResult = (transcript, method) => {
+  const request = transcript.entries.find(
+    (entry) => entry.type === "expect_outbound" && entry.frame.method === method && entry.frame.id !== undefined,
+  );
+  if (!request) return undefined;
+  return transcript.entries.find(
+    (entry) => entry.type === "emit_inbound" && entry.frame.id === request.frame.id && !entry.frame.method,
+  )?.frame.result;
+};
+
+const threads = new Map();
+const answers = new Map();
+let nextServerRequestId = 1000;
+
+const writeApprovedFile = (thread, request) => {
+  const command = thread.entries.find((entry) => entry.frame.params?.item?.id === request.params.itemId)
+    ?.frame.params.item.command;
+  const write = /printf '%s' '([^']*)' > ([\w.-]+)/.exec(command ?? "");
+  if (write) writeFileSync(join(thread.cwd, write[2]), write[1]);
+};
+
+// Plays inbound frames from the thread's cursor until the client must send the next frame.
+const play = async (thread, requestId) => {
+  const { entries } = thread;
+  while (thread.cursor < entries.length && entries[thread.cursor].type === "emit_inbound") {
+    const frame = entries[thread.cursor++].frame;
+    if (frame.id !== undefined && frame.method === undefined) {
+      send({ ...frame, id: requestId });
+      continue;
+    }
+    if (frame.id !== undefined) {
+      const id = nextServerRequestId++;
+      const answered = new Promise((resolve) => answers.set(id, resolve));
+      send({ ...frame, id });
+      const answer = await answered;
+      const next = entries[thread.cursor];
+      if (next?.type === "expect_outbound" && next.frame.id === frame.id && !next.frame.method) thread.cursor++;
+      if (thread.interrupted) return;
+      if (frame.method === "item/commandExecution/requestApproval") {
+        if (answer.result?.decision !== "accept") return finishTurn(thread, "completed");
+        writeApprovedFile(thread, frame);
+      }
+      continue;
+    }
+    send(frame);
+  }
+};
+
+const finishTurn = (thread, status) =>
+  send({
+    method: "turn/completed",
+    params: { threadId: thread.id, turn: { id: thread.turnId, items: [], status, error: null } },
+  });
+
+const indexOf = (thread, method) =>
+  thread.entries.findIndex((entry) => entry.type === "expect_outbound" && entry.frame.method === method);
+
+const startTurn = (message) => {
+  const thread = threads.get(message.params.threadId);
+  if (!thread) return send({ id: message.id, error: { code: -32600, message: "unknown thread" } });
+  const prompt = (message.params.input ?? []).map((part) => part.text ?? "").join(" ");
+  const transcript = transcripts.find((entry) => prompt.includes(`[replay:${entry.name}]`)) ?? fallback;
+  thread.entries = replace(transcript.entries, [
+    [transcript.threadId, thread.id],
+    [RECORDED_CWD, thread.cwd],
+  ]);
+  thread.turnId = thread.entries.find((entry) => entry.frame.result?.turn?.id)?.frame.result.turn.id;
+  thread.interrupted = false;
+  thread.cursor = indexOf(thread, "turn/start") + 1;
+  void play(thread, message.id);
+};
+
+const interruptTurn = (message) => {
+  const thread = threads.get(message.params.threadId);
+  if (!thread) return send({ id: message.id, result: {} });
+  const index = indexOf(thread, "turn/interrupt");
+  if (index >= 0 && index >= thread.cursor - 1) {
+    thread.cursor = index + 1;
+    void play(thread, message.id);
+    return;
+  }
+  thread.interrupted = true;
+  for (const [id, resolve] of answers) resolve({ id, result: { decision: "cancel" } });
+  answers.clear();
+  send({ id: message.id, result: {} });
+  finishTurn(thread, "interrupted");
+};
+
+const startThread = (message) => {
+  const id = message.method === "thread/resume" ? message.params.threadId : randomUUID();
+  const cwd = message.params?.cwd ?? process.cwd();
+  threads.set(id, { id, cwd, entries: [], cursor: 0 });
+  const result = recordedResult(fallback, "thread/start") ?? { thread: { id } };
+  send({ id: message.id, result: replace(result, [[fallback.threadId, id], [RECORDED_CWD, cwd]]) });
+};
+
+const handle = (message) => {
+  if (message.method === undefined) {
+    answers.get(message.id)?.(message);
+    answers.delete(message.id);
+    return;
+  }
+  if (message.id === undefined) return;
+  switch (message.method) {
+    case "thread/start":
+    case "thread/resume":
+      return startThread(message);
+    case "turn/start":
+      return startTurn(message);
+    case "turn/interrupt":
+      return interruptTurn(message);
+    default: {
+      const result = recordedResult(fallback, message.method);
+      send({ id: message.id, result: result === undefined ? {} : replace(result, [[RECORDED_CWD, process.cwd()]]) });
+    }
+  }
+};
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const message = JSON.parse(line);
+  trace("in", message);
+  try {
+    handle(message);
+  } catch (error) {
+    process.stderr.write(`fake codex: ${error?.stack ?? error}\n`);
+  }
+});

@@ -1,0 +1,724 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  CommandId,
+  DEFAULT_MODEL_BY_PROVIDER,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ModelSelection,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import type { Options } from "./args.ts";
+import type { Diagnostics } from "./diagnostics.ts";
+import { encodeLine, probeId, type Line } from "./jsonl.ts";
+import { AllowedRoots } from "./paths.ts";
+import {
+  MAX_IN_FLIGHT,
+  PROTOCOL,
+  ProtocolError,
+  UPSTREAM,
+  fail,
+  type AuthState,
+  type Request,
+  type TurnMode,
+} from "./protocol.ts";
+import { T3Client } from "./t3client.ts";
+import { T3Server } from "./t3server.ts";
+import { Turn } from "./turns.ts";
+
+const VERSION = "0.1.0";
+const CODEX = ProviderInstanceId.make("codex");
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const INTERRUPT_CONFIRM_MS = 15_000;
+const FORCE_STOP_CONFIRM_MS = 5_000;
+const CHECKPOINT_WAIT_MS = 10_000;
+const SIGN_IN_URL_WAIT_MS = 30_000;
+const KEPT_FINISHED_TURNS = 256;
+
+interface Connection {
+  readonly server: T3Server;
+  readonly client: T3Client;
+  readonly cancelAuthWatch: () => Promise<void>;
+}
+
+type Handled = { readonly result: Record<string, unknown>; readonly after?: () => void };
+
+const within = <A>(promise: Promise<A>, ms: number): Promise<A | undefined> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
+
+const optionalString = (value: unknown, name: string): string | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.length === 0) return fail("invalid", `${name} must be a string.`);
+  return value;
+};
+
+/** Each working copy gets one T3 project, keyed by its real path. */
+const projectIdFor = (cwd: string) =>
+  ProjectId.make(`remy-${createHash("sha256").update(cwd).digest("hex").slice(0, 32)}`);
+
+const authFrom = (providers: ServerConfig["providers"]): AuthState => {
+  const codex = providers.find((provider) => provider.instanceId === CODEX);
+  if (!codex || !codex.enabled) return { state: "unavailable" };
+  switch (codex.auth.status) {
+    case "authenticated": {
+      const account = codex.auth.email ?? codex.auth.label;
+      return account ? { state: "connected", account } : { state: "connected" };
+    }
+    case "unauthenticated":
+      return { state: "signedOut" };
+    default:
+      return { state: "unavailable" };
+  }
+};
+
+/**
+ * The helper: Swift's JSONL protocol on one side, T3's RPC on the other. T3 starts
+ * on the first request that needs it and everything exits after an idle spell.
+ */
+export class Adapter {
+  private readonly options: Options;
+  private readonly roots: AllowedRoots;
+  private readonly diagnostics: Diagnostics;
+  private readonly write: (line: string) => void;
+  private readonly exit: (code: number) => void;
+  private greeted = false;
+  private inFlight = 0;
+  private connection: Connection | undefined;
+  private connecting: Promise<Connection> | undefined;
+  private readonly turns = new Map<string, Turn>();
+  private readonly activeByThread = new Map<string, Turn>();
+  private readonly unsubscribe = new Map<string, () => Promise<void>>();
+  private readonly stops = new Map<string, Promise<boolean>>();
+  private readonly projects = new Set<string>();
+  private lastAuth: string | undefined;
+  private authRefresh: Promise<void> | undefined;
+  private shutdownResult: Promise<boolean> | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
+  private approvalCounter = 0;
+
+  constructor(input: {
+    options: Options;
+    diagnostics: Diagnostics;
+    write: (line: string) => void;
+    exit: (code: number) => void;
+  }) {
+    this.options = input.options;
+    this.roots = new AllowedRoots(input.options.allowedRoots);
+    this.diagnostics = input.diagnostics;
+    this.write = input.write;
+    this.exit = input.exit;
+    this.armIdle();
+  }
+
+  // ---- transport
+
+  private reply(id: number, body: { result: Record<string, unknown> } | { error: { code: string; message: string } }) {
+    this.write(encodeLine({ id, ...body }));
+  }
+
+  private emit = (event: string, params: Record<string, unknown>) => {
+    this.write(encodeLine({ event, params }));
+  };
+
+  receive(line: Line) {
+    if (line.kind === "tooLong") {
+      if (line.id === undefined) return this.diagnostics.log("dropped a request line over 1 MiB without a visible id");
+      return this.reply(line.id, { error: { code: "invalid", message: "Request line is longer than 1 MiB." } });
+    }
+    if (!line.text.trim()) return;
+    let request: Request;
+    try {
+      const parsed = JSON.parse(line.text) as Partial<Request>;
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        !Number.isSafeInteger(parsed.id) ||
+        typeof parsed.method !== "string" ||
+        (parsed.params !== undefined && (typeof parsed.params !== "object" || parsed.params === null || Array.isArray(parsed.params)))
+      ) {
+        throw new Error("malformed");
+      }
+      request = { id: parsed.id!, method: parsed.method, params: parsed.params ?? {} };
+    } catch {
+      const id = probeId(line.text);
+      if (id === undefined) return this.diagnostics.log("dropped a malformed request line without a visible id");
+      return this.reply(id, { error: { code: "invalid", message: "Request is not a valid JSON object with id and method." } });
+    }
+    if (this.inFlight >= MAX_IN_FLIGHT) {
+      return this.reply(request.id, { error: { code: "busy", message: "Too many requests in flight." } });
+    }
+    this.inFlight++;
+    this.disarmIdle();
+    void this.dispatch(request);
+  }
+
+  /** Stdin closed: do what `shutdown` does, without a reply. */
+  async endOfInput() {
+    const stopped = await this.shutdown();
+    this.exit(stopped ? 0 : 1);
+  }
+
+  private async dispatch(request: Request) {
+    let exitAfter: number | undefined;
+    try {
+      const handled = await this.handle(request);
+      this.reply(request.id, { result: handled.result });
+      handled.after?.();
+      if (request.method === "shutdown") exitAfter = handled.result.stopped ? 0 : 1;
+    } catch (error) {
+      const known = error instanceof ProtocolError;
+      if (!known) this.diagnostics.log(`${request.method} failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      this.reply(request.id, {
+        error: known
+          ? { code: error.code, message: error.message }
+          : { code: "unavailable", message: "The code server could not complete the request." },
+      });
+    } finally {
+      this.inFlight--;
+      this.armIdle();
+    }
+    if (exitAfter !== undefined) this.exit(exitAfter);
+  }
+
+  private handle(request: Request): Promise<Handled> | Handled {
+    if (!this.greeted && request.method !== "hello") fail("invalid", "Send hello first.");
+    if (this.shutdownResult && request.method !== "shutdown") fail("unavailable", "The code server is shutting down.");
+    const params = request.params;
+    switch (request.method) {
+      case "hello":
+        return this.hello(params);
+      case "shutdown":
+        return this.shutdown().then((stopped) => ({ result: { stopped } }));
+      case "auth.status":
+        return this.authStatus().then((result) => ({ result }));
+      case "auth.connect":
+        return this.authConnect();
+      case "auth.disconnect":
+        return this.authDisconnect().then((result) => ({ result }));
+      case "turn.start":
+        return this.turnStart(params);
+      case "turn.answer":
+        return this.turnAnswer(params);
+      case "turn.stop":
+        return this.turnStop(params);
+      case "thread.forget":
+        return this.threadForget(params);
+      default:
+        return fail("unsupported", `Unknown method ${request.method}.`);
+    }
+  }
+
+  // ---- idle
+
+  private get busy() {
+    return this.inFlight > 0 || this.activeByThread.size > 0;
+  }
+
+  private armIdle() {
+    if (this.options.idleExitSeconds <= 0 || this.busy || this.shutdownResult || this.idleTimer) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.busy || this.shutdownResult) return;
+      this.emit("idle.exit", {});
+      void this.endOfInput();
+    }, this.options.idleExitSeconds * 1000);
+  }
+
+  private disarmIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+  }
+
+  // ---- T3 lifecycle
+
+  private async connect(): Promise<Connection> {
+    if (this.connection) return this.connection;
+    this.connecting ??= this.open().finally(() => (this.connecting = undefined));
+    return this.connecting;
+  }
+
+  private async open(): Promise<Connection> {
+    let server: T3Server | undefined;
+    try {
+      server = await T3Server.start({
+        baseDir: this.options.baseDir,
+        serverEntry: this.options.serverEntry,
+        diagnostics: this.diagnostics,
+      });
+      const ticket = await server.ticket();
+      this.diagnostics.redact(ticket);
+      const client = await T3Client.connect(server.origin, ticket);
+      const cancelAuthWatch = client.subscribe(
+        client.rpc.subscribeServerConfig({ omitKeybindings: true }),
+        (item) => {
+          if (item.type === "providerStatuses" || item.type === "providerStatusDeltas") this.refreshAuth();
+        },
+        () => {},
+      );
+      const connection = { server, client, cancelAuthWatch };
+      this.connection = connection;
+      void server.exited.then((exit) => this.serverExited(connection, exit));
+      return connection;
+    } catch (error) {
+      this.diagnostics.log(`T3 start failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      await server?.stop();
+      return fail("unavailable", "The code server could not start.");
+    }
+  }
+
+  private serverExited(connection: Connection, exit: { code: number | null; signal: string | null }) {
+    if (this.connection !== connection) return;
+    this.connection = undefined;
+    if (!this.shutdownResult) this.diagnostics.log(`T3 exited unexpectedly (${exit.code ?? exit.signal})`);
+    for (const turn of this.activeByThread.values()) turn.finish("crashed");
+    void connection.client.close().catch(() => {});
+  }
+
+  private async call<A>(run: (client: T3Client) => Promise<A>, message: string): Promise<A> {
+    const { client } = await this.connect();
+    try {
+      return await run(client);
+    } catch (error) {
+      if (error instanceof ProtocolError) throw error;
+      this.diagnostics.log(`${message}: ${tagOf(error)}`);
+      return fail("unavailable", message);
+    }
+  }
+
+  // ---- lifecycle requests
+
+  private async hello(params: Record<string, unknown>): Promise<Handled> {
+    if (params.protocol !== PROTOCOL) fail("invalid", `Only protocol ${PROTOCOL} is supported.`);
+    this.greeted = true;
+    const auth = await this.authStatus();
+    return { result: { protocol: PROTOCOL, version: VERSION, upstream: UPSTREAM, auth } };
+  }
+
+  shutdown(): Promise<boolean> {
+    this.shutdownResult ??= this.stopEverything();
+    return this.shutdownResult;
+  }
+
+  private async stopEverything(): Promise<boolean> {
+    this.disarmIdle();
+    const turns = await Promise.all([...this.activeByThread.values()].map((turn) => this.stopTurn(turn)));
+    const connection = this.connection ?? (await this.connecting?.catch(() => undefined));
+    if (!connection) return turns.every(Boolean);
+    await Promise.all([...this.unsubscribe.values()].map((cancel) => cancel().catch(() => {})));
+    await connection.cancelAuthWatch().catch(() => {});
+    await connection.client.close().catch(() => {});
+    const exited = await connection.server.stop();
+    return turns.every(Boolean) && exited;
+  }
+
+  /** Kills T3 without ceremony when the adapter itself dies unexpectedly. */
+  abandon() {
+    this.connection?.server.killNow();
+  }
+
+  // ---- auth
+
+  private async readAuth(fresh = false): Promise<AuthState> {
+    const providers = await this.call(
+      async (client) =>
+        fresh
+          ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers
+          : (await client.call(client.rpc["server.getConfig"]({}))).providers,
+      "Could not read the sign-in state.",
+    );
+    return authFrom(providers);
+  }
+
+  private noteAuth(auth: AuthState, announce: boolean) {
+    const key = JSON.stringify(auth);
+    if (key === this.lastAuth) return;
+    const first = this.lastAuth === undefined;
+    this.lastAuth = key;
+    if (announce && !first) this.emit("auth", { ...auth });
+  }
+
+  private refreshAuth() {
+    this.authRefresh ??= this.readAuth()
+      .then((auth) => this.noteAuth(auth, true))
+      .catch(() => {})
+      .finally(() => (this.authRefresh = undefined));
+  }
+
+  private async authStatus(fresh = false): Promise<AuthState> {
+    const auth = await this.readAuth(fresh);
+    this.noteAuth(auth, true);
+    return auth;
+  }
+
+  private async authConnect(): Promise<Handled> {
+    const url = await this.call(async (client) => {
+      const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
+      const immediate = signInUrl(started);
+      if (immediate || started.phase === "failed") return immediate;
+      return within(
+        new Promise<string | undefined>((resolve) => {
+          const cancel = client.subscribe(
+            client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }),
+            (state) => {
+              const found = signInUrl(state);
+              if (found || ["failed", "cancelled", "succeeded"].includes(state.phase)) {
+                resolve(found);
+                void cancel();
+              }
+            },
+            () => resolve(undefined),
+          );
+        }),
+        SIGN_IN_URL_WAIT_MS,
+      );
+    }, "Could not start ChatGPT sign-in.");
+    if (!url) fail("unavailable", "Could not start ChatGPT sign-in.");
+    return { result: { url } };
+  }
+
+  private async authDisconnect(): Promise<AuthState> {
+    await this.call(
+      (client) => client.call(client.rpc["provider.auth.logout"]({ instanceId: CODEX })),
+      "Could not sign out.",
+    );
+    return this.authStatus(true);
+  }
+
+  // ---- turns
+
+  private async modelSelection(mode: TurnMode): Promise<ModelSelection> {
+    const config = await this.call((client) => client.call(client.rpc["server.getConfig"]({})), "Could not read the provider.");
+    if (authFrom(config.providers).state === "signedOut") fail("authRequired", "Sign in with ChatGPT first.");
+    const codex = config.providers.find((provider) => provider.instanceId === CODEX);
+    const model = codex?.models[0]?.slug ?? DEFAULT_MODEL_BY_PROVIDER[CODEX_DRIVER] ?? "gpt-5";
+    return { instanceId: CODEX, model, options: [{ id: "remySandbox", value: mode }] };
+  }
+
+  private async ensureProject(client: T3Client, cwd: string) {
+    const projectId = projectIdFor(cwd);
+    if (this.projects.has(projectId)) return projectId;
+    try {
+      await client.call(
+        client.rpc["projects.mutate"]({
+          type: "project.create",
+          commandId: CommandId.make(randomUUID()),
+          projectId,
+          title: "Remy",
+          workspaceRoot: cwd,
+        }),
+      );
+    } catch (error) {
+      if (!/already exists/.test(messageOf(error))) throw error;
+    }
+    this.projects.add(projectId);
+    return projectId;
+  }
+
+  private async turnStart(params: Record<string, unknown>): Promise<Handled> {
+    const cwd = this.roots.check(params.cwd);
+    if (typeof params.prompt !== "string") fail("invalid", "prompt must be a string.");
+    const prompt = params.prompt as string;
+    if (params.mode !== "readOnly" && params.mode !== "workspaceWrite") fail("invalid", "mode must be readOnly or workspaceWrite.");
+    const mode = params.mode as TurnMode;
+    const requestedThread = optionalString(params.threadId, "threadId");
+    if (requestedThread && this.activeByThread.has(requestedThread)) fail("busy", "A turn is already running on this thread.");
+
+    const threadId = ThreadId.make(requestedThread ?? randomUUID());
+    const turn = new Turn({
+      turnId: `turn-${randomUUID()}`,
+      threadId,
+      messageId: `remy-${randomUUID()}`,
+      cwd,
+      emit: this.emit,
+      nextApprovalId: () => `approval-${++this.approvalCounter}`,
+      onComplete: (finished) => this.attachDiff(finished),
+    });
+    this.activeByThread.set(threadId, turn);
+    try {
+      const modelSelection = await this.modelSelection(mode);
+      await this.call(async (client) => {
+        const projectId = await this.ensureProject(client, cwd);
+        const messageId = MessageId.make(turn.messageId);
+        if (requestedThread) {
+          await this.continueThread(client, turn, projectId, messageId, modelSelection, prompt);
+        } else {
+          await client.call(
+            client.rpc["orchestration.launchThread"]({
+              commandId: CommandId.make(randomUUID()),
+              threadId,
+              projectId,
+              title: "Remy",
+              modelSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              workspaceStrategy: { type: "root" },
+              initialMessage: { messageId, text: prompt, attachments: [] },
+            }),
+          );
+        }
+      }, "Could not start the turn.");
+    } catch (error) {
+      this.activeByThread.delete(threadId);
+      throw error;
+    }
+    this.turns.set(turn.turnId, turn);
+    return {
+      result: { turnId: turn.turnId },
+      after: () => {
+        this.emit("turn.thread", { turnId: turn.turnId, threadId });
+        this.follow(turn);
+      },
+    };
+  }
+
+  private async continueThread(
+    client: T3Client,
+    turn: Turn,
+    projectId: ProjectId,
+    messageId: MessageId,
+    modelSelection: ModelSelection,
+    prompt: string,
+  ) {
+    const threadId = ThreadId.make(turn.threadId);
+    let projection;
+    try {
+      projection = await client.call(client.rpc["orchestration.getThreadProjection"]({ threadId }));
+    } catch {
+      return fail("stale", "The code server does not know this thread.");
+    }
+    if (projection.thread.projectId !== projectId) fail("invalid", "cwd does not match the thread's working copy.");
+    if (projection.runs.some((run) => !["completed", "interrupted", "failed", "cancelled", "rolled_back"].includes(run.status))) {
+      fail("busy", "A turn is already running on this thread.");
+    }
+    if (projection.thread.runtimeMode !== "approval-required") {
+      await client.call(
+        client.rpc["orchestration.dispatchCommand"]({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(randomUUID()),
+          threadId,
+          runtimeMode: "approval-required",
+        }),
+      );
+    }
+    await client.call(
+      client.rpc["orchestration.dispatchCommand"]({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(randomUUID()),
+        threadId,
+        messageId,
+        text: prompt,
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      }),
+    );
+  }
+
+  /** Streams the thread into the turn until the turn finishes. */
+  private follow(turn: Turn) {
+    const connection = this.connection;
+    if (!connection) return turn.finish("crashed");
+    const { client } = connection;
+    const cancel = client.subscribe(
+      client.rpc["orchestration.subscribeThread"]({ threadId: ThreadId.make(turn.threadId) }),
+      (item) => {
+        if (item.kind === "snapshot") turn.applySnapshot(item.projection);
+        else if (item.kind === "event") turn.applyEvent(item.event);
+      },
+      (error) => {
+        if (turn.running && !turn.stopping) {
+          this.diagnostics.log(`thread stream ended: ${tagOf(error)}`);
+          turn.finish("crashed");
+        }
+      },
+    );
+    this.unsubscribe.set(turn.turnId, cancel);
+    void turn.finished.then(() => {
+      this.unsubscribe.delete(turn.turnId);
+      void cancel().catch(() => {});
+      if (this.activeByThread.get(turn.threadId) === turn) this.activeByThread.delete(turn.threadId);
+      this.pruneTurns();
+      this.armIdle();
+    });
+  }
+
+  private pruneTurns() {
+    const finished = [...this.turns.values()].filter((turn) => !turn.running);
+    for (const turn of finished.slice(0, Math.max(0, finished.length - KEPT_FINISHED_TURNS))) this.turns.delete(turn.turnId);
+  }
+
+  private async attachDiff(turn: Turn) {
+    const client = this.connection?.client;
+    if (!client || turn.ordinal === undefined) return;
+    const range = { threadId: ThreadId.make(turn.threadId), fromTurnCount: turn.ordinal - 1, toTurnCount: turn.ordinal };
+    const read = () => client.call(client.rpc["orchestration.getTurnDiff"](range));
+    let result = await read().catch(() => undefined);
+    if (!result) {
+      await turn.checkpoint(CHECKPOINT_WAIT_MS);
+      result = await read().catch((error) => {
+        this.diagnostics.log(`turn diff unavailable: ${tagOf(error)}`);
+        return undefined;
+      });
+    }
+    if (!result) return;
+    const diff = result.diff || (result.repositories ?? []).map((repository) => repository.diff).join("");
+    turn.emitDiff(diff);
+  }
+
+  private turnFor(params: Record<string, unknown>) {
+    const turnId = optionalString(params.turnId, "turnId");
+    const turn = turnId === undefined ? undefined : this.turns.get(turnId);
+    if (!turn) return fail("invalid", "Unknown turn.");
+    return turn;
+  }
+
+  private async turnAnswer(params: Record<string, unknown>): Promise<Handled> {
+    const turn = this.turnFor(params);
+    const approvalId = optionalString(params.approvalId, "approvalId");
+    if (typeof params.allow !== "boolean") fail("invalid", "allow must be a boolean.");
+    const allow = params.allow as boolean;
+    const approval = approvalId === undefined ? undefined : turn.approvals.get(approvalId);
+    if (!approval || approval.resolved || approval.answered) return { result: { accepted: false } };
+    if (allow && (approval.kind === "question" || approval.kind === "other")) {
+      fail("unsupported", "This request can only be declined.");
+    }
+    approval.answered = true;
+    try {
+      await this.call(
+        (client) =>
+          client.call(
+            client.rpc["orchestration.dispatchCommand"](
+              approval.kind === "question"
+                ? {
+                    type: "thread.user-input.dismiss",
+                    commandId: CommandId.make(randomUUID()),
+                    threadId: ThreadId.make(turn.threadId),
+                    requestId: approval.requestId,
+                  }
+                : {
+                    type: "runtime-request.respond",
+                    commandId: CommandId.make(randomUUID()),
+                    threadId: ThreadId.make(turn.threadId),
+                    requestId: approval.requestId,
+                    decision: allow ? "accept" : "decline",
+                  },
+            ),
+          ),
+        "Could not answer the request.",
+      );
+    } catch {
+      approval.answered = false;
+      return { result: { accepted: false } };
+    }
+    return { result: { accepted: true } };
+  }
+
+  private async turnStop(params: Record<string, unknown>): Promise<Handled> {
+    const turn = this.turnFor(params);
+    return { result: { stopped: await this.stopTurn(turn) } };
+  }
+
+  private stopTurn(turn: Turn): Promise<boolean> {
+    if (!turn.running) return Promise.resolve(true);
+    let stop = this.stops.get(turn.turnId);
+    if (!stop) {
+      stop = this.interruptThenForceStop(turn).finally(() => this.stops.delete(turn.turnId));
+      this.stops.set(turn.turnId, stop);
+    }
+    return stop;
+  }
+
+  /** Stop is confirmed only when T3 has taken both the interrupt and the force stop. */
+  private async interruptThenForceStop(turn: Turn): Promise<boolean> {
+    const client = this.connection?.client;
+    if (!client) return !turn.running;
+    turn.stopping = true;
+    const threadId = ThreadId.make(turn.threadId);
+    if (turn.runId) {
+      await client
+        .call(
+          client.rpc["orchestration.dispatchCommand"]({
+            type: "run.interrupt",
+            commandId: CommandId.make(randomUUID()),
+            threadId,
+            runId: turn.runId,
+            reason: "Stopped in Remy",
+          }),
+        )
+        .catch((error) => this.diagnostics.log(`interrupt refused: ${tagOf(error)}`));
+      await within(turn.finished, INTERRUPT_CONFIRM_MS);
+    }
+    try {
+      await client.call(
+        client.rpc["orchestration.forceStopThread"](turn.runId ? { threadId, runId: turn.runId } : { threadId }),
+      );
+    } catch (error) {
+      this.diagnostics.log(`force stop refused: ${tagOf(error)}`);
+      turn.stopping = false;
+      return false;
+    }
+    await within(turn.finished, FORCE_STOP_CONFIRM_MS);
+    turn.finish("stopped");
+    return true;
+  }
+
+  // ---- threads
+
+  private async threadForget(params: Record<string, unknown>): Promise<Handled> {
+    const threadId = optionalString(params.threadId, "threadId");
+    if (!threadId) return fail("invalid", "threadId is required.");
+    if (this.activeByThread.has(threadId)) fail("busy", "A turn is running on this thread.");
+    const forgotten = await this.call(async (client) => {
+      try {
+        await client.call(
+          client.rpc["orchestration.dispatchCommand"]({
+            type: "thread.delete",
+            commandId: CommandId.make(randomUUID()),
+            threadId: ThreadId.make(threadId),
+          }),
+        );
+        return true;
+      } catch (error) {
+        const known = await client
+          .call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId) }))
+          .then(() => true, () => false);
+        if (known) throw error;
+        return true;
+      }
+    }, "Could not forget the thread.");
+    return { result: { forgotten } };
+  }
+}
+
+const signInUrl = (state: { authorizationUrl: string | null; interaction?: unknown }): string | undefined => {
+  const interaction = state.interaction as { type?: string; url?: string } | null | undefined;
+  const candidate = state.authorizationUrl ?? (interaction?.type === "browser" ? interaction.url : undefined);
+  if (!candidate) return undefined;
+  try {
+    return new URL(candidate).origin === "https://auth.openai.com" ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const tagOf = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error ? String((error as { _tag: unknown })._tag) : error instanceof Error ? error.name : "error";
+
+const messageOf = (error: unknown) =>
+  typeof error === "object" && error !== null && "message" in error ? String((error as { message: unknown }).message) : "";
