@@ -1510,10 +1510,14 @@ export class Home extends DurableObject<Env> {
     const refuse = (error: string) => send({ type: "error", id: message.id, error });
     const desk = this.mailDeskFor(attached(ws).home);
     if (!desk) return refuse("Mail isn't available");
-    if (!(await this.allow("mail"))) return refuse(TOO_FAST);
+    const helping = message.type === "mail.help";
+    if (!(await this.allow(helping ? "request" : "mail"))) return refuse(TOO_FAST);
     if (!mailLooks(message) && !this.mayApprove(ws)) return refuse("device_key_required");
     if (this.wiped) return;
-    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); });
+    const { home, install } = attached(ws);
+    const mind = helping ? { model: this.env.MODEL,
+      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } })) } : undefined;
+    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind);
   }
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
@@ -3361,6 +3365,7 @@ export class Home extends DurableObject<Env> {
       case "mail.outbox.clear":
       case "mail.draft.save":
       case "mail.draft.discard":
+      case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
       case "core.get":
