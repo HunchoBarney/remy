@@ -75,6 +75,19 @@ function reopen(type: CardType, part: Part = "brain") {
   }
 }
 
+it("does not republish a retired card's receipt after a Home reset", async () => {
+  const { push, tasks, el, writes, suggestion } = reopen("bill")
+  push(tasks)
+  const add = [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Add "))!
+  await act(async () => {
+    add.click()
+    push({ type: "snapshot.clear" })
+    localStorage.clear()
+  })
+  expect(writes).toHaveLength(1)
+  expect(loadApplied()[suggestion.id]).toBeUndefined()
+})
+
 it.each(["bill", "event"] as const)("waits for only the %s card's destination, then requires a new Add", async (type) => {
   const { add, writes, push, suggestion, tasks, calendar } = reopen(type)
   await add()
