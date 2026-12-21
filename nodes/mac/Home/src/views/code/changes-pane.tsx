@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { lazy, Suspense, useRef, useState } from "react"
 import { ChevronRight } from "lucide-react"
 import type { CodeClient, CodeFile } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
@@ -7,6 +7,7 @@ import { DiffView } from "./diff-view"
 import { count, isActive, shortCommit, useActions, useDraft, useFolder, useKeepFocus, useOffline, useRequest, useThread } from "./parts"
 import "./harness.css"
 
+const Patch = lazy(() => import("./changes"))
 const FILES = 200
 const marks = { added: "A", modified: "M", deleted: "D", renamed: "R" }
 const words = { added: "Added", modified: "Edited", deleted: "Deleted", renamed: "Renamed" }
@@ -61,7 +62,27 @@ function FileChange({ client, threadId, file, chosen, choose }: {
 }
 
 /** Everything a task changed since its base, and committing it. */
-export function Changes({ client, threadId }: { client: CodeClient; threadId: string }) {
+export function Changes(props: { client: CodeClient; threadId: string }) {
+  const thread = useThread(props.client, props.threadId)
+  return thread?.readOnly ? <Compare {...props} /> : <Files {...props} />
+}
+
+/** A task from before the harness: its private copy can still be compared. */
+function Compare({ client, threadId }: { client: CodeClient; threadId: string }) {
+  const thread = useThread(client, threadId)
+  const offline = useOffline(client)
+  const actions = useActions(client)
+  const key = `${threadId}:review`
+  return (
+    <div>
+      <Button size="sm" variant="outline" className="mb-3" disabled={offline || actions.pending(key)} onClick={() => void actions.run(key, { type: "review", threadId })}>Compare working copy</Button>
+      {actions.error(key) && <p role="alert" className="mb-2 wrap-anywhere text-destructive">{actions.error(key)}</p>}
+      {thread?.diff ? <Suspense><Patch patch={thread.diff} /></Suspense> : thread?.baseline && <p className="text-muted-foreground">No changes</p>}
+    </div>
+  )
+}
+
+function Files({ client, threadId }: { client: CodeClient; threadId: string }) {
   const thread = useThread(client, threadId)
   const folder = useFolder(client, thread?.folderId)
   const offline = useOffline(client)
@@ -98,13 +119,12 @@ export function Changes({ client, threadId }: { client: CodeClient; threadId: st
     if (await actions.run(work, { type: "commit", threadId, message: message.trim(), ...(some && { paths }) })) {
       setMessage(thread.title)
       setLeft([])
-      void actions.run(key, { type: "changes", threadId })
     }
   }
   return (
     <div ref={box}>
       {failed}
-      {uncommitted > 0 && !active && !thread.readOnly && <form className="mb-4" onSubmit={e => { e.preventDefault(); void commit() }}>
+      {uncommitted > 0 && !active && <form className="mb-4" onSubmit={e => { e.preventDefault(); void commit() }}>
         <textarea aria-label="Commit message" rows={2} className="code-field resize-none" value={message} readOnly={busy} onChange={e => setMessage(e.target.value)} />
         {!!folder?.project?.hooks.length && <p className="mt-1 text-small text-muted-foreground">Git hooks don’t run here: {folder.project.hooks.join(", ")}</p>}
         <Button type="submit" className="mt-2" disabled={busy || offline || !message.trim() || !amount}>

@@ -68,6 +68,21 @@ it("commits everything, or only the files he leaves ticked, and keeps his messag
   expect(v.field("Commit message")).toBeNull()
 })
 
+it("only compares a task from before the harness", async () => {
+  mount("NextStepBar", { readOnly: true, changes: undefined })
+  expect(v.send).not.toHaveBeenCalled()
+  expect(v.find("Terminal")).toBeUndefined()
+  v.unmount()
+  mount("Changes", { readOnly: true, changes: undefined })
+  v.on("review", () => { throw new Error("Can’t verify the project or working copy.") })
+  await v.click("Compare working copy")
+  expect(v.text()).toContain("Can’t verify")
+  v.on("review", () => v.change({ baseline: "5a70bf36", diff: "" }))
+  await v.click("Compare working copy")
+  expect(v.text()).toContain("No changes")
+  expect(v.asked()).toEqual([{ type: "review", threadId: "cart" }, { type: "review", threadId: "cart" }])
+})
+
 it("reads a file's diff when opened and a very large one in parts, drawing only what is near", async () => {
   const file: CodeFile = { path: "data/catalog.ts", status: "modified", additions: 1, deletions: 1, binary: false }
   mount("Changes", { changes: { ...changes, files: [file] } })

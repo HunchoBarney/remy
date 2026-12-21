@@ -48,8 +48,7 @@ function Screen({ client, threadId, terminalId, opened }: {
 
       let id = start.current.terminalId
       const early: CodeTerminalEvent[] = []
-      const show = ({ data, reset, exitCode }: CodeTerminalEvent) => {
-        if (reset) term.reset()
+      const show = ({ data, exitCode }: CodeTerminalEvent) => {
         if (data) term.write(data)
         if (exitCode !== undefined) setEnded({ code: exitCode })
       }
@@ -79,8 +78,9 @@ function Screen({ client, threadId, terminalId, opened }: {
         if (writing) return
         writing = true
         while (typed && !gone) {
-          const data = typed
-          typed = ""
+          // A long paste goes in parts the Mac accepts, never cutting a character in two.
+          const data = /^[\s\S]{0,16000}(?![\uDC00-\uDFFF])/.exec(typed)![0]
+          typed = typed.slice(data.length)
           try { await client.send({ type: "terminalWrite", terminalId: id!, data }) } catch { setState("failed"); break }
         }
         writing = false

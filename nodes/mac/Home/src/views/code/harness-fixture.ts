@@ -228,6 +228,7 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
         return later(600, () => change(thread.id, { status: "interrupted", changes }))
       case "open": if (is("loading")) await wait(4000); return change(thread.id, { loaded: true, steps, more: true })
       case "older": return change(thread.id, t => ({ more: false, steps: [...Array.from({ length: 30 }, (_, i): CodeStep => ({ id: `old-${i}`, kind: i % 2 ? "assistant" : "user", text: `Earlier message ${i + 1}` })), ...t.steps] }))
+      case "review": return change(thread.id, { baseline: "5a70bf36", diff: cartDiff })
       case "changes": return thread.changes ? undefined : change(thread.id, { changes })
       case "diff": {
         const path = cmd.path ?? ""
@@ -252,7 +253,7 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
       case "terminalOpen": {
         const terminalId = cmd.terminalId ?? `shell-${++id}`
         if (!cmd.terminalId) change(thread.id, t => ({ terminals: [...t.terminals ?? [], { id: terminalId, running: true }] }))
-        return terminal({ terminalId, reset: true, data: "store % " })
+        return terminal({ terminalId, data: "\u001bcstore % " })
       }
     }
   }

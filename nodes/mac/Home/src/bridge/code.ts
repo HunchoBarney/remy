@@ -145,8 +145,7 @@ export type HarnessCommand =
   | { type: "terminalWrite"; terminalId: string; data: string }
   | { type: "terminalResize"; terminalId: string; cols: number; rows: number }
   | { type: "terminalClose"; terminalId: string }
-/** `reset` replaces everything shown, as when a terminal is attached again with its history. */
-export type CodeTerminalEvent = { terminalId: string; data?: string; reset?: boolean; exitCode?: number | null }
+export type CodeTerminalEvent = { terminalId: string; data?: string; exitCode?: number | null }
 /** What the Code view keeps for this Home while it is closed: unsent text by draft, where it was, and a pending sign-in. Never a context grant. */
 export type CodeKept = {
   drafts: Record<string, string>

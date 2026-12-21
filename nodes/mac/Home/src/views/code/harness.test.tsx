@@ -13,7 +13,6 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   cols = 80; rows = 24; options = {}; written: string[] = []; type = (_: string) => {}; key = (_: object) => true
   constructor() { screens.push(this) }
   loadAddon() {} open() {} focus() {} dispose() {}
-  reset() { this.written = [] }
   write(data: string) { this.written.push(data) }
   onData(fn: (data: string) => void) { this.type = fn; return { dispose() {} } }
   attachCustomKeyEventHandler(fn: (e: object) => boolean) { this.key = fn }
@@ -103,7 +102,7 @@ it("opens his shell, keeps typing in order, and reattaches with its history", as
   mountTerminal()
   v.on("terminalOpen", async ({ terminalId = "s1" }) => {
     v.change({ terminals: [{ id: terminalId, running: true }] })
-    window.dispatchEvent(new CustomEvent("remy:code-terminal", { detail: { terminalId, reset: true, data: "store % " } }))
+    window.dispatchEvent(new CustomEvent("remy:code-terminal", { detail: { terminalId, data: "store % " } }))
     window.dispatchEvent(new CustomEvent("remy:code-terminal", { detail: { terminalId: "someone-else", data: "secret" } }))
   })
   await settle()
@@ -116,6 +115,11 @@ it("opens his shell, keeps typing in order, and reattaches with its history", as
   expect(v.asked().filter(c => c.type === "terminalWrite")).toHaveLength(1)
   await act(async () => slow.resolve())
   expect(v.asked().filter(c => c.type === "terminalWrite").map(c => "data" in c && c.data)).toEqual(["l", "s\r"])
+  const paste = "a".repeat(15_999) + "😀".repeat(3)
+  await act(async () => { screen.type(paste) })
+  const parts = v.asked().slice(-2).map(c => "data" in c ? c.data : "")
+  expect(parts.join("")).toBe(paste)
+  expect(parts[0]).toBe("a".repeat(15_999))
   await output({ terminalId: "s1", exitCode: 1 })
   expect(v.text()).toContain("Ended · code 1")
   expect(screen.key({ key: "k", metaKey: true })).toBe(false)

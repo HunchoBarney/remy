@@ -27,10 +27,10 @@ export function NextStepBar({ client, threadId, pane, show }: {
   const cleanUp = useCleanUp(client, threadId)
   const bar = useRef<HTMLDivElement>(null)
   useKeepFocus(bar, "[data-next]:not(:disabled), [data-pane]")
-  const key = `${threadId}:work`, reading = `${threadId}:changes`
+  const key = `${threadId}:work`
   const active = !!thread && isActive(thread)
-  useRequest(client, reading, { type: "changes", threadId }, {
-    needed: !!thread && !active && !thread.workspaceMissing, have: Boolean(thread?.changes), about: `${thread?.turnId}:${thread?.status}`,
+  useRequest(client, `${threadId}:changes`, { type: "changes", threadId }, {
+    needed: !!thread && !active && !thread.workspaceMissing && !thread.readOnly, have: Boolean(thread?.changes), about: `${thread?.turnId}:${thread?.status}`,
   })
   if (!thread) return null
   const { changes, tests, pullRequest: pr } = thread
@@ -41,12 +41,9 @@ export function NextStepBar({ client, threadId, pane, show }: {
   const step = thread.readOnly ? undefined : nextStep(thread, folder, github)
   const busy = actions.pending(key) || Boolean(thread.busy)
   const error = actions.error(key) ?? actions.error(`${threadId}:watch`) ?? actions.error("github")
-  const push = async () => {
-    if (await actions.run(key, { type: "push", threadId })) void actions.run(reading, { type: "changes", threadId })
-  }
   const act = (opener: HTMLElement) => {
     if (step?.kind === "show") show(step.pane, opener)
-    else if (step?.kind === "push") void push()
+    else if (step?.kind === "push") void actions.run(key, { type: "push", threadId })
     else if (step?.kind === "restore") void actions.run(key, { type: "restoreWorkspace", threadId })
     else if (step?.kind === "connectGitHub") void actions.run("github", { type: "connectGitHub" })
     else if (step?.kind === "fix") void actions.run(`${threadId}:watch`, { type: "watch", threadId, autoFix: true })
@@ -61,10 +58,12 @@ export function NextStepBar({ client, threadId, pane, show }: {
       {error && <p role="alert" className="mb-1 px-1 text-small wrap-anywhere text-destructive">{error}</p>}
       <div className="flex min-h-8 flex-wrap items-center gap-x-0.5 gap-y-1">
         {chip("Changes", <FileDiff />, size?.files ? <>{count(size.files, "file")} <Counts {...size} /></> : "Changes")}
-        {chip("Tests", <FlaskConical />, tests ? testWords[tests.state] : "Tests", tests?.state === "failed")}
-        {chip("Pull request", <GitPullRequest />, pr ? `#${pr.number}${pr.state === "merged" ? " · Merged" : pr.state === "closed" ? " · Closed" : checkWords[pr.checks.state]}` : "Pull request",
-          pr?.checks.state === "failing" && pr.state === "open")}
-        {chip("Terminal", <SquareTerminal />, "Terminal")}
+        {!thread.readOnly && <>
+          {chip("Tests", <FlaskConical />, tests ? testWords[tests.state] : "Tests", tests?.state === "failed")}
+          {chip("Pull request", <GitPullRequest />, pr ? `#${pr.number}${pr.state === "merged" ? " · Merged" : pr.state === "closed" ? " · Closed" : checkWords[pr.checks.state]}` : "Pull request",
+            pr?.checks.state === "failing" && pr.state === "open")}
+          {chip("Terminal", <SquareTerminal />, "Terminal")}
+        </>}
         <span className="ml-auto flex items-center gap-1">
           {step?.kind === "restore" && !busy && <span className="px-1 text-small text-muted-foreground">Folder is gone</span>}
           {busy ? <span role="status" className="px-1 text-small text-muted-foreground">{busyWords[thread.busy ?? ""] ?? "Working…"}</span> :
