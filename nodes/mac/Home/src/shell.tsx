@@ -373,7 +373,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       </Tooltip>
       <main inert={overlay} className="relative isolate flex min-w-0 flex-1 flex-col">
         <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
-          <h1 ref={heading} tabIndex={-1} className="text-body font-semibold outline-none">{view === "home" ? "" : titles[view]}</h1>
+          <h1 ref={heading} onBlur={(e) => e.currentTarget.removeAttribute("tabindex")} className="text-body font-semibold outline-none">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
           </Button>
@@ -386,7 +386,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               key={view}
               className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
-              <ViewBoundary onRetry={() => heading.current?.focus({ preventScroll: true })}>
+              <ViewBoundary onRetry={() => { if (!heading.current) return; heading.current.tabIndex = -1; heading.current.focus({ preventScroll: true }) }}>
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}

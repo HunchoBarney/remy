@@ -50,13 +50,17 @@ it("keeps the shell and sidebar when a view's chunk fails to load, and Retry loa
   expect(nav("Home")).toBeTruthy()
   expect(nav("Contacts").getAttribute("aria-current")).toBe("page")
 
+  const heading = el.querySelector<HTMLElement>("main h1")!
+  expect(heading.hasAttribute("tabindex")).toBe(false)
   const retry = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Retry"))!
   retry.focus()
   await act(async () => retry.click())
   await vi.waitFor(() => expect(el.textContent).toContain("Contacts loaded"))
   expect(el.querySelector("[role=alert]")).toBeNull()
   expect(attempts.contacts).toBe(2)
-  expect(document.activeElement).toBe(el.querySelector("main h1"))
+  expect(document.activeElement).toBe(heading)
+  act(() => heading.blur())
+  expect(heading.hasAttribute("tabindex")).toBe(false)
 })
 
 it("tries a view that failed to load once more when it is opened again", async () => {
