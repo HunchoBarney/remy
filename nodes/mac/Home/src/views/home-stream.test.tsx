@@ -177,6 +177,17 @@ it("does not treat a failed app check as an empty inbox", () => {
   expect(el.textContent).not.toContain("All clear")
 })
 
+it("leaves a saved section's failed refresh to its saved-Home line and keeps account checks", () => {
+  expect(show({ stale: { feed: now - 5 * 60_000 }, errors: { "load-feed": "No answer" } }).querySelector('button[aria-label="Retry feed"]')).toBeNull()
+  const account = { key: "a".repeat(64), account: "Personal", status: "connected" as const }
+  const el = show({
+    stale: { calendar: now - 5 * 60_000 }, apps: [{ slug: "googlecalendar", name: "Google Calendar", status: "connected", accounts: [account] }],
+    checks: [{ slug: "googlecalendar", key: account.key, channel: "calendar", checked_at: now, status: "failed" }],
+  })
+  expect(el.textContent).toContain("Google Calendar · Personal · Couldn’t check")
+  expect(el.querySelector('button[aria-label="Retry calendar"]')).not.toBeNull()
+})
+
 it("keeps drafts, active jobs, finished results and tracked chains in one reading order", () => {
   const el = show({
     feed: [reply, waiting], features: ["run.review"],

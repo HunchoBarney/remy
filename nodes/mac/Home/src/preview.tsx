@@ -20,7 +20,7 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <ToggleGroupItem value="dark" className="px-2.5 text-[12px]">Dark</ToggleGroupItem>
       </ToggleGroup>
       <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={mode} onValueChange={(v) => v && setMode(v as MockMode)} aria-label="Data">
-        {(["live", "empty", "loading", "offline", "worst", "lists"] as const).map((m) => (
+        {(["live", "empty", "connections", "loading", "offline", "worst", "lists"] as const).map((m) => (
           <ToggleGroupItem key={m} value={m} className="px-2.5 text-[12px] capitalize">{m === "live" ? "Typical day" : m === "empty" ? "New user" : m === "worst" ? "Worst case" : m === "lists" ? "List errors" : m}</ToggleGroupItem>
         ))}
       </ToggleGroup>

@@ -265,7 +265,9 @@ export class Tasks {
 
   /** The lists, and their open tasks plus what was completed today in `timeZone`. */
   async get(apps: string[], run: Execute | undefined, timeZone: string): Promise<{ lists: TaskList[]; tasks: Task[] }> {
+    const current = this.cache.guard();
     const lists = await this.lists(apps, run);
+    current();
     const since = startOfDay(localDay(this.now(), timeZone), timeZone);
     const read = [...new Set(lists.map((taskList) => taskList.source))].filter((app) => app !== REMY);
     const found = await Promise.all(read.map((app) => this.cache.read(`tasks:${app}:tasks:${since}`,
@@ -273,6 +275,7 @@ export class Tasks {
       console.error(JSON.stringify({ event: "tasks_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as Task[];
     })));
+    current();
     const own = this.sql.exec("SELECT * FROM remy_tasks WHERE done_at IS NULL OR done_at >= ? ORDER BY at", since).toArray().map((row): Task => ({
       id: String(row.id), list: REMY, title: String(row.title),
       ...(row.due === null ? {} : { due: Number(row.due), ...(Number(row.due_all_day) ? { due_all_day: true } : {}) }), ...(row.done_at === null ? {} : { done: true }),

@@ -1111,3 +1111,17 @@ test("remy#378 Security: connection paging follows every continuation and never 
     assert.deepEqual((await done.apps.list()).map(({ slug }) => slug), ["gmail"]);
   }
 });
+
+test("a removal that begins while a call waits for its session stops the call before dispatch", async () => {
+  let removing = false;
+  const paths: string[] = [];
+  const apps = new ComposioApps("key", "owner", {
+    get: async () => { removing = true; return "saved"; }, put: async () => {},
+    suspended: () => ({ accounts: new Set<string>(), apps: new Set(removing ? ["gmail"] : []) }),
+  }, async (input) => {
+    paths.push(new URL(String(input)).pathname);
+    return Response.json({ result_type: "completed", data: {} });
+  });
+  await assert.rejects(apps.execute("GMAIL_FETCH_EMAILS", {}), (error: unknown) => error instanceof ComposioError && error.status === 409);
+  assert.deepEqual(paths, []);
+});

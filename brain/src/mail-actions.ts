@@ -170,11 +170,18 @@ const NOT_BOOKING = new Set<MailKind>(["bill", "renewal", "delivery", "account"]
 export class MailActions {
   private reading?: Promise<void>;
   private looking?: Promise<void>;
+  private revision = 0;
 
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS mail_intents (id TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS mail_research (id TEXT PRIMARY KEY, at INTEGER NOT NULL, profile TEXT NOT NULL, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS mail_done (offer TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (offer, kind))");
+  }
+
+  removeConnection(prefix: string): void {
+    this.revision++;
+    this.sql.exec("DELETE FROM mail_intents WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
+    this.sql.exec("DELETE FROM mail_research WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
   }
 
   /** An offer's action whose write may have gone through: its button goes, and another press is refused. */
@@ -199,12 +206,14 @@ export class MailActions {
   }
 
   async check(items: IncomingMail[], now: number, classify: (items: IncomingMail[]) => Promise<(Verdict | undefined)[]>, lookups?: Lookups): Promise<Candidate[]> {
+    const revision = this.revision;
     this.sql.exec("DELETE FROM mail_intents WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     this.sql.exec("DELETE FROM mail_done WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     if (!this.reading) {
       const batch = selectMail(items.filter((item) => !this.get(item.id, item.at, item.canReply)));
       if (batch.length) this.reading = (async () => {
         const found = await classify(batch);
+        if (this.revision !== revision) return;
         for (const [n, item] of batch.entries()) {
           if (found[n]) this.sql.exec("INSERT OR REPLACE INTO mail_intents (id, at, value) VALUES (?, ?, ?)", item.id, item.at,
             JSON.stringify({ ...found[n], cacheVersion: VERDICT_VERSION, canReply: item.canReply }));
@@ -212,12 +221,15 @@ export class MailActions {
       })().finally(() => { this.reading = undefined; });
     }
     await this.reading;
+    if (this.revision !== revision) return [];
     if (lookups) await this.lookup(lookups.timeZone ? items.filter((item) => localMailEvidence(item, now, lookups.timeZone!)?.due_at) : items, now, lookups);
+    if (this.revision !== revision) return [];
     return this.candidates(items, now, lookups?.profile, lookups?.timeZone ? { timeZone: lookups.timeZone } : undefined);
   }
 
   private async lookup(items: IncomingMail[], now: number, lookups: Lookups): Promise<void> {
     if (this.looking) return this.looking;
+    const revision = this.revision;
     this.looking = (async () => {
       this.sql.exec("DELETE FROM mail_research WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
       const mark = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(lookups.profile)));
@@ -230,6 +242,7 @@ export class MailActions {
       }).slice(0, MAIL_BATCH);
       if (!fresh.length) return;
       const found = await lookups.lookup(fresh.map(({ request }) => request), lookups.profile);
+      if (this.revision !== revision) return;
       for (const [n, { item, request }] of fresh.entries()) {
         if (found[n]) this.sql.exec("INSERT OR REPLACE INTO mail_research (id, at, profile, value) VALUES (?, ?, ?, ?)",
           item.id, item.at, request.intent === "travel" ? profile : "", JSON.stringify(found[n]));
@@ -251,7 +264,13 @@ export class MailActions {
       const card = appointmentCard(segment, now, home);
       if (card) built.push({ card, items: [byId.get(segment.source)!] });
     }
-    for (const trip of groupTrips(segments.filter((one) => one.kind !== "appointment"))) {
+    const mailboxes = new Map<string, typeof segments>();
+    for (const segment of segments) if (segment.kind !== "appointment") {
+      const mailbox = /^(gmail|outlook):[a-f0-9]{64}:/.exec(segment.source)?.[0] ?? byId.get(segment.source)?.app ?? "gmail";
+      if (!mailboxes.has(mailbox)) mailboxes.set(mailbox, []);
+      mailboxes.get(mailbox)!.push(segment);
+    }
+    for (const trip of [...mailboxes.values()].flatMap((mail) => groupTrips(mail))) {
       const sources = [...new Set([...trip.filter((one) => one.kind === "flight"), ...trip].map((one) => one.source))].map((id) => byId.get(id)!);
       const research = sources.map((item) => this.research(item.id, item.at)).filter((one): one is ResearchResult => Boolean(one));
       const checkIn = research.map((one) => one.checkInAt ? Date.parse(one.checkInAt) : NaN).find(Number.isFinite);

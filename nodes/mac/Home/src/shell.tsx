@@ -10,6 +10,7 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { RemyMark } from "@/components/remy-mark"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
+import { ConnectionProgress } from "@/components/app-browser"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { Tasks } from "@/views/tasks"
@@ -286,7 +287,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   }, [sidebar, palette])
 
   useEffect(() => {
-    const onFocus = () => client.refreshFeed()
+    const onFocus = () => { client.checkConnections(); client.refreshFeed() }
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
   }, [client])
@@ -298,7 +299,6 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     else if (link.error === "unknown") toast("Remy couldn't find that app")
     else if (link.error === "ambiguous") toast(`More than one app matches ${link.name ?? "that"}`)
     else if (link.error === "unavailable") toast("Connecting apps isn't available right now")
-    else if (link.url) toast("Finish signing in, in your browser")
   }, [link])
 
   const run = (fn: () => void) => {
@@ -348,6 +348,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
           </Button>
         </motion.div>
         <OfflineNotice />
+        <ConnectionProgress />
         {(view === "home" || view === "inbox") && <BrokenApps />}
         <div className="relative min-h-0 flex-1">
             <div

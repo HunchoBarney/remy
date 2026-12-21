@@ -39,12 +39,14 @@ struct OfferAlert: Equatable {
     let title: String
     let detail: String?
     let speak: Bool
+    let connectionKey: String?
 
     init?(_ frame: [String: Any]) {
         guard frame["type"] as? String == "offer.alert", let kind = (frame["alert"] as? String).flatMap(Kind.init(rawValue:)),
               let suggestion = frame["suggestion"] as? [String: Any], let id = suggestion["id"] as? String, !id.isEmpty,
               let title = (suggestion["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
         self.id = id
+        connectionKey = frame["connection_key"] as? String
         self.kind = kind
         self.title = title
         let detail = (suggestion["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -233,9 +235,10 @@ final class OfferAlerts {
     nonisolated static let openAction = "open"
     nonisolated static let notNowAction = "notnow"
     private static let prefix = "remy-offer-"
-    private static let permissionAsk = PermissionAsk()
     private static let remembered = 200
 
+    private let permissionAsk = PermissionAsk()
+    private var removed = Set<String>()
     var settings = OfferAlertSettings()
     private(set) var permission = "ask"
     var paused: () -> Bool = { false }
@@ -243,7 +246,29 @@ final class OfferAlerts {
     var speak: (String) -> Void = { _ in }
     var moment: (Bool) -> SpeechMoment = { MacMoment.current(conversing: $0) }
     var now: () -> Date = Date.init
-    var post: (OfferAlert, _ quiet: Bool) async -> Void = { alert, quiet in await OfferAlerts.notify(alert, quiet: quiet) }
+    var authorizationStatus: @MainActor () async -> UNAuthorizationStatus = {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+    var requestAuthorization: @MainActor () async -> Bool = {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+    }
+    var post: @MainActor (OfferAlert, _ quiet: Bool, _ added: @escaping @MainActor @Sendable () -> Void) -> Void = { alert, quiet, added in
+        let request = UNNotificationRequest(identifier: prefix + alert.id, content: content(alert, quiet: quiet), trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error { log.error("offer_alert_failed \(error.localizedDescription, privacy: .public)") }
+            Task { @MainActor in added() }
+        }
+    }
+    var retract: (String) -> Void = { key in
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let ids = delivered.map(\.request).filter {
+                $0.content.categoryIdentifier == OfferAlerts.category && $0.content.userInfo["connection_key"] as? String == key
+            }.map(\.identifier)
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
 
     var snapshot: SettingsSnapshot.OfferAlertSnapshot {
         .init(notify: settings.notify, speak: settings.speak, quietNights: settings.quietNights, permission: permission,
@@ -271,14 +296,23 @@ final class OfferAlerts {
     /// Takes the brain's `offer.alert` frames; anything else is Home's.
     @discardableResult
     func fromBrain(_ frame: [String: Any]) -> Bool {
+        if frame["type"] as? String == "apps" {
+            var removals = frame["removals"] as? [Any] ?? []
+            if let removal = frame["removed"] { removals.append(removal) }
+            for case let removal as [String: Any] in removals {
+                guard let key = removal["key"] as? String, !key.isEmpty else { continue }
+                removed.insert(key)
+                retract(key)
+            }
+            return false
+        }
         guard frame["type"] as? String == "offer.alert" else { return false }
-        guard let alert = OfferAlert(frame), !paused(), firstTime(alert.id) else { return true }
+        guard let alert = OfferAlert(frame), isCurrent(alert), firstTime(alert.id) else { return true }
         let date = now()
         let quiet = settings.quietNights && SpeechGate.night(date)
         Self.log.notice("offer_alert kind=\(alert.kind.rawValue, privacy: .public) speak=\(alert.speak, privacy: .public)")
         if settings.notify {
-            let post = self.post
-            Task { await post(alert, quiet) }
+            Task { await notify(alert, quiet: quiet) }
         }
         if alert.speak, settings.speak {
             if let reason = spokenToday(date) >= SpeechGate.perDay ? "cap" : SpeechGate.refusal(moment(conversing()), quietNights: settings.quietNights) {
@@ -313,22 +347,29 @@ final class OfferAlerts {
         settings.defaults.set(["day": Self.day(date), "count": spokenToday(date) + 1], forKey: OfferAlertSettings.spokenKey)
     }
 
+    private func isCurrent(_ alert: OfferAlert) -> Bool {
+        if let key = alert.connectionKey, removed.contains(key) { return false }
+        return !paused()
+    }
+
     /// Posts one offer. The first time there's something worth notifying about is when Remy asks to notify, once.
-    static func notify(_ alert: OfferAlert, quiet: Bool, settings: OfferAlertSettings = OfferAlertSettings()) async {
-        let center = UNUserNotificationCenter.current()
-        switch await center.notificationSettings().authorizationStatus {
+    func notify(_ alert: OfferAlert, quiet: Bool) async {
+        guard isCurrent(alert), settings.notify else { return }
+        switch await authorizationStatus() {
         case .authorized, .provisional, .ephemeral: break
         case .notDetermined:
+            guard isCurrent(alert), settings.notify else { return }
             let granted = await permissionAsk.answer(mayAsk: {
                 guard !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
                 settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
                 return true
-            }, ask: { (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true })
+            }, ask: requestAuthorization)
             guard granted else { return }
         default: return
         }
-        center.add(UNNotificationRequest(identifier: prefix + alert.id, content: content(alert, quiet: quiet), trigger: nil)) { error in
-            if let error { log.error("offer_alert_failed \(error.localizedDescription, privacy: .public)") }
+        guard isCurrent(alert), settings.notify else { return }
+        post(alert, quiet) { [weak self] in
+            if let self, let key = alert.connectionKey, self.removed.contains(key) { self.retract(key) }
         }
     }
 
@@ -340,6 +381,7 @@ final class OfferAlerts {
         content.categoryIdentifier = category
         content.threadIdentifier = category
         content.userInfo = ["offer": alert.id]
+        if let key = alert.connectionKey { content.userInfo["connection_key"] = key }
         content.interruptionLevel = quiet ? .passive : .active
         if !quiet { content.sound = .default }
         return content
