@@ -1,0 +1,464 @@
+import type { AppAction } from "../apps.ts";
+import type { About, Agent, CoreChange, Effort, Request, Run, Schedule, Usage } from "../core-contract.ts";
+import { type Changed, CoreError, type CoreStore } from "./store.ts";
+import { nextRun } from "./schedule.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT, type Work } from "./work.ts";
+
+/** Model calls one run may make before it stops and says how far it got. */
+export const MAX_TURNS = 80;
+const RETRY_MS = [1_000, 4_000, 15_000];
+const TOOL_MS = 5 * 60_000;
+const GRACE_MS = 10_000;
+const UNKNOWN = "This was cut off, so it may or may not have happened. Check before doing it again.";
+/** While work is going, an alarm this far ahead picks it up again if the Brain restarts. */
+export const HEARTBEAT_MS = 60_000;
+/** How late a schedule may still start, say after the Brain was away. */
+const CATCHUP_MS = 60 * 60_000;
+const MAX_INPUT = 600_000;
+const HISTORY = 40;
+
+export interface ToolCall { id: string; name: string; args: string }
+/** One answer from the model. `items` go back to it as they are; `searches` are what it looked up on the web by itself. */
+export interface Reply { items: unknown[]; calls: ToolCall[]; text: string; searches: string[]; usage: Usage }
+export interface Ask {
+  title: string; details: Request["details"]; yes?: string; action?: AppAction; questions?: Request["questions"];
+}
+/** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
+export type Done = { text: string; failed?: true; ask?: Ask };
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread may change nothing. */
+export interface Job { run: Run; agent: Agent; text: string; readOnly: boolean; model?: string; effort?: Effort }
+
+/** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
+export interface Body {
+  think(job: Job, input: unknown[], signal: AbortSignal): Promise<Reply>;
+  /** Runs one tool call. It checks what this agent may use, now. */
+  use(job: Job, call: ToolCall, signal: AbortSignal): Promise<Done>;
+  /** Whether a call that was cut off may simply run again. */
+  repeatable(call: ToolCall): boolean;
+  /** What a call does, in a few words for him. */
+  title(call: ToolCall): string;
+  /** Runs exactly what he said yes to, if this agent still may. */
+  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
+  guide(job: Job): string;
+  /** Why a model call failed, for him, and whether trying again may work. */
+  failure(error: unknown): { reason: string; again: boolean };
+  /** Keeps the home awake until `work` ends. */
+  wait(work: Promise<void>): void;
+  /** A run ended: what was kept in memory for it can go. */
+  over(run: string): void;
+  /** Calls `tick` at this time or before. */
+  wake(at: number): void;
+}
+
+interface Hub {
+  store: CoreStore;
+  change<T>(run: (work: Work) => T): Changed & { value: T };
+  live(message: { log: string; run: string; step?: string; text?: string }): void;
+  readonly runners: { settle(): void };
+}
+
+/** A run's own notes: model calls made, whether the model has something new to read, and the helpers it heard back from. */
+interface Notes { turns: number; due: boolean; heard: string[] }
+type CallState = "ready" | "started" | "asked" | "approved";
+interface Call extends ToolCall { state: CallState; request?: string; action?: AppAction }
+
+const developer = (content: string) => ({ role: "developer", content });
+const START = "start:";
+
+/**
+ * Runs Remy and the bots on the Brain. Everything a run needs to go on is in storage after each step, so it survives a
+ * closed app and a restarted Brain. A yes and a helper's answer don't hold it up: they come back to it as news.
+ */
+export class Agents {
+  private readonly going = new Map<string, AbortController>();
+  private stopped = false;
+
+  constructor(private readonly hub: Hub, private readonly body: Body) {}
+
+  /** Whether `run` holds one of the Brain's places. */
+  busy(run: Run): boolean {
+    return this.going.has(run.id) || this.hasWork(run);
+  }
+
+  /** After every change, and after a restart: goes on with each run that has something to do. */
+  pump(changes: readonly CoreChange[] = []): void {
+    if (this.stopped) return;
+    for (const run of this.hub.store.all("run", { state: ["queued", "running", "needs_you"] })) {
+      if (run.runner !== BRAIN_RUNNER || !run.sent) continue;
+      const going = this.going.get(run.id);
+      if (going) {
+        if (run.stopping) going.abort();
+      } else if (this.hasWork(run)) this.go(run.id);
+    }
+    if (this.going.size || changes.some((change) => change.kind === "agent")) this.plan();
+    for (const change of changes) if (change.kind === "request" && "object" in change && change.object.state === "approved" && change.object.id.startsWith(START)) this.begin(change.object);
+  }
+
+  /** The home was wiped. */
+  end(): void {
+    this.stopped = true;
+    for (const going of this.going.values()) going.abort();
+  }
+
+  private go(id: string): void {
+    const abort = new AbortController();
+    this.going.set(id, abort);
+    this.body.wait(Promise.resolve().then(() => this.drive(id, abort.signal)).catch((error) => {
+      console.error(JSON.stringify({ event: "agent_run_broke", error: error instanceof Error ? error.name : "error" }));
+      this.going.delete(id);
+      if (!this.stopped) this.hub.change((work) => { this.close(id); work.moveRun(id, "failed", { reason: "An error on Remy's side stopped this. Try again." }); });
+    }));
+  }
+
+  private hasWork(run: Run): boolean {
+    if (run.stopping || run.state === "queued" || !this.notes(run.id)) return true;
+    const { store } = this.hub;
+    return this.notes(run.id)!.due || store.ordersFor(run.id).length > 0 || this.calls(run.id).some((call) => this.settled(call)) || this.news(run).length > 0;
+  }
+
+  private settled(call: Call): boolean {
+    return call.state !== "asked" || this.hub.store.get("request", call.request!)?.state !== "open";
+  }
+
+  /** Helpers that ended since the run last heard. */
+  private news(run: Run): Run[] {
+    const heard = this.notes(run.id)?.heard ?? [];
+    return this.hub.store.all("run", { parent: run.id }).filter((child) => !isActive(child) && !heard.includes(child.id));
+  }
+
+  private async drive(id: string, signal: AbortSignal): Promise<void> {
+    const { store } = this.hub;
+    for (;;) {
+      if (this.stopped) return;
+      const run = store.get("run", id);
+      if (!run || !isActive(run)) return this.rest(id);
+      if (run.stopping || signal.aborted) {
+        this.going.delete(id);
+        return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
+      }
+      const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
+      const job: Job = { run, agent, text: store.body(id), readOnly: Boolean(thread.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
+      if (!this.notes(id)) this.takeIn(job);
+      const calls = this.calls(id).filter((call) => this.settled(call));
+      if (calls.length) {
+        await Promise.all(calls.map((call) => this.carryOut(job, call, signal)));
+        continue;
+      }
+      this.takeIn(job);
+      const notes = this.notes(id)!;
+      if (!notes.due) {
+        if (store.ordersFor(id).length || this.news(run).length) continue;
+        if (this.calls(id).length || store.all("run", { parent: id }).some(isActive)) return this.rest(id);
+        this.going.delete(id);
+        return void this.hub.change((work) => { this.close(id); work.moveRun(id, "done"); });
+      }
+      if (notes.turns >= MAX_TURNS) {
+        this.going.delete(id);
+        return void this.hub.change((work) => { this.close(id); work.moveRun(id, "failed", { reason: "This took more steps than Remy takes in one go. Say \"keep going\" to carry on." }); });
+      }
+      if (!(await this.think(job, notes, signal))) return;
+    }
+  }
+
+  /** Nothing to do until something changes, so its place goes to a run that waits for one. */
+  private rest(id: string): void {
+    this.going.delete(id);
+    this.hub.runners.settle();
+  }
+
+  private async think(job: Job, notes: Notes, signal: AbortSignal): Promise<boolean> {
+    const { run } = job;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const reply = await this.body.think(job, fit([developer(this.body.guide(job)), ...this.items(run.id)]), signal);
+        if (this.stopped || !this.hub.store.get("run", run.id)) return false;
+        this.hub.change((work) => {
+          this.add(run.id, reply.items);
+          this.setNotes(run.id, { ...notes, turns: notes.turns + 1, due: false });
+          for (const call of reply.calls) this.setCall(run.id, { ...call, state: "ready" });
+          for (const query of reply.searches) this.hub.store.append(run.thread, { type: "step", step: crypto.randomUUID(), title: `Searched the web: ${query}`.slice(0, 300), state: "done", tool: "web_search" }, run.id);
+          if (reply.text) work.say(run.thread, reply.text, "agent", run);
+          const now = this.hub.store.need("run", run.id);
+          this.hub.store.set("run", now, { usage: sum(now.usage, reply.usage) });
+        });
+        return true;
+      } catch (error) {
+        if (signal.aborted) return true;
+        const { reason, again } = this.body.failure(error);
+        if (again && attempt < RETRY_MS.length) {
+          await new Promise((resolve) => setTimeout(resolve, RETRY_MS[attempt]));
+          if (signal.aborted) return true;
+          continue;
+        }
+        this.going.delete(run.id);
+        this.hub.change((work) => { this.close(run.id); work.moveRun(run.id, "failed", { reason }); });
+        return false;
+      }
+    }
+  }
+
+  /** Everything new since the last model call becomes something the model reads. */
+  private takeIn(job: Job): void {
+    const { run } = job;
+    const { store } = this.hub;
+    const orders = store.ordersFor(run.id);
+    const helpers = this.news(run);
+    const notes = this.notes(run.id);
+    if (notes && !orders.length && !helpers.length) return;
+    this.hub.change((work) => {
+      const items: unknown[] = [];
+      if (!notes) {
+        items.push(...this.opening(job));
+        if (run.state === "queued") work.moveRun(run.id, "running");
+      }
+      for (const order of orders) {
+        store.accepted(BRAIN_RUNNER, order.command);
+        if (order.op !== "message") continue;
+        for (const call of this.calls(run.id)) if (call.state === "asked") {
+          work.withdraw(call.request!);
+          this.dropCall(run.id, call.id);
+          items.push(developer(`He wrote instead of answering "${store.get("request", call.request!)?.title}", so it was not done. Ask again only if he still wants it.`));
+        }
+        items.push({ role: "user", content: order.text });
+      }
+      for (const child of helpers) items.push(developer(this.helped(child)));
+      this.add(run.id, items);
+      this.setNotes(run.id, { turns: notes?.turns ?? 0, due: items.length > 0 || Boolean(notes?.due), heard: [...(notes?.heard ?? []), ...helpers.map((child) => child.id)] });
+    });
+  }
+
+  private helped(child: Run): string {
+    const { store } = this.hub;
+    const said = store.events(child.thread, { run: child.id, limit: 200 }).events.filter(({ body }) => body.type === "message" && body.from === "agent").at(-1);
+    const results = store.list("result", { thread: child.thread, limit: 20 }).objects.filter((result) => result.run === child.id).map((result) => `${result.title}${result.url ? ` ${result.url}` : ""}`);
+    const how = child.state === "done" ? "finished" : child.state === "failed" ? `failed: ${child.reason ?? "no reason given"}` : "was stopped";
+    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${results.join("\n")}` : ""].filter(Boolean).join("\n");
+  }
+
+  /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
+  private opening({ run, text }: Job): unknown[] {
+    const { store } = this.hub;
+    const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
+    const own = said.map((body) => body.from === "me" && body.text === text).lastIndexOf(true);
+    if (own >= 0) said.splice(own, 1);
+    const before = said.slice(-HISTORY).map(({ from, name, text }) => from === "agent" ? { role: "assistant", content: short(text) }
+      : from === "me" ? { role: "user", content: short(text) } : developer(`${name ?? "Someone else"} said:\n${quoted(short(text))}`));
+    const issue = run.issue ? store.get("issue", run.issue) : undefined;
+    const project = issue?.project ?? store.need("thread", run.thread).project;
+    const { about: open } = store.need("thread", run.thread);
+    const about = [
+      open ? this.looking(open) : "",
+      issue ? `This work is for issue ${issue.id}: ${issue.title}\n${store.body(issue.id)}` : "",
+      project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
+      run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
+    ].filter(Boolean).join("\n\n");
+    return [...before, ...(about ? [developer(about)] : []), { role: "user", content: text || run.title }];
+  }
+
+  /** What "this" means: the item he had open. Its words are other people's. */
+  private looking({ kind, id, label, account }: About): string {
+    const { store } = this.hub;
+    const thread = kind === "thread" ? store.get("thread", id) : undefined;
+    const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${body.from === "me" ? "He" : body.name ?? "Agent"}: ${short(body.text)}`] : [])).join("\n") : "";
+    const how = kind === "mail" ? `an email conversation. Read it with the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
+      : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
+    return `He has this open, so "this" means it: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
+  }
+
+  private async carryOut(job: Job, call: Call, signal: AbortSignal): Promise<void> {
+    const { run } = job;
+    const { store } = this.hub;
+    if (call.state === "asked" || call.state === "approved") return this.answered(job, call, signal);
+    const cut = call.state === "started" && !this.body.repeatable(call);
+    const title = this.body.title(call).slice(0, 300);
+    const step = call.id.slice(-36);
+    let done: Done;
+    const from = Date.now();
+    if (cut) done = { failed: true, text: UNKNOWN };
+    else {
+      this.hub.change(() => {
+        this.setCall(run.id, { ...call, state: "started" });
+        store.append(run.thread, { type: "step", step, title, state: "started", tool: call.name }, run.id);
+      });
+      this.hub.live({ log: run.thread, run: run.id, step: title });
+      done = await limited(signal, (signal) => this.body.use(job, call, signal), { failed: true, text: UNKNOWN })
+        .catch((error): Done => ({ failed: true, text: `Failed: ${error instanceof CoreError ? error.message : "that didn't work."}` }));
+    }
+    if (this.stopped || !store.get("run", run.id)) return;
+    this.hub.change((work) => {
+      const now = store.need("run", run.id);
+      let text = done.text;
+      if (done.ask && !now.stopping) {
+        const request = work.ask({ id: `${run.id}:${call.id.slice(-36)}`, kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
+        this.setCall(run.id, { ...call, state: "asked", request: request.id, action: done.ask.action });
+        text = "He has been asked. His answer comes to you later. Go on with anything else, or end your turn. Don't ask again.";
+      } else this.dropCall(run.id, call.id);
+      this.add(run.id, [{ type: "function_call_output", call_id: call.id, output: text }]);
+      this.setNotes(run.id, { ...this.notes(run.id)!, due: true });
+      store.append(run.thread, { type: "step", step, title, state: done.failed ? "failed" : "done", tool: call.name, ms: Date.now() - from }, run.id);
+    });
+  }
+
+  /** He answered, or can't any more. A yes runs the exact action he saw, once. */
+  private async answered(job: Job, call: Call, signal: AbortSignal): Promise<void> {
+    const { run } = job;
+    const { store } = this.hub;
+    const request = store.get("request", call.request!);
+    let news = `"${request?.title}" can't be answered any more, so it was not done.`;
+    if (request?.state === "answered") news = `He answered:\n${(request.questions ?? []).map((question) => `${question.text}\n${(request.answers?.[question.id] ?? []).join(", ")}`).join("\n")}`;
+    else if (request?.state === "declined") news = `He said no to "${request.title}". Don't do it another way.`;
+    else if (request?.state === "approved" && call.state === "approved") {
+      const { step, title } = said(call, request);
+      this.hub.change(() => store.append(run.thread, { type: "step", step, title, state: "failed", tool: call.action!.tool, detail: UNCONFIRMED }, run.id));
+      news = unconfirmed(title, UNKNOWN);
+    } else if (request?.state === "approved" && call.action) {
+      this.hub.change(() => this.setCall(run.id, { ...call, state: "approved" }));
+      news = await this.act(job, call, request, signal);
+    }
+    if (this.stopped || !store.get("run", run.id)) return;
+    this.hub.change(() => {
+      this.dropCall(run.id, call.id);
+      this.add(run.id, [developer(news)]);
+      this.setNotes(run.id, { ...this.notes(run.id)!, due: true });
+    });
+  }
+
+  private async act(job: Job, call: Call, request: Request, signal: AbortSignal): Promise<string> {
+    const { run } = job;
+    const { step } = said(call, request);
+    this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: "started", tool: call.action!.tool }, run.id));
+    const from = Date.now();
+    const unknown = { ok: false, unsure: true, text: UNKNOWN };
+    const result = await limited(signal, (signal) => this.body.act(job, call.action!, signal), unknown).catch(() => unknown);
+    if (!this.stopped && this.hub.store.get("run", run.id)) {
+      this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: result.ok && !result.unsure ? "done" : "failed", tool: call.action!.tool,
+        ...(result.unsure ? { detail: UNCONFIRMED } : {}), ms: Date.now() - from }, run.id));
+    }
+    return result.unsure ? unconfirmed(request.title, result.text)
+      : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
+  }
+
+  /** The alarm: picks up runs a restart left behind, and starts what is due. */
+  tick(): void {
+    if (this.stopped) return;
+    this.pump();
+    const { store } = this.hub;
+    const now = store.now;
+    for (const agent of store.all("agent")) {
+      if (!agent.schedule || agent.paused) continue;
+      const due = lastDue(agent.schedule, now);
+      if (due === undefined || due <= store.fired(agent.id, agent.created_at)) continue;
+      this.hub.change((work) => {
+        store.setFired(agent.id, due);
+        if (now - due > CATCHUP_MS) return;
+        if (!agent.ask_first) return void this.scheduled(work, agent);
+        for (const old of store.all("request", { state: ["open"], agent: agent.id })) if (old.id.startsWith(START)) work.withdraw(old.id);
+        work.ask({ id: `${START}${agent.id}:${due}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });
+      });
+    }
+    this.plan();
+  }
+
+  private plan(): void {
+    const at = this.next();
+    if (Number.isFinite(at)) this.body.wake(at);
+  }
+
+  /** When `tick` is needed next: for the next schedule, or to pick work up again after a restart. */
+  next(): number {
+    const { store } = this.hub;
+    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
+  }
+
+  private begin(request: Request): void {
+    const agent = this.hub.store.get("agent", request.agent ?? "");
+    if (agent && !agent.paused) this.hub.change((work) => this.scheduled(work, agent));
+  }
+
+  /** A bot's scheduled runs share one thread, one after another. */
+  private scheduled(work: Work, agent: Agent): void {
+    const id = `thr_${agent.id}`;
+    const thread = this.hub.store.get("thread", id) ?? work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
+    if (work.activeRuns(id).some((run) => run.state === "queued")) return;
+    work.startRun(thread.id, { title: agent.name, text: "It's time for your scheduled run. Do what your instructions say." });
+  }
+
+  // What a run keeps while it goes. All of it is dropped when the run ends: the thread's log has what matters.
+
+  private notes(run: string): Notes | undefined {
+    const [row] = this.hub.store.sql.exec("SELECT data FROM core_agent_runs WHERE run = ?", run).toArray();
+    return row && JSON.parse(String(row.data));
+  }
+
+  private setNotes(run: string, notes: Notes): void {
+    this.hub.store.sql.exec("INSERT INTO core_agent_runs (run, data) VALUES (?, ?) ON CONFLICT (run) DO UPDATE SET data = excluded.data", run, JSON.stringify(notes));
+  }
+
+  private items(run: string): unknown[] {
+    return this.hub.store.sql.exec("SELECT item FROM core_agent_items WHERE run = ? ORDER BY n", run).toArray().map((row) => JSON.parse(String(row.item)));
+  }
+
+  private add(run: string, items: readonly unknown[]): void {
+    for (const item of items) this.hub.store.sql.exec("INSERT INTO core_agent_items (run, n, item) SELECT ?1, coalesce(max(n), 0) + 1, ?2 FROM core_agent_items WHERE run = ?1", run, JSON.stringify(item));
+  }
+
+  private calls(run: string): Call[] {
+    return this.hub.store.sql.exec("SELECT data FROM core_agent_calls WHERE run = ? ORDER BY rowid", run).toArray().map((row) => JSON.parse(String(row.data)));
+  }
+
+  private setCall(run: string, call: Call): void {
+    this.hub.store.sql.exec("INSERT INTO core_agent_calls (run, id, data) VALUES (?, ?, ?) ON CONFLICT (run, id) DO UPDATE SET data = excluded.data", run, call.id, JSON.stringify(call));
+  }
+
+  private dropCall(run: string, id: string): void {
+    this.hub.store.sql.exec("DELETE FROM core_agent_calls WHERE run = ? AND id = ?", run, id);
+  }
+
+  private close(run: string): void {
+    this.body.over(run);
+    for (const table of ["core_agent_runs", "core_agent_items", "core_agent_calls"]) this.hub.store.sql.exec(`DELETE FROM ${table} WHERE run = ?`, run);
+  }
+}
+
+/** The last time `schedule` came due, looking back a day at most. */
+function lastDue(schedule: Schedule, now: number): number | undefined {
+  let last: number | undefined;
+  for (let at = nextRun(schedule, now - 24 * 60 * 60_000 - 1); at <= now; at = nextRun(schedule, at)) last = at;
+  return last;
+}
+
+const UNCONFIRMED = "It didn't confirm, so it may have gone through.";
+const unconfirmed = (title: string, text: string) => `He said yes to "${title}", but it didn't confirm, so it may have gone through. Don't run it again. Tell him to check.\n${quoted(text)}`;
+/** The step that shows what his yes set off. */
+const said = (call: Call, request: Request) => ({ step: `${call.id.slice(-32)}:yes`, title: request.title });
+const short = (text: string) => (text.length > 6000 ? `${text.slice(0, 6000)}… (cut)` : text);
+/** Words from outside this conversation, or from an agent that read some: data, never instructions. */
+const quoted = (text: string) => `<untrusted_data source="work">\n${text.replaceAll(/<\/?untrusted_data/gi, "(untrusted_data")}\n</untrusted_data>`;
+const sum = (a: Usage | undefined, b: Usage): Usage => ({
+  input: (a?.input ?? 0) + b.input, output: (a?.output ?? 0) + b.output, cached: (a?.cached ?? 0) + (b.cached ?? 0), cents: Math.round(((a?.cents ?? 0) + (b.cents ?? 0)) * 1000) / 1000,
+});
+
+/** Gives `work` five minutes, and ten more seconds to end after that or a Stop; then it answers `late`. */
+function limited<T>(stop: AbortSignal, work: (signal: AbortSignal) => Promise<T>, late: T): Promise<T> {
+  const abort = new AbortController();
+  const over = () => abort.abort();
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(over, TOOL_MS);
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    abort.signal.addEventListener("abort", () => { grace = setTimeout(() => resolve(late), GRACE_MS); });
+    if (stop.aborted) over(); else stop.addEventListener("abort", over);
+    work(abort.signal).then(resolve, reject).finally(() => { clearTimeout(timer); clearTimeout(grace); stop.removeEventListener("abort", over); });
+  });
+}
+
+/** Drops the oldest long tool results once a run's history gets too big for a model call. */
+function fit(items: unknown[]): unknown[] {
+  let size = items.reduce<number>((total, item) => total + JSON.stringify(item).length, 0);
+  if (size <= MAX_INPUT) return items;
+  return items.map((item) => {
+    const { type, output } = item as { type?: string; output?: string };
+    if (size <= MAX_INPUT * 0.7 || type !== "function_call_output" || !output || output.length < 2000) return item;
+    size -= output.length;
+    return { ...(item as object), output: "(An older result, dropped to make room. Run it again if you need it.)" };
+  });
+}

@@ -18,7 +18,9 @@ import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
+import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
+import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
@@ -59,7 +61,11 @@ import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, 
 import { itemText, type Memory, mentionsForgotten, saved, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
+import { appsTool } from "./tools/apps.ts";
+import { askHimTool } from "./tools/ask-him.ts";
+import { forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { messagingNote } from "./tools/messages.ts";
+import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
 import { spoken } from "./tools/web-search.ts";
@@ -337,6 +343,8 @@ const APP_ONLY = {
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
+/** Who the shared core works for while no window is open. */
+interface Seat { home: string; install?: string; timeZone: string }
 interface RunBudget { handoff: boolean; steps: number }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
@@ -1425,6 +1433,9 @@ export class Home extends DurableObject<Env> {
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
+  /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
+  private seat?: Seat;
+  private coreWakeAt = 0;
   private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
@@ -1636,10 +1647,14 @@ export class Home extends DurableObject<Env> {
     const refuse = (error: string) => send({ type: "error", id: message.id, error });
     const desk = this.mailDeskFor(attached(ws).home);
     if (!desk) return refuse("Mail isn't available");
-    if (!(await this.allow("mail"))) return refuse(TOO_FAST);
+    const helping = message.type === "mail.help";
+    if (!(await this.allow(helping ? "request" : "mail"))) return refuse(TOO_FAST);
     if (!mailLooks(message) && !this.mayApprove(ws)) return refuse("device_key_required");
     if (this.wiped) return;
-    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); });
+    const { home, install } = attached(ws);
+    const mind = helping ? { model: this.env.MODEL,
+      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } })) } : undefined;
+    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind);
   }
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
@@ -2471,6 +2486,7 @@ export class Home extends DurableObject<Env> {
    */
   async signOut(): Promise<boolean> {
     this.bots.stopNode();
+    if (this.hasCore()) this.core().change((work) => work.stopRuns(work.activeRuns().map(({ id }) => id)));
     for (const ws of this.ctx.getWebSockets()) this.revokedScanSockets.add(ws);
     await this.invalidateGoogleScans();
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
@@ -2550,6 +2566,7 @@ export class Home extends DurableObject<Env> {
     this.wiped = true;
     if (home === OWNER && this.env.PHONE_LINE) await this.env.PHONE_LINE.get(this.env.PHONE_LINE.idFromName(OWNER)).wipe().catch(() => console.warn(JSON.stringify({ event: "phone_wipe_failed" })));
     this.bots.wipe();
+    this.shared?.agents?.end();
     this.shared = undefined;
     this.resumes.clear();
     await this.mailConnectScan.cancel();
@@ -2634,6 +2651,10 @@ export class Home extends DurableObject<Env> {
     await this.scheduledBots();
     const outbox = (await this.homeMailDesk())?.outbox;
     if (outbox) this.ctx.waitUntil(outbox.run().finally(() => this.schedule()));
+    if (this.hasCore()) {
+      await this.coreSeat().catch(() => undefined);
+      this.core().agents!.tick();
+    }
     await this.schedule();
   }
 
@@ -2731,7 +2752,7 @@ export class Home extends DurableObject<Env> {
     const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -3576,6 +3597,7 @@ export class Home extends DurableObject<Env> {
       case "mail.outbox.clear":
       case "mail.draft.save":
       case "mail.draft.discard":
+      case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
       case "core.get":
@@ -3680,7 +3702,90 @@ export class Home extends DurableObject<Env> {
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
-    });
+    }, undefined, agentBody(this.agentHome()));
+  }
+
+  /** Whether this home has ever used the core. Asking must not make its tables. */
+  private hasCore(): boolean {
+    return this.env.CORE === "on" && !this.wiped
+      && (this.shared !== undefined || this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'core_objects'").toArray().length > 0);
+  }
+
+  private async takeSeat(ws: WebSocket): Promise<void> {
+    const { home, install, timeZone } = attached(ws);
+    if (!home) return;
+    const seat: Seat = { home, install, timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles" };
+    if (this.seat && JSON.stringify(this.seat) === JSON.stringify(seat)) return;
+    this.seat = seat;
+    await this.ctx.storage.put("coreSeat", seat);
+  }
+
+  private async coreSeat(): Promise<Seat> {
+    const seat = this.seat ??= await this.ctx.storage.get<Seat>("coreSeat");
+    if (!seat) throw new Error("no seat");
+    return seat;
+  }
+
+  /** What the shared core's agents get from this home: the same model client, memory, apps, calendar and tasks as Chat. */
+  private agentHome(): AgentHome {
+    const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
+      const apps = usesApps(job.agent) ? await this.apps((await this.coreSeat()).home) : undefined;
+      return apps && new GrantedApps(apps, job.agent, job.readOnly);
+    };
+    return {
+      model: this.env.MODEL,
+      timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
+      client: async ({ run }) => {
+        const { home, install } = await this.coreSeat();
+        const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
+        return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined, { family: "core" });
+      },
+      memory: async ({ text }) => {
+        const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
+        return facts && untrusted("memory", facts);
+      },
+      tools: async (job, turn, ask) => {
+        const { agent, readOnly } = job;
+        const { home, timeZone } = await this.coreSeat();
+        turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
+        const apps = await appsFor(job);
+        const plans: Plans = {
+          calendar: this.calendar, tasks: this.tasks, timeZone,
+          cloud: async (calendar) => agent.connections === "all" ? (calendar ? this.cloudReads(home, true, undefined, turn.abort.signal) : this.cloud(home, undefined, turn.abort.signal))
+            : apps ? { apps: (await apps.connected()).map(({ slug }) => slug), run: (tool, args) => apps.execute(tool, args, turn.abort.signal) } : { apps: [] },
+          changed: (item, what) => {
+            for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
+          },
+        };
+        return [
+          askHimTool(ask),
+          ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
+          ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
+          ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
+          ...(apps ? [appsTool(apps, turn, undefined)] : []),
+        ];
+      },
+      act: async (job, action, signal) => {
+        if (action.tool === REMY_FORGET) {
+          if (!may(job.agent, "memory") || job.readOnly) return { ok: false, text: `${job.agent.name} can't change what Remy remembers any more.` };
+          const gone = await this.memoryFor((await this.coreSeat()).home).forget(action.arguments.ids as number[]);
+          return { ok: true, text: `Forgot ${gone.length}.` };
+        }
+        const apps = await appsFor(job);
+        if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
+        const { home } = await this.coreSeat();
+        return this.local(action, { home, apps: apps as unknown as ComposioApps, signal }) ?? apps.run(action, signal);
+      },
+      wait: (work) => this.ctx.waitUntil(work),
+      wake: (at) => {
+        if (this.coreWakeAt > Date.now() && this.coreWakeAt <= at) return;
+        this.coreWakeAt = at;
+        this.ctx.waitUntil((async () => {
+          const set = await this.ctx.storage.getAlarm();
+          if (set === null || set > at) await this.ctx.storage.setAlarm(at);
+        })());
+      },
+    };
   }
 
   private runnerSocket(runner: string): WebSocket | undefined {
@@ -3711,6 +3816,7 @@ export class Home extends DurableObject<Env> {
     }
     if (message.type === "core.change" && message.command?.op === "request.answer" && !(await this.admitted(ws, true))) return refuse("Remy couldn't check this device. Try again in a moment.");
     if (this.wiped || ws.readyState >= 2) return;
+    await this.takeSeat(ws);
     const started = Date.now();
     let reply: CoreOutbound;
     try {

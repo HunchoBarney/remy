@@ -2,7 +2,7 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
-import { type ActivityItem, type AppAction, type Apps, receipt, settle } from "./apps.ts";
+import { type ActivityItem, type App, type AppAction, type Apps, receipt, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import { jcs } from "./approval-keys.ts";
@@ -180,6 +180,8 @@ export class Turn {
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
   uncertain = false;
+  /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
+  scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
   /** Where a step was already under way when the run was stopped ("in TextEdit"): a device can't call back a step it has started, and cua-driver 0.38 can't cancel a run_steps batch partway. */
   midStep?: string;
