@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ChevronDown, CornerUpLeft, Ellipsis, File, FileImage, FileSpreadsheet, FileText, Forward, Presentation, ReplyAll } from "lucide-react"
+import { ChevronDown, CornerUpLeft, Ellipsis, Forward, ReplyAll } from "lucide-react"
 import { toast } from "sonner"
 import { InlineError } from "@/components/inline-error"
 import { PersonAvatar } from "@/components/person"
@@ -11,18 +11,17 @@ import { clock } from "@/lib/clock"
 import type { MailAddress, MailFile, MailMessage, MailThread } from "@/lib/mail"
 import { dayAndTime, exactly, fileKind, fileSize, nameOf, when } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
+import { fileIcon } from "./file-icon"
 import { MessageBody } from "./message-body"
-import { openLink } from "./open-link"
+import { openFile } from "./open-link"
 import { useDesk } from "./use-mail"
-
-const fileIcon = ({ name, mime }: MailFile) => mime.startsWith("image/") ? FileImage : /sheet|excel|csv/.test(mime) ? FileSpreadsheet : /presentation|powerpoint/.test(mime) ? Presentation : /pdf|word|document|text/.test(mime) || /\.(?:pdf|docx?|txt)$/i.test(name) ? FileText : File
 
 function Files({ message, account }: { message: MailMessage; account: string }) {
   const desk = useDesk()
   const [opening, setOpening] = useState<string>()
   const open = async (file: MailFile) => {
     setOpening(file.id)
-    try { openLink((await desk.file(account, message.id, file)).url) }
+    try { await openFile(desk, await desk.file(account, message.id, file)) }
     catch (error) { toast.error(`Couldn’t open ${file.name}`, { description: (error as Error).message }) }
     setOpening(undefined)
   }

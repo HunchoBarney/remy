@@ -1,6 +1,6 @@
 import { clock } from "@/lib/clock"
 import { MAIL_CAPABILITY, MAIL_PAGE_SIZE } from "@/lib/mail"
-import type { MailAccount, MailAddress, MailChange, MailCompose, MailEventDraft, MailFile, MailHelp, MailMessage, MailOut, MailPage, MailRequest, MailRow, MailSort } from "@/lib/mail"
+import type { MailAccount, MailAddress, MailChange, MailCompose, MailEventDraft, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailPage, MailRequest, MailRow, MailSort } from "@/lib/mail"
 import { mailMatcher } from "@/lib/mail-search"
 import type { Bridge, ConnectedApp, Inbound } from "./types"
 
@@ -246,7 +246,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
     const id = "sent-" + ++made
     const address = (value: string) => ({ name: Object.values({ priya, alex, sam, dana, lena, maya, mike, jordan }).find((person) => person.email === value)?.name ?? value, email: value })
     return { id, thread: compose.thread ?? id, account, subject: earlier[0]?.subject ?? compose.subject, from: { ...kay[account], you: true }, to: compose.to.map(address), cc: (compose.cc ?? []).map(address),
-      at: clock(), labels, snippet: compose.text.replace(/\s+/g, " ").slice(0, 160), text: compose.text, files: [], sort: earlier[0]?.sort, ...(draft !== undefined && { draft }) }
+      at: clock(), labels, snippet: compose.text.replace(/\s+/g, " ").slice(0, 160), text: compose.text, files: (compose.files ?? []).map(({ key, name, mime, size }) => ({ id: key, name, mime, size })), sort: earlier[0]?.sort, ...(draft !== undefined && { draft }) }
   }
 
   function send(compose: MailCompose, hold: number, id: string) {
@@ -286,6 +286,24 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
       }
       case "task": return { kind: "task", task: { title: last.sort?.kind === "renewal" ? "Sign the lease renewal" : "Answer " + last.from.name, notes: last.subject, due: last.sort?.due } }
     }
+  }
+
+  const going = new Map<string, ReturnType<typeof setTimeout>[]>()
+  const refused = new Set<string>()
+  /** The Mac's half: a file goes up in steps, one called "broken" fails the first time, and one that's stopped says nothing more. */
+  function carry(message: MailFileOut) {
+    if (message.type === "mail.save") return later({ type: "ok", id: message.id }, 200)
+    if (message.type === "mail.attach.stop") {
+      going.get(message.id)?.forEach(clearTimeout)
+      return
+    }
+    const size = Math.floor(message.data.length * 0.75)
+    if (message.name.startsWith("broken") && !refused.has(message.name)) {
+      refused.add(message.name)
+      return later({ type: "error", id: message.id, error: "Gmail didn't take the file" }, 700)
+    }
+    going.set(message.id, [...[0, 0.3, 0.7, 1].map((part, i) => later({ type: "mail.attach.sent", id: message.id, sent: Math.round(size * part) }, 200 + i * 300)),
+      later({ type: "mail.attached", id: message.id, key: "requests/gmail/" + message.id }, 1_400)])
   }
 
   function answer(message: MailRequest) {
@@ -355,6 +373,7 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
 
   return {
     send(message) {
+      if (message.type === "mail.attach" || message.type === "mail.attach.stop" || message.type === "mail.save") return carry(message)
       if (message.type.startsWith("mail.")) return answer(message as MailRequest)
       if (message.type === "apps.remove" && message.slug === "gmail" && connected.includes(message.key)) {
         connected = connected.filter((key) => key !== message.key)

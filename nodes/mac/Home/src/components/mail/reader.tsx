@@ -199,10 +199,9 @@ function Conversation({ thread, row, ...handOff }: { thread: MailThread; row?: M
           return <Message key={message.id} thread={thread} message={message} mine={mine} many={messages.length > 1} open={open.has(message.id)} onToggle={() => flip(message.id)} />
         })}
         {outbox.filter((out) => out.thread === thread.id && out.account === thread.account && out.state !== "sent").map((out) => <Going key={out.key} out={out} />)}
-        {drafts.filter((message) => messages.length > 0 || message.files.length > 0).map((message) => (
-          <button key={message.id} type="button" onClick={() => message.files.length ? openInGmail(thread.id, account?.address) : void resume(message)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
+        {messages.length > 0 && drafts.map((message) => (
+          <button key={message.id} type="button" onClick={() => void resume(message)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
             <span className="grid size-7 shrink-0 place-items-center text-coral"><PenLine className="size-4" /></span><span className="font-medium text-coral">Draft</span><span className="min-w-0 flex-1 truncate text-muted-foreground">{message.snippet}</span>
-            {message.files.length > 0 && <span className="flex shrink-0 items-center gap-1.5 text-small text-muted-foreground">Open in Gmail<ExternalLink className="size-3" /></span>}
           </button>
         ))}
       </div>

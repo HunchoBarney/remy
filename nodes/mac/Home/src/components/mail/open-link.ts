@@ -1,3 +1,4 @@
+import type { MailDesk } from "@/bridge/mail"
 import { isNative } from "@/bridge/native"
 import { openCompose } from "@/lib/mail"
 import { webLink } from "@/lib/mail-html"
@@ -12,6 +13,16 @@ export function openLink(url: string) {
   link.href = href
   link.rel = "noopener noreferrer"
   if (!isNative()) link.target = "_blank"
+  link.click()
+}
+
+/** Gmail's link for a file opens in his browser. A small file comes as its bytes instead, and he says where to put it. */
+export async function openFile(desk: MailDesk, { name, url }: { name: string; url: string }) {
+  if (!url.startsWith("data:")) return openLink(url)
+  if (isNative()) return desk.keep(name, url.slice(url.indexOf(",") + 1))
+  const link = document.createElement("a")
+  link.href = url
+  link.download = name
   link.click()
 }
 

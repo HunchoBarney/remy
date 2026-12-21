@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ArrowUp, Forward, Trash2, Undo2, X } from "lucide-react"
+import { ArrowUp, Forward, Paperclip, RotateCw, Trash2, Undo2, X } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { InlineError } from "@/components/inline-error"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
+import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
-import type { Composer } from "@/bridge/mail"
+import type { Composer, ComposerFile } from "@/bridge/mail"
 import { composeOf, ready, written } from "@/lib/mail-compose"
+import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
+import { fileIcon } from "./file-icon"
 import { Recipients } from "./recipients"
 import { useDesk, useMail } from "./use-mail"
 
@@ -30,6 +33,24 @@ function RemyLine({ composer }: { composer: Composer }) {
   )
 }
 
+function Attached({ composer, file }: { composer: Composer; file: ComposerFile }) {
+  const desk = useDesk()
+  const Icon = fileIcon(file)
+  const done = file.size ? Math.min(1, (file.sent ?? 0) / file.size) : 0
+  return (
+    <li className="relative flex h-8 max-w-64 min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-foreground/[0.05] pr-1 pl-2 text-small">
+      {file.request && <span role="progressbar" aria-label={"Attaching " + file.name} aria-valuenow={Math.round(done * 100)} className="absolute inset-y-0 left-0 bg-blue/12 transition-[width] duration-200" style={{ width: done * 100 + "%" }} />}
+      <span className="relative grid size-4 shrink-0 place-items-center text-muted-foreground">{file.request ? <Spinner className="size-3.5" /> : <Icon className="size-4" strokeWidth={1.5} />}</span>
+      <span title={file.name} className="relative min-w-0 truncate">{file.name}</span>
+      <span title={file.error} className={cn("relative shrink-0", file.error ? "text-coral" : "text-muted-foreground")}>{file.error ? "Not attached" : fileSize(file.size)}</span>
+      {file.error && file.file && <Button size="icon-xs" variant="ghost" aria-label={"Try " + file.name + " again"} title="Try again" className="relative -mx-1 rounded-full text-muted-foreground" onClick={() => void desk.upload(file.id)}><RotateCw /></Button>}
+      <Button size="icon-xs" variant="ghost" aria-label={"Remove " + file.name} className="relative -ml-1 rounded-full text-muted-foreground" onClick={() => desk.unattach(composer.key, file.id)}><X /></Button>
+    </li>
+  )
+}
+
+const carriesFiles = (data: DataTransfer) => data.types.includes("Files")
+
 export function Writer({ composer, onClose }: { composer: Composer; onClose: () => void }) {
   const desk = useDesk()
   const accounts = useMail((state) => state.accounts) ?? []
@@ -38,6 +59,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const [copies, setCopies] = useState(composer.cc.length > 0 || composer.bcc.length > 0)
   const area = useRef<HTMLTextAreaElement>(null)
   const box = useRef<HTMLDivElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const [over, setOver] = useState(false)
+  const takes = composer.kind !== "forward" && !composer.kept
   const from = accounts.find((account) => account.key === composer.account)
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
@@ -95,7 +119,16 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         if (e.key === "Enter" && e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); send() }
         else if (e.key === "Escape" && !card && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); onClose() }
       }}
-      className={cn("flex flex-col", !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
+      onPaste={(e) => {
+        const files = [...e.clipboardData.files]
+        if (!takes || !files.length || e.clipboardData.types.includes("text/plain")) return
+        e.preventDefault()
+        desk.attach(key, files)
+      }}
+      onDragOver={(e) => { if (takes && carriesFiles(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setOver(true) } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
+      onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
+      className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
       <Recipients label="To" value={composer.to} onChange={(to) => edit({ to })} autoFocus={!composer.to.length}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
@@ -120,12 +153,20 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       <textarea ref={area} aria-label="Message" dir="auto" value={composer.text} onChange={(e) => edit({ text: e.target.value })} className="mt-2 w-full resize-none overflow-hidden bg-transparent text-[14px] leading-[1.55] outline-none" />
       {from?.signature && <p className="mt-1 text-[13px] leading-[1.5] whitespace-pre-wrap text-faint">{from.signature}</p>}
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
+      {composer.kept && composer.kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
+      {composer.files && composer.files.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.files.map((file) => <Attached key={file.id} composer={composer} file={file} />)}</ul>}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
       <div className="mt-3 flex items-center gap-2">
         <Button size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
         <span role="status" className={cn("shrink-0 text-meta text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
+        {takes && (
+          <>
+            <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />
+            <Act label="Attach" onClick={() => picker.current?.click()}><Paperclip /></Act>
+          </>
+        )}
         <Act label="Discard" onClick={() => { desk.discard(key); if (card) onClose() }}><Trash2 /></Act>
       </div>
     </div>
