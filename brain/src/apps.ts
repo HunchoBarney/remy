@@ -137,6 +137,9 @@ export interface ActivityItem {
   existing?: true;
   /** A link to the exact result, never an app's home page. */
   proof?: { label: string; url: string };
+  /** The agent that did it on the shared core, and the thread it did it in. */
+  agent?: string;
+  thread?: string;
 }
 
 /** Where an app's answer links to the thing it made or changed. */
