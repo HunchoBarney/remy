@@ -4,11 +4,13 @@ const listeners = new Set<() => void>()
 let shown = true
 let awake = true
 let started = false
+/** The Mac app's word on its window (HomeWindow.Attention), which outranks the page's own visibility and focus. */
+let host: { key: boolean; visible: boolean } | undefined
 
 /** Marks the root while the window is hidden or in the background, so CSS animations pause with everything else. */
 const update = () => {
-  const nextShown = !document.hidden
-  const next = nextShown && document.hasFocus()
+  const nextShown = host ? host.visible && !document.hidden : !document.hidden
+  const next = nextShown && (host ? host.key : document.hasFocus())
   const changed = next !== awake || nextShown !== shown
   awake = next
   shown = nextShown
@@ -23,6 +25,12 @@ export function watchAwake() {
   document.addEventListener("visibilitychange", update)
   window.addEventListener("focus", update)
   window.addEventListener("blur", update)
+  window.addEventListener("remy:window", (event) => {
+    const detail = (event as CustomEvent<{ key?: unknown; visible?: unknown }>).detail
+    if (typeof detail?.key !== "boolean" || typeof detail.visible !== "boolean") return
+    host = { key: detail.key, visible: detail.visible }
+    update()
+  })
   update()
 }
 
@@ -48,3 +56,5 @@ export function useAwake() {
 export function useShown() {
   return useSyncExternalStore(subscribe, isShown, isShown)
 }
+
+watchAwake()

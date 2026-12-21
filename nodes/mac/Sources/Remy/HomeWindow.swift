@@ -32,7 +32,51 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     init(appOnly: Bool = false) {
         surface = appOnly ? AppSurface() : nil
+        super.init()
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(appActivityChanged), name: name, object: nil)
+        }
     }
+
+    /// Whether the page may run its idle motion and clocks: `visible` while some of the window is on screen, `key`
+    /// while it's also the window in front of the active app. The page trusts this over WebKit's own guess.
+    struct Attention: Equatable {
+        var key: Bool
+        var visible: Bool
+
+        init(key: Bool, appActive: Bool, ordered: Bool, occlusionVisible: Bool, miniaturized: Bool) {
+            visible = ordered && occlusionVisible && !miniaturized
+            self.key = key && appActive && visible
+        }
+    }
+
+    private var sentAttention: Attention?
+
+    /// Tells the page; tests replace it.
+    var sendAttention: @MainActor (WKWebView, Attention) -> Void = { webView, attention in
+        webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent(\"remy:window\", {detail: {key: \(attention.key), visible: \(attention.visible)}}))")
+    }
+
+    /// Sends the window's attention when it changes, once the page has said hello. Only for the page in this window:
+    /// the off-display harness stage is left to WebKit.
+    func updateAttention(appActive: Bool = NSApp.isActive) {
+        guard pageReady, let webView, let window, webView.window === window else { return }
+        let now = Attention(key: window.isKeyWindow, appActive: appActive, ordered: window.isVisible,
+                            occlusionVisible: window.occlusionState.contains(.visible), miniaturized: window.isMiniaturized)
+        guard now != sentAttention else { return }
+        sentAttention = now
+        sendAttention(webView, now)
+    }
+
+    @objc private func appActivityChanged(_ notification: Notification) {
+        updateAttention(appActive: notification.name == NSApplication.didBecomeActiveNotification)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { updateAttention() }
+    func windowDidResignKey(_ notification: Notification) { updateAttention() }
+    func windowDidMiniaturize(_ notification: Notification) { updateAttention() }
+    func windowDidDeminiaturize(_ notification: Notification) { updateAttention() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateAttention() }
 
     func present(_ page: AppSurface.Page) {
         guard let surface else { return }
@@ -518,6 +562,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         requestedView = nil
         requestedOffer = nil
         renderedView = nil
+        sentAttention = nil
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -535,6 +580,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         }
         if body["type"] as? String == "hello" {
             pageReady = true
+            sentAttention = nil
+            updateAttention()
             deliverViewRequest()
         }
         onMessage?(body)
