@@ -2,6 +2,7 @@ import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { dayScene, sampleWeather } from "./mock-day"
 import { mockMailOffers, mockMailUpdates } from "./mock-mail"
+import { mockRecentMail } from "./mock-recent"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
 
@@ -1177,7 +1178,7 @@ export class MockBrain implements Bridge {
           this.checkedMail = true
           return this.emit({ type: "feed", id: message.id, items: d.feed, checks, partial: checks.filter(c => c.status === "partial").map(c => c.slug) }, 500)
         }
-        return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), updates: mockMailUpdates(this.mailScene), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
+        return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), ...(this.mode === "live" && !this.mailScene ? { mail: mockRecentMail(clock()) } : {}), updates: mockMailUpdates(this.mailScene), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)

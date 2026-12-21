@@ -437,11 +437,13 @@ final class HomeLink {
                 retiredConfirmations[id] = expiry.intValue
                 allowed = true
             case "voice.start", "voice.stop":
-                guard let talk, talk.available() else {
+                guard let talk, type == "voice.stop" || talk.available() else {
                     allowed = false
                     break
                 }
+                let page = window.page
                 Task {
+                    guard type == "voice.stop" || window.page == page else { return }
                     if let reason = await talk.press(type == "voice.start") {
                         window.send(["type": "error", "id": id, "error": reason])
                     } else {

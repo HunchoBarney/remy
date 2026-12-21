@@ -535,12 +535,12 @@ function TvCard({ container, open }: CardProps) {
 
 export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
   const current = useDetail()
-  const { feed, suggestions, tasks, unavailableFeedDetails } = useRemyState()
+  const { feed, mail, suggestions, tasks, unavailableFeedDetails } = useRemyState()
   const [last, setLast] = useState(current)
   useEffect(() => { if (current) setLast(current) }, [current])
   const detail = current ?? last
   const found = !detail ? undefined
-    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
+    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? mail?.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
     : detail.kind === "suggestion" ? suggestions.find((x) => x.id === detail.id)
     : detail.kind === "task" ? tasks?.tasks.find((x) => x.id === detail.id)
     : undefined

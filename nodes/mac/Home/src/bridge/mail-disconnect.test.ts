@@ -155,3 +155,23 @@ it("does not let a pre-unlink inventory response enable an old feed after confir
   expect(client.state.apps).toEqual([outlook])
   client.dispose()
 })
+
+it("keeps a removed mailbox out of the mail list, and only that one, when an older answer lands after a fresh one", () => {
+  const { push, client, feed } = setup()
+  const mail = [...rows, ...["d", "e"].map((letter, i) => ({ ...rows[0], id: `gmail:${letter.repeat(64)}:message`, connection_key: `mail-only-${i}` }))]
+    .map(row => ({ ...row, kind: "reply" as const, mail_kind: "person" as const, matters: true }))
+  const shown = () => client.state.mail?.map(({ id }) => id)
+  const left = mail.filter(({ connection_key }) => connection_key !== "mail-only-0")
+  const only = { ...gmail, accounts: [...gmail.accounts!, { key: "mail-only-0", account: "Gone", status: "connected" as const }, { key: "mail-only-1", account: "Kept", status: "connected" as const }] }
+  push({ type: "apps", apps: [only, outlook] })
+  client.refreshFeed()
+  push({ ...feed(), mail } as Inbound)
+  expect(shown()).toEqual(mail.map(({ id }) => id))
+  push({ type: "apps", apps: [{ ...only, accounts: only.accounts.filter(({ key }) => key !== "mail-only-0") }, outlook], removed: { slug: "gmail", key: "mail-only-0" } })
+  expect(shown()).toEqual(left.map(({ id }) => id))
+  client.refreshFeed()
+  push({ ...feed(), mail: left } as Inbound)
+  push({ ...feed(), id: undefined, mail } as Inbound)
+  expect(shown()).toEqual(left.map(({ id }) => id))
+  client.dispose()
+})

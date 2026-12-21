@@ -272,6 +272,55 @@ for (const contested of [false, true]) {
   });
 }
 
+test("app voice: when a spoken request replaces a card, a typed yes approves neither and a tap approves its own", async () => {
+  const dinner = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.test", subject: "Dinner", body: "7pm" } };
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "apps", { action: "run", ...dinner }));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const writes: any[] = [];
+  const speak = async (id: string) => {
+    Object.assign(home, { pendingNode: "n1", pending: "Send lunch?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } } });
+    await frame({ type: "request", id, via: "voice", final: true, text: "Email Bea about dinner" });
+    await settle(() => replies(sent).some((item) => item.id === id));
+    const card = (home as any).pendingConfirm.id;
+    assert.notEqual(card, "lunch");
+    return card;
+  };
+  try {
+    Object.assign(home, { apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+      run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+    await frame(talkHello);
+    await speak("first");
+    await frame({ type: "request", id: "yes", via: "typed", text: "yes" });
+    await settle(() => replies(sent).some((item) => item.id === "yes"));
+    assert.equal(replies(sent).find((item) => item.id === "yes").text, CONTESTED_YES);
+    assert.deepEqual(writes, []);
+    const card = await speak("second");
+    await frame({ type: "confirm.answer", id: card, yes: true, final: true, source: "tap" });
+    await settle(() => writes.length > 0);
+    assert.deepEqual(writes.map((call) => call.arguments.recipient_email), ["bea@example.test"]);
+  } finally { await done(); }
+});
+
+test("app voice: \"delete it\" asks which item and leaves another card waiting", async () => {
+  const { ctx, home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } } });
+    await frame(talkHello);
+    await frame({ type: "request", id: "which", via: "voice", final: true, text: "Delete it" });
+    await settle(() => replies(sent).length > 0);
+    assert.match(replies(sent)[0].text, /Which item should I delete/);
+    assert.equal((home as any).pendingConfirm?.id, "lunch");
+    assert.ok(!sent.some((item) => item.type === "confirm.cleared"));
+  } finally { await done(); }
+});
+
 test("app voice can turn a card down", async () => {
   const { ctx, home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
   ctx.getWebSockets = () => [ws];
@@ -304,7 +353,7 @@ test("app voice never forgets from a spoken yes", async () => {
 
 test("what he and Remy's voice said on their own joins the chat only when voice is on and the lines are well formed", async () => {
   const lines = [{ who: "you", text: "How are you?" }, { who: "remy", text: "Good, thanks." }];
-  const { home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
+  const { home, ws, sent, stored, settle, done } = scriptedMac(() => modelSays("Okay."));
   const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
   const turns = () => sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via, turn.text]);
   try {
@@ -321,6 +370,14 @@ test("what he and Remy's voice said on their own joins the chat only when voice 
     await frame({ type: "voice.turns", turns: lines });
     await settle(() => turns().length === 2);
     assert.deepEqual(turns(), [["you", "voice", "How are you?"], ["remy", undefined, "Good, thanks."]]);
+    await frame({ type: "voice.turns", turns: [{ who: "you", text: "My passport country is Canada" }, { who: "remy", text: "Noted." }] });
+    await settle(() => turns().length === 4);
+    assert.match(JSON.stringify(stored.get("history")), /How are you/);
+    assert.doesNotMatch(JSON.stringify(stored.get("history")), /Canada/, "a passport stays out of what the model reads");
+    (home as any).mayApprove = () => false;
+    await frame({ type: "voice.turns", turns: lines });
+    await settle();
+    assert.equal(turns().length, 4, "a Mac without its device key can't write to the chat");
   } finally { await done(); }
 });
 
