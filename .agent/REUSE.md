@@ -13,3 +13,10 @@ The calendar and weather fields come from the existing client snapshot. No provi
 - Runtime notices and transitive licenses ship in `nodes/mac/Home/public/notes-notices.txt`.
 
 The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`, `&state=offline` and `&reduce` for alternate states; switch appearance under Settings. The preview store lasts only until reload. Native documents never enter preview storage or the saved Home snapshot.
+
+# Remy Home · Code
+
+- `@codemirror/merge` 6.13.0, `@codemirror/state` 6.7.6 and `@codemirror/view` 6.44.3 (MIT) render a read-only unified review of each supplied hunk. Loaded only on opening a populated Changes pane. No editor actions, source-file reads, or language downloads.
+- `diff` 9.0.0 (BSD-3-Clause) parses the supplied unified Git patch, including file metadata and hunk boundaries. Raw text stays available for verification and for unsupported or large patches.
+- [Bundled notices](../nodes/mac/Home/public/code-notices.txt) include these packages and the CodeMirror runtime dependencies.
+- Reused Home's existing Radix Popover and AlertDialog controls, Lucide icons, BoardUI `StatusDot` and the shell's React Bits dither. The development gallery uses the same dither with synthetic data; it is not a production entry point.

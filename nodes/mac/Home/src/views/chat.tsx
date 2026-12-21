@@ -14,10 +14,11 @@ import { RemyMark } from "@/components/remy-mark"
 import { useCharacterState } from "@/components/status-line"
 import { InlineError } from "@/components/inline-error"
 import { SourceChips } from "@/components/source-chips"
+import { UseInCode } from "./code-chat"
 import { clock, dayLabel } from "@/lib/format"
 import { spring, useClient, useRemyState } from "@/state"
 
-export function Chat({ target }: { target?: { id: string } }) {
+export function Chat({ openCode, target }: { openCode?: () => void; target?: { id: string } } = {}) {
   const client = useClient()
   const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
   const character = useCharacterState()
@@ -125,6 +126,7 @@ export function Chat({ target }: { target?: { id: string } }) {
                             <p className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-faint">
                               {turn.via === "voice" ? <Mic className="size-3" /> : <Keyboard className="size-3" />}
                               {turn.via === "voice" ? "Said" : "Typed"} · <span className="tabular">{clock(turn.at)}</span>
+                              {openCode && <UseInCode text={turn.text} openCode={openCode} />}
                             </p>
                           </div>
                         ) : (
@@ -133,6 +135,7 @@ export function Chat({ target }: { target?: { id: string } }) {
                             <div className="min-w-0 flex-1">
                               <p className="text-[13.5px] leading-[20px] text-pretty wrap-anywhere">{turn.text}</p>
                               <SourceChips sources={turn.sources} className="mt-2" />
+                              {openCode && <UseInCode text={turn.text} openCode={openCode} />}
                               {turn.actions && turn.actions.length > 0 && (
                                 <div className="mt-2 flex flex-wrap gap-1.5">
                                   {turn.actions.map((a, j) => (

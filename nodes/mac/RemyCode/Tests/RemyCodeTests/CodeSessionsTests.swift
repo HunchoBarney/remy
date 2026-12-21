@@ -1,0 +1,172 @@
+import Foundation
+import Testing
+@testable import RemyCode
+
+private actor FixtureRunner: CodexRunning {
+    let channel = AsyncStream<CodexEvent>.makeStream()
+    var starts: [CodexRequest] = []
+    var answers: [String] = []
+    var stops = 0
+
+    func start(_ request: CodexRequest) -> AsyncStream<CodexEvent> {
+        starts.append(request)
+        channel.continuation.yield(.thread(request.threadID ?? "test-provider-id"))
+        return channel.stream
+    }
+
+    func emit(_ event: CodexEvent) { channel.continuation.yield(event) }
+
+    func answer(id: String, allow: Bool) -> Bool {
+        answers.append("\(id):\(allow)")
+        return true
+    }
+
+    func stop() -> Bool {
+        stops += 1
+        channel.continuation.finish()
+        return true
+    }
+}
+
+private struct Fixture {
+    let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let account = UUID()
+    let project: URL
+
+    init() throws {
+        project = directory.appendingPathComponent("shop", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        for args in [["init", "--template=", "-b", "main"], ["commit", "--allow-empty", "-m", "Baseline"]] {
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            git.environment = ["HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+            git.arguments = ["-C", project.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] + args
+            git.standardOutput = FileHandle.nullDevice
+            try git.run()
+            git.waitUntilExit()
+            try #require(git.terminationStatus == 0)
+        }
+    }
+
+    func make(_ runner: FixtureRunner, owner: UUID? = nil, confirmed: Bool = true) throws -> CodeSessions {
+        try CodeSessions(directory: directory, account: owner ?? account, codex: .ready, editingEnabled: true,
+                         pick: { project }, confirm: { _ in confirmed }, makeRunner: { runner })
+    }
+}
+
+private func waitFor(_ status: CodeThread.Status, in sessions: CodeSessions) async throws -> CodeSnapshot {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while ContinuousClock.now < deadline {
+        let state = await sessions.snapshot
+        if state.threads.first?.status == status { return state }
+        if state.threads.first?.status == .failed { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let state = await sessions.snapshot
+    Issue.record("Expected \(status); got \(String(describing: state.threads.first?.status)) \(state.threads.first?.error ?? "")")
+    throw CodeError.unconfirmed
+}
+
+@Test func oneTurnAtATimeWithScopedDecisionsAndPrivateRecovery() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let sessions = try trial.make(runner)
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first)
+    #expect(folder.mode == .ask)
+    await #expect(throws: CodeError.unavailable) {
+        try await sessions.perform(request(["type": "mode", "folderId": folder.id, "mode": "auto"], revision: picked.revision))
+    }
+    let command = try request(["type": "send", "text": "Synthetic cart", "folderId": folder.id,
+                               "context": "synthetic excerpt"], revision: picked.revision)
+    try await sessions.perform(command)
+    await #expect(throws: CodeError.stale) { try await sessions.perform(command) }
+    let running = try await waitFor(.running, in: sessions)
+    let task = try #require(running.threads.first)
+    let starts = await runner.starts
+    #expect(starts.count == 1)
+    #expect(starts.first?.mode == .readOnly)
+    #expect(starts.first?.cwd != trial.project)
+    #expect(starts.first?.prompt == "Synthetic cart\n\nSelected context:\nsynthetic excerpt")
+    for id in ["first", "second"] {
+        await runner.emit(.approval(.init(id: id, command: "test", changes: nil, cwd: "/copy", reason: nil)))
+    }
+    let pending = try await waitFor(.waiting, in: sessions)
+    let answer: [String: Any] = ["type": "answer", "threadId": task.id, "approvalId": "first", "allow": false]
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(answer, revision: pending.revision, turnId: "another"))
+    }
+    let deny = try request(answer, revision: pending.revision, turnId: task.turnId)
+    try await sessions.perform(deny)
+    await #expect(throws: CodeError.stale) { try await sessions.perform(deny) }
+    let next = try await waitFor(.waiting, in: sessions)
+    #expect(next.threads.first?.approval?.id == "second")
+    try await sessions.perform(request(["type": "answer", "threadId": task.id, "approvalId": "second", "allow": true],
+                                       revision: next.revision, turnId: task.turnId))
+    #expect(await runner.answers == ["first:false", "second:true"])
+    await runner.emit(.diff("synthetic patch"))
+    await runner.emit(.finished(.crashed))
+    let interrupted = try await waitFor(.interrupted, in: sessions)
+    #expect(interrupted.threads.first?.diff == "synthetic patch")
+    #expect(interrupted.threads.first?.context == nil)
+    #expect(await sessions.close())
+    let index = trial.directory.appending(path: trial.account.uuidString).appending(path: "sessions.json")
+    let saved = try String(contentsOf: index, encoding: .utf8)
+    #expect(!saved.lowercased().contains("synthetic"))
+    let resumed = FixtureRunner()
+    let other = try trial.make(resumed, owner: UUID())
+    #expect(await other.snapshot.threads.isEmpty)
+    let reopened = try trial.make(resumed)
+    #expect(await reopened.snapshot.threads.first?.status == .interrupted)
+    #expect(await resumed.starts.isEmpty)
+    let copy = try #require(starts.first?.cwd)
+    try Data("change\n".utf8).write(to: copy.appending(path: "cart.txt"))
+    let reviewed = try await reopened.perform(request(["type": "review", "threadId": task.id], revision: 0))
+    #expect(reviewed.threads.first?.diff?.contains("+change") == true)
+    #expect(await resumed.starts.isEmpty)
+    try await reopened.perform(request(["type": "send", "threadId": task.id, "folderId": folder.id, "text": "Continue"], revision: reviewed.revision))
+    let state = try await waitFor(.running, in: reopened)
+    #expect(await resumed.starts.first?.cwd == starts.first?.cwd)
+    #expect(await resumed.starts.first?.threadID == "test-provider-id")
+    #expect(await resumed.starts.first?.prompt == "Continue")
+    await #expect(throws: CodeError.stale) {
+        try await reopened.perform(request(["type": "stop", "threadId": task.id], revision: state.revision, turnId: task.turnId))
+    }
+    let stopped = try await reopened.perform(request(["type": "stop", "threadId": task.id],
+                                                     revision: state.revision, turnId: state.threads.first?.turnId))
+    #expect(stopped.threads.first?.status == .interrupted)
+    #expect(await resumed.stops == 1)
+    let forgotten = try await reopened.perform(request(["type": "forget", "threadId": task.id], revision: stopped.revision))
+    #expect(forgotten.threads.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: try #require(starts.first).cwd.path))
+}
+
+@Test func cancelledNativeConsentNeverElevatesOrAnswers() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runner = FixtureRunner()
+    let sessions = try trial.make(runner, confirmed: false)
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let id = try #require(picked.folders.first?.id)
+    await #expect(throws: CodeError.cancelled) {
+        try await sessions.perform(request(["type": "mode", "folderId": id, "mode": "edit"], revision: picked.revision))
+    }
+    try await sessions.perform(request(["type": "send", "folderId": id, "text": "Test"], revision: picked.revision))
+    let running = try await waitFor(.running, in: sessions)
+    let task = try #require(running.threads.first)
+    await runner.emit(.approval(.init(id: "request", command: "test", changes: nil, cwd: "/copy", reason: nil)))
+    let pending = try await waitFor(.waiting, in: sessions)
+    await #expect(throws: CodeError.cancelled) {
+        try await sessions.perform(request(["type": "answer", "threadId": task.id, "approvalId": "request", "allow": true],
+                                           revision: pending.revision, turnId: task.turnId))
+    }
+    #expect(await runner.answers.isEmpty)
+    #expect(await sessions.close())
+    #expect(await runner.stops == 1)
+    #expect(await sessions.snapshot.threads.first?.approval == nil)
+    await #expect(throws: CodeError.unavailable) {
+        try await sessions.perform(request(["type": "refresh"], revision: 0))
+    }
+}

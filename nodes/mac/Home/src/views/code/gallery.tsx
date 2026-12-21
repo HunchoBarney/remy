@@ -1,0 +1,70 @@
+import { useMemo, useState } from "react"
+import { createRoot } from "react-dom/client"
+import { MotionConfig } from "motion/react"
+import { Moon, RotateCcw, Sun } from "lucide-react"
+import { HomeDither } from "@/components/home-dither"
+import { Button } from "@/components/ui/button"
+import "@/index.css"
+import { CodeWorkspace } from "./workspace"
+import { createCodeFixture, scenarios } from "./fixture"
+import { CodeHome, CodeWork } from "../code-home"
+import { UseInCode } from "../code-chat"
+
+function Gallery() {
+  const query = new URLSearchParams(location.search)
+  const [scenario, setScenario] = useState(scenarios.find(item => item === query.get("state")) ?? "approval")
+  const [dark, setDark] = useState(query.get("theme") === "dark")
+  const [reduced, setReduced] = useState(query.get("motion") === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches)
+  const [reset, setReset] = useState(0)
+  const [view, setView] = useState("Code")
+  const client = useMemo(() => {
+    const fixture = createCodeFixture(scenario)
+    return {
+      ...fixture,
+      openDraft: (draft: string) => fixture.push({ open: { draft, nonce: Date.now() } }),
+      openThread: (threadId: string) => fixture.push({ open: { threadId, nonce: Date.now() } }),
+    }
+  }, [scenario, reset])
+  const openCode = () => setView("Code")
+  const message = "Make the cart total readable at narrow widths."
+  document.documentElement.classList.toggle("dark", dark)
+  document.documentElement.dataset.dither = "on"
+  return (
+    <MotionConfig key={String(reduced)} reducedMotion={reduced ? "always" : "user"}>
+      <main className="relative isolate flex h-screen flex-col bg-background text-foreground">
+        <HomeDither theme={dark ? "dark" : "light"} />
+        <header className="flex h-[52px] shrink-0 items-center gap-2 px-5 text-small">
+          <h1 className="mr-auto font-semibold">Synthetic</h1>
+          <select aria-label="Surface" className="min-w-0 rounded-md bg-background/70 p-1" value={view}
+            onChange={e => setView(e.target.value)}>
+            {["Code", "Chat", "Home", "Bots"].map(name => <option key={name}>{name}</option>)}
+          </select>
+          <select aria-label="Scenario" className="min-w-0 rounded-md bg-background/70 p-1" value={scenario}
+            onChange={e => setScenario(scenarios[e.target.selectedIndex])}>
+            {scenarios.map(name => <option value={name} key={name}>{name}</option>)}
+          </select>
+          <Button variant="ghost" size="icon" title="Reset" aria-label="Reset" onClick={() => setReset(reset + 1)}><RotateCcw /></Button>
+          <Button variant="ghost" size="icon" title="Dark mode" aria-label="Dark mode" aria-pressed={dark} onClick={() => setDark(!dark)}>
+            {dark ? <Sun /> : <Moon />}
+          </Button>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={reduced} onChange={() => setReduced(!reduced)} /> Reduce Motion</label>
+        </header>
+        <div className="min-h-0 flex-1">
+          {view === "Code" ? <CodeWorkspace key={`${scenario}:${reset}`} client={client} /> :
+            <div className="mx-auto h-full max-w-md space-y-4 overflow-y-auto p-6">
+              <h2 className="text-display font-semibold">{view} · Code</h2>
+              {view === "Home" && (["decisions", "working", "ready"] as const).map(section =>
+                <section key={section} className="[&:not(:has(button))]:hidden">
+                  <h3 className="text-lead font-semibold">{{ decisions: "Needs you", working: "Working on", ready: "Ready" }[section]}</h3>
+                  <CodeHome section={section} client={client} openCode={openCode} />
+                </section>)}
+              {view === "Bots" && <CodeWork client={client} openCode={openCode} />}
+              {view === "Chat" && <><p>{message}</p><UseInCode text={message} client={client} openCode={openCode} /></>}
+            </div>}
+        </div>
+      </main>
+    </MotionConfig>
+  )
+}
+
+if (import.meta.env.DEV) createRoot(document.getElementById("root")!).render(<Gallery />)
