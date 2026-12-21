@@ -16,7 +16,7 @@ import { useClient, useRemyState } from "@/state"
 import { AppIcon } from "./app-icon"
 import { CuaCursor } from "./cua-cursor"
 import { InlineError } from "./inline-error"
-import { useAwake } from "@/hooks/use-awake"
+import { useAwake, useShown } from "@/hooks/use-awake"
 
 const LAPS = 2
 
@@ -53,13 +53,16 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const { errors, writing } = useRemyState()
   const { resolvedTheme } = useTheme()
   const awake = useAwake()
+  const shown = useShown()
   const reduce = Boolean(useReducedMotionConfig())
   const [now, setNow] = useState(currentTime())
   const [seen, setSeen] = useState<number>()
   useEffect(() => {
+    if (!shown) return
+    setNow(currentTime())
     const timer = setInterval(() => setNow(currentTime()), 1000)
     return () => clearInterval(timer)
-  }, [])
+  }, [shown])
   useEffect(() => {
     if (awake && seen === undefined) setSeen(currentTime())
   }, [awake, seen])

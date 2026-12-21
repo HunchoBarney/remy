@@ -14,6 +14,11 @@ The calendar and weather fields come from the existing client snapshot. No provi
 
 The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`, `&state=offline` and `&reduce` for alternate states; switch appearance under Settings. The preview store lasts only until reload. Native documents never enter preview storage or the saved Home snapshot.
 
+# Bots and Contacts
+
+- Home keeps its React Bits Dither (`src/vendor/reactbits`), Motion 14.14.0 (MIT), shadcn/ui (MIT), Radix UI 1.8.1 (MIT) and Lucide React 1.79.0 (ISC) for the shared background, motion, accessible controls and icons.
+- Six fixed, offline SVGs generated with DiceBear Core and Bottts 9.4.3 (MIT code, Pablo Stanley’s Bottts artwork free for personal and commercial use; notice in `nodes/mac/Home/src/assets/bots/LICENSE`). No avatar service, user identifiers or runtime dependency.
+
 # Remy Home · Code
 
 - `@codemirror/merge` 6.13.0, `@codemirror/state` 6.7.6 and `@codemirror/view` 6.44.3 (MIT) render a read-only unified review of each supplied hunk. Loaded only on opening a populated Changes pane. No editor actions, source-file reads, or language downloads.
@@ -30,3 +35,34 @@ The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`,
 | React / Radix UI | 19.3.1 / 1.8.1, MIT | Keep Home’s Settings disclosure, buttons, dialog, alert dialog, keyboard focus and gallery switches. Reuse the dialog’s still dither. The copy action falls back to selectable text in a restricted viewer. No new packages. |
 
 [Component notices](../nodes/mac/Home/public/notices/home-components.txt) ship with the Home web resources.
+
+# Brain · bot templates (JARA-391 B2)
+
+`brain/src/bot-templates.ts` ports three prompt templates from [CopilotKit/OpenBot](https://github.com/CopilotKit/OpenBot/tree/32234bbf7dee2ea042cbfab9edc2e728e6171da1/shared/bot-templates) at `32234bbf7dee2ea042cbfab9edc2e728e6171da1` (MIT): `plan-my-day.ts`, `meeting-briefing.ts` and `status-update.ts`. OpenBot credits its own starting points (Microsoft's m365-agent-templates, Anthropic's knowledge-work-plugins and Glean's agent library) in those files' headers. We copied only OpenBot's MIT text, never those upstreams directly.
+
+- Ported as Remy bot drafts: a single answer with no tools, reading only the Remy tasks and events a bot's off/ask/allow grants supply, plus anything the person pastes. Removed: OpenBot's app reads (email, CRM, chat, web), render_ui canvas, memory, routines, artifacts, skills and every send, post or approve step. Every template ends with the same no-send line, and `brain/test/bots.test.ts` checks it.
+- No OpenBot server, image, SDK or package. Bots stay on Brain's `@openai/agents` and Keys billing.
+
+```
+MIT License
+
+Copyright (c) 2026 CopilotKit
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

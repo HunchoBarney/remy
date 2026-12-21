@@ -189,6 +189,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx vitest run
+      - name: Resource budget (initial bundle, nothing running while hidden, still under Reduce Motion)
+        run: npm run bench:load -- --guard --no-build
+        env:
+          CHROME: /usr/bin/google-chrome
 
   mac-evals:
     name: mac-evals

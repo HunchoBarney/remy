@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useSyncExternalStore, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react"
 import type { RemyClient, RemyState } from "./bridge/client"
+import { guardClickThrough } from "./lib/click-through"
 import { openDetail } from "./lib/detail"
 
 const ClientContext = createContext<RemyClient | null>(null)
@@ -16,6 +17,7 @@ export function RemyProvider({ client, children }: { client: RemyClient; childre
     })
   }, [client])
   const home = useSyncExternalStore(subscribe, generation, generation)
+  useEffect(() => guardClickThrough(document), [])
   return <ClientContext.Provider key={home} value={client}>{children}</ClientContext.Provider>
 }
 

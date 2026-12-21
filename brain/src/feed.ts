@@ -5,6 +5,7 @@ import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabe
 import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
+import { contactWork, type ContactWork } from "./contacts.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -668,15 +669,28 @@ export class Feed {
     return (item) => {
       if (revision === this.revision) return true;
       if (!item) return false;
-      const prefix = /^(?:gmail|outlook|googlecalendar):[a-f0-9]{64}:/.exec(item)?.[0] ?? item.split(":")[0] + ":";
-      return (this.removals.get(prefix) ?? 0) <= revision;
+      const [app, key] = item.split(":", 2);
+      return (this.removals.get("") ?? 0) <= revision && (this.removals.get(app) ?? 0) <= revision
+        && (this.removals.get(`${app}:${key}`) ?? 0) <= revision;
     };
+  }
+
+  private retire(app?: string, key?: string): void {
+    this.removals.set(key ? `${app}:${key}` : app ?? "", ++this.revision);
+    const cache = app && feedKey(app, key);
+    for (const name of this.reading.keys()) {
+      if (!cache || name === cache || (!key && name.startsWith(cache + ":"))) this.reading.delete(name);
+    }
+    if (!app || app === "gmail") {
+      if (key) this.readingMail.delete(mailScanKey(key));
+      else this.readingMail.clear();
+    }
   }
 
   removeConnection(app: string, key: string): void {
     const scoped = app === "gmail" || app === "googlecalendar" || app === "outlook";
+    this.retire(app, scoped ? key : undefined);
     const prefix = scoped ? `${app}:${key}:` : `${app}:`;
-    this.removals.set(prefix, ++this.revision);
     const cache = feedKey(app, scoped ? key : undefined);
     this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR substr(key, 1, ?) = ?", cache, prefix.length, prefix);
     if (app === "gmail") this.sql.exec("DELETE FROM feed_cache WHERE key = ?", mailScanKey(key));
@@ -684,13 +698,12 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_promises WHERE substr(message, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_hidden WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
   }
-
   /**
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
    * With `extract`, a fresh read also finds his promises in what he sent.
    */
   async get(apps: string[], run: Execute, kinds?: string[], timeZone = "UTC", patient = false, extract?: Extract, mail?: readonly MailSource[],
-    google?: { key: string; run: Execute; account?: { id: string } }, retry = false): Promise<{ items: FeedItem[]; partial: string[]; failed: string[]; checks: ReadCheck[] }> {
+    google?: { key: string; run: Execute; account?: { id: string } }, retry = false, includeContacts = false): Promise<{ items: FeedItem[]; partial: string[]; failed: string[]; checks: ReadCheck[]; contacts?: ContactWork[] }> {
     const current = this.current();
     const now = this.now();
     const fed = apps.filter((app) => SOURCES[app] && (!kinds?.length || SOURCES[app].kinds.some((kind) => kinds.includes(kind))))
@@ -710,10 +723,14 @@ export class Feed {
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
     const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
     const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
-    const items = results.flatMap(({ read, key, account }) => read && account?.allowed?.() !== false
-      ? readItems(read).map((item) => key ? { ...item, connection_key: key } : item) : [])
+    const visible = (item: FeedItem | IncomingMail) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app ?? "gmail"}:${item.from.id}`));
+    const active = results.filter(({ app, account, read }) => {
+      const key = account?.key ?? (app === "googlecalendar" ? google?.key : undefined);
+      return read && current(key ? `${app}:${key}:` : app) && account?.allowed?.() !== false;
+    });
+    const items = active.flatMap(({ read, key }) => read ? readItems(read).map((item) => key ? { ...item, connection_key: key } : item) : [])
       .filter((item) => current(item.id))
-      .filter((item) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app}:${item.from.id}`)) && (!kinds?.length || kinds.includes(item.kind)))
+      .filter((item) => visible(item) && (!kinds?.length || kinds.includes(item.kind)))
       .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item }): FeedItem => {
         const reason = why(item, now, timeZone);
         const draft = drafts.get(item.id);
@@ -735,7 +752,10 @@ export class Feed {
       if (checked_at === undefined) continue;
       checks.push({ slug: app, ...(key ? { key } : {}), status, checked_at, ...(status === "ok" ? { last_success: checked_at } : {}) });
     }
-    return { items: arrange(items, now, timeZone), partial: [...partial], failed: [...failed], checks };
+    const contacts = includeContacts && !kinds?.length
+      ? contactWork(items, active.flatMap(({ read }) => read && "mail" in read ? read.mail ?? [] : []).filter(visible))
+      : undefined;
+    return { items: arrange(items, now, timeZone), partial: [...partial], failed: [...failed], checks, ...(contacts ? { contacts } : {}) };
   }
 
   /**
@@ -743,6 +763,7 @@ export class Feed {
    * reused for DETAIL_CACHE_MS while the item is unchanged. An app with no detail read gets the item as it is.
    */
   async detail(item: Kept, run: Execute, timeZone = "UTC"): Promise<FeedItem> {
+    const current = this.current();
     const now = this.now();
     const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...shown } = item;
     const account = gmailAccount ?? outlookAccount;
@@ -755,9 +776,8 @@ export class Feed {
     const key = `${item.id}:detail:${item.at}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
     if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
-    const current = this.current();
     const found = await read(run, item, (name, find) => this.remembered(item.app, name, find, () => current(item.id)));
-    if (!current(item.id)) throw new Error("Connection changed");
+    if (!current(item.id)) throw new Error("That item has gone; refresh the feed.");
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     return { ...base, ...found };
@@ -786,12 +806,12 @@ export class Feed {
       console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "read", ...feedFailure(error) }));
     }
     const prefix = account ? `${app}:${account.key}:` : "";
+    const current = this.current();
+    const allowed = () => current(prefix || (googleKey ? `${app}:${googleKey}:` : app)) && account?.allowed?.() !== false;
     if (app === "gmail") {
       try { this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at <= ?", prefix + "gmail:headers:%", now - GMAIL_HEADER_AGE); }
       catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "prune", ...feedFailure(error) })); }
     }
-    const current = this.current();
-    const allowed = () => current(prefix || (googleKey ? `${app}:${googleKey}:` : app)) && account?.allowed?.() !== false;
     const cache = (name: string, find: () => Promise<string>) => this.remembered(app, prefix + name, find, allowed);
     const promised = extract && SAID[app] ? this.promises.items(app, run, extract, timeZone, cache, prefix, allowed).catch((error) => {
       console.error(JSON.stringify({ event: "feed_promises_failed", app, ...feedFailure(error) }));
@@ -892,6 +912,7 @@ export class Feed {
     authorization?: { cancel: AbortSignal; current: () => Promise<boolean> }): Promise<boolean> {
     const current = this.current();
     const partial = await Promise.all(sources.map((account) => {
+      if (account.allowed?.() === false) return true;
       if (account.app === "outlook") return this.read("outlook", account.run, this.now(), "UTC", true, undefined, account, undefined, deadline).then(incompleteRead);
       const key = mailScanKey(account.key);
       const now = this.now();
@@ -937,7 +958,7 @@ export class Feed {
       }).catch((error) => {
         if (!authorization?.cancel.aborted) console.warn(JSON.stringify({ event: "home_mail_scan_failed", ...feedFailure(error) }));
         return true;
-      }).finally(() => this.readingMail.delete(key));
+      }).finally(() => { if (this.readingMail.get(key)?.work === reading) this.readingMail.delete(key); });
       this.readingMail.set(key, { work: reading, recentOnly });
       return reading;
     }));
@@ -1028,6 +1049,12 @@ export class Feed {
     catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
   }
 
+  /** A detail found this mailbox inactive: reads already running for it can't publish and its cache goes; kept drafts stay. */
+  retireGmail(key: string): void {
+    this.retire("gmail", key);
+    this.invalidateGmail(key);
+  }
+
   async invalidateGmailAfterRead(): Promise<void> {
     const key = feedKey("gmail");
     await Promise.all([...Array.from(this.readingMail.values(), ({ work }) => work),
@@ -1039,6 +1066,12 @@ export class Feed {
     const key = feedKey("outlook") + ":";
     await Promise.all([...this.reading].flatMap(([name, read]) => name.startsWith(key) ? [read] : []));
     this.invalidate("outlook");
+  }
+
+  /** An app was disconnected: reads already running for it can no longer publish, and its cache goes. */
+  disconnect(app: string): void {
+    this.retire(app);
+    this.invalidate(app);
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */

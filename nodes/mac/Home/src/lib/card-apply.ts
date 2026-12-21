@@ -19,7 +19,7 @@ export function saveExact(account: string | undefined, on: boolean) {
 
 /** One item a card's yes made: which half made it and its activity id, so Undo removes exactly that. */
 export interface MadeItem { part: "mac" | "brain"; kind: "event" | "task"; id: string; title: string; existing?: boolean; verified?: boolean; undo: boolean; removed?: boolean }
-export interface AppliedStep { step: string; label: string; made: MadeItem[]; error?: string }
+export interface AppliedStep { step: string; label: string; made: MadeItem[]; error?: string; unconfirmed?: true }
 export interface Applied { suggestion: string; at: number; steps: AppliedStep[]; account?: string }
 
 /**
@@ -110,7 +110,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
         const notes = withRef(sent.notes, generic(event) ? cardRef(step.id + ":" + n) : undefined)
         const response = await write({ type: "calendar.create", event: { ...sent, ...(notes ? { notes } : {}), calendar: calendar.id } }, step.id + ":" + n)
         const made = madeFrom(response)
-        if (!made) { done.error = response?.type === "error" ? response.error : response ? "Calendar didn't confirm it." : unsure; break }
+        if (!made) { done.error = response?.type === "error" ? response.error : response ? "Calendar didn't confirm it." : unsure; if (response?.type !== "error") done.unconfirmed = true; break }
         done.made.push(item(calendar.id, "event", event.title, made))
         if (current()) scope.progress?.(applied)
       }
@@ -127,7 +127,7 @@ export async function applyCard(client: CardClient, suggestion: string, card: Ty
     const response = await write({ type: "tasks.create", task: { list: list.id, title: sent.title, ...(sent.due !== undefined ? { due: sent.due } : {}),
       ...(sent.due_all_day ? { due_all_day: true } : {}), ...(withRef(sent.notes, ref) ? { notes: withRef(sent.notes, ref) } : {}), ...(sent.due !== undefined && !sent.due_all_day ? { alert: true } : {}) } }, step.id)
     const made = madeFrom(response)
-    if (!made) { done.error = response?.type === "error" ? response.error : response ? "Reminders didn't confirm it." : unsure; continue }
+    if (!made) { done.error = response?.type === "error" ? response.error : response ? "Reminders didn't confirm it." : unsure; if (response?.type !== "error") done.unconfirmed = true; continue }
     done.made.push(item(list.id, "task", task.title, made))
     if (current()) scope.progress?.(applied)
   }

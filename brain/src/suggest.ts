@@ -35,6 +35,7 @@ export interface Suggestion {
   mail_actions?: MailOffer[];
   mail_rank?: number;
   mail_local?: true;
+  ticket_needs_date?: true;
   mail_facts?: MailFact[];
   /** A typed card: the facts that matter for this kind of item and the steps one yes performs. */
   card?: TypedCard;
@@ -204,7 +205,7 @@ export function brief(found: Candidate[], events: (CalEvent & { app: string; con
       return { app: event.app, title: event.title, why: `At ${clock(event.start, timeZone)}${clash ? `, when you also have ${clash.title}` : ""}`, ...(event.link ? { url: event.link } : {}), due_at: event.start,
         ...(event.connection_key ? { connection_key: event.connection_key } : {}) };
     }),
-    ...ranked(found).map(({ suggestion, app }) => ({ app, title: suggestion.title, ...(suggestion.why ? { why: suggestion.why } : {}),
+    ...ranked(found, now).map(({ suggestion, app }) => ({ app, title: suggestion.title, ...(suggestion.why ? { why: suggestion.why } : {}),
       ...(suggestion.connection_key ? { connection_key: suggestion.connection_key } : {}) })),
   ].slice(0, BRIEF_ITEMS);
   const unit = forecast?.units === "c" ? "°C" : "°F";
@@ -217,16 +218,22 @@ export function brief(found: Candidate[], events: (CalEvent & { app: string; con
 }
 
 /** Closest deadline first, then the rest oldest first. */
-function ranked(found: Candidate[]): Candidate[] {
+function ranked(found: Candidate[], now: number): Candidate[] {
   const byTime = [...found].sort((a, b) => (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.suggestion.at - b.suggestion.at);
-  return rankMail(byTime, ({ suggestion }) => suggestion);
+  return rankMail(byTime, now);
 }
 
-function rankMail<T>(items: T[], suggestion: (item: T) => Suggestion, demoted: (item: Suggestion) => boolean = () => false): T[] {
-  const positions = items.map((item, index) => isHomeBriefingOffer(suggestion(item)) ? index : -1).filter((index) => index >= 0);
-  const mail = positions.map((index) => items[index]).sort((a, b) => Number(demoted(suggestion(a))) - Number(demoted(suggestion(b)))
-    || (suggestion(a).mail_rank ?? 5) - (suggestion(b).mail_rank ?? 5));
-  for (const [i, index] of positions.entries()) items[index] = mail[i];
+function rankMail<T extends Pick<Candidate, "suggestion" | "deadline">>(items: T[], now: number | undefined, demoted: (item: Suggestion) => boolean = () => false): T[] {
+  const positions = items.flatMap(({ suggestion }, index) => isHomeBriefingOffer(suggestion) ? [index] : []);
+  const mail = positions.map((index) => {
+    const item = items[index];
+    const { suggestion, deadline } = item;
+    const steps = suggestion.card?.steps.flatMap((step) => step.task?.due ? [step.task.due] : step.events?.map((event) => event.start) ?? []) ?? [];
+    const next = now === undefined ? Infinity : suggestion.mail_rank === 0 ? now : suggestion.rule.id === CALENDAR_CONNECT_RULE.id ? Infinity
+      : Math.min(deadline ?? Infinity, ...steps.filter((at) => at > now));
+    return { item, next, less: Number(demoted(suggestion)), rank: suggestion.mail_rank ?? 5 };
+  }).sort((a, b) => a.less - b.less || a.next - b.next || a.rank - b.rank);
+  for (const [i, index] of positions.entries()) items[index] = mail[i].item;
   return items;
 }
 
@@ -347,7 +354,7 @@ export class Suggestions {
     }
     const fresh: Suggestion[] = [];
     if (!settings.on) return fresh;
-    for (const { suggestion, app, item, deadline } of [...(briefed ? [briefed] : []), ...ranked(found)]) {
+    for (const { suggestion, app, item, deadline } of [...(briefed ? [briefed] : []), ...ranked(found, now)]) {
       if (!allowed(settings, suggestion)) continue;
       const held = this.sql.exec("SELECT state, value FROM suggestions WHERE id = ?", suggestion.id).toArray()[0];
       if (held) {
@@ -415,19 +422,17 @@ export class Suggestions {
   }
 
   /** Every live suggestion, the brief first, then closest deadline first, with what he wants less of last; `hidden` drops any whose feed item he has dealt with. */
-  open(now: number, hidden: (item: string) => boolean, visible: (suggestion: Suggestion) => boolean = () => true): Suggestion[] {
+  open(now: number, hidden: (item: string) => boolean, visible: (suggestion: Suggestion) => boolean = () => true, order: "inbox" | "briefing" = "inbox"): Suggestion[] {
     const settings = this.settings();
     if (!settings.on) return [];
     const less = this.less();
-    const items = this.sql.exec(`SELECT item, value FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
+    const items = this.sql.exec(`SELECT item, value, deadline FROM suggestions WHERE expires > ? AND (state = 'open' OR (state = 'snoozed' AND until <= ?))
       ORDER BY rule = ? DESC, deadline IS NULL, deadline, at`, now, now, BRIEF).toArray()
       .filter((row) => !(row.item && hidden(String(row.item))))
-      .map((row) => JSON.parse(String(row.value)) as Suggestion)
-      .filter((suggestion) => allowed(settings, suggestion) && visible(suggestion))
-      .sort((a, b) => Number(this.demoted(a, less)) - Number(this.demoted(b, less)));
-    let shownMail = 0;
-    return rankMail(items, (suggestion) => suggestion, (suggestion) => this.demoted(suggestion, less))
-      .filter((suggestion) => !isHomeBriefingOffer(suggestion) || ++shownMail <= BRIEF_ITEMS);
+      .map((row) => ({ suggestion: JSON.parse(String(row.value)) as Suggestion, deadline: row.deadline == null ? undefined : Number(row.deadline) }))
+      .filter(({ suggestion }) => allowed(settings, suggestion) && visible(suggestion))
+      .sort((a, b) => Number(this.demoted(a.suggestion, less)) - Number(this.demoted(b.suggestion, less)));
+    return rankMail(items, order === "briefing" ? undefined : now, (suggestion) => this.demoted(suggestion, less)).map(({ suggestion }) => suggestion);
   }
 
   get(id: string): Suggestion | undefined {
