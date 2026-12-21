@@ -3665,7 +3665,9 @@ export class Home extends DurableObject<Env> {
               throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
             });
             if (!active) {
-              this.feed.invalidateGmail(await sha256(route.id));
+              const key = await sha256(route.id);
+              try { this.feed.removeConnection("gmail", key); }
+              catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
               console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
               throw new Refusal("That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.");
             }

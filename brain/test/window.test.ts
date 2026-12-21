@@ -5641,6 +5641,42 @@ test("a cached Gmail card never reads from the replacement mailbox after its own
   assert.deepEqual(sent.find((frame) => frame.id === "after")?.items.map((item: FeedItem) => item.title), ["Mail from ca-first"]);
 });
 
+test("a Gmail card found disconnected retires its mailbox so a read already running cannot refill it", async (t) => {
+  const now = Date.now();
+  let hold: PromiseWithResolvers<void> | undefined;
+  const provider = homeReadProvider(async (tool, args, account) => {
+    assert.equal(tool, "GMAIL_FETCH_EMAILS");
+    if (account === "ca-second") await hold?.promise;
+    return Response.json({ result_type: "completed", data: { messages: String(args.query).includes("is:unread") ? [{
+      messageId: "same-message-id", threadId: "same-thread-id", messageTimestamp: new Date(now).toISOString(),
+      sender: "Sender <sender@example.test>", subject: "Mail from " + account,
+      payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
+    }] : [] } });
+  });
+  t.after(provider.restore);
+  const { instance, ws, work, say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture" });
+  const tell = async (message: Record<string, unknown> & { id: string }) => {
+    await instance.webSocketMessage(ws as never, JSON.stringify(message));
+    for (let tries = 0; !sent.some((frame) => frame.id === message.id) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  await say({ type: "feed.get", id: "before", kinds: ["reply"] });
+  const removed = sent.find((frame) => frame.id === "before")?.items.find((item: FeedItem) => item.title === "Mail from ca-second");
+  assert.ok(removed);
+  const scoped = "items:gmail:v3:" + accountKey("ca-second");
+  sql.exec("UPDATE feed_cache SET at = ? WHERE key = ?", now - 2 * 60 * 60 * 1000, scoped);
+  hold = Promise.withResolvers<void>();
+  await tell({ type: "feed.get", id: "running", kinds: ["reply"] });
+  assert.ok(sent.find((frame) => frame.id === "running")?.partial?.includes("gmail"));
+  provider.removeGmail("ca-second");
+  await tell({ type: "feed.detail", id: "gone", item: removed.id });
+  assert.match(sent.find((frame) => frame.id === "gone")?.error, /Gmail mailbox isn't connected/);
+  hold.resolve();
+  while (work.length) await work.shift();
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key = ?", scoped).toArray(), []);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key LIKE ?", "gmail:" + accountKey("ca-second") + ":%").toArray(), []);
+});
+
 test("a capable Mac reads an accepted mail offer only through its originating Gmail account", async (t) => {
   const now = Date.now();
   const ref = "duplicate-message";
