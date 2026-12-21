@@ -1,19 +1,23 @@
-import { toast } from "sonner"
-import { codeClient, type LocalCode } from "@/bridge/code"
+import type { toast } from "sonner"
+import type { LocalCode } from "@/bridge/code"
 import type { RemyClient } from "@/bridge/client"
 
-/** Stops Remy's own work and every coding task, and says it stopped everything only when both confirmed. */
-export async function stopEverything(client: RemyClient, code: Pick<LocalCode, "stopAll" | "getSnapshot"> = codeClient) {
+/**
+ * Says everything stopped only when Remy's own work and every coding task confirmed it. Loaded when it's first needed,
+ * and handed what it uses, so none of it is in what Home loads to open.
+ */
+export async function sayStopped(say: typeof toast, client: RemyClient, code: LocalCode, stopped: Promise<PromiseSettledResult<unknown>[]>) {
   // A paused Remy has already stopped its own work and closed its connection.
   const reachable = client.state.paused || client.state.connection === "online"
-  const [runs, tasks] = await Promise.all([client.stopRun(), code.stopAll()])
+  const [runs, tasks] = await stopped
   const left: string[] = []
-  if (!runs) left.push("Remy didn’t confirm its own work stopped. Try again.")
+  if (runs.status === "rejected" || !runs.value) left.push("Remy didn’t confirm its own work stopped. Try again.")
   else if (!reachable) left.push("Remy is offline, so it can’t confirm its own work stopped. Try again once it’s back.")
-  if (!tasks) {
+  // Where Code isn't on this Mac there are no coding tasks to stop.
+  if (tasks.status === "rejected" && code.connected()) {
     const running = code.getSnapshot().threads.filter(({ status }) => ["starting", "running", "waiting", "stopping"].includes(status))
     left.push(`${running.length === 1 ? `The coding task “${running[0].title}”` : running.length ? `${running.length} coding tasks` : "A coding task"} may still be running. Open Code to check.`)
   }
-  if (left.length) toast.error(left.join(" "))
-  else toast("Stopped everything Remy was doing")
+  if (left.length) say.error(left.join(" "))
+  else say("Stopped everything Remy was doing")
 }

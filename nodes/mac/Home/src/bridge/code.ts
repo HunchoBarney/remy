@@ -157,17 +157,6 @@ export class LocalCode implements CodeClient {
 
   sleep = () => { this.awake = false }
 
-  /** Stops every coding task on this Mac, even ones this page hasn't seen. False when any of them may still be running. */
-  stopAll = async () => {
-    if (!this.connected()) return true
-    try {
-      await this.send({ type: "stopAll" })
-      return true
-    } catch {
-      return false
-    }
-  }
-
   receive(snapshot: CodeSnapshot) {
     if (!this.awaitingRefresh && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })
   }
