@@ -1,0 +1,15 @@
+# Coding working copies
+
+`ProjectFolder.pick` accepts a local Git project root on a named branch. Pass a canonical file URL from the native picker, not a path supplied by a model. Call `Workspace.create` off the UI thread with an existing, private account directory **outside** the project. Persist the returned values in protected account storage, not in the working copy. On every resume, call `workspace.verify(for: folder)` before starting the provider. A failed check needs a new selection, not a fallback to the original.
+
+**Tell the user: only committed files from the selected branch at start are included.** Neither the original index nor the working files are inputs. Unsaved, staged, unstaged, ignored and untracked edits stay behind. Source commits on that same branch can advance independently. The copy can contain edits and local commits descended from its recorded baseline.
+
+Each session gets a private directory and `remy/<UUID>` branch, initialized without templates. Git packs the baseline as a shallow boundary directly into the new object database. No other branches, history, remotes, hooks, config, hard links or shared objects are required. Unlike a linked worktree, this needs disk space for one snapshot per session but no write access to the source repository. Remy does not fetch, install dependencies, run setup, or commit changes.
+
+Stop and close wait for in-flight Git preparation. A cancelled new copy that never reached the session index is discarded only after its directory identity checks pass. An existing copy is never discarded by Stop.
+
+The initial implementation targets system Git with `ls-tree --format` support, SHA-1 repositories and ordinary local Git configuration. Linked worktrees, detached or unborn branches, config includes, custom drivers, external object stores, submodules and committed symlinks are unsupported. Verification checks directory and `.git` device/inode identity, branch, baseline ancestry and configuration; links or special files anywhere in a session, even ignored paths, invalidate it.
+
+`workspace.patch()` is a local review aid. It compares final on-disk files to the baseline, including session commits and new nonignored files. It builds a temporary index from session HEAD, not the user's staging area. It does not show intermediate staged versions or new ignored files. Binary changes use Git's summary. Oversize (>512 KiB), invalid UTF-8 and unsafe control characters fail rather than returning a partial patch. Display it as inert text, not a trusted action or instructions.
+
+This protects against accidental collisions, not a hostile process changing paths during a check. Keep account data and stored identities outside provider write access. The launcher must enforce its own filesystem, project configuration, command and network policy. Tracked files can contain private information or instructions for other tools. Selecting a project does not authorize executing those instructions or sending its contents to a service.
