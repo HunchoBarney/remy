@@ -1,5 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { toast } from "sonner"
@@ -10,6 +11,8 @@ import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAc
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
+/** How many finished steps a run keeps for Chat to show. */
+const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
@@ -1582,8 +1585,11 @@ export class RemyClient {
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message
-        const run = this.withReviewReceipt(source)
-        const exists = s.runs.some((r) => r.id === run.id)
+        const prior = s.runs.find((r) => r.id === source.id)
+        const step = source.step && stepWords(source.step)
+        const steps = [...(prior?.steps ?? []), ...(step && prior?.step && prior.step !== step ? [prior.step] : [])].slice(-RUN_STEPS)
+        const run = this.withReviewReceipt({ ...source, ...(step && { step }), ...(steps.length && { steps }) })
+        const exists = prior !== undefined
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
       case "run.reviewed": {

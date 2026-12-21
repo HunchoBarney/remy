@@ -1,0 +1,62 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound, Outbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { Chat } from "./chat"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+
+let unmount = () => {}
+afterEach(() => unmount())
+
+function open() {
+  let receive: (message: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (listener) => { receive = listener; return () => {} } })
+  client.start()
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><RemyProvider client={client}><Chat /></RemyProvider></TooltipProvider>))
+  unmount = () => { act(() => root.unmount()); client.dispose(); el.remove() }
+  const push = (message: object) => act(() => receive(message as Inbound))
+  push({ type: "turn", turn: { id: "1", conversation: "c", at: 1, who: "you", via: "typed", text: "Plan tomorrow" } })
+  return { sent, push, list: () => el.querySelector("ol")!, working: () => [...el.querySelectorAll('[aria-label="Remy is working"]')] }
+}
+const run = { type: "run", id: "r1", title: "Plan tomorrow", app: "", device: "Mac", state: "running" }
+
+it("shows what Remy is doing under the question at once, with the steps before it and a Stop for that work", () => {
+  const { sent, push, working } = open()
+  push(run)
+  expect(working()[0].textContent).toBe("Thinking Stop")
+  push({ ...run, step: "googlecalendar events list" })
+  push({ ...run, step: "googlecalendar events list", started_at: 2 })
+  push({ ...run, step: "gmail fetch emails" })
+  expect([...working()[0].querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Checking Google Calendar", "Checking Gmail"])
+  act(() => working()[0].querySelector("button")!.click())
+  expect(sent.at(-1)).toMatchObject({ type: "stop", run: "r1" })
+  push({ ...run, state: "done" })
+  expect(working()).toEqual([])
+})
+
+it("names each piece of work when there are several, oldest first", () => {
+  const { push, working } = open()
+  push(run)
+  push({ ...run, id: "r2", title: "Book a table" })
+  expect(working().map((row) => row.querySelector("p")!.textContent)).toEqual(["Plan tomorrow", "Book a table"])
+})
+
+it("shows an answer's list as a list, and what Remy used in plain words, each once", () => {
+  const { push, list } = open()
+  push({ type: "turn", turn: { id: "2", conversation: "c", at: 2, who: "remy", text: "Two things:\n\n- Lunch\n- Update", actions: ["done", "done"].map((how) => ({ summary: "Google Calendar GOOGLECALENDAR_EVENTS_LIST: " + how })) } })
+  expect([...list().querySelectorAll("ul li")].map((li) => li.textContent)).toEqual(["Lunch", "Update"])
+  expect(list().textContent!.match(/Checked Google Calendar/g)).toHaveLength(1)
+  expect(list().textContent).not.toMatch(/GOOGLECALENDAR/)
+  push({ type: "turn", turn: { id: "3", conversation: "c", at: 3, who: "remy", text: "Due Friday", markdown: "Due **Friday**" } })
+  expect(list().querySelector("strong")!.textContent).toBe("Friday")
+})
