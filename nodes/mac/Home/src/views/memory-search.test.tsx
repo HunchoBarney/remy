@@ -316,6 +316,30 @@ describe("⌘K search", () => {
     expect(el.querySelector("main")?.textContent).toContain("Checkout #0")
   })
 
+  it("gives keyboard focus to the fact it opens, and keeps it once the palette has closed", async () => {
+    const { el, push } = mount(<Shell native={false} />)
+    const facts = Array.from({ length: 3 }, (_, i) => ({ ...note, id: String(i), text: `Checkout #${i}` }))
+    push({ type: "memory", facts, learning: true })
+    const result = palette("checkout").find((item) => item.textContent === "Checkout #1")!
+    await act(async () => result.click())
+    await act(async () => { await vi.dynamicImportSettled() })
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(document.querySelector("[cmdk-input]")).toBeNull()
+    expect(document.activeElement).toBe(el.querySelector('[data-fact="1"]'))
+  })
+
+  it("caps each result group and says how many more match", () => {
+    const { push } = mount(<Shell native={false} />)
+    push({ type: "memory", facts: Array.from({ length: 9 }, (_, i) => ({ ...note, id: String(i), text: `Checkout #${i}` })), learning: true })
+    for (let i = 0; i < 8; i++) push({ type: "turn", turn: { id: `t${i}`, conversation: `c${i}`, who: "you", text: `Checkout chat ${i}`, at: i } })
+    push({ type: "feed", items: Array.from({ length: 7 }, (_, i) => ({ id: `i${i}`, title: `Checkout thread ${i}`, app: "slack", kind: "mention" as const, at: i })) })
+    palette("checkout")
+    const groups = [...document.querySelectorAll<HTMLElement>("[cmdk-group]")].filter((group) => group.querySelector("[cmdk-item]"))
+      .map((group) => [group.querySelector("[cmdk-group-heading]")?.textContent, group.querySelectorAll("[cmdk-item]").length])
+    expect(groups.slice(0, 3)).toEqual([["Memory · 6 of 9", 6], ["Chat · 6 of 8", 6], ["Inbox · 6 of 7", 6]])
+    expect(document.body.textContent).toContain("Checkout chat 7")
+  })
+
   it("opens a thread by its message text without sending anything", () => {
     const { el, push, sent } = mount(<Shell native={false} />)
     push({ type: "feed", items: [{ id: "i", title: "Review", app: "slack", kind: "mention", at: 4, thread: [
