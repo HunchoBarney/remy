@@ -101,7 +101,7 @@ test("a synced fact later saved from a note still has what Supermemory learned f
   assert.equal(excerpt.id, fact.id);
   await store.forget([fact.id]);
   await settle();
-  assert.ok(calls.some((call) => call.method === "DELETE" && call.path.endsWith("/memories/semantic") && call.body.query === "He likes green tea."));
+  assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ ids: [`fact-${fact.id}`] }]);
 });
 
 test("conversation learning skips quotes of marked facts but still learns unrelated replies", async () => {
@@ -195,17 +195,14 @@ test("a slow or failing Supermemory leaves the local facts, inside the time limi
   }
 });
 
-test("forget by id drops the fact's document and what Supermemory learned of it; forget everything drops the namespace", async () => {
+test("forget by id drops the fact's document, which takes what Supermemory learned of it; forget everything drops the namespace", async () => {
   const { calls, memory, settle } = fake();
   const store = memory();
   const fact = await store.remember("His sister is Priya.", "person");
   await settle();
   await store.forget([fact.id]);
   await settle();
-  assert.deepEqual(calls.slice(-2), [
-    { method: "DELETE", path: "/ns/remy:owner/document", body: { ids: ["fact-1"] } },
-    { method: "DELETE", path: "/ns/remy:owner/memories/semantic", body: { query: "His sister is Priya.", dryRun: false } },
-  ]);
+  assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/ns/remy:owner/document", body: { ids: ["fact-1"] } });
   await store.forget("all");
   await settle();
   assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/ns/remy:owner", body: undefined });
@@ -477,4 +474,16 @@ test("forgetting a saved fact drops the listed learned texts too, though its exc
   store.unlearn([exchange!]);
   await settle();
   assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
+
+test("forgetting one fact never forgets by meaning, so what Supermemory learned of a similar kept fact stays", async () => {
+  const { calls, local, memory, settle } = fake();
+  const store = memory();
+  const coffee = await local.remember("Coffee", "preference");
+  await local.remember("Coffee with oat milk at the office", "preference");
+  await store.context("sync");
+  await settle();
+  await store.forget([coffee.id]);
+  await settle();
+  assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => [call.path, call.body]), [["/ns/remy:owner/document", { ids: [`fact-${coffee.id}`] }]]);
 });
