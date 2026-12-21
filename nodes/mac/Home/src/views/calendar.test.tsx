@@ -1,0 +1,181 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
+import { RemyClient } from "@/bridge/client"
+import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
+import { CalendarRail } from "@/components/calendar-rail"
+import { useNextEvent } from "@/components/next-up"
+import { RemyProvider } from "@/state"
+import { CalendarView } from "./calendar"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
+vi.mock("@/components/calendar-provider", async (load) => ({
+  ...await load<typeof import("@/components/calendar-provider")>(),
+  CalendarProvider: ({ onVisibleRangeChange, events }: { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[] }) =>
+    <button onClick={() => onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {events.map(e => e.title).join(", ")}</button>,
+}))
+
+const at = (hour: number, minute = 0) => new Date(2026, 11, 15, hour, minute).getTime()
+const work = { id: "work", name: "Studio", source: "googlecalendar", writable: true, shown: true, color: "#507EEC" }
+const review = { id: "review", calendar: work.id, title: "Review", start: at(14, 23), end: at(15), link: "https://meet.example.test" }
+const cleanup: (() => void)[] = []
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(at(13, 34))
+})
+afterEach(() => {
+  cleanup.splice(0).forEach(fn => fn())
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
+
+function HomeNext() {
+  return <output>{useNextEvent().event?.title}</output>
+}
+
+function open(events = [review] as CalEvent[]) {
+  const sent: Outbound[] = []
+  let receive: (m: Inbound) => void
+  const client = new RemyClient({ send: m => sent.push(m), subscribe: fn => { receive = fn; return () => {} } })
+  client.start()
+  const push = (message: Inbound) => act(() => receive(message))
+  push({ type: "connection", state: "online" })
+  const reads = () => sent.filter(m => m.type === "calendar.get")
+  const answer = (read: ReturnType<typeof reads>[number], rows: CalEvent[]) =>
+    push({ ...read, type: "calendar", calendars: [work], events: rows })
+  answer(reads()[0], events)
+  const el = document.createElement("div")
+  const root = createRoot(el)
+  act(() => root.render(<RemyProvider client={client}><HomeNext /><CalendarView /><CalendarRail /></RemyProvider>))
+  cleanup.push(() => { act(() => root.unmount()); client.dispose() })
+  const button = (text: string) => [...el.querySelectorAll("button")].find(b => b.textContent?.trim().startsWith(text))
+  const creates = () => sent.filter(m => m.type === "calendar.create")
+  return { el, sent, push, client, reads, answer, button, creates }
+}
+
+it("browses next week without replacing today's Home, Next, Join or focus interval", () => {
+  const { el, sent, client, reads, answer, button, creates } = open()
+  const today = client.state.calendar
+  act(() => button("Next week")!.click())
+  answer(reads().at(-1)!, [{ ...review, title: "Future", start: at(180), end: at(181) }])
+  expect(button("Next week")!.textContent).toContain("Future")
+  expect(client.state.calendar).toBe(today)
+  expect(el.querySelector("output")!.textContent).toBe("Review")
+  expect(el.querySelector('[aria-label="Next"]')!.textContent).toContain("Review")
+  act(() => button("Join")!.click())
+  expect(sent.at(-1)).toMatchObject({ type: "open", target: review.link })
+  act(() => button("Hold")!.click())
+  expect(creates()[0].event).toMatchObject({ start: at(13, 45), end: at(14, 23) })
+})
+
+it("does not announce a rejected Hold and only submits one create for rapid clicks", async () => {
+  const { button, creates, push, el } = open([])
+  const hold = button("Hold")!
+  act(() => { hold.click(); hold.click() })
+  expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Held"))
+  expect(creates()).toHaveLength(1)
+  await act(async () => { push({ type: "error", id: creates()[0].id, error: "Read only" }) })
+  expect(el.textContent).toContain("Read only")
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it.each(["mac", "brain"] as const)("waits for both halves when %s answers first, even after a grid reply", first => {
+  const { client, button, reads, answer, push } = open()
+  act(() => client.refreshCalendar())
+  const read = reads().at(-1)!
+  const half = { ...read, type: "calendar", calendars: [work], events: [review] } as const
+  push({ ...half, part: first, calendars: [work], events: [review] })
+  act(() => button("Next week")!.click())
+  answer(reads().at(-1)!, [])
+  expect(button("Hold")).toBeUndefined()
+  expect(button("Join")).toBeUndefined()
+  push({ ...half, part: first === "mac" ? "brain" : "mac", calendars: [], events: [] })
+  expect(button("Hold")).toBeDefined()
+  expect(button("Join")).toBeDefined()
+  act(() => client.refreshCalendar())
+  push({ type: "error", id: reads().at(-2)!.id, error: "Check failed" })
+  expect(button("Hold")).toBeUndefined()
+})
+
+it("ignores old replies and errors after switching weeks or reconnecting", () => {
+  const { client, button, reads, answer, push } = open()
+  const old = reads()[0]
+  act(() => button("Next week")!.click())
+  const oldGrid = reads().at(-1)!
+  push({ type: "connection", state: "offline" })
+  expect(button("Hold")).toBeUndefined()
+  push({ type: "connection", state: "online" })
+  answer(reads().at(-2)!, [review])
+  answer(reads().at(-1)!, [{ ...review, title: "New week" }])
+  answer(old, [])
+  answer(oldGrid, [])
+  push({ type: "error", id: oldGrid.id, error: "Previous week failed" })
+  expect(client.state.errors).toEqual({})
+  expect(button("Next week")!.textContent).toContain("New week")
+  expect(button("Join")).toBeDefined()
+})
+
+it("rolls over at local midnight and does not hold until the new read completes", () => {
+  const { button, reads, answer, el } = open()
+  vi.setSystemTime(at(24))
+  act(() => vi.advanceTimersByTime(15_000))
+  expect(reads().at(-1)!.from).toBe(at(24))
+  expect(button("Hold")).toBeUndefined()
+  expect(el.querySelector("output")!.textContent).toBe("")
+  answer(reads().at(-1)!, [])
+  expect(button("Hold")).toBeDefined()
+})
+
+it("merges overlaps without treating hidden, all-day or tomorrow's events as timed meetings", () => {
+  const { button, creates, push, reads, client, el } = open()
+  act(() => client.refreshCalendar())
+  push({ ...reads().at(-1)!, type: "calendar", calendars: [{ ...work, id: "private", shown: false }, work], events: [
+    { ...review, title: "Hidden", calendar: "private", start: at(14), end: at(18) },
+    { ...review, title: "Holiday", all_day: true, start: at(0), end: at(24) },
+    { ...review, title: "Overlap", start: at(14, 40), end: at(16, 16) },
+    { ...review, title: "Tomorrow", start: at(34), end: at(35) },
+    review,
+  ] })
+  expect(el.querySelector("output")!.textContent).toBe("Review")
+  expect(el.textContent).toContain("38 min until Review")
+  expect(el.textContent).not.toMatch(/Hidden|Holiday|Tomorrow|free time/)
+  act(() => [...el.querySelectorAll<HTMLButtonElement>("button[aria-label^='Hold']")][1].click())
+  expect(creates()[0].event).toMatchObject({ calendar: work.id, start: at(16, 30), end: at(18) })
+  expect(button("Join")).toBeDefined()
+})
+
+it.each(["ok", "calendar"] as const)("only a matching verified %s confirms the actual capped Hold", async type => {
+  const { button, creates, push, reads, el } = open([])
+  expect(el.textContent).toContain("Hold in Studio")
+  act(() => button("Hold")!.click())
+  const { id, event } = creates()[0]
+  expect(event).toMatchObject({ start: at(13, 45), end: at(15, 45), calendar: "work" })
+  const made = { verified: true, undo: false, activity: "receipt" }
+  push({ type: "ok", id: "unrelated", made })
+  expect(toast.success).not.toHaveBeenCalled()
+  await act(async () => {
+    push(type === "calendar" ? { ...reads()[0], type, id, made, calendars: [work], events: [] } : { type, id, made })
+  })
+  expect(toast.success).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Held .*2 h.*Studio/))
+  expect(button("Hold")).toBeUndefined()
+})
+
+it("does not claim a Hold on an unverified result or a timeout, or repeat it on reconnection", async () => {
+  const { button, creates, push, reads, answer, el } = open([])
+  act(() => button("Hold")!.click())
+  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: false, undo: false } }) })
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("Not confirmed"))
+  answer(reads().at(-1)!, [])
+  act(() => button("Hold")!.click())
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  expect(el.textContent).toContain("Not confirmed")
+  push({ type: "ok", id: creates()[1].id, made: { verified: true, undo: true } })
+  push({ type: "connection", state: "offline" })
+  push({ type: "connection", state: "online" })
+  expect(creates()).toHaveLength(2)
+  expect(toast.success).not.toHaveBeenCalled()
+})

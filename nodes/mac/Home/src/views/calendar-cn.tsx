@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -17,7 +17,7 @@ import { getPeriodStart } from "@/lib/event-utils"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
 
 const NO_DAYS: Date[] = []
@@ -93,6 +93,13 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
+  const { settings } = useRemyState()
+  const [range, setRange] = useState<{ start: Date; end: Date }>()
+  useEffect(() => {
+    if (!range) return
+    client.browseCalendar(range.start.getTime(), range.end.getTime())
+    return () => client.closeCalendarGrid()
+  }, [client, range, settings?.epoch])
   const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
   const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
   const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
@@ -120,7 +127,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         calendars={infos}
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
-        onVisibleRangeChange={(r) => client.loadCalendar(r.start.getTime(), r.end.getTime())}
+        onVisibleRangeChange={setRange}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >

@@ -58,7 +58,8 @@ export interface RemyState {
   proactive: ProactiveSettings | null
   quick: QuickAction[]
   paused: boolean
-  calendar: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean } | null
+  calendar: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; checkedAt?: number; incomplete?: string[]; conflicting?: boolean } | null
+  calendarGrid: RemyState["calendar"]
   mutes: { app: string; id: string; name: string }[]
   tasks: { lists: TaskList[]; tasks: Task[] } | null
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
@@ -122,6 +123,7 @@ const initial: RemyState = {
   paused: false,
   catalog: null,
   calendar: null,
+  calendarGrid: null,
   mutes: [],
   tasks: null,
   settings: null,
@@ -208,6 +210,8 @@ export class RemyClient {
   private linking?: string
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
+  private gridParts: typeof this.calParts = {}
+  private todayRead?: { id: string; mac: boolean; brain: boolean; incomplete?: string[]; observed: CalEvent[] }
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
   /** When the brain last sent each part, so the next open knows how old what it shows is. */
@@ -322,6 +326,8 @@ export class RemyClient {
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
     this.refreshOnSignIn = true
+    this.closeCalendarGrid()
+    this.todayRead = undefined
     this.key = null
     clearSnapshot()
     clearTimeout(this.saveTimer)
@@ -444,9 +450,10 @@ export class RemyClient {
   }
 
   refreshCalendar() {
-    const c = this.state.calendar
     const today = new Date(clock()).setHours(0, 0, 0, 0)
-    this.loadCalendar(c?.from ?? today, c?.to ?? today + 3 * 86_400_000, true)
+    this.loadCalendar(today, new Date(today).setHours(72), true)
+    const grid = this.state.calendarGrid
+    if (grid) this.browseCalendar(grid.from, grid.to, true)
   }
 
   private cancelReads(...targets: string[]) {
@@ -488,11 +495,17 @@ export class RemyClient {
     if (this.heldForStale(message)) return Promise.resolve(undefined)
     const scoped = HOME_SCOPED.test(message.type)
     const generation = this.state.homeGeneration
-    const id = "write-" + (scoped ? `home-${generation}-` : "") + nextId()
+    const id = "write-" + (scoped ? `home-${generation}-` : "") + nextId() + (message.type === "calendar.create" ? "-calendar" : "")
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         if (response?.type === "run" && response.state === "failed" && message.type === "request") {
           response = { type: "error", id, error: "Remy didn't accept the request. Your draft is still here." }
+        }
+        if (message.type === "calendar.create" && response?.type === "calendar" && reply === "ok") {
+          response = { type: "ok", id, made: response.made }
+        }
+        if (message.type === "calendar.create" && message.recheck && response?.type === "ok" && response.made?.request !== id) {
+          response = { type: "ok", id }
         }
         if (response && response.type !== "error" && response.type !== reply) return
         if (response?.type === "memory" && message.type === "memory.forget" && typeof response.forgotten !== "number") return
@@ -510,6 +523,7 @@ export class RemyClient {
         if (timedOutSend) for (const { item } of message.replies) if (!this.sentReplies.has(item)) this.unsureReplies.add(item)
         const error = response?.type === "error" ? response.error : !response ? timedOutSend
           ? SEND_UNCONFIRMED
+          : message.type === "calendar.create" ? "Not confirmed. Check your calendar before trying again."
           : "Remy's servers didn't confirm the change in time. Check it went through before trying again." : undefined
         this.set({
           writing: { ...this.state.writing, [target]: false },
@@ -755,9 +769,55 @@ export class RemyClient {
       this.calParts = {}
       this.waitingForMac.delete("calendar")
     }
-    this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: c?.events ?? [], loading: changed || (c?.loading ?? true) } })
+    this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
-    this.send({ type: "calendar.get", id: "calendar-load-" + nextId(), from, to }, "load-calendar")
+    const id = "calendar-load-" + nextId()
+    this.todayRead = { id, mac: false, brain: false, observed: [] }
+    this.send({ type: "calendar.get", id, from, to, check_today: true }, "load-calendar")
+  }
+
+  browseCalendar(from: number, to: number, refresh = false) {
+    const grid = this.state.calendarGrid
+    const same = grid?.from === from && grid.to === to
+    if (same && !refresh) return
+    this.cancelReads("load-grid")
+    this.gridParts = {}
+    this.set({ calendarGrid: { from, to, calendars: grid?.calendars ?? this.state.calendar?.calendars ?? [], events: same ? grid.events : [], loading: true } })
+    this.send({ type: "calendar.get", id: "grid-" + nextId(), from, to }, "load-grid")
+  }
+
+  closeCalendarGrid() {
+    this.cancelReads("load-grid")
+    this.gridParts = {}
+    if (this.state.calendarGrid) this.set({ calendarGrid: null })
+  }
+
+  private receiveGrid(message: Inbound, id: string) {
+    const grid = this.state.calendarGrid
+    if (!grid || this.pending.get(id) !== "load-grid") return
+    if (message.type === "error") {
+      this.pending.delete(id)
+      return this.fail("load-grid", message.error)
+    }
+    if (message.type !== "calendar" || grid.from !== message.from || grid.to !== message.to ||
+        !Array.isArray(message.events) || !Array.isArray(message.calendars)) return
+    this.gridParts[message.part ?? "brain"] = { calendars: message.calendars, events: message.events }
+    const parts = [this.gridParts.mac, this.gridParts.brain].filter(p => p !== undefined)
+    const loading = !!message.part && parts.length < 2
+    if (!loading) this.pending.delete(id)
+    this.set({ calendarGrid: { ...grid, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events), loading } })
+    const today = this.state.calendar
+    if (!today || grid.to <= today.from || grid.from >= new Date(today.from).setHours(24)) return
+    const shown = new Set(message.calendars.filter(c => c.shown).map(c => c.id))
+    const observed = message.events.filter(e => shown.has(e.calendar) && !e.all_day && e.end > clock() && e.start < new Date(today.from).setHours(24))
+    if (today.checkedAt && this.calendarConflict(observed, today)) this.loadCalendar(today.from, today.to, true)
+    if (!this.state.calendar?.checkedAt) this.todayRead?.observed.push(...observed)
+  }
+
+  private calendarConflict(observed: CalEvent[], today: Pick<NonNullable<RemyState["calendar"]>, "calendars" | "events">) {
+    const shown = new Set(today.calendars.filter(c => c.shown).map(c => c.id))
+    return observed.some(e => !shown.has(e.calendar) || !today.events.some(existing =>
+      !existing.all_day && existing.calendar === e.calendar && existing.start === e.start && existing.end === e.end))
   }
 
   /** Pages through the whole app catalog; the brain searches and filters it. */
@@ -884,6 +944,29 @@ export class RemyClient {
     const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-ui-/)?.[1]
     if (!replay && generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
+    if (id?.startsWith("grid-")) {
+      this.receiveGrid(message, id)
+      if (!this.pending.has(id)) this.requested.delete(id)
+      return
+    }
+    if (id?.startsWith("write-") && id.endsWith("-calendar") && !this.writes.has(id) && (message.type === "calendar" || message.type === "ok")) {
+      if (this.state.connection === "online") this.refreshCalendar()
+      return
+    }
+    if (id?.startsWith("write-") && message.type === "calendar") return this.writes.get(id)?.(message)
+    if (id?.startsWith("card-") && message.type === "calendar") {
+      this.writes.get(id)?.(message)
+      return this.refreshCalendar()
+    }
+    if (id && message.type === "calendar" && (target === "calendar-edit" || target === "calendar" || target?.startsWith("rsvp-"))) {
+      const newerLocalRead = message.part === "mac" && this.macReads.calendar && this.macReads.calendar.order > (this.requested.get(id) ?? 0)
+      this.pending.delete(id)
+      this.requested.delete(id)
+      if (newerLocalRead && !this.state.calendarGrid) return
+      return this.refreshCalendar()
+    }
+    const refresh = message.type === "calendar" && !id && this.state.connection === "online" &&
+      (this.state.calendarGrid || this.state.calendar?.checkedAt || (this.state.calendar && (message.from !== this.state.calendar.from || message.to !== this.state.calendar.to)))
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
       this.forgetSaved()
     }
@@ -917,6 +1000,7 @@ export class RemyClient {
     }
     this.apply(message)
     this.markFresh(message)
+    if (refresh) this.refreshCalendar()
     if (this.refreshOnSignIn && message.type === "settings" && (message.settings.account_key || message.settings.account?.home)) {
       this.refreshOnSignIn = false
       this.refreshFeed()
@@ -1071,12 +1155,25 @@ export class RemyClient {
       case "calendar": {
         if (s.calendar && (message.from !== s.calendar.from || message.to !== s.calendar.to)) return
         const target = message.id ? this.pending.get(message.id) : undefined
-        const confirmed = message.part !== "mac" && Array.isArray(message.events)
-        if (message.id && (target !== "load-calendar" || confirmed)) this.pending.delete(message.id)
+        const valid = Array.isArray(message.events) && Array.isArray(message.calendars)
+        const confirmed = message.part !== "mac" && valid
+        const read = this.todayRead
+        if (valid && read && message.id === read.id) {
+          if (message.part !== "brain") read.mac = true
+          if (message.part !== "mac") {
+            read.brain = true
+            read.incomplete = message.incomplete
+          }
+        }
+        const checked = valid && read?.id === message.id && read?.mac && read.brain
+        if (message.id && (target !== "load-calendar" || checked)) this.pending.delete(message.id)
         const was = this.calParts[message.part ?? "brain"]
         this.calParts[message.part ?? "brain"] = { calendars: list(message.calendars, was?.calendars ?? []), events: list(message.events, was?.events ?? []) }
         const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
-        return this.set({ calendar: { from: message.from, to: message.to, calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events), loading: !confirmed && (s.calendar?.loading ?? true) } })
+        const merged = { calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events) }
+        return this.set({ calendar: { from: message.from, to: message.to, ...merged,
+          ...(checked && { checkedAt: clock(), incomplete: read.incomplete, conflicting: this.calendarConflict(read.observed, merged) }),
+          loading: !confirmed && (s.calendar?.loading ?? true) } })
       }
       case "suggestion":
         if (!message.suggestion) return
