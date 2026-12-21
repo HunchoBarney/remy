@@ -83,8 +83,10 @@ export class Gate {
     this.add("try", number);
   }
 
-  right(): void {
+  /** He proved it's him. With the number he called from, its calls no longer count either, so a bad line never stops him calling again. */
+  right(number?: string): void {
     this.sql.exec("DELETE FROM phone_tries WHERE kind IN ('try', 'lock')");
+    if (number) this.sql.exec("DELETE FROM phone_tries WHERE kind = 'call' AND number = ?", number);
   }
 
   /** When incoming calls open again, or undefined when they're open. */
