@@ -37,6 +37,7 @@ jobs:
       home: ${{ steps.filter.outputs.home }}
       mac-evals: ${{ steps.filter.outputs.mac-evals }}
       swift: ${{ steps.filter.outputs.swift }}
+      remycode: ${{ steps.filter.outputs.remycode }}
       jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
       release-version: ${{ steps.filter.outputs.release-version }}
     steps:
@@ -79,6 +80,10 @@ jobs:
               - 'nodes/mac/Info.plist'
               - 'nodes/mac/Makefile'
               - 'nodes/mac/scripts/tree-sha256.sh'
+              - 'nodes/mac/RemyCode/**'
+              - '.github/workflows/ci.yml'
+            remycode:
+              - 'nodes/mac/RemyCode/**'
               - '.github/workflows/ci.yml'
             jarvis-keys:
               - 'jarvis-keys/**'
@@ -263,6 +268,22 @@ jobs:
       - run: swift --version
       - run: make vendor
       - run: swift test --force-resolved-versions
+
+  remycode:
+    name: remycode
+    needs: changes
+    if: needs.changes.outputs.remycode == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: nodes/mac/RemyCode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: swift test -Xswiftc -warnings-as-errors
 
   test-isolation:
     name: test-isolation

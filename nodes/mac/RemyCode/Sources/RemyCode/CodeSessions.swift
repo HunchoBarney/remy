@@ -27,6 +27,12 @@ public actor CodeSessions {
     private let compare: @Sendable (Workspace) async throws -> String
     private let present: Present
     private let terminal: Terminal?
+    private let forgetThread: @Sendable (String) async throws -> Bool
+    private let finish: @Sendable () async -> Bool
+    /// Threads whose helper copy is being forgotten: no terminal opens on them meanwhile.
+    private var forgetting: Set<String> = []
+    /// Threads whose copy is being verified and presented in the terminal: not forgotten or resumed meanwhile.
+    private var opening: Set<String> = []
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -44,13 +50,36 @@ public actor CodeSessions {
                       createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal)
     }
 
+    /// Sessions on the account's Code server helper, after its hello: turns
+    /// run there, Forget also deletes the helper's stored thread, and a close
+    /// is confirmed only once the helper confirms its own shutdown.
+    public init(
+        directory: URL, account: UUID, helper: CodeHelper, hello: HelperHello, claude: EngineState = .unavailable,
+        editingEnabled: Bool = false, pick: @escaping PickFolder, confirm: @escaping Confirm,
+        present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil
+    ) throws {
+        try self.init(directory: directory, account: account, codex: hello.auth.engine, claude: claude,
+                      editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: { helper.runner() },
+                      createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present, terminal: terminal,
+                      forgetThread: { try await helper.forget(threadId: $0) }, finish: { await helper.shutdown() },
+                      auth: helper.authUpdates)
+    }
+
+    /// The working copies directory for an account, the helper's only allowed root.
+    public static func copies(in directory: URL, account: UUID) throws -> URL {
+        try SessionStore(directory: directory, account: account).copies
+    }
+
     init(
         directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
         editingEnabled: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
         createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace,
         compare: @escaping @Sendable (Workspace) async throws -> String = { try $0.patch() },
-        present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil
+        present: @escaping Present = { _ in throw CodeError.unavailable }, terminal: Terminal? = nil,
+        forgetThread: @escaping @Sendable (String) async throws -> Bool = { _ in true },
+        finish: @escaping @Sendable () async -> Bool = { true },
+        auth: AsyncStream<HelperAuth>? = nil
     ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
@@ -59,6 +88,8 @@ public actor CodeSessions {
         self.compare = compare
         self.present = present
         self.terminal = terminal
+        self.forgetThread = forgetThread
+        self.finish = finish
         self.pick = pick
         self.confirm = confirm
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -71,6 +102,17 @@ public actor CodeSessions {
             },
             threads: store.history, codex: codex, claude: claude, modes: modes
         )
+        if let auth {
+            Task { [weak self] in
+                for await state in auth { await self?.follow(state) }
+            }
+        }
+    }
+
+    private func follow(_ auth: HelperAuth) {
+        guard !closed, snapshot.codex != auth.engine else { return }
+        snapshot.codex = auth.engine
+        publish()
     }
 
     private func publish() {
@@ -156,15 +198,19 @@ public actor CodeSessions {
             snapshot.threads[i].diff = patch
             snapshot.threads[i].baseline = String(session.workspace.baseline.prefix(8))
         case .openTerminal(let id):
-            guard reviews[id] == nil, turns[id] == nil, let i = position(id), !snapshot.threads[i].status.active
+            guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), !opening.contains(id), let i = position(id),
+                  !snapshot.threads[i].status.active
             else { throw CodeError.stale }
+            opening.insert(id)
+            defer { opening.remove(id) }
             guard let session = store.session(id), let project = store.project(session.folderId),
                   session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.copies.standardizedFileURL.path
             else { throw CodeError.folder }
             if session.status.active { throw CodeError.unconfirmed }
             do { try await Task.detached { try session.workspace.verify(for: project.folder) }.value }
             catch { throw CodeError.folder }
-            guard !closed, !kept, turns[id] == nil, let current = store.session(id), current.turnId == session.turnId
+            guard !closed, !kept, turns[id] == nil, !forgetting.contains(id), let current = store.session(id),
+                  current.turnId == session.turnId
             else { throw CodeError.stale }
             if current.status.active { throw CodeError.unconfirmed }
             do { try await present(session.workspace.root) }
@@ -173,9 +219,20 @@ public actor CodeSessions {
             return snapshot
         case .forget(let id):
             try await refuseWhileOpen(id, revision: request.revision)
-            guard reviews[id] == nil, let i = position(id), !snapshot.threads[i].status.active else { throw CodeError.stale }
+            guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), let i = position(id),
+                  !snapshot.threads[i].status.active
+            else { throw CodeError.stale }
+            guard let provider = store.session(id)?.providerId else {
+                try store.forget(id)
+                snapshot.threads.remove(at: i)
+                break
+            }
+            forgetting.insert(id)
+            defer { forgetting.remove(id) }
+            guard (try? await forgetThread(provider)) == true else { throw CodeError.unavailable }
+            guard !closed, turns[id] == nil, let j = position(id) else { throw CodeError.stale }
             try store.forget(id)
-            snapshot.threads.remove(at: i)
+            snapshot.threads.remove(at: j)
         default: throw CodeError.invalid
         }
         publish()
@@ -184,9 +241,10 @@ public actor CodeSessions {
 
     /// A thread whose copy is open in the Claude terminal is neither resumed nor forgotten.
     private func refuseWhileOpen(_ id: String, revision: Int) async throws {
+        guard !opening.contains(id) else { throw CodeError.stale }
         guard let terminal, let copy = store.session(id)?.workspace.root else { return }
         let open = await terminal().workspace
-        guard !closed, !kept, revision == snapshot.revision else { throw CodeError.stale }
+        guard !closed, !kept, !opening.contains(id), revision == snapshot.revision else { throw CodeError.stale }
         if open?.standardizedFileURL.path == copy.standardizedFileURL.path {
             throw TerminalRefusal("Quit Claude Code on this thread first.")
         }
@@ -325,6 +383,7 @@ public actor CodeSessions {
               approval.id == approvalId, turn.requests.first?.id == approvalId else { throw CodeError.stale }
         turns[id]?.answering = true
         defer { if turns[id]?.id == turn.id { turns[id]?.answering = false } }
+        if allow, turn.requests.first?.allowable != true { throw CodeError.invalid }
         if allow, !(await confirm(approval.detail)) { throw CodeError.cancelled }
         guard !closed, !snapshot.offline, !allow || snapshot.codex == .ready,
               turns[id]?.id == turn.id, turns[id]?.requests.first?.id == approvalId else {
@@ -394,7 +453,7 @@ public actor CodeSessions {
 
     public func close() async -> Bool {
         closed = true
-        guard await stopAll() else {
+        guard await stopAll(), await finish() else {
             closed = false
             kept = true
             return false

@@ -1,0 +1,464 @@
+import Foundation
+import Testing
+@testable import RemyCode
+
+/// An in-memory helper link that plays the Code server's side of CONTRACT.md.
+private final class FakeHelper: HelperChannel, @unchecked Sendable {
+    let lines: AsyncThrowingStream<Data, Error>
+    private let sink: AsyncThrowingStream<Data, Error>.Continuation
+    private let lock = NSLock()
+    private var log: [(method: String, params: [String: Any])] = []
+    private var turns = 0
+    var protocolVersion = 1
+    var auth: [String: Any] = ["state": "connected", "account": "Test plan"]
+    var stopConfirms = true
+    var shutdownConfirms = true
+    var exitsAfterShutdown = true
+    var terminates = true
+    var startError: String?
+    /// turn.start goes unanswered until `answerStart()`.
+    var holdStart = false
+    /// thread.forget goes unanswered until `answerForget()`.
+    var holdForget = false
+    private var heldForget: Int?
+    private var heldStart: Int?
+    var signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
+    private var exitedFlag = false
+    private(set) var terminations = 0
+
+    init() { (lines, sink) = AsyncThrowingStream.makeStream() }
+
+    func calls(_ method: String) -> [[String: Any]] {
+        lock.withLock { log.filter { $0.method == method }.map(\.params) }
+    }
+
+    func send(_ line: Data) throws {
+        let message = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+        let id = try #require(message["id"] as? Int)
+        let method = try #require(message["method"] as? String)
+        let params = message["params"] as? [String: Any] ?? [:]
+        lock.withLock { log.append((method, params)) }
+        switch method {
+        case "hello":
+            reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
+        case "turn.start":
+            if let startError { return error(id, startError) }
+            if holdStart { return lock.withLock { heldStart = id } }
+            begin(id, params)
+        case "turn.answer": reply(id, ["accepted": true])
+        case "turn.stop":
+            if stopConfirms { event("turn.finished", ["turnId": params["turnId"]!, "outcome": "stopped"]) }
+            reply(id, ["stopped": stopConfirms])
+        case "thread.forget":
+            if holdForget { return lock.withLock { heldForget = id } }
+            reply(id, ["forgotten": true])
+        case "auth.connect": reply(id, ["url": signInURL])
+        case "auth.disconnect":
+            event("auth", ["state": "signedOut"])
+            reply(id, ["state": "signedOut"])
+        case "shutdown":
+            reply(id, ["stopped": shutdownConfirms])
+            if shutdownConfirms, exitsAfterShutdown { lock.withLock { exitedFlag = true } }
+        default: error(id, "unsupported")
+        }
+    }
+
+    func answerForget() {
+        guard let id = lock.withLock({ heldForget }) else { return }
+        reply(id, ["forgotten": true])
+    }
+
+    func answerStart() {
+        guard let id = lock.withLock({ heldStart }) else { return }
+        begin(id, [:])
+    }
+
+    private func begin(_ id: Int, _ params: [String: Any]) {
+        let turn = lock.withLock { turns += 1; return "turn-\(turns)" }
+        event("turn.thread", ["turnId": turn, "threadId": params["threadId"] as? String ?? "t3-thread-\(turn)"])
+        reply(id, ["turnId": turn])
+    }
+
+    func reply(_ id: Int, _ result: [String: Any]) { emit(["id": id, "result": result]) }
+    func error(_ id: Int, _ code: String) { emit(["id": id, "error": ["code": code, "message": code]]) }
+    func event(_ name: String, _ params: [String: Any]) { emit(["event": name, "params": params]) }
+    func emit(_ message: [String: Any]) { sink.yield(try! JSONSerialization.data(withJSONObject: message)) }
+    func hangUp() { sink.finish() }
+
+    func exited(within limit: Duration) async -> Bool { lock.withLock { exitedFlag } }
+
+    func terminate() async -> Bool {
+        lock.withLock { terminations += 1 }
+        return terminates
+    }
+}
+
+private struct Trial {
+    let directory = try! CanonicalPath.resolve(FileManager.default.temporaryDirectory)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let account = UUID()
+    let project: URL
+
+    init() throws {
+        project = directory.appendingPathComponent("shop", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        for args in [["init", "--template=", "-b", "main"], ["commit", "--allow-empty", "-m", "Baseline"]] {
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            git.environment = ["HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+            git.arguments = ["-C", project.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] + args
+            git.standardOutput = FileHandle.nullDevice
+            try git.run()
+            git.waitUntilExit()
+            try #require(git.terminationStatus == 0)
+        }
+    }
+
+    func sessions(_ fake: FakeHelper, confirmed: Bool = true) async throws -> (CodeSessions, CodeHelper) {
+        let helper = CodeHelper(channel: fake)
+        let hello = try await helper.start()
+        let sessions = try CodeSessions(directory: directory, account: account, helper: helper, hello: hello,
+                                        pick: { project }, confirm: { _ in confirmed })
+        return (sessions, helper)
+    }
+}
+
+private func until(_ sessions: CodeSessions, _ check: @escaping @Sendable (CodeSnapshot) -> Bool) async throws -> CodeSnapshot {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while ContinuousClock.now < deadline {
+        let state = await sessions.snapshot
+        if check(state) { return state }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let state = await sessions.snapshot
+    Issue.record("Timed out at \(String(describing: state.threads.first?.status)) \(state.threads.first?.error ?? "")")
+    throw CodeError.unconfirmed
+}
+
+@discardableResult
+private func perform(_ sessions: CodeSessions, _ command: [String: Any], turnId: String? = nil) async throws -> CodeSnapshot {
+    try await sessions.perform(request(command, revision: await sessions.snapshot.revision, turnId: turnId))
+}
+
+@Test func helperOfAnotherProtocolIsRefusedAndEnded() async throws {
+    let fake = FakeHelper()
+    fake.protocolVersion = 2
+    let helper = CodeHelper(channel: fake)
+    await #expect(throws: HelperFailure.protocolError) { _ = try await helper.start() }
+    #expect(fake.terminations == 1)
+}
+
+@Test func aTurnRunsOnTheHelperWithNativeApprovalForgetAndConfirmedClose() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let (sessions, _) = try await trial.sessions(fake)
+    #expect(await sessions.snapshot.codex == .ready)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    let folder = try #require(picked.folders.first?.id)
+    try await perform(sessions, ["type": "send", "folderId": folder, "text": "Fix the cart"])
+    let running = try await until(sessions) { $0.threads.first?.status == .running }
+    let start = try #require(fake.calls("turn.start").first)
+    let copies = try CodeSessions.copies(in: trial.directory, account: trial.account)
+    let cwd = try #require(start["cwd"] as? String)
+    #expect(cwd.hasPrefix(copies.path + "/"))
+    #expect(start["mode"] as? String == "readOnly")
+    #expect(start["prompt"] as? String == "Fix the cart")
+    #expect(start["threadId"] == nil)
+    let task = try #require(running.threads.first)
+    fake.event("turn.approval", ["turnId": "turn-1", "approvalId": "a1", "kind": "command", "command": "make test", "cwd": cwd])
+    let waiting = try await until(sessions) { $0.threads.first?.status == .waiting }
+    #expect(waiting.threads.first?.approval?.detail.contains("make test") == true)
+    #expect(fake.calls("turn.answer").isEmpty, "nothing is answered before the person decides")
+    try await perform(sessions, ["type": "answer", "threadId": task.id, "approvalId": "a1", "allow": true], turnId: task.turnId)
+    let answer = try #require(fake.calls("turn.answer").first)
+    #expect(answer["approvalId"] as? String == "a1" && answer["allow"] as? Bool == true && answer["turnId"] as? String == "turn-1")
+    fake.event("turn.diff", ["turnId": "turn-1", "diff": "diff --git a/cart b/cart", "truncated": true])
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    let done = try await until(sessions) { $0.threads.first?.status == .completed }
+    #expect(done.threads.first?.diff?.hasSuffix("diff cut at 512 KiB") == true)
+    try await perform(sessions, ["type": "send", "folderId": folder, "threadId": task.id, "text": "And the tests"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    #expect(fake.calls("turn.start").last?["threadId"] as? String == "t3-thread-turn-1", "a follow-up resumes the helper's thread")
+    fake.event("turn.finished", ["turnId": "turn-2", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    try await perform(sessions, ["type": "forget", "threadId": task.id])
+    #expect(fake.calls("thread.forget").map { $0["threadId"] as? String } == ["t3-thread-turn-1"])
+    #expect(await sessions.snapshot.threads.isEmpty)
+    #expect(await sessions.close())
+    #expect(fake.calls("shutdown").count == 1)
+}
+
+@Test func questionsAndUnknownRequestsCanOnlyBeDeclined() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let (sessions, _) = try await trial.sessions(fake)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    fake.event("turn.approval", ["turnId": "turn-1", "approvalId": "q1", "kind": "question", "cwd": "/", "reason": "Which file?"])
+    _ = try await until(sessions) { $0.threads.first?.status == .waiting }
+    await #expect(throws: CodeError.invalid) {
+        try await perform(sessions, ["type": "answer", "threadId": task.id, "approvalId": "q1", "allow": true], turnId: task.turnId)
+    }
+    try await perform(sessions, ["type": "answer", "threadId": task.id, "approvalId": "q1", "allow": false], turnId: task.turnId)
+    #expect(fake.calls("turn.answer").map { $0["allow"] as? Bool } == [false])
+    #expect(await sessions.close())
+}
+
+@Test func stopAndCloseNeedTheHelpersConfirmation() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.stopConfirms = false
+    let (sessions, helper) = try await trial.sessions(fake)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    await #expect(throws: CodeError.unconfirmed) {
+        try await perform(sessions, ["type": "stop", "threadId": task.id], turnId: task.turnId)
+    }
+    #expect(await !sessions.close())
+    fake.stopConfirms = true
+    fake.shutdownConfirms = false
+    #expect(await !sessions.close(), "the helper must confirm its own shutdown")
+    fake.shutdownConfirms = true
+    fake.exitsAfterShutdown = false
+    #expect(await !sessions.close(), "and its process must be seen to exit")
+    fake.exitsAfterShutdown = true
+    #expect(await sessions.close())
+    #expect(await helper.shutdown())
+}
+
+@Test func signInOpensOnlyOpenAIAndCodeFollowsTheHelpersAccount() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.auth = ["state": "signedOut"]
+    let (sessions, helper) = try await trial.sessions(fake)
+    #expect(await sessions.snapshot.codex == .signedOut)
+    for url in ["https://auth.openai.com.example/x", "http://auth.openai.com/x", "https://user@auth.openai.com/x",
+                "https://auth.openai.com:8443/x", "remy://auth.openai.com/x"] {
+        fake.signInURL = url
+        await #expect(throws: HelperFailure.protocolError) { _ = try await helper.connect() }
+    }
+    fake.signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
+    #expect(try await helper.connect().host == "auth.openai.com")
+    fake.event("auth", ["state": "connected", "account": "Plus"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    #expect(try await helper.disconnect() == HelperAuth(state: .signedOut))
+    _ = try await until(sessions) { $0.codex == .signedOut }
+    #expect(await sessions.close())
+}
+
+@Test func helperRefusalsBecomeTurnOutcomes() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.startError = "authRequired"
+    let (sessions, _) = try await trial.sessions(fake)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.codex == .signedOut }
+    #expect(await sessions.close())
+}
+
+@Test func aHelperThatHangsUpEndsItsTurnsCrashedOnlyOnceItIsGone() async throws {
+    for gone in [true, false] {
+        let fake = FakeHelper()
+        fake.terminates = gone
+        let helper = CodeHelper(channel: fake)
+        _ = try await helper.start()
+        let events = await helper.runner().start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task"))
+        fake.hangUp()
+        var seen: [CodexEvent] = []
+        for await event in events { seen.append(event) }
+        #expect(seen == [.thread("t3-thread-turn-1"), .finished(gone ? .crashed : .stopUnconfirmed)])
+        #expect(await helper.shutdown() == gone)
+    }
+}
+
+private func pending(_ fake: FakeHelper) async throws {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("turn.start").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(!fake.calls("turn.start").isEmpty)
+}
+
+@Test func aStopSentWhileTheStartIsPendingStopsTheTurnOnceItHasAnId() async throws {
+    let fake = FakeHelper()
+    fake.holdStart = true
+    let helper = CodeHelper(channel: fake)
+    _ = try await helper.start()
+    let runner = helper.runner()
+    let started = Task { await runner.start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task")) }
+    try await pending(fake)
+    let stopping = Task { await runner.stop() }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(fake.calls("turn.stop").isEmpty)
+    fake.answerStart()
+    #expect(await stopping.value)
+    #expect(fake.calls("turn.stop").map { $0["turnId"] as? String } == ["turn-1"])
+    var seen: [CodexEvent] = []
+    for await event in await started.value { seen.append(event) }
+    #expect(seen == [.thread("t3-thread-turn-1"), .finished(.stopped)])
+    #expect(await helper.shutdown())
+}
+
+@Test(arguments: [true, false]) func aStartWithAnUnknownOutcomeEndsTheHelperAndStaysUnconfirmedUntilItIsGone(gone: Bool) async throws {
+    for hangUp in [false, true] {
+        let fake = FakeHelper()
+        fake.holdStart = true
+        fake.terminates = gone
+        let helper = CodeHelper(channel: fake, callLimit: hangUp ? .seconds(60) : .milliseconds(100))
+        _ = try await helper.start()
+        let runner = helper.runner()
+        let started = Task { await runner.start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task")) }
+        try await pending(fake)
+        let stopping = Task { await runner.stop() }
+        if hangUp { fake.hangUp() }
+        var seen: [CodexEvent] = []
+        for await event in await started.value { seen.append(event) }
+        #expect(seen == [.finished(gone ? .crashed : .stopUnconfirmed)])
+        #expect(await stopping.value == gone, "Stop is confirmed only by the helper's exit")
+        #expect(fake.terminations >= 1)
+        #expect(fake.calls("turn.stop").isEmpty)
+        fake.answerStart()
+        await #expect(throws: HelperError(code: "unavailable")) { try await helper.forget(threadId: "t") }
+        fake.terminates = true
+        #expect(await runner.stop(), "a later Stop asks again and confirms once the group is gone")
+    }
+}
+
+@Test func aTurnStoppedBeforeItStartsNeverStarts() async throws {
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    _ = try await helper.start()
+    let runner = helper.runner()
+    #expect(await runner.stop())
+    var seen: [CodexEvent] = []
+    for await event in await runner.start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task")) { seen.append(event) }
+    #expect(seen == [.finished(.stopped)])
+    #expect(fake.calls("turn.start").isEmpty)
+    #expect(await helper.shutdown())
+}
+
+@Test func eventsBeforeTheStartReplyAreKeptInOrder() async throws {
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    _ = try await helper.start()
+    fake.event("turn.delta", ["turnId": "turn-1", "text": "early"])
+    let events = await helper.runner().start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task"))
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "stopUnconfirmed"])
+    var seen: [CodexEvent] = []
+    for await event in events { seen.append(event) }
+    #expect(seen == [.delta("early"), .thread("t3-thread-turn-1"), .finished(.crashed)])
+    #expect(await helper.shutdown())
+}
+
+@Test func theRealHelperProcessGetsOnlyItsDirectoriesAndMustExit() async throws {
+    let base = try CanonicalPath.resolve(FileManager.default.temporaryDirectory).appendingPathComponent(UUID().uuidString)
+    let roots = base.appendingPathComponent("copies")
+    try FileManager.default.createDirectory(at: roots, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let script = base.appendingPathComponent("remy-code-server")
+    try """
+    #!/bin/sh
+    printf '%s\\n' "$@" "HOME=$HOME" > "$2/launch"
+    read line
+    printf '%s\\n' '{"id":1,"result":{"protocol":1,"version":"0.1.0","upstream":"t3code v0.1.17 7d83e0c","auth":{"state":"signedOut"}}}'
+    read line
+    printf '%s\\n' '{"id":2,"result":{"stopped":true}}'
+    exit 0
+    """.write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    let helper = try CodeHelper(executable: script, baseDirectory: base, allowedRoots: [roots])
+    let hello = try await helper.start()
+    #expect(hello.auth == HelperAuth(state: .signedOut))
+    #expect(await helper.shutdown())
+    let launch = try String(contentsOf: base.appendingPathComponent("launch"), encoding: .utf8)
+    #expect(launch == "--base-dir\n\(base.path)\n--allowed-root\n\(roots.path)\nHOME=\(base.path)\n")
+
+    let flood = base.appendingPathComponent("flood")
+    try "#!/bin/sh\nread line\nhead -c 1100000 /dev/zero | tr '\\\\0' a\necho\nsleep 30\n".write(to: flood, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: flood.path)
+    let flooding = try CodeHelper(executable: flood, baseDirectory: base, allowedRoots: [roots])
+    await #expect(throws: (any Error).self) { _ = try await flooding.start() }
+    #expect(await flooding.shutdown(), "an oversized line ends the helper, confirmed")
+}
+
+private actor OpenCopy {
+    var copy: URL?
+    func set(_ copy: URL?) { self.copy = copy }
+}
+
+@Test func aThreadOpenInClaudeIsNotForgottenOnTheHelper() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let open = OpenCopy()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    claude: .ready, pick: { trial.project }, confirm: { _ in true },
+                                    present: { await open.set($0) }, terminal: { (.ready, await open.copy) })
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    try await perform(sessions, ["type": "openTerminal", "threadId": task.id])
+    await #expect(throws: TerminalRefusal("Quit Claude Code on this thread first.")) {
+        try await perform(sessions, ["type": "forget", "threadId": task.id])
+    }
+    #expect(fake.calls("thread.forget").isEmpty, "the helper keeps the thread while Claude has its copy")
+    await open.set(nil)
+    try await perform(sessions, ["type": "forget", "threadId": task.id])
+    #expect(fake.calls("thread.forget").count == 1)
+    #expect(await sessions.close())
+}
+
+@Test func forgetAndOpenTerminalNeverOverlapOnOneThread() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let gate = AsyncStream<Void>.makeStream()
+    let presenting = AsyncStream<Void>.makeStream()
+    let open = OpenCopy()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    claude: .ready, pick: { trial.project }, confirm: { _ in true },
+                                    present: { copy in
+        presenting.continuation.yield()
+        for await _ in gate.stream { break }
+        await open.set(copy)
+    }, terminal: { (.ready, await open.copy) })
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    let idle = try await until(sessions) { $0.threads.first?.status == .completed }
+    let opening = Task { try await sessions.perform(request(["type": "openTerminal", "threadId": task.id], revision: idle.revision)) }
+    for await _ in presenting.stream { break }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "forget", "threadId": task.id], revision: idle.revision))
+    }
+    gate.continuation.yield()
+    _ = try await opening.value
+    #expect(fake.calls("thread.forget").isEmpty)
+    await open.set(nil)
+    fake.holdForget = true
+    let revision = await sessions.snapshot.revision
+    let forgetting = Task { try await sessions.perform(request(["type": "forget", "threadId": task.id], revision: revision)) }
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("thread.forget").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "openTerminal", "threadId": task.id], revision: revision))
+    }
+    fake.answerForget()
+    _ = try await forgetting.value
+    #expect(await sessions.snapshot.threads.isEmpty)
+    #expect(await open.copy == nil)
+    #expect(await sessions.close())
+}
