@@ -296,7 +296,7 @@ function useTriageKeys(on: boolean) {
       const t = e.target as HTMLElement
       return e.metaKey || e.ctrlKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || Boolean(document.querySelector("[role=dialog],[role=menu]"))
     }
-    const all = () => [...document.querySelectorAll<HTMLElement>("[data-item]")]
+    const all = () => [...document.querySelectorAll<HTMLElement>("[data-item]")].filter(row => !row.closest("[inert]"))
     const current = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-item]") ?? null
     const focus = (el?: HTMLElement) => el?.querySelector<HTMLElement>("[role=button]")?.focus()
     const move = (by: number) => (e: KeyboardEvent) => {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ComponentType, type ReactNode } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
@@ -22,6 +22,7 @@ import { DetailHost } from "@/components/details"
 import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { acknowledgeNativeView } from "@/bridge/native"
@@ -121,7 +122,7 @@ function useSidebar() {
     try { localStorage.setItem(STORED, pref ? "expanded" : "collapsed") } catch { /* private mode */ }
     setPref(!pref)
   }
-  return { collapsed, toggle, narrow }
+  return { collapsed, toggle, narrow, setPeek }
 }
 
 /** Labels leave before the sidebar narrows and come back once it has opened, so no text is squeezed. */
@@ -201,8 +202,10 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>("home")
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
+  const sidebar = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
   const openSettings = (section?: SettingsSection) => {
+    sidebar.setPeek(false)
     if (section) setSettingsOpen(({ n }) => ({ section, n: n + 1 }))
     setView("settings")
   }
@@ -211,9 +214,21 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const [palette, setPalette] = useState(false)
   const [feedback, setFeedback] = useState(false)
   const [query, setQuery] = useState("")
-  const sidebar = useSidebar()
+  const overlay = useMediaQuery("(max-width: 740px)") && !sidebar.collapsed
+  const sidebarButton = useRef<HTMLButtonElement>(null)
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
+
+  useLayoutEffect(() => {
+    sidebar.setPeek(false)
+  }, [view, nativeViewRevision, palette, sidebar.setPeek])
+
+  useLayoutEffect(() => {
+    if (!overlay || !root) return
+    const trigger = sidebarButton.current
+    root.querySelector<HTMLElement>("aside nav [aria-current=page]")?.focus()
+    return () => trigger?.focus({ preventScroll: true })
+  }, [overlay, root])
 
   useEffect(() => {
     const load = () => Object.values(later).forEach((view) => void view())
@@ -246,7 +261,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && sidebar.narrow && !sidebar.collapsed && !palette && !e.defaultPrevented) {
+      if (e.key === "Escape" && sidebar.narrow && !sidebar.collapsed && !palette && (!e.defaultPrevented || e.target === sidebarButton.current)) {
         sidebar.toggle()
         return
       }
@@ -285,7 +300,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   return (
     <div ref={setRoot} data-shell={view} data-collapsed={sidebar.collapsed} className="relative isolate flex h-full min-h-0 bg-background text-foreground">
       {dither && <HomeDither />}
-      {sidebar.narrow && !sidebar.collapsed && <button aria-label="Close sidebar" className="absolute inset-0 z-10 hidden bg-black/15 max-[740px]:block" onClick={sidebar.toggle} />}
+      {overlay && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={sidebar.toggle} />}
       <Sidebar view={view} go={(to) => { if (sidebar.narrow && !sidebar.collapsed) sidebar.toggle(); setView(to) }} openApps={() => openSettings("apps")} native={native} collapsed={sidebar.collapsed} />
       {!native && (
         <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>
@@ -296,11 +311,11 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       )}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
+          <Button ref={sidebarButton} variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
         </TooltipTrigger>
         <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
       </Tooltip>
-      <main className="relative isolate flex min-w-0 flex-1 flex-col">
+      <main inert={overlay} className="relative isolate flex min-w-0 flex-1 flex-col">
         <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 className="text-body font-semibold">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">

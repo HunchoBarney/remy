@@ -12,6 +12,7 @@ import { Home } from "./home"
 import { HomeStream } from "./home-stream"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
 
 vi.mock("./settings", () => ({ SettingsView: () => null }))
 vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined }))
@@ -49,6 +50,37 @@ function show(state: Partial<RemyState> & { waitingOn?: {id: string; title: stri
 }
 
 afterEach(() => vi.useRealTimers())
+
+it("keeps focus out of covered controls and dismisses the compact sidebar on escape and navigation", () => {
+  const match = window.matchMedia.bind(window)
+  const media = vi.spyOn(window, "matchMedia").mockImplementation(query => match(query.replace(/max-width: (740|900)px/, "min-width: 0px")))
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  client.state = { ...client.state, feed: [reply], loaded: { ...client.state.loaded, feed: true } }
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  const toggle = () => el.querySelector<HTMLButtonElement>("button[aria-label$=' sidebar'][aria-expanded]")!
+  try {
+    act(() => root.render(<RemyProvider client={client}><TooltipProvider><Shell native={false} /></TooltipProvider></RemyProvider>))
+    act(() => toggle().click())
+    expect(el.querySelector("main")!.hasAttribute("inert")).toBe(true)
+    expect(document.activeElement).toBe(el.querySelector("nav [aria-current=page]"))
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true })) })
+    expect(document.activeElement?.closest("main")).toBeNull()
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })) })
+    expect(document.activeElement).toBe(toggle())
+    expect(el.querySelector("main")!.hasAttribute("inert")).toBe(false)
+    act(() => toggle().click())
+    act(() => el.querySelector<HTMLButtonElement>('nav [aria-label="Tasks"]')!.click())
+    expect(el.querySelector("[data-shell=tasks] main:not([inert])")).not.toBeNull()
+    expect(toggle().getAttribute("aria-expanded")).toBe("false")
+  } finally {
+    act(() => root.unmount())
+    el.remove()
+    client.dispose()
+    media.mockRestore()
+  }
+})
 
 it.each(["apps", "feed"])("holds automatic drafts, bulk drafts and triage keys until %s is current", (part) => {
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
