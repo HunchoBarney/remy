@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { MemoryGraph } from "./memory-graph"
 import type { Fact } from "@/bridge/types"
 import type { Note } from "@/bridge/notes"
+import { previewNotes } from "@/bridge/preview-notes"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -104,4 +105,24 @@ it("handles stale focus and no active data", () => {
   mount("4", [notes[3]], [])
   expect(document.body.textContent).toContain("Nothing yet")
   expect(document.querySelector('[aria-label="Zoom in"]')?.hasAttribute("disabled")).toBe(true)
+})
+
+it("fits a populated notebook on a solid canvas and labels hubs before leaves", async () => {
+  const result = await previewNotes()({ op: "list" })
+  if (!("notes" in result)) throw Error("Missing preview documents")
+  mount(undefined, result.notes, facts)
+  expect(document.querySelectorAll("[data-key]").length).toBeGreaterThanOrEqual(120)
+  expect(document.querySelectorAll("svg line").length).toBeGreaterThanOrEqual(200)
+  expect(document.querySelector('[aria-label="Memory graph"]')?.parentElement?.classList.contains("bg-background")).toBe(true)
+  const labels = () => Array.from(document.querySelectorAll("svg text"), text => text.textContent)
+  expect(labels().length).toBeGreaterThan(10)
+  expect(labels()).not.toContainEqual(expect.stringContaining("…"))
+  const circles = Array.from(document.querySelectorAll("[data-key] circle[fill-opacity]"), circle => Number(circle.getAttribute("r")))
+  expect(Math.max(...circles)).toBeGreaterThan(Math.min(...circles) * 3)
+})
+
+it("shows complete long names without clipping at an arbitrary character count", () => {
+  const title = "Passport expires in June 2027"
+  mount(undefined, [{ ...notes[0], title }], [])
+  expect(document.querySelector("svg text")?.textContent).toBe(title)
 })

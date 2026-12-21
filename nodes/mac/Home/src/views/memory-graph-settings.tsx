@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch"
 
 export const defaults = {
   query: "", notes: true, facts: true, topics: true, depth: 2,
-  color: false, labels: 1, radius: 1, thickness: 1, repel: 140, distance: 60,
+  color: false, groups: [] as { query: string; color: string }[], labels: 1, radius: 1, thickness: 1, repel: 140, distance: 60,
 }
 
 type Settings = typeof defaults
@@ -62,6 +62,15 @@ export function GraphSettings({ value, update, local }: {
         <details className="border-t">
           <summary className="py-2.5 font-medium">Groups</summary>
           {toggle("color", "Color by topic")}
+          {value.groups.map((group, i) => <div key={i} className="mb-1 flex items-center gap-1">
+            <input type="color" className="size-6 shrink-0" aria-label={`Group ${i + 1} color`} value={group.color}
+              onChange={e => update({ ...value, groups: value.groups.map((g, j) => i === j ? { ...g, color: e.target.value } : g) })} />
+            <Input className="h-7 min-w-0 flex-1" aria-label={`Group ${i + 1} search`} placeholder="Match text" value={group.query}
+              onChange={e => update({ ...value, groups: value.groups.map((g, j) => i === j ? { ...g, query: e.target.value } : g) })} />
+            <Button size="icon-sm" variant="ghost" aria-label={`Remove group ${i + 1}`}
+              onClick={() => update({ ...value, groups: value.groups.filter((_, j) => i !== j) })}><X /></Button>
+          </div>)}
+          <Button variant="ghost" size="xs" className="mb-2" onClick={() => update({ ...value, groups: [...value.groups, { query: "", color: "#36a181" }] })}>Add group</Button>
         </details>
         <details className="border-t">
           <summary className="py-2.5 font-medium">Display</summary>

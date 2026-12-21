@@ -69,8 +69,8 @@ function Workspace({ target, openCode }: Props) {
     openNote(book.create(text))
   }
   return (
-    <Tabs className="h-full min-h-0 gap-3 px-5 pb-3" value={tab} onValueChange={setTab}>
-      <div className="flex flex-wrap items-center gap-2">
+    <Tabs data-memory-canvas={tab === "memory" && graph ? "" : undefined} className={cn("h-full min-h-0 gap-3 px-5 pb-3", tab === "memory" && graph && "gap-0 px-0 pb-0")} value={tab} onValueChange={setTab}>
+      <div className={cn("flex flex-wrap items-center gap-2", tab === "memory" && graph && "px-5 pb-2")}>
         <TabsList aria-label="Notes and Memory">
           <TabsTrigger value="notes" className="px-4">Notes</TabsTrigger>
           <TabsTrigger value="memory" className="px-4">Memory</TabsTrigger>

@@ -29,13 +29,16 @@ export function layoutGraph(graph: Map<string, GraphNode>, center: GraphNode | u
       if (target && key > source.node.key) links.push({ source, target })
     }
   }
-  const ticks = nodes.length > 250 ? 32 : 70
-  forceSimulation(nodes).stop().alphaDecay(1 - Math.pow(0.05, 1 / ticks))
-    .force("charge", forceManyBody().strength(-filters.repel))
-    .force("collision", forceCollide(14))
-    .force("x", forceX().strength(0.035))
-    .force("y", forceY().strength(0.075))
-    .force("links", forceLink<Vertex, typeof links[number]>(links).distance(filters.distance))
+  const hub = center ?? nodes.reduce<GraphNode | undefined>((best, { node }) =>
+    node.neighbors.size > (best?.neighbors.size ?? 5) ? node : best, undefined)
+  const ticks = nodes.length > 250 ? 45 : 135
+  forceSimulation(nodes).stop().alphaDecay(1 - Math.pow(0.015, 1 / ticks))
+    .force("charge", forceManyBody<Vertex>().strength(v => -filters.repel * (v.node.neighbors.size ? 1 : 0.3)).distanceMax(290))
+    .force("collision", forceCollide<Vertex>(v => 10 + Math.sqrt(v.node.neighbors.size) * 2))
+    .force("x", forceX<Vertex>().strength(v => v.node === hub ? 0.9 : v.node.neighbors.size ? 0.022 : 0.045))
+    .force("y", forceY<Vertex>().strength(v => v.node === hub ? 0.9 : v.node.neighbors.size ? 0.048 : 0.09))
+    .force("links", forceLink<Vertex, typeof links[number]>(links).distance(filters.distance).strength(edge =>
+      0.85 / Math.min(edge.source.node.neighbors.size, edge.target.node.neighbors.size)))
     .tick(ticks)
 
   nodes.sort((a, b) => b.node.neighbors.size - a.node.neighbors.size)

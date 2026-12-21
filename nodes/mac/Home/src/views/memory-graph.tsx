@@ -110,19 +110,21 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
   }
 
   const { width, height } = size
-  const sx = Math.min(2.6, Math.max(1, width - 120) / Math.max(1, scene.width))
-  const sy = Math.min(2.6, Math.max(1, height - 106) / Math.max(1, scene.height))
-  const density = Math.max(0.42, Math.min(1, Math.sqrt(width * height / scene.nodes.length) / 62))
+  const sx = Math.min(2.6, Math.max(1, width - 95) / Math.max(1, scene.width))
+  const sy = Math.min(2.6, Math.max(1, height - 85) / Math.max(1, scene.height))
+  const density = Math.max(0.52, Math.min(1, Math.sqrt(width * height / scene.nodes.length) / 61))
   const active = graph.get(hover || keyboard)
-  const highlight = active ?? center
+  const hub = scene.nodes[0]?.node
+  const highlight = active ?? center ?? (!settings.color && !settings.groups.length && hub?.neighbors.size >= 6 ? hub : undefined)
   const nodes = scene.nodes.map(({ node, x, y }, index) => {
     const point = positions.get(node.key) ?? { x: x * Math.min(sx, sy * 1.5), y: y * Math.min(sy, sx * 1.5) }
     const selected = node === highlight
     const adjacent = !!highlight?.neighbors.has(node.key)
     const dim = !!active && !selected && !adjacent
-    const radius = density * settings.radius * Math.min(12, (node.kind === "topic" ? 6 : 2.6) + Math.sqrt(node.neighbors.size) * 1.45)
+    const radius = density * settings.radius * Math.min(12, 2.3 + 1.05 * node.neighbors.size ** 0.83)
     const group = node.kind === "topic" ? node.key : [...node.neighbors].find(key => key.startsWith("topic:"))
-    const color = settings.color && group ? colors[group.charCodeAt(6) % colors.length] : "var(--foreground)"
+    const match = settings.groups.find(g => g.query.trim() && node.search.includes(g.query.trim().toLowerCase()))
+    const color = match?.color ?? (settings.color && group ? colors[group.charCodeAt(6) % colors.length] : "var(--foreground)")
     return {
       node, index, selected, adjacent, dim, point, color,
       x: width / 2 + camera.x + point.x * camera.zoom,
@@ -134,12 +136,14 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
   const boxes: { x: number; y: number; half: number }[] = []
   const labels = [...nodes].sort((a, b) => Number(b.selected) - Number(a.selected) || Number(b.adjacent) - Number(a.adjacent))
     .map(({ node, selected, adjacent, dim, x, y, r, index }) => {
-      if (!selected && !adjacent && nodes.length > 25 && node.neighbors.size && (node.neighbors.size + 1) * camera.zoom * density < settings.labels * 2.5) return null
+      const weight = (node.neighbors.size + 1) * camera.zoom * density
+      const threshold = nodes.length > 80 ? 4.15 : 2.2
+      const fade = selected || (adjacent && !!active) || nodes.length <= 25 ? 1 : Math.min(1, (weight - threshold * settings.labels) / 1.05)
+      if (fade <= 0) return null
       if (x < 0 || y < 0 || x > width || y > height) return null
-      const limit = selected ? 42 : 24
-      const chars = Array.from(node.label.slice(0, limit * 2))
-      const text = chars.length > limit ? chars.slice(0, limit - 1).join("") + "…" : node.label
-      const half = Math.min(width / 2, text.length * 3.5 + 4)
+      const text = node.label
+      const half = text.length * (selected ? 3.9 : 3.4) + 5
+      if (half > width / 2 || (!selected && text.length > 34 && camera.zoom < 1.5 && nodes.length > 25)) return null
       const labelX = Math.max(half, Math.min(width - half, x))
       const baseline = [y + r + 14, y - r - 6].find(base => base >= 12 && base <= height - 4 &&
         !boxes.some(box => Math.abs(box.y - base) < 16 && Math.abs(box.x - labelX) < box.half + half) &&
@@ -149,8 +153,8 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
       boxes.push({ x: labelX, y: baseline, half })
       return (
         <text key={node.key} x={labelX} y={baseline} data-order={index} textAnchor="middle" fontSize={selected ? 13.5 : 12}
-          fontWeight={selected ? 600 : 400} className={selected ? "fill-event-purple dark:fill-event-purple-strong" : "fill-foreground"}
-          fillOpacity={dim ? 0.17 : selected ? 1 : 0.78}
+          fontWeight={selected || node.neighbors.size >= 6 ? 550 : 400} className={selected ? "fill-event-purple dark:fill-event-purple-strong" : "fill-foreground"}
+          fillOpacity={dim ? 0.12 : selected ? 1 : 0.92 * Math.sqrt(fade)}
           stroke="var(--background)" strokeWidth={3} paintOrder="stroke">{text}</text>
       )
     })
@@ -184,7 +188,7 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
   }
 
   const surface = (
-    <div className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden select-none"
+    <div className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden bg-background select-none"
       onKeyDown={e => {
         if (e.key === "Escape" && center && !full && e.currentTarget.contains(e.target as Node)) {
           e.stopPropagation()
@@ -200,7 +204,7 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
             const a = byKey.get(source.node.key)!, b = byKey.get(target.node.key)!
             const lit = a.selected || b.selected
             return <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} data-order={Math.max(a.index, b.index)}
-              stroke={lit ? accent : "var(--foreground)"} strokeOpacity={lit ? 0.85 : active ? 0.045 : 0.19} />
+              stroke={lit ? accent : "var(--foreground)"} strokeWidth={lit ? settings.thickness * 1.55 : undefined} strokeOpacity={lit ? 0.86 : active ? 0.035 : 0.21} />
           })}
         </g>
         {nodes.map(({ node, x, y, r, color, selected, dim, index }) => (
@@ -235,7 +239,7 @@ function Graph({ notes, facts, focus, onNote, onFact }: Props) {
             }}>
             <title>{node.label}</title>
             <circle r={r} fill={selected ? accent : color}
-              fillOpacity={dim ? 0.12 : selected || settings.color ? 1 : node.kind === "topic" ? 0.76 : 0.47} />
+              fillOpacity={dim ? 0.12 : selected || color !== "var(--foreground)" ? 1 : Math.min(0.84, 0.4 + node.neighbors.size * 0.055)} />
             <circle r={Math.max(11 * density, r + 3)} fill="transparent" strokeWidth={2} />
           </g>
         ))}

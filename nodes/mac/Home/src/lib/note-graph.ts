@@ -1,7 +1,7 @@
 import type { Note } from "@/bridge/notes"
 import type { Fact } from "@/bridge/types"
 
-const common = new Set("the and for with that this from are was were have has had not can will should would could what when how where why who which then than there their they them you your our but all out into about some more just need want like also new next last today tomorrow yesterday note notes untitled".split(" "))
+const common = new Set("the and for with that this from are was were have has had not can will should would could what when how where why who which then than there their they them you your our but all out into about some more just need want like also new next last today tomorrow yesterday note notes untitled first every after before through try use one two only other keep prefer prefers bring look above near add ask left right over send leave while still wide open".split(" "))
 
 function plain(text: string) {
   return text.replace(/data:image\/[^\s)"'<>]*/gi, "").replace(/\s+/g, " ").trim()
