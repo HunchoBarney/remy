@@ -41,6 +41,7 @@ final class AppBridgeTests: XCTestCase {
             let capabilities = try XCTUnwrap(hello["capabilities"] as? [String])
             XCTAssertTrue(capabilities.contains(BrainLink.receiptsCapability))
             XCTAssertTrue(capabilities.contains("bots.v1"))
+            XCTAssertTrue(capabilities.contains(BrainLink.coreCapability))
             XCTAssertTrue(Set(capabilities).isDisjoint(with: BrainLink.localSpeechCapabilities + [BrainLink.windowLayoutCapability, BrainLink.typingVerifyCapability, BrainLink.offerAlertsCapability, SpokenConfirmations.capability]))
             brain.handle(.object(["type": .string("ready")]))
             brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
@@ -115,6 +116,32 @@ final class AppBridgeTests: XCTestCase {
         }
         brain.stopRun()
         XCTAssertEqual(sent, ["result", "confirm.answer", "calendar.get", "apps.connect", "stop"])
+    }
+
+    func testCoreMessagesReachTheBrainAndNothingStartsWhilePausedOrUnacknowledged() {
+        let start: [String: Any] = ["type": "core.change", "id": "start", "key": "press-0001", "command": ["op": "thread.create", "text": "Fix it"]]
+        let yes: [String: Any] = ["type": "core.change", "id": "yes", "key": "press-0002", "command": ["op": "request.answer", "request": "r", "yes": true]]
+        let no: [String: Any] = ["type": "core.change", "id": "no", "key": "press-0003", "command": ["op": "request.answer", "request": "r", "yes": false]]
+        let stop: [String: Any] = ["type": "core.change", "id": "stop", "key": "press-0004", "command": ["op": "run.stop", "all": true]]
+        let edit: [String: Any] = ["type": "core.change", "id": "edit", "key": "press-0005", "command": ["op": "issue.update", "issue": "REMY-1", "set": ["priority": "high"]]]
+        let reads: [[String: Any]] = [["type": "core.get", "id": "get", "query": ["op": "open"]], ["type": "core.watch", "id": "watch", "logs": []], ["type": "core.fetch", "id": "fetch", "result": "x"]]
+
+        let brain = BrainLink()
+        brain.handle(.object(["type": .string("ready")]))
+        var relayed: [String] = []
+        let home = HomeLink(brain: brain, forward: { message, _ in relayed.append(message["id"] as? String ?? "") })
+        for message in reads + [start, yes, no, stop, edit] { home.window.onMessage?(message) }
+        XCTAssertEqual(relayed, ["get", "watch", "fetch", "start", "yes", "no", "stop", "edit"])
+        relayed = []
+        home.paused(true)
+        for message in reads + [start, yes, no, stop, edit] { home.window.onMessage?(message) }
+        XCTAssertEqual(relayed, ["get", "watch", "fetch", "no", "stop", "edit"])
+
+        let unready = BrainLink()
+        var sent: [String] = []
+        unready.frames = { sent.append($0["id"] as? String ?? "") }
+        for message in [start, yes, no, stop, edit] { unready.forward(message) {} }
+        XCTAssertEqual(sent, ["no", "stop", "edit"])
     }
 
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
