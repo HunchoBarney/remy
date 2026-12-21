@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Codex } from "../src/codex.ts";
-import { env, git, setUp, spec, test as suite } from "./harness.ts";
+import { env, git, node, setUp, spec, test as suite } from "./harness.ts";
 import { Model } from "./model.ts";
 
 const dir = process.env.CODEX_DIR;
@@ -107,6 +107,24 @@ test("a model that is down for longer than Codex waits is tried again, with what
   assert.equal(brain.of("a").filter((event) => event.data.title === "Waiting to reach the model").length, 1);
   assert.match(model.sent, /Use fewer words/);
   assert.equal(model.outputs.get("two")!.length, 2);
+});
+
+test("a message is refused once Codex is done, so it isn't lost behind the checks", { skip }, async (t) => {
+  const { root, brain, model, start } = await withCodex(t, { fix: [{ cmd: fixIt }, "Fixed"] });
+  if (process.platform !== "win32") assert.equal(statSync(join(root, "codex-home")).mode & 0o777, 0o700, "a home made by someone else is closed too");
+  start();
+  await brain.command("run.start", codexSpec("a", "fix", { checks: [{ name: "wait", command: `${node} -e "setTimeout(() => {}, 2000)"` }] }));
+  await brain.event("a", (event) => event.kind === "text");
+  // The end of the turn follows its last words.
+  const said: boolean[] = [];
+  while (said.at(-1) !== false) {
+    said.push((await brain.command("run.say", { runId: "a", text: `Also ${said.length}!` })).accepted);
+    // Each one Codex takes gives it more to do.
+    await sleep(50 * 1.5 ** said.length);
+  }
+  assert.ok(!brain.of("a").some((event) => event.kind === "check"), "the checks still run");
+  assert.equal((await brain.ended("a")).state, "done");
+  assert.deepEqual(said.map((_, i) => model.sent.includes(`Also ${i}!`)), said, "the model got what was accepted, and nothing else");
 });
 
 test("a tool server in Codex's settings is never started", { skip }, async (t) => {

@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chownSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -46,9 +46,11 @@ interface Talk {
   /** When the model last did something. */
   reached: number;
   waiting: boolean;
-  /** Messages from the person being passed on, and those the last turn ended too soon to take. */
+  /** Messages from the person being passed on, and those the model hasn't acted on yet: a turn can end just after Codex takes one. */
   saying: Promise<void>[];
   unsaid: string[];
+  /** How many of `unsaid`, from the first, the model has now. */
+  shown: number;
 }
 
 /** One line-delimited JSON-RPC connection to `codex app-server`, shared by every run. */
@@ -115,7 +117,8 @@ export class Codex implements Engine {
 
   constructor(options: CodexOptions) {
     this.options = options;
-    mkdirSync(options.home, { recursive: true, mode: 0o700 });
+    mkdirSync(options.home, { recursive: true });
+    chmodSync(options.home, 0o700);
     if (options.self) chownSync(options.home, options.self.uid, options.self.gid);
     mkdirSync(options.scratch, { recursive: true, mode: 0o711 });
   }
@@ -157,7 +160,7 @@ export class Codex implements Engine {
 
   /** Turns until the work is done: another when the model was out of reach for longer than Codex waits, or for a message that came too late for the last. */
   private async converse(server: AppServer, threadId: string, run: EngineRun): Promise<string> {
-    const talk: Talk = { reached: Date.now(), waiting: false, unsaid: [], saying: [] };
+    const talk: Talk = { reached: Date.now(), waiting: false, saying: [], unsaid: [], shown: 0 };
     let text = run.session === undefined ? run.spec.prompt
       : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${run.spec.prompt}`;
     for (let wait = 1_000; ;) {
@@ -172,9 +175,14 @@ export class Codex implements Engine {
         await sleep(wait, undefined, { signal: run.signal });
         text = "The connection was lost for a while. Check what is done, then finish the task.";
       }
-      await Promise.all(talk.saying.splice(0));
+      // One more can come while the last is still on its way.
+      while (talk.saying.length) await Promise.all(talk.saying.splice(0));
       const unsaid = talk.unsaid.splice(0);
-      if (summary !== undefined && !unsaid.length) return summary;
+      talk.shown = 0;
+      if (summary !== undefined && !unsaid.length) {
+        run.onSay(undefined);
+        return summary;
+      }
       text = [...(summary === undefined ? [text] : []), ...unsaid].join("\n\n");
     }
   }
@@ -202,8 +210,14 @@ export class Codex implements Engine {
           if (!talk.waiting) run.emit("step", { title: "Waiting to reach the model" });
           talk.waiting = true;
         } else if (method === "item/completed") {
-          if (params.item.type !== "userMessage") Object.assign(talk, { waiting: false, reached: Date.now() });
           const { item } = params;
+          if (item.type === "userMessage") {
+            if (item.content.some((part: Json) => part.text === talk.unsaid[talk.shown])) talk.shown++;
+          } else {
+            Object.assign(talk, { waiting: false, reached: Date.now() });
+            talk.unsaid.splice(0, talk.shown);
+            talk.shown = 0;
+          }
           if (item.type === "agentMessage") run.emit("text", { text: String(summary = item.text).slice(0, 16_000) });
           else if (item.type === "commandExecution") run.emit("step", { title: "Ran a command", command: String(item.command).slice(0, 500), code: item.exitCode, ms: item.durationMs });
           else if (item.type === "fileChange") run.emit("step", { title: "Edited files", files: item.changes.slice(0, 50).map((change: Json) => change.path) });
@@ -225,7 +239,10 @@ export class Codex implements Engine {
         if (signal.aborted) interrupt();
       }, () => {});
       await Promise.race([starting, done.promise]);
-      run.onSay((words) => void talk.saying.push(server.request("turn/steer", { threadId, expectedTurnId: turnId, input: say(words) }).then(() => {}, () => void talk.unsaid.push(words))));
+      run.onSay((words) => {
+        talk.unsaid.push(words);
+        talk.saying.push(server.request("turn/steer", { threadId, expectedTurnId: turnId, input: say(words) }).then(() => {}, () => {}));
+      });
       const ended = await done.promise;
       if (ended.status !== "completed") throw new (outOfReach(ended.error?.codexErrorInfo) ? OutOfReach : Error)(ended.error?.message ?? `Codex ended the turn (${ended.status}).`);
       return summary.split("\n")[0]!.slice(0, 200) || "Finished";
