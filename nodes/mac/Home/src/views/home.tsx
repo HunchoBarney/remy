@@ -7,15 +7,15 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
-import { ReviewCard, RunCard, Section } from "@/components/cards"
+import { Section } from "@/components/cards"
 import { NextEvent, useNextEvent } from "@/components/next-up"
 import Counter from "@/vendor/react-bits/Counter"
-import { ConnectApps, NeedsYou } from "@/components/needs-you"
+import { HomeStream } from "./home-stream"
 import { WeatherChip } from "@/components/weather"
 import { SourceIcon } from "@/components/source-icon"
 import { RemyMark } from "@/components/remy-mark"
-import { Proactive, ScanStatus } from "@/components/proactive"
-import { Fresh, StaleLine } from "@/components/stale"
+import { useMediaQuery } from "@/hooks/use-media-query"
+import { Fresh } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf } from "@/lib/format"
@@ -25,7 +25,7 @@ import { dayWindow, leaveFor } from "@/lib/day-strip"
 import { timelineEvents } from "@/lib/calendar-adapt"
 import { dayColumns } from "@/lib/day-columns"
 import { openDetail } from "@/lib/detail"
-import { agentColors, spring, useClient, useRemyState } from "@/state"
+import { spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import { openTasksOn } from "@/views/tasks"
@@ -65,27 +65,22 @@ function ToDo({ go }: { go: (view: View) => void }) {
     if (!t.done) setChecked((c) => [...c, t.id])
     client.completeTask(t.id, !t.done)
   }
-  const later = open - shown
-  const more = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { if (later > 0) openTasksOn("all"); go("tasks") }}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "Tasks"} <ArrowRight /></Button>
+  const more = <Button data-live size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { openTasksOn("all"); go("tasks") }}>All tasks <ArrowRight /></Button>
   const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
-  if (!tasks && connection === "offline") return <div className={wrap}><Section title="To do" action={more}><p className="px-3 py-1 text-small text-muted-foreground">Your to-dos show here once Remy reconnects.</p></Section></div>
+  if (tasks ? !rows.length : connection === "offline") return null
   if (!tasks) return <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   return (
     <div className={wrap}>
       <Section title="To do" action={more}>
-        {rows.length === 0 ? (
-          <p className="px-3 py-1 text-small text-muted-foreground">Nothing with a due date</p>
-        ) : (
-          <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
-            <AnimatePresence initial={false}>
-              {rows.map((t) => (
-                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && lists.get(t.list)?.source === "mac") || undefined}>
-                  <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
-                </motion.li>
-              ))}
-            </AnimatePresence>
-          </ul>
-        )}
+        <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
+          <AnimatePresence initial={false}>
+            {rows.map((t) => (
+              <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && lists.get(t.list)?.source === "mac") || undefined}>
+                <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
+              </motion.li>
+            ))}
+          </AnimatePresence>
+        </ul>
       </Section>
     </div>
   )
@@ -111,37 +106,29 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
   )
 }
 
+function Starters({ go }: { go: (view: View) => void }) {
+  const client = useClient()
+  const { loaded, paused, turns, composerDraft, feed, confirms, runs, suggestions, connection } = useRemyState()
+  if (!loaded.node || paused || connection === "offline" || turns.length || composerDraft || feed.length || confirms.length || runs.length || suggestions.length) return null
+  return (
+    <section aria-label="Try Remy" className="mt-1 flex flex-wrap gap-1">
+      {["What's due this week?", "Help me plan tomorrow"].map(text => (
+        <Button key={text} variant="ghost" size="xs" className="rounded-full text-muted-foreground" onClick={() => { client.setComposerDraft(text); go("chat") }}>{text}</Button>
+      ))}
+    </section>
+  )
+}
+
 function useDay() {
-  const { runs, confirms, agenda, loaded, apps, calendar, connection, features, travel, errors, feed, stale } = useRemyState()
+  const { confirms, agenda, loaded, apps, calendar, connection, travel, errors, feed, stale } = useRemyState()
   const next = useNextEvent()
-  const live = runs.filter((r) => r.state === "running" || r.state === "waiting" || (r.state === "done" && r.changes?.length && features.includes("run.review")))
   const hidden = new Set(calendar?.calendars.filter((c) => !c.shown).map((c) => c.id))
   const visible = agenda.filter((item) => !item.calendar || !hidden.has(item.calendar))
   const connected = apps.some((a) => a.status === "connected")
   const needsConnect = connection !== "offline" && loaded.apps && !connected && confirms.length === 0 && feed.length === 0
   const ready = connection === "online" && stale.calendar === undefined && calendar && !calendar.loading && !errors["load-calendar"] && calendar.from <= next.now && calendar.to >= next.now
-  const { minutes, departure } = dayWindow(ready ? next.left : [], travel, next.now)
-  return { live, agenda: visible, needsConnect, next, minutes, departure }
-}
-
-function Working({ live }: { live: ReturnType<typeof useDay>["live"] }) {
-  const client = useClient()
-  const { runs, writing } = useRemyState()
-  if (!live.length) return null
-  const running = live.filter((r) => r.state !== "done")
-  return (
-    <Section title="Working on" action={running.length > 1 ? <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>Stop all</Button> : undefined}>
-      <div className="space-y-1.5 px-3">
-        <AnimatePresence initial={false} mode="popLayout">
-          {live.map((run) => (
-            <motion.div layout key={run.id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.15 } }} transition={spring}>
-              {run.state === "done" ? <ReviewCard run={run} /> : <RunCard run={run} dense color={agentColors[(run.slot ?? runs.indexOf(run)) % agentColors.length]} />}
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
-    </Section>
-  )
+  const { minutes, departure, until } = dayWindow(ready ? next.left : [], travel, next.now)
+  return { agenda: visible, needsConnect, next, minutes, departure, until }
 }
 
 const HOUR_PX = 44
@@ -257,10 +244,9 @@ export function DayTimeline() {
   )
 }
 
-const homeParts = ["feed", "apps", "suggestions", "tasks", "calendar"] as const
-
 export function Home({ go, preview }: { go: (view: View) => void; preview?: ReactNode }) {
-  const { live, needsConnect, agenda, next, minutes, departure } = useDay()
+  const { needsConnect, agenda, next, minutes, departure, until } = useDay()
+  const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
   const date = new Date(next.now)
   return (
@@ -281,10 +267,10 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
             <NextEvent next={next} />
             {minutes !== undefined && minutes > 15 && (
               <div className="day-gap">
-                <span>{reduce ? minutes : <Counter value={minutes} fontSize={13} fontWeight={550} tabular intro={false} duration={0.18} bounce={0} motionBlur={false} stagger={0} padding={0} gap={0} fade={0} />} min free</span>
+                <span>{reduce ? minutes : <Counter value={minutes} fontSize={13} fontWeight={550} tabular intro={false} duration={0.18} bounce={0} motionBlur={false} stagger={0} padding={0} gap={0} fade={0} />}<span className="truncate" title={until}>min until {until}</span></span>
                 {next.event?.prep?.length ? (
                   <Popover>
-                    <PopoverTrigger asChild><button className="flex items-center gap-1 text-event-blue-strong">Meeting prep <ChevronRight size={13} /></button></PopoverTrigger>
+                    <PopoverTrigger asChild><button aria-label="Meeting prep" className="flex items-center gap-1 text-event-blue-strong">Prep <ChevronRight size={13} /></button></PopoverTrigger>
                     <PopoverContent align="end" className="max-w-[calc(100vw-24px)] motion-reduce:animate-none" aria-label="Meeting prep">
                       <h2 className="font-medium wrap-anywhere">{next.event.title}</h2>
                       {next.event.prep.map((item, i) => <p key={i} className="text-body wrap-anywhere">{item.title}{item.meta && <span className="block text-small text-muted-foreground">{item.meta}</span>}</p>)}
@@ -302,14 +288,9 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
         <div className="day-ask">
           <Composer />
           <AnswerPeek go={go} />
+          <Starters go={go} />
         </div>
-        <div className="day-decisions">
-          <ScanStatus />
-          <Fresh parts={["feed", "apps"]}>{needsConnect ? <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div> : <NeedsYou limit={5} onSeeAll={() => go("inbox")} />}</Fresh>
-          <Working live={live} />
-          <Fresh parts={["suggestions"]}><Proactive limit={3} onChat={() => go("chat")} /></Fresh>
-        </div>
-        <StaleLine parts={homeParts} />
+        <HomeStream needsConnect={needsConnect} go={go} limit={compact ? 1 : 2} />
       </div>
     </div>
   )

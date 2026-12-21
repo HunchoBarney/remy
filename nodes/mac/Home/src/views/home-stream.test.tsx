@@ -1,0 +1,93 @@
+// @vitest-environment happy-dom
+import { renderToStaticMarkup } from "react-dom/server"
+import { afterEach, expect, it, vi } from "vitest"
+import { MotionConfig } from "motion/react"
+import { RemyClient, type RemyState } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { Shell } from "@/shell"
+import { Home } from "./home"
+
+vi.mock("./settings", () => ({ SettingsView: () => null }))
+vi.mock("@/lib/dither", () => ({ useDither: () => false }))
+vi.mock("@/components/details", () => ({ DetailHost: () => null }))
+
+const now = new Date(2026, 11, 10, 14).getTime()
+const at = now - 23 * 86_400_000
+const event = { calendar: "work", id: "r", title: "Design review", start: now + 40 * 60_000, end: now + 60 * 60_000 }
+const calendar = {
+  calendars: [{ id: "work", name: "Work", source: "remy", shown: true, writable: true, color: "#4671cc" }],
+  events: [event], from: now - 14 * 3_600_000, to: now + 10 * 3_600_000, loading: false, checked: true,
+}
+const waiting = { id: "old", title: "Missing access", at, app: "gmail", kind: "waiting" as const }
+const reply = { id: "a", title: "Is this ready?", app: "gmail", at, kind: "reply" as const, draft: "Have a look at the latest version." }
+const run = { id: "a", title: "Export PDF", app: "Slides", device: "Mac", state: "running" as const }
+
+function show(state: Partial<RemyState> & { waitingOn?: {id: string; title: string; detail: string; item: string; at: number}[] } = {}, shell = false) {
+  vi.useFakeTimers().setSystemTime(now)
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  client.state = {
+    ...client.state, connection: "online", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }],
+    loaded: { ...client.state.loaded, node: true, feed: true, apps: true, tasks: true }, calendar,
+    tasks: { lists: [], tasks: [] }, ...state,
+  }
+  const el = document.createElement("div")
+  el.innerHTML = renderToStaticMarkup(
+    <RemyProvider client={client}>
+      <MotionConfig reducedMotion="always">
+        <TooltipProvider>{shell ? <Shell native={false} /> : <Home go={vi.fn()} />}</TooltipProvider>
+      </MotionConfig>
+    </RemyProvider>
+  )
+  return el
+}
+
+afterEach(() => vi.useRealTimers())
+
+it("names the next commitment without promising free time or projecting a stale day", () => {
+  expect(show().querySelector(".day-gap")?.textContent).toContain("min until Design review")
+  for (const state of [{ stale: { calendar: at } }, { errors: { "load-calendar": "Timed out" } }, { calendar: { ...calendar, loading: true } }]) {
+    expect(show(state).querySelector(".day-gap")).toBeNull()
+  }
+})
+
+it("hides empty work and decisions and offers a real retry for missing calendar data", () => {
+  const el = show({ errors: { "load-calendar": "Timed out" } })
+  expect(el.querySelector('[aria-label="Needs you"], [aria-label="Ready"], [aria-label="Working on"], [aria-label="To do"]')).toBeNull()
+  expect(el.querySelector('button[aria-label="Retry calendar"]')).not.toBeNull()
+})
+
+it("keeps first-day actions out of an existing draft", () => {
+  expect(show().querySelector('[aria-label="Try Remy"] button')?.textContent).toContain("What's due this week?")
+  expect(show({ composerDraft: "Unsent" }).querySelector('[aria-label="Try Remy"]')).toBeNull()
+})
+
+it("does not treat a failed app check as an empty inbox", () => {
+  const el = show({ partial: ["gmail"], stale: { feed: now - 5 * 60_000 } })
+  expect(el.textContent).toContain("Couldn’t check Gmail")
+  expect(el.textContent).toContain("Last updated 5 min ago")
+  expect(el.querySelector('button[aria-label="Retry feed"]')).not.toBeNull()
+  expect(el.textContent).not.toContain("All clear")
+})
+
+it("keeps drafts, active jobs, finished results and tracked chains in one reading order", () => {
+  const el = show({
+    feed: [reply, waiting], features: ["run.review"],
+    runs: [run, { ...run, id: "b", title: "Receipt", state: "done", changes: [{ app: "Files", text: "Saved receipt.pdf" }] }],
+    waitingOn: [{ id: "chain", item: "old", title: "Missing access", detail: "Support · Check case status", at }],
+  })
+  expect([...el.querySelectorAll(".day-decisions h2")].map(h => h.textContent)).toEqual(["Needs you", "Working on", "Ready", "Waiting on"])
+  expect(el.querySelector('[aria-label="Needs you"]')?.textContent).toContain(reply.draft)
+  expect(el.querySelector('[aria-label="Working on"]')?.textContent).toContain("Stop")
+  expect(el.querySelector('[aria-label="Working on"]')?.textContent).not.toContain("Receipt")
+  expect(el.querySelector('[aria-label="Ready"]')?.textContent).toContain("Saved receipt.pdf")
+  expect(el.textContent?.match(/Missing access/g)).toHaveLength(1)
+  expect(el.querySelector('[aria-label="Waiting on"]')?.textContent).toContain("Check case status")
+})
+
+it("keeps project destinations and lists reachable, counting decisions, not updates or waiting", () => {
+  const el = show({ feed: [reply, waiting, { ...reply, id: "news", bundle: true }, { ...reply, id: "deck", kind: "promised" }] }, true)
+  const buttons = [...el.querySelectorAll('nav[aria-label="Sections"] button')]
+  expect(buttons.map(b => b.getAttribute("aria-label"))).toEqual(["Home", "Chat", "Code", "Notes & Memory", "Calendar", "Bots", "Contacts", "Tasks", "Inbox", "Activity", "Devices", "Settings"])
+  expect(buttons.filter(b => b.hasAttribute("data-decisions")).map(b => b.getAttribute("data-decisions"))).toEqual(["1"])
+})

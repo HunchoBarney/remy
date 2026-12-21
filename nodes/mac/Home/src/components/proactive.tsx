@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { toast } from "sonner"
 import { Ellipsis, Mail, ThumbsDown, X } from "lucide-react"
@@ -219,17 +219,19 @@ export function ScanStatus() {
 }
 
 /** What Remy noticed or offers; each row or card opens its evidence. Every offer is reachable: the header counts them and Show more opens the rest. */
-export function Proactive({ limit = 3, cards, onChat }: { limit?: number; cards?: boolean; onChat: () => void }) {
+export function Proactive({ limit = 3, cards, onChat, ready }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode }) {
   const { suggestions, proactive } = useRemyState()
   const [all, setAll] = useState(false)
-  const sourced = suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || originOf(s))
-  if ((proactive && !proactive.on) || !sourced.length) return null
+  const sourced = proactive && !proactive.on ? [] : suggestions.filter((s) => s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || originOf(s))
+  if (!sourced.length && !ready) return null
   const shown = all ? sourced : sourced.slice(0, limit)
   return (
     <Section
-      title="From Remy"
-      action={sourced.length > 0 ? <span className="text-small text-muted-foreground tabular" aria-label={`${sourced.length} from Remy`}>{sourced.length}</span> : undefined}
+      title={ready === undefined ? "From Remy" : "Ready"}
+      className={!sourced.length ? "day-optional" : undefined}
+      action={ready === undefined && sourced.length > 0 ? <span className="text-small text-muted-foreground tabular" aria-label={`${sourced.length} from Remy`}>{sourced.length}</span> : undefined}
     >
+      {ready && <div data-live className="day-slot">{ready}</div>}
       <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (

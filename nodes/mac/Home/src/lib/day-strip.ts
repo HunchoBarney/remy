@@ -19,16 +19,21 @@ export type Departure = { at: number; title: string; travel?: string }
 export function dayWindow(events: CalEvent[], travel: Record<string, Travel>, now: number) {
   let departure: Departure | undefined
   let until = Infinity
+  let commitment: string | undefined
   for (const event of events) {
     if (event.all_day || event.end <= now) continue
     const leave = leaveFor(event, travel[event.id], now)
-    until = Math.min(until, leave?.at ?? event.start)
+    const at = leave?.at ?? event.start
+    if (at < until) {
+      until = at
+      commitment = leave ? `you leave for ${event.title}` : event.title
+    }
     if (leave && leave.at > now && (!departure || leave.at < departure.at)) {
       departure = { at: leave.at, title: event.title, travel: leave.travel }
     }
   }
   const minutes = Math.ceil((until - now) / 60_000)
-  return { departure, minutes: Number.isFinite(minutes) && minutes > 0 ? minutes : undefined }
+  return Number.isFinite(minutes) && minutes > 0 ? { departure, minutes, until: commitment } : { departure }
 }
 
 export function departureHour(hours: Weather["hours"], leave: number) {

@@ -631,7 +631,10 @@ export class MockBrain implements Bridge {
     this.mailScene = Boolean(mailScene)
     this.travelProfileAsked = false
     this.data = seed(clock())
-    if (import.meta.env.MODE === "day-strip") dayScene(this.data, clock())
+    if (import.meta.env.MODE === "day-strip") {
+      dayScene(this.data, clock())
+      this.drafted = new Set(this.data.feed.filter(item => item.draft).map(item => item.id))
+    }
     this.calendarDelete = undefined
     this.devices = homeDevices()
     this.states = homeStates()

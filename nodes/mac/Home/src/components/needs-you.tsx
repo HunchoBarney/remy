@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useState } from "react"
+import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import NumberFlow from "@number-flow/react"
@@ -101,9 +101,10 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
   )
 }
 
-function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+export function FeedRow({ item, app, stream }: { item: FeedItem; app?: ConnectedApp; stream?: boolean }) {
   const client = useClient()
-  const { errors } = useRemyState()
+  const { errors, replyEdits } = useRemyState()
+  const draft = stream && draftable(item) && !item.maybe_sent && (replyEdits[item.id] ?? item.draft)?.trim()
   const target = `feed-${item.id}`
   const main = primary[item.kind]
   const name = app?.name ?? item.app
@@ -118,7 +119,8 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
         <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
-        {item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
+        {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
+          item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item)) && (
@@ -131,7 +133,7 @@ function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
               className="rounded-full px-2.5"
               onClick={() => act(client, item, main)}
             >
-              {main.label}
+              {draft || (stream && item.kind === "waiting") ? "Review" : main.label}
             </Button>
           )}
         </RowActions>
@@ -326,25 +328,27 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
-export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean }) {
+export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }) {
   const client = useClient()
-  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused } = useRemyState()
+  const { feed, apps, confirms, loaded, partial, connection, errors, writing, replyEdits, paused, stale } = useRemyState()
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
-  const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite")).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+  const ranked = feed.filter((f) => full || (f.kind !== "due" && f.kind !== "invite" && !(stream && theirs(f)))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
   const waiting = ranked.filter(theirs)
   const items = tab === "waiting" && waiting.length ? waiting : ranked.filter((f) => !theirs(f))
   const bundle = items.filter((f) => f.bundle)
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, more ? main.length : limit)
-  const count = ranked.filter((f) => !theirs(f)).length + confirms.length
+  const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length + confirms.length
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = Boolean(onConnect) && empty && !loaded.apps
   const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
-  const unasked = top.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
+  const current = stale.feed === undefined && stale.apps === undefined
+  const candidates = !current ? [] : stream ? main.slice(0, Math.min(2, limit)) : top
+  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !asked.has(i.id)).map((i) => i.id)
   useEffect(() => {
     if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
     unasked.forEach((id) => asked.add(id))
@@ -352,36 +356,40 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, connection, writing["auto-drafts"], unasked.join()])
   const draftAll = () => {
-    if (review || !drafts.length) return
+    if (!current || review || !drafts.length) return
     const batch = drafts.slice(0, DRAFT_BATCH)
     setReview(batch.map((i) => i.id))
     const missing = batch.filter((i) => !i.draft && replyEdits[i.id] === undefined).map((i) => i.id)
     if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
   }
-  useTriageKeys(Boolean(cards || onSeeAll))
+  useTriageKeys(current && Boolean(cards || onSeeAll))
   useEffect(() => {
     const open = () => draftAll()
     window.addEventListener("remy:draft-all", open)
     return () => window.removeEventListener("remy:draft-all", open)
   })
   const enter = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: spring, className: "overflow-hidden" } as const
+  if (stream && empty && (loaded.feed || connection === "offline" || errors["load-feed"])) {
+    return decisions ? <Section title={title} className="day-optional"><div data-live className="day-slot">{decisions}</div></Section> : null
+  }
   return (
     <Section
       title={title}
       action={
         <span className="flex flex-wrap items-center gap-2 text-small text-muted-foreground">
-          {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>Draft {Math.min(DRAFT_BATCH, drafts.length)} replies</Button>}
+          {tab === "you" && drafts.length > 1 && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
           {loaded.feed && waiting.length > 0 ? (
             <ToggleGroup type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
               <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
               <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
-          ) : loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
           {onSeeAll && <Button size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
       }
     >
       <div className="space-y-2">
+        {decisions && <div data-live className="day-slot">{decisions}</div>}
         {tab === "you" && (
           <AnimatePresence initial={false} mode="popLayout">
             {confirms.map((c) => (
@@ -418,7 +426,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             <AnimatePresence initial={false}>
               {rows.map((item) => (
                 <motion.div layout key={item.id} data-item={item.id} {...enter}>
-                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} />}
+                  {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} stream={stream} />}
                 </motion.div>
               ))}
             </AnimatePresence>
@@ -430,7 +438,7 @@ export function NeedsYou({ title = "Needs you", limit = 5, onSeeAll, onConnect, 
             )}
           </div>
         )}
-        {connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
+        {!stream && connection !== "offline" && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed()} />}
         {connection !== "offline" && checkingApps && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
         {full && partial.length > 0 && (
           <div className="space-y-1 pt-1">

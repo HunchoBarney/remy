@@ -1,19 +1,27 @@
-import type { AgendaItem, CalEvent, Confirm, ConnectedApp, FeedItem, Place, Run, Turn, Weather } from "./types"
+import type { AgendaItem, CalEvent, Confirm, ConnectedApp, FeedItem, Place, Run, Suggestion, Turn, Weather } from "./types"
+import { mockMailOffers } from "./mock-mail"
 
-export function dayScene(data: { place: Place; apps: ConnectedApp[]; events: CalEvent[]; agenda: AgendaItem[]; runs: Run[]; confirms: Confirm[]; turns: Turn[]; feed: FeedItem[] }, now: number) {
+export function dayScene(data: { place: Place; apps: ConnectedApp[]; events: CalEvent[]; agenda: AgendaItem[]; runs: Run[]; confirms: Confirm[]; turns: Turn[]; feed: FeedItem[]; suggestions: Suggestion[] }, now: number) {
   const at = (h: number, m = 0) => new Date(now).setHours(h, m, 0, 0)
   data.place.source = "set"
   data.apps = data.apps.filter((app) => app.status === "connected")
   data.turns = []
   data.confirms = []
   data.runs = data.runs.filter((r) => r.id !== "run-nopa")
+  data.suggestions = mockMailOffers("meeting", now)
+  const review = data.events.find(e => e.id === "design-review")
+  if (review) review.title = "Design review"
   const today = data.events.filter((e) => e.id === "design-review" || (e.start >= at(0) && e.end < now))
   today.push({ id: "mac:climb", calendar: "mac:home", title: "Climbing", start: at(18, 30), end: at(20), leave_by: at(18, 5), travel: "20 min drive", place: "Mission Cliffs" })
   data.events = [...today, ...data.events.filter((e) => e.start >= at(24) || e.end <= at(0))]
   data.agenda = today.map((e) => ({ id: e.id, kind: "event", calendar: e.calendar, title: e.title, at: e.start, end: e.end, place: e.place, link: e.link }))
   data.feed.unshift({
     id: "gmail:dinner", app: "gmail", kind: "reply", from: { name: "Maya" }, rank: 0, at: at(13, 35),
-    title: "Nopa for two at 7 PM?", snippet: "Climbing ends at 8. Shall we try for 8:30 instead?",
+    title: "Nopa for two at 7 PM?", draft: "Climbing ends at 8. Can we try 8:30 instead?",
+  })
+  data.feed.push({
+    id: "gmail:support", app: "gmail", kind: "waiting", from: { name: "Support" }, rank: 0, at: now - 23 * 86_400_000,
+    title: "I still can’t sign in", snippet: "Case 4931 · Ask for an update on the login loop.",
   })
 }
 
