@@ -121,7 +121,7 @@ export function Engine({ state, refresh, busy, connect, disconnect, signingIn, w
           <p className="text-muted-foreground">Check usage and extra credits in ChatGPT. Prompts, files and tool output go to OpenAI.</p>
         </>}
         <div className="flex justify-between" aria-disabled>Claude Code <span>{engines[state.claude]}</span></div>
-        <p className="text-muted-foreground">Official terminal not connected</p>
+        {state.claude !== "ready" && <p className="text-muted-foreground">Official terminal not connected</p>}
       </PopoverContent>
     </Popover>
   )

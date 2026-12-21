@@ -487,6 +487,18 @@ describe("Code workspace", () => {
     expect(v.el.textContent).not.toContain("Open in Claude")
   })
 
+  it("says why Open in Claude is unavailable where a pointer can reach it, and the Engine menu agrees with Claude's state", async () => {
+    const v = mount({ claude: "unavailable" }, { openInClaude: true })
+    const open = v.button("Open in Claude")
+    expect(open.disabled).toBe(true)
+    expect(open.closest("[title]")?.getAttribute("title")).toBe("Claude Code isn’t connected on this Mac")
+    expect(open.closest("[title]")).not.toBe(open)
+    await v.click("Engine")
+    expect(document.body.textContent).toContain("Official terminal not connected")
+    act(() => v.push({ claude: "ready" }))
+    expect(document.body.textContent).not.toContain("Official terminal not connected")
+  })
+
   it("keeps ChatGPT connected while a task runs", async () => {
     const v = mount({ threads: [{ ...thread, status: "running" }], codexAccount: "ChatGPT Plus" })
     await v.click("Engine")
