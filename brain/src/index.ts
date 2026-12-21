@@ -3349,6 +3349,7 @@ export class Home extends DurableObject<Env> {
       case "mail.outbox.clear":
       case "mail.draft.save":
       case "mail.draft.discard":
+      case "mail.upload":
       case "mail.help":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
