@@ -73,7 +73,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | Brain sends | Meaning |
 |---|---|
 | `runner.ready {runner, commands, acked}` | Answers `runner.hello` |
-| `runner.command {command}` | `start`, `message`, `answer` or `stop` |
+| `runner.command {command}` | `start`, `message`, `answer`, `stop` or `close` |
 | `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
 | `runner.ask` | Send `runner.hello` again |
 | `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now |
@@ -87,6 +87,8 @@ What a runner must do:
 5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it.
 6. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
 
+7. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
+
 What the brain does:
 
 - Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
@@ -97,6 +99,7 @@ What the brain does:
 - He can start and continue coding on the device with no connection. That run arrives later as `runner.begin` with `by: "me"`, in a new thread or one that runs on that device. Work the brain has queued in the same thread waits until it ends. What he types to a run that is going comes as a `message` report with `from: "me"`.
 - Any other run the device begins must be in that device's own work, at most 3 levels deep, never gets more `access` than its parent, and can't join a thread where another device is at work. Otherwise it gets a `stop`.
 - `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
+- `project.repos` on a `start` carries each repository's `setup` and `checks`: commands to run in a new copy before the work, and to know that it is right.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 
 ## Agents on the Brain
@@ -124,7 +127,7 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 - **Results come back by themselves.** When a helper ends, its last message and results reach the agent that started it, also after a restart. The agent isn't finished while a helper works. Chat doesn't wait: it says what it started.
 - **Limits.** Three levels deep, 24 going and 200 started for one piece of work.
 - **Reach.** An agent without `app` sees and steers only its own threads and the work it is part of, with what waits for him there. It reads issues only with `issues`, and other bots without their instructions. Writing to finished work starts it again, so the same rules hold as for `start_work`. No bot can start Remy. `agents` lets a bot start another bot, which works with its own tools and connections. Read-only work starts only read-only work.
-- **What needs his yes.** Creating a bot, changing one beyond pausing it or its picture, and every delete. In Chat that yes is a tap, never words. No tool answers a request.
+- **What needs his yes.** Creating a bot, changing one beyond pausing it or its picture, commands a project will run on his computer, and every delete. In Chat that yes is a tap, never words. No tool answers a request.
 - **Stop everything**, said in Chat, stops the work in every thread too.
 - **Issues.** One run at a time works on an issue, and only once nothing blocks it. `todo` becomes `in_progress` when work starts. An open pull request makes it `in_review`; it is `done` when none is open or a draft and one was merged. When an issue closes, those it blocked become `ready`.
 - **A `mail` link** hands that conversation to whoever works on the issue, whatever their connections. So an agent that can't use every connection can't link an email that isn't linked where it already is, or start on an issue that has one.
