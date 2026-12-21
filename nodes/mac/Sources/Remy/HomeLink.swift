@@ -107,7 +107,7 @@ final class HomeLink {
     /// Home's Working on: each request's run from the moment it's asked, with
     /// the brain's step, stage and changes and the Mac's latest screenshot of
     /// what Remy is driving. The newest 12 are kept for a window that opens later.
-    private var runs: [String: [String: Any]] = [:]
+    private(set) var runs: [String: [String: Any]] = [:]
     private var runOrder: [String] = []
     private var lastFrame = ContinuousClock.now - .seconds(2)
 
@@ -148,11 +148,14 @@ final class HomeLink {
     }
 
     /// Makes every saved Home unusable, durably and before anything else, then
-    /// clears the open page and purges the stored copy.
+    /// clears the open page and purges the stored copy. Its runs and their
+    /// screenshots go too, so a page opened later never replays them.
     func forgetSavedHome() {
         defaults.removeObject(forKey: Self.savedHomeKeyName)
         defaults.removeObject(forKey: Self.savedHomeAccountName)
         defaults.removeObject(forKey: Self.savedHomeSignInName)
+        runs = [:]
+        runOrder = []
         window.forgetSavedHome()
     }
 
@@ -634,8 +637,6 @@ final class HomeLink {
         made = []
         activity = []
         window.send(["type": "activity", "items": activity])
-        runs = [:]
-        runOrder = []
         typed = [:]
         asked = [:]
         question = nil
