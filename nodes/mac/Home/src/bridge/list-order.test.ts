@@ -123,6 +123,28 @@ it("doesn't mix a saved Mac half or an obsolete list reply into the next Home", 
   expect(read("suggestions.get")).not.toBe(oldSuggestions)
 })
 
+it("reloads devices at sign-in without carrying over link permission, code or reads", () => {
+  const { client, read, receive, sent } = open()
+  receive({ type: "features", types: ["devices.link"] })
+  client.linkDevice()
+  const previous = read("devices.list")
+  const link = read("devices.link")
+  receive({ type: "snapshot.clear" })
+  receive({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
+  receive({ type: "devices", id: previous, devices: [] })
+  receive({ type: "devices.link", id: link, code: "ABC123", url: "https://example.invalid/mock" })
+  expect(client.state.devices).toBeNull()
+  expect(client.state.deviceCode).toBeNull()
+  client.linkDevice()
+  expect(sent.filter((m) => m.type === "devices.link")).toHaveLength(1)
+  expect(read("devices.list")).not.toBe(previous)
+  receive({ type: "devices", id: read("devices.list"), devices: [] })
+  expect(client.state.devices).toEqual([])
+  receive({ type: "features", types: ["devices.link"] })
+  client.linkDevice()
+  expect(read("devices.link")).not.toBe(link)
+})
+
 it("doesn't retire a full read on a receipt or a partial push", () => {
   const { client, read, receive } = open()
   const feed = read("feed.get")

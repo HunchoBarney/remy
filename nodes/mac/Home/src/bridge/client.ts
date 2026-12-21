@@ -897,6 +897,7 @@ export class RemyClient {
         this.loadHistory()
         this.loadMemory()
         this.loadApps()
+        this.loadDevices()
         this.refreshCalendar()
         this.refreshTasks()
         this.refreshSuggestions()
