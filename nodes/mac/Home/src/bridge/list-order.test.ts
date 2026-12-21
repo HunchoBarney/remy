@@ -362,11 +362,56 @@ it("never routes an old confirmation error to Chat after reset", () => {
     client.answerConfirm(id, false)
   }
   decline("abc")
+  vi.advanceTimersByTime(16_000)
+  decline("pending")
   receive({ type: "snapshot.clear" })
   receive({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
   receive({ type: "error", id: "abc", error: "confirmation_changed" })
+  receive({ type: "error", id: "pending", error: "confirmation_changed" })
   expect(client.state.errors).toEqual({})
   decline("current")
   receive({ type: "error", id: "current", error: "Check again" })
   expect(client.state.errors).toEqual({ "confirm-current": "Check again" })
+})
+
+const run = { type: "run", title: "Review changes", app: "Mail", device: "Mac", state: "running" } as const
+
+it("accepts a current Home's run replay on a new page even when the old page switched Homes", async () => {
+  const first = open()
+  first.receive({ type: "snapshot.clear" })
+  first.receive({ type: "settings", settings: { epoch: "next", account_key: "b", apps: [], hotkey: "" } })
+  const submitting = first.client.submitDraft("Review changes")
+  const id = first.read("request")
+  first.receive({ type: "ok", id })
+  await submitting
+  first.client.dispose()
+  const next = open()
+  next.receive({ ...run, id })
+  expect(next.client.state.runs).toMatchObject([{ id, state: "running" }])
+  next.receive({ ...run, id, state: "done" })
+  expect(next.client.state.runs).toMatchObject([{ id, state: "done" }])
+})
+
+it("doesn't treat a native UUID as a generation or retain a prior run or frame", () => {
+  const { client, receive } = open()
+  const id = "home-12345678-ABCD-4111-8333-001122334455"
+  receive({ ...run, id, frame: "old-frame" })
+  expect(client.state.runs).toMatchObject([{ id }])
+  receive({ type: "snapshot.clear" })
+  expect(client.state.runs).toEqual([])
+  receive({ ...run, id, state: "done" })
+  expect(client.state.runs).toEqual([])
+})
+
+it("drops a retired page-local request's run even if the first update comes after reset", () => {
+  const { client, receive, read } = open()
+  client.ask("Review changes")
+  const id = read("request")
+  receive({ ...run, id })
+  client.ask("Another run")
+  const late = read("request")
+  receive({ type: "snapshot.clear" })
+  receive({ ...run, id, state: "stopped" })
+  receive({ ...run, id: late })
+  expect(client.state.runs).toEqual([])
 })

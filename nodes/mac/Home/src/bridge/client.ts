@@ -145,7 +145,7 @@ let seq = 0
 /** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
-const HOME_SCOPED = /^(request$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel)\.)/
+const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run)\.)/
 
 const CONNECT_MS = 5_000
 /** How often, at most, the Home on screen is saved for the next open. */
@@ -183,6 +183,7 @@ export class RemyClient {
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
   private retiredConfirms = new Set<string>()
+  private retiredRuns = new Set<string>()
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
@@ -335,6 +336,11 @@ export class RemyClient {
     this.search = undefined
     this.beginComposerDraftEdit()
     this.travelAsked.clear()
+    for (const { id } of this.state.confirms) this.retiredConfirms.add(id)
+    for (const { id } of this.state.runs) this.retiredRuns.add(id)
+    this.reviewRequests.clear()
+    this.reviewReceipts.clear()
+    this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
     this.cancelReads("load-memory", "memory-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
@@ -352,7 +358,7 @@ export class RemyClient {
     this.sentReplies.clear()
     this.unsureReplies.clear()
     this.set({
-      homeGeneration: this.state.homeGeneration + 1, sent: {}, composerDraft: "", confirms: [],
+      homeGeneration: this.state.homeGeneration + 1, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {},
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], partial: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
@@ -863,8 +869,10 @@ export class RemyClient {
         return
       }
     }
-    const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-/)?.[1]
-    if (generation && Number(generation) !== this.state.homeGeneration) return
+    if (message.type === "run" && this.retiredRuns.has(message.id)) return
+    const replay = message.type === "run" && this.state.homeGeneration === 0
+    const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-ui-/)?.[1]
+    if (!replay && generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
       this.forgetSaved()
