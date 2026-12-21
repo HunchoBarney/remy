@@ -100,6 +100,26 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   )
 }
 
+export function StuckRunActions({ run, className }: { run: Run; className: string }) {
+  const client = useClient()
+  const { writing, errors } = useRemyState()
+  const target = `run-${run.id}`
+  const retry = `retry-run-${run.id}`
+  return (
+    <>
+      <div className={cn("mt-2 flex flex-wrap gap-1.5", className)}>
+        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
+        <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" disabled={writing[retry]} onClick={(event) => {
+          if (event.detail > 1) return
+          void client.write({ type: "request", via: "typed", text: `Try another way: ${run.title}`, receipt: true }, retry, "ok")
+        }}>Try another way</Button>
+        <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
+      </div>
+      <InlineError message={errors[retry]} onDismiss={() => client.clearError(retry)} />
+    </>
+  )
+}
+
 /** A live run, edged in its cursor's colour so the card and the cursor on the Mac read as one. Dense when four or more run at once: one line, a smaller thumbnail. */
 export function RunCard({ run, color, dense }: { run: Run; color: string; dense?: boolean }) {
   const client = useClient()
@@ -153,13 +173,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
         )}
       </div>
       {reason && <p className="mt-1 ml-[30px] line-clamp-3 text-[12px] text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
-      {stuck && (
-        <div className="mt-2 ml-[30px] flex flex-wrap gap-1.5">
-          <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
-          <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.ask(`Try another way: ${run.title}`)}>Try another way</Button>
-          <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
-        </div>
-      )}
+      {stuck && <StuckRunActions run={run} className="ml-[30px]" />}
       {running && !stuck && run.progress !== undefined && (
         <div className="mt-1.5 ml-[30px] h-[2px] overflow-hidden rounded-full bg-muted">
           <motion.div className="h-full origin-left rounded-full" style={{ background: color }} initial={false} animate={{ scaleX: run.progress }} transition={{ duration: 0.6, ease: [0.23, 1, 0.32, 1] }} />

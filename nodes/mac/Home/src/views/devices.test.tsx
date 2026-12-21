@@ -5,11 +5,12 @@ import { MotionConfig } from "motion/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound, TvSettings } from "@/bridge/types"
+import { RunCard } from "@/components/cards"
 import { TVSetup } from "@/components/tv-setup"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openDetail, useDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
-import { DevicesView } from "./devices"
+import { DevicesView, RunLine } from "./devices"
 import { SettingsView } from "./settings"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -45,10 +46,33 @@ function mount(view = <DevicesView />, initialTv?: TvSettings) {
     expect(button, `Missing ${label}: ${el.textContent}`).toBeDefined()
     act(() => { button!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })) })
   }
-  return { el, click, messages, push, settings, list: messages("devices.list")[0].id }
+  return { el, client, click, messages, push, settings, list: messages("devices.list")[0].id }
 }
 
 describe("Devices", () => {
+  it.each(["Home", "Devices"])("submits a stuck run retry once from %s, even across a fast receipt", (view) => {
+    const run = { id: "nopa", state: "running" as const, title: "Book a table", app: "Safari", device: "Mac", stuck: "Sign-in required" }
+    const { click, push, messages, el, client } = mount(view === "Home" ? <RunCard run={run} color="#507EEC" /> : <RunLine run={run} />)
+    const label = "Try another way"
+    click(label)
+    click(label, 2)
+    click(label, 0)
+    expect(messages("request")).toHaveLength(1)
+    const first = messages("request")[0]
+    expect(first).toMatchObject({ via: "typed", text: "Try another way: Book a table", receipt: true })
+    push({ type: "ok", id: first.id })
+    click(label, 2)
+    expect(messages("request")).toHaveLength(1)
+    click(label, 0)
+    expect(messages("request")).toHaveLength(2)
+    push({ type: "error", id: messages("request")[1].id, error: "Request refused" })
+    expect(el.textContent).toContain("Request refused")
+    click(label)
+    expect(messages("request")).toHaveLength(3)
+    expect(Object.values(client.state.errors)).not.toContain("Request refused")
+    expect(messages("stop")).toHaveLength(0)
+  })
+
   it.each(["Set up…", "Change…", "Forget TV…"])("does not activate %s under the second click of a fast enable", (label) => {
     function WithSetup() {
       const detail = useDetail()
