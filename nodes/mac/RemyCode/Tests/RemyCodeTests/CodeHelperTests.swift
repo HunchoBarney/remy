@@ -644,10 +644,11 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(spawned[0].calls("turn.start").count == 1)
     #expect(spawned.count == 2)
     #expect(spawned[1].calls("turn.start").count == 1)
+    spawned[0].event("auth", ["state": "signedOut"])
     spawned[0].exitIdle()
     spawned[1].event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
     _ = try await until(sessions) { $0.threads.first?.status == .completed }
-    #expect(await sessions.snapshot.codex == .ready)
+    #expect(await sessions.snapshot.codex == .ready, "a replaced helper no longer speaks for the sign-in")
     #expect(await sessions.close())
 }
 

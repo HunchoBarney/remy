@@ -31,10 +31,18 @@ public actor HelperLink {
         let (helper, hello) = try await task.value
         current = helper
         authSink.yield(hello.auth)
-        Task { [authSink] in
-            for await auth in helper.authUpdates { authSink.yield(auth) }
+        Task { [weak self] in
+            for await auth in helper.authUpdates {
+                guard let self else { return }
+                await self.relay(auth, from: helper)
+            }
         }
         return helper
+    }
+
+    /// Only the current helper speaks for the account's sign-in.
+    private func relay(_ auth: HelperAuth, from helper: CodeHelper) {
+        if current === helper { authSink.yield(auth) }
     }
 
     /// Confirmed when no helper is running, or the current one confirms its exit.
