@@ -1,5 +1,31 @@
 # Remy for Mac changelog
 
+## 0.2.0 — 2026-12-21
+
+Remy for Mac 0.2.0 is the first App v2 build: Remy opens as one app window for your day, your notes and your code. Hands-free voice and Mac control are off in this build.
+
+### What's new
+
+- Remy opens in one normal app window with a Dock icon. Hands-free listening and controlling your Mac stay off, so nothing acts on your screen unless you ask in the window. (#444; KAR-556)
+- **Home** opens where you left it and refreshes in place. Its Stream puts decisions waiting on you, your work and follow-ups in one line under the day strip. A slow or failed section shows **Retry** without blanking the rest. (#404, #431, #436, #450, #471, #473; KAR-521, KAR-525, KAR-541)
+- **Chat** keeps your reading position, and Ask Remy suggestions stay drafts until you send them. (#439)
+- **Notes & Memory**: write local Markdown notes in Remy, kept on this Mac beside the Memory graph of what Remy knows about you. (#446; KAR-557)
+- **Calendar** separates today from browsing other days. When you type an event in plain words, Remy shows exactly what it will add before adding it. (#441, #447, #411; KAR-552)
+- **Lists**: approvals, tasks without a date and search results stay reachable, and an Add that finishes after its timeout is counted once. (#442, #451; KAR-541, KAR-550)
+- **Bots and Contacts**: start a bot from a template for work you want done, see follow-ups that are still waiting for a reply, and keep the people you work with in Contacts. (#448, #460, #467; KAR-558)
+- **Connections**: Remy checks each app connection really works, shows reads it missed, and lets you remove one account at a time. First run has an Email step that scans Gmail and lets you pick what to watch. Mail shows useful updates and replies it isn't sure about for you to review. (#388, #435, #445, #449; KAR-439, KAR-544, KAR-376)
+- **Code**: open a folder in Code and Remy works on its own copy of it, so you review its changes before they reach your files. Connect ChatGPT in the Engine menu to run Codex through the helper bundled inside Remy. Its questions can only be declined, and the helper starts only when Code opens or work needs it, and exits by itself when idle. You can also run your own Claude Code in a terminal inside Code. Quit and sign-out wait for Code to confirm it stopped. (#443, #453, #455, #456, #457, #458, #461, #462, #464, #470, #472, #475, #476, #477, #478, #480, #481; KAR-555)
+- **Lighter in the background**: Home's motion pauses when its window is hidden, behind other windows or in the background, its background dither draws at 8 fps and rests after 30 s without input, and idle animations no longer wake the page. The helper for Code uses less memory. (#463, #465, #466, #468, #469, #474, #479, #481; JARA-397)
+
+### Known limits
+
+- Hands-free voice, “Hey Remy” and Mac control are off in this build and weren't the focus of its checks.
+- Bot schedules are off: bots run when you start them, not at a daily time.
+- WHOOP isn't connected in the app; its setup guide is for a personal, offline example only. (#418)
+- **Open in Claude** is off until a run's attribution to you can be verified. (#477)
+- Codex needs a ChatGPT sign-in, and Claude Code needs your own Claude Code installed.
+- This build isn't notarized. macOS asks you to confirm before opening it the first time.
+
 ## 0.1.8 — 2026-12-13
 
 ### What's new
