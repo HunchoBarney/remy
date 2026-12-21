@@ -18,14 +18,15 @@ function brain(t: TestContext, env: Record<string, unknown> = { MAIL_VIEW: "on" 
   const composio = new FakeComposio();
   const mine = composio.connect("ca_work", new FakeMailbox("kay@work.example"));
   t.mock.method(globalThis, "fetch", composio.fetch as typeof fetch);
-  const stored = new Map<string, unknown>();
+  const stored = new Map<string, unknown>([["homeName", "owner"]]);
   const sql = memorySql();
+  const alarms: number[] = [];
   const sockets: unknown[] = [];
   const work: Promise<unknown>[] = [];
   const directory = { idFromName: String, get: () => ({ callsTake: async (_home: string, _service: string, count: number) => ({ granted: count }), milestone: async () => {} }) };
   const ctx = {
     storage: {
-      sql, get: async (key: string) => structuredClone(stored.get(key)), setAlarm: async () => {},
+      sql, get: async (key: string) => structuredClone(stored.get(key)), setAlarm: async (at: number) => { alarms.push(at); },
       put: async (key: string, value: unknown) => { stored.set(key, structuredClone(value)); },
       delete: async (keys: string | string[]) => [keys].flat().filter((key) => stored.delete(key)).length,
     },
@@ -46,7 +47,7 @@ function brain(t: TestContext, env: Record<string, unknown> = { MAIL_VIEW: "on" 
     while (work.length) await work.shift();
     return sent.slice(from);
   };
-  return { composio, mine, say, stored, ws, sleep: () => { instance = wake(); }, inside: () => instance as any };
+  return { composio, mine, say, stored, ws, sql, sent, alarms, settle: async () => { while (work.length) await work.shift(); }, sleep: () => { instance = wake(); }, inside: () => instance as any };
 }
 
 test("with MAIL_VIEW unset the brain neither offers Mail nor reads any", async (t) => {
@@ -100,4 +101,45 @@ test("reading mail fast doesn't use up the allowance Home's other requests share
   mine.add({ id: "a", from: "a@b.example" });
   for (let i = 0; i < 100; i++) assert.equal((await say({ type: "mail.thread", id: String(i), account: work, thread: "a" }))[0].type, "mail.thread");
   assert.notEqual((await say({ type: "feed.mutes", id: "after" }))[0].type, "error");
+});
+
+const letter = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+
+test("a message he sent still goes out, once, when the brain is restarted before Undo ran out", async (t) => {
+  const { composio, say, sleep, inside, sent, alarms, settle } = brain(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 21) });
+  const [held] = (await say({ type: "mail.send", id: "1", compose: letter })).filter((answer) => answer.id === "1");
+  assert.equal(held.items[0].state, "held");
+  assert.ok(alarms.includes(held.items[0].due), "the alarm is set for when Undo runs out");
+  sleep();
+  t.mock.timers.setTime(held.items[0].due + 1);
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+  assert.equal(sent.at(-1).items[0].state, "sent");
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+test("sending, changing and drafting need a device that proved its key; reading and seeing the outbox don't", async (t) => {
+  const { composio, mine, say } = brain(t, { MAIL_VIEW: "on", DEVICE_KEYS: "required" });
+  mine.add({ id: "a", from: "a@b.example" });
+  for (const message of [{ type: "mail.send", compose: letter }, { type: "mail.change", account: work, threads: ["a"], change: "trash" }, { type: "mail.draft.save", compose: letter },
+    { type: "mail.draft.discard", account: work, draft: "r-1" }, { type: "mail.unsend", key: letter.key }, { type: "mail.outbox.clear", key: letter.key }]) {
+    assert.deepEqual(await say({ id: "1", ...message }), [{ type: "error", id: "1", error: "device_key_required" }], message.type);
+  }
+  assert.equal(composio.calls.length, 0);
+  assert.equal((await say({ type: "mail.thread", id: "2", account: work, thread: "a" }))[0].type, "mail.thread");
+  assert.deepEqual((await say({ type: "mail.outbox", id: "3" }))[0].items, []);
+});
+
+test("disconnecting the mailbox deletes the words waiting in its outbox and sends nothing", async (t) => {
+  const { composio, say, inside, sql, settle } = brain(t);
+  await say({ type: "mail.send", id: "1", compose: letter, hold: 20 });
+  await inside().connectionRemoved("gmail", "ca_work");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+  assert.doesNotMatch(JSON.stringify(sql.exec("SELECT * FROM mail_outbox").toArray()), /Noon|priya|Lunch/);
 });

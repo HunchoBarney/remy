@@ -98,7 +98,7 @@ export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "uns
 /** A file ready to send: `key` is where Composio holds the bytes, which go there from the Mac and never through the brain. */
 export interface MailUpload { key: string; name: string; mime: string; size: number }
 export interface MailCompose {
-  /** Made by Home once per message, so sending the frame twice can't send the mail twice. */
+  /** Made by Home once per message, so sending the frame twice can't send the mail twice. A message he took back with Undo needs a new one; one that failed keeps its own. */
   key: string;
   account: string;
   to: string[];

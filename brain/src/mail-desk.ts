@@ -1,19 +1,27 @@
-import { type AccountRoute, ComposioError, connectionKey } from "./apps.ts";
+import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
 import { limitReply, transient } from "./keys.ts";
-import type { MailAnswer, MailFile, MailRequest, MailView } from "./mail-contract.ts";
+import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView } from "./mail-contract.ts";
+import { MailOutbox } from "./mail-outbox.ts";
 import { gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread } from "./mail-read.ts";
+import { changeOf, changeThread, composeOf, deliver, saveDraft, sentCopy } from "./mail-send.ts";
+import type { Sql } from "./memory.ts";
 
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
 const READ_MS = 20_000;
 const RETRY_MS = 600;
+/** Conversations one change covers, and how many Gmail is asked about at once. */
+const CHANGES_MAX = 100;
+const CHANGES_AT_ONCE = 5;
 /** How long the list of connected mailboxes is trusted; a connect, a removal or a refusal drops it at once. */
 const ROUTES_MS = 10 * 60_000;
 export const MAIL_ROUTES = "mailRoutes";
 
 export const MAIL_READS = ["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file"] as const;
 export type MailRead = Extract<MailRequest, { type: (typeof MAIL_READS)[number] }>;
-export const isMailRead = (message: { type: string }): message is MailRead => (MAIL_READS as readonly string[]).includes(message.type);
+/** Whether a message only looks. Everything else, and anything added later, needs a socket that proved its device key. */
+export const mailLooks = (message: { type: string }) => isMailRead(message) || message.type === "mail.outbox";
+const isMailRead = (message: { type: string }): message is MailRead => (MAIL_READS as readonly string[]).includes(message.type);
 
 interface Mailboxes {
   activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]>;
@@ -22,8 +30,15 @@ interface Mailboxes {
 export interface MailHost {
   apps(): Promise<Mailboxes | undefined>;
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
+  sql: Sql;
+  /** Shows every open Home what's in the outbox. */
+  push(items: MailOut[]): void;
+  /** Wake the brain by \`due\`, even if it sleeps before then. */
+  wake(due: number): void;
+  timeZone?(): Promise<string | undefined>;
   fetch?: typeof fetch;
   readMs?: number;
+  recheckMs?: number;
 }
 type Route = AccountRoute & { key: string };
 
@@ -53,13 +68,31 @@ function viewOf(view: unknown): MailView {
 
 /**
  * Gmail for the Mail view: every read goes to the mailbox it names and straight back to Home. It keeps which mailboxes
- * are connected, never what's in them.
+ * are connected and what he pressed Send on until Gmail has it, never what's in a mailbox.
  */
 export class MailDesk {
   private routes?: Promise<Route[]>;
   private revision = 0;
+  /** The Gmail draft each message he's writing was last saved as, so saves of one message follow each other. */
+  private readonly drafts = new Map<string, Promise<string>>();
+  readonly outbox: MailOutbox;
 
-  constructor(private readonly host: MailHost) {}
+  constructor(private readonly host: MailHost) {
+    this.outbox = new MailOutbox(host.sql, {
+      deliver: (mail) => this.deliver(mail),
+      sent: async (mail, since) => sentCopy(this.reader(await this.route(mail.account)), mail, since),
+      outcome: (error) => error instanceof Error && /^(?:UnconfirmedWrite|AppError)$/.test(error.name) ? "answered" : unknownOutcome(error) ? "unknown" : "refused",
+      reason: mailFailure,
+      changed: () => host.push(this.outbox.items()),
+      wake: (due) => host.wake(due),
+    }, undefined, host.recheckMs);
+  }
+
+  /** Gmail was disconnected, or one mailbox of it was: forget which there are, and send nothing more from it. */
+  async removed(key?: string): Promise<void> {
+    await this.forget();
+    for (const account of key ? [key] : new Set(this.outbox.items().map((item) => item.account))) this.outbox.drop(account);
+  }
 
   /** A mailbox was connected, removed or refused: ask again which there are, and hold back answers already on their way from one that's gone. */
   async forget(): Promise<void> {
@@ -83,14 +116,14 @@ export class MailDesk {
     return this.routes = reading;
   }
 
-  protected async route(key: unknown): Promise<Route> {
+  private async route(key: unknown): Promise<Route> {
     const found = (await this.accounts()).find((route) => route.key === key);
     if (!found) throw new Refusal("That mailbox isn't connected");
     return found;
   }
 
   /** A mailbox's reads, tried once more when Gmail was only busy; nothing it says is used once the mailbox is gone. */
-  protected reader(route: Route): MailRun {
+  private reader(route: Route): MailRun {
     const revision = this.revision;
     return async (tool, args, signal) => {
       const apps = await this.host.apps();
@@ -108,6 +141,39 @@ export class MailDesk {
     };
   }
 
+  /** One write to a mailbox, never tried again here: whoever asked decides what an unclear answer means. */
+  private writer(route: Route): MailRun {
+    return async (tool, args) => {
+      const apps = await this.host.apps();
+      if (!apps) throw new Refusal("Cloud apps aren't available");
+      return apps.execute(tool, args, undefined, { app: route.app, id: route.id });
+    };
+  }
+
+  private async deliver(mail: MailCompose): Promise<string | undefined> {
+    const run = this.writer(await this.route(mail.account));
+    const thread = await deliver(run, mail, await this.host.timeZone?.());
+    const saved = this.drafts.get(mail.key);
+    this.drafts.delete(mail.key);
+    const draft = await saved?.catch(() => undefined) ?? mail.draft;
+    if (draft) await run("GMAIL_DELETE_DRAFT", { draft_id: draft }).catch((error) => this.failed("mail.draft.discard", error));
+    return thread;
+  }
+
+  private saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
+    const earlier = this.drafts.get(mail.key);
+    const saving = (async () => {
+      const draft = await earlier?.catch(() => undefined) ?? mail.draft;
+      return saveDraft(run, { ...mail, draft }).catch((error) => {
+        if (!draft || !(error instanceof ComposioError) || error.status !== 404) throw error;
+        return saveDraft(run, { ...mail, draft: undefined });
+      });
+    })();
+    this.drafts.set(mail.key, saving);
+    if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
+    return saving;
+  }
+
   private async failed(type: string, error: unknown): Promise<string> {
     const reason = mailFailure(error);
     console.warn(JSON.stringify({ event: "mail_failed", type, error: error instanceof ComposioError ? error.summary : error instanceof Error ? error.name : "error" }));
@@ -118,7 +184,7 @@ export class MailDesk {
   async handle(message: MailRequest, send: (answer: MailAnswer | { type: "error"; id: string; error: string }) => void): Promise<void> {
     try {
       if (isMailRead(message)) await this.read(message, send);
-      else throw new Refusal("Mail can't do that yet");
+      else await this.write(message, send);
     } catch (error) {
       send({ type: "error", id: message.id, error: await this.failed(message.type, error) });
     }
@@ -163,6 +229,62 @@ export class MailDesk {
         const wanted = { id: file.id, name: typeof file.name === "string" ? file.name : "", mime: typeof file.mime === "string" ? file.mime.toLowerCase() : "" };
         return send({ type: "mail.file", id, ...await mailFile(run, message.message, wanted, message.inline === true, AbortSignal.timeout(this.host.readMs ?? READ_MS), this.host.fetch) });
       }
+    }
+  }
+  private async write(message: Exclude<MailRequest, MailRead>, send: (answer: MailAnswer) => void): Promise<void> {
+    const { id } = message;
+    const outbox = () => send({ type: "mail.outbox", id, items: this.outbox.items() });
+    switch (message.type) {
+      case "mail.change": {
+        const change = changeOf(message.change);
+        const threads = [...new Set(Array.isArray(message.threads) ? message.threads : [])];
+        if (!threads.length || threads.length > CHANGES_MAX || !threads.every(gmailId)) throw new Refusal(threads.length > CHANGES_MAX ? `Change up to ${CHANGES_MAX} at a time` : "Those conversations are gone");
+        const run = this.reader(await this.route(message.account));
+        const done: string[] = [];
+        const failed: { thread: string; error: string }[] = [];
+        const left = [...threads];
+        await Promise.all(Array.from({ length: CHANGES_AT_ONCE }, async () => {
+          for (let thread = left.shift(); thread; thread = left.shift()) {
+            try {
+              await changeThread(run, thread, change);
+              done.push(thread);
+            } catch (error) {
+              failed.push({ thread, error: await this.failed(message.type, error) });
+            }
+          }
+        }));
+        return send({ type: "mail.changed", id, done, failed });
+      }
+      case "mail.send": {
+        const mail = composeOf(message.compose);
+        await this.route(mail.account);
+        this.outbox.hold(mail, message.hold);
+        return outbox();
+      }
+      case "mail.unsend":
+        this.outbox.undo(String(message.key));
+        return outbox();
+      case "mail.outbox.clear":
+        this.outbox.clear(String(message.key));
+        return outbox();
+      case "mail.outbox":
+        return outbox();
+      case "mail.draft.save": {
+        const mail = composeOf(message.compose, true);
+        if (mail.forward) throw new Refusal("A forward can't be saved as a draft yet");
+        const run = this.writer(await this.route(mail.account));
+        if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
+        return send({ type: "mail.draft", id, draft: await this.saveDraft(run, mail) });
+      }
+      case "mail.draft.discard": {
+        if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
+        await this.writer(await this.route(message.account))("GMAIL_DELETE_DRAFT", { draft_id: message.draft }).catch((error) => {
+          if (!(error instanceof ComposioError) || error.status !== 404) throw error;
+        });
+        return send({ type: "ok", id });
+      }
+      default:
+        throw new Refusal("Mail can't do that yet");
     }
   }
 }
