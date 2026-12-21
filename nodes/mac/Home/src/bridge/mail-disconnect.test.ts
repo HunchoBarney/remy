@@ -42,6 +42,7 @@ it("drops disconnected subjects and contacts before a failed refresh, including 
   client.refreshFeed()
   const late = feed()
   push({ type: "apps", apps: [outlook] })
+  push({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps: [outlook] })
   visible(2)
   expect(client.state.replyEdits).toEqual({})
   push({ type: "error", id: detail, error: "That item has gone; refresh the feed." })
