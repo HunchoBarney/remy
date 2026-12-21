@@ -145,6 +145,7 @@ let seq = 0
 /** A list a message replaces, or the one Home already has when the message leaves it out, so a partial push never empties a list or breaks a .length. */
 const list = <T,>(next: T[] | undefined, kept: T[]) => (Array.isArray(next) ? next : kept)
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
+const HOME_SCOPED = /^(request$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel)\.)/
 
 const CONNECT_MS = 5_000
 /** How often, at most, the Home on screen is saved for the next open. */
@@ -331,11 +332,16 @@ export class RemyClient {
     this.historyUpdates = undefined
     this.deletedTurns.clear()
     this.search = undefined
+    this.beginComposerDraftEdit()
+    this.travelAsked.clear()
     this.macReads = {}
     this.requested.clear()
     this.cancelReads("load-memory", "memory-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
     for (const [id, target] of this.pending) {
-      if (id.startsWith("home-") || this.feedWrites.has(id) || target.startsWith(FEED_DETAIL_PREFIX)) this.pending.delete(id)
+      if (id.startsWith("home-") || this.feedWrites.has(id) || target.startsWith(FEED_DETAIL_PREFIX) || target.startsWith("confirm-")) {
+        this.pending.delete(id)
+        this.release(target)
+      }
     }
     this.feedDetailPreviews.clear()
     this.onFreshFeed.splice(0).forEach((run) => run(false))
@@ -343,14 +349,15 @@ export class RemyClient {
     this.sentReplies.clear()
     this.unsureReplies.clear()
     this.set({
-      homeGeneration: this.state.homeGeneration + 1,
+      homeGeneration: this.state.homeGeneration + 1, sent: {}, composerDraft: "", confirms: [],
+      catchups: {}, errands: {}, travel: {},
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], partial: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
     })
-    for (const [id, finish] of this.writes) if (this.feedWrites.has(id) || id.startsWith("write-home-")) finish()
+    for (const [id, finish] of this.writes) if (id.startsWith("write-home-") || id.startsWith("card-home-")) finish()
     this.feedWrites.clear()
   }
 
@@ -468,7 +475,7 @@ export class RemyClient {
       }))
     }
     if (this.heldForStale(message)) return Promise.resolve(undefined)
-    const scoped = message.type.startsWith("memory.") || message.type.startsWith("history.")
+    const scoped = HOME_SCOPED.test(message.type)
     const generation = this.state.homeGeneration
     const id = "write-" + (scoped ? `home-${generation}-` : "") + nextId()
     return new Promise((resolve) => {
@@ -482,7 +489,7 @@ export class RemyClient {
         clearTimeout(timer)
         this.writes.delete(id)
         this.requested.delete(id)
-        if ((reply === "feed" || scoped) && generation !== this.state.homeGeneration) {
+        if (scoped && generation !== this.state.homeGeneration) {
           this.release(target)
           return resolve(undefined)
         }
@@ -511,7 +518,7 @@ export class RemyClient {
 
   /** One of a card's adds or undos: resolves with the reply to exactly this message, from whichever half answered it, or undefined on timeout. */
   cardWrite(message: Extract<Write, { type: "calendar.create" | "tasks.create" | "undo" | "activity.undo" }>, timeout = ANSWER_MS): Promise<Inbound | undefined> {
-    const id = "card-" + nextId()
+    const id = `card-home-${this.state.homeGeneration}-${nextId()}`
     return new Promise((resolve) => {
       const finish = (response?: Inbound) => {
         clearTimeout(timer)
@@ -578,7 +585,7 @@ export class RemyClient {
   }
 
   send(message: Write, target?: string) {
-    const id = message.id ?? (/^(feed|history|memory)\./.test(message.type) ? `home-${this.state.homeGeneration}-${nextId()}` : nextId())
+    const id = message.id ?? (HOME_SCOPED.test(message.type) ? `home-${this.state.homeGeneration}-${nextId()}` : nextId())
     if (this.heldForStale(message)) return id
     if (message.type === "open") target = "open"
     if (target) {
@@ -846,7 +853,7 @@ export class RemyClient {
       this.pending.delete(message.id)
     }
     const id = "id" in message ? message.id : undefined
-    const generation = id?.match(/^(?:write-)?home-(\d+)-/)?.[1]
+    const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-/)?.[1]
     if (generation && Number(generation) !== this.state.homeGeneration) return
     const target = id ? this.pending.get(id) : undefined
     if (message.type === "snapshot.clear" || (message.type === "settings" && homeChanged(this.state.settings, message.settings))) {
