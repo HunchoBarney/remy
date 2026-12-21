@@ -254,8 +254,9 @@ export class PhoneCall {
       },
       ledger: {
         addLiveUsage: async (usage) => {
-          await this.bind();
+          const bound = await this.bind();
           const status = await ledger.addLiveUsage(usage);
+          if (!bound) return { ...status, capped: false };
           if (status.capped) this.finishTurn();
           return status;
         },
@@ -268,10 +269,16 @@ export class PhoneCall {
     }, state);
   }
 
-  /** Ties the slot to the session once, before any usage is reported against it. */
+  /**
+   * Ties the slot to the session before usage is reported against it, trying again at the next report if the ledger
+   * couldn't be reached. Until then the reserve counts on top of the usage, so a report's cap can't be trusted.
+   */
   private bind(): Promise<boolean> {
     const { slot, sessionID } = this.record;
-    return this.bound ??= retryBookkeeping(() => this.host.ledger.openLiveSession({ slot, sessionID: sessionID! }));
+    return this.bound ??= retryBookkeeping(() => this.host.ledger.openLiveSession({ slot, sessionID: sessionID! })).then((bound) => {
+      if (!bound) this.bound = undefined;
+      return bound;
+    });
   }
 
   /** Asks OpenAI to end the session and waits for its final usage; before the session starts, does so once it has. */

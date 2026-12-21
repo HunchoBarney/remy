@@ -642,6 +642,28 @@ describe("a live phone session", () => {
     expect(h.slots()).toEqual([]);
   });
 
+  it("isn't cut off by its own reserve when the ledger misses the session's start", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "12" });
+    h.failures.openLiveSession = 6;
+    await h.live();
+    const [{ cents: reserve }] = h.slots() as { cents: number }[];
+    await h.talk(1_000);
+    void h.usage(60);
+    await h.talk(1_000);
+    expect(h.failures.openLiveSession).toBe(0);
+    expect(h.cents()).toBe(5 + reserve);
+    expect(h.cents()).toBeGreaterThanOrEqual(12);
+    await h.talk(20_000);
+    expect(h.upstream.types()).not.toContain("session.close");
+    expect(h.client.closed).toBeUndefined();
+    await h.usage(72);
+    expect(h.slots()).toEqual([{ session_id: "live_phone", cents: 0 }]);
+    expect(h.cents()).toBe(6);
+    await h.closed(75);
+    expect(h.slots()).toEqual([]);
+    expect(h.cents()).toBe(6.25);
+  });
+
   it("closes a capped call that never stops talking after CAP_GRACE_SECONDS", async () => {
     const h = harness({ MEMBER_PLAN_LIVE_MINUTES: '{"standard":1}', CAP_GRACE_SECONDS: "20" });
     await h.live();
