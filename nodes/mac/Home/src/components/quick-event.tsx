@@ -8,34 +8,11 @@ import { Input } from "@/components/ui/input"
 import { useCalendar } from "@/components/calendar-provider"
 import { InlineError } from "@/components/inline-error"
 import { clock } from "@/lib/clock"
-import { pickCalendar, UNDO_MS } from "@/lib/card-apply"
+import { pickCalendar } from "@/lib/card-apply"
 import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
 import { getPeriodStart } from "@/lib/event-utils"
 import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
-import type { RemyClient } from "@/bridge/client"
-import type { NewEvent } from "@/bridge/types"
-
-const unconfirmed = new WeakMap<RemyClient, Map<string, { key: string; epoch?: string; expires: number }>>()
-
-function remoteAttempt(client: RemyClient, event: NewEvent) {
-  const epoch = client.state.settings?.epoch
-  let attempts = unconfirmed.get(client)
-  if (!attempts) {
-    attempts = new Map()
-    unconfirmed.set(client, attempts)
-  }
-  const now = clock()
-  for (const [id, attempt] of attempts) {
-    if (attempt.epoch !== epoch || attempt.expires <= now) attempts.delete(id)
-  }
-  const id = JSON.stringify([event.calendar, event.start, event.end, event.title.toLowerCase()])
-  const attempt = attempts.get(id) ?? {
-    key: `quick:${crypto.getRandomValues(new Uint32Array(4)).join("-")}`, epoch, expires: Math.min(event.start, now + UNDO_MS),
-  }
-  attempts.set(id, attempt)
-  return { key: attempt.key, confirmed: () => attempts.delete(id) }
-}
 
 export function QuickEvent() {
   const client = useClient()
@@ -96,9 +73,7 @@ function EventDraft({ close }: { close: () => void }) {
     if (!canSave || !current.ready || start <= clock() || client.state.writing["quick-event"] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
     const event = { title: parsed.title, calendar: calendar.id, start, end }
-    const attempt = calendar.source === "mac" || calendar.source === "remy" ? undefined : remoteAttempt(client, event)
-    const result = await client.write({ ...calendarAdd(event, epoch), key: attempt?.key }, "quick-event", "ok")
-    if (result?.made?.existing || result?.made?.verified === true) attempt?.confirmed()
+    const result = await client.write(calendarAdd(event, epoch), "quick-event", "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
     if (!result) {

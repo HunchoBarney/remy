@@ -153,15 +153,15 @@ it("disables confirmation when the calendar goes offline", async () => {
   expect(creates()).toHaveLength(0)
 })
 
-it("reuses a scoped remote key after a lost reply and never offers an unsupported Undo", async () => {
+it("retries a lost remote reply under the same manual claim and never offers an unsupported Undo", async () => {
   const { enter, confirm, creates, reply, refresh } = await open("googlecalendar:work")
   enter("Guitar lesson Friday at 3")
   act(() => confirm.click())
   await act(async () => vi.advanceTimersByTimeAsync(15_000))
   await refresh()
   act(() => confirm.click())
-  expect(creates()[0].key).toBeTruthy()
-  expect(creates()[1].key).toBe(creates()[0].key)
+  expect(creates()[0]).toMatchObject({ recheck: true, manual_key: expect.stringMatching(/^manual:/) })
+  expect(creates()[1]).toMatchObject({ recheck: true, manual_key: creates()[0].manual_key })
   await reply({ type: "ok", id: creates()[1].id, made: { verified: true, undo: false, activity: "cloud", request: creates()[1].id } })
   expect(vi.mocked(toast.success).mock.calls[0][1]?.action).toBeUndefined()
 })
@@ -176,8 +176,7 @@ it.each(["googlecalendar:work", "outlook:work"])("does not replay a confirmed %s
   next.enter("Guitar lesson Friday at 3")
   act(() => next.confirm.click())
   expect(creates()[1].event).toEqual(creates()[0].event)
-  expect(creates()[1].key).toBeTruthy()
-  expect(creates()[1].key).not.toBe(creates()[0].key)
+  expect(creates()[1].recheck).toBe(true)
   expect(creates()[1].manual_key).toBeTruthy()
   expect(creates()[1].manual_key).toBe(creates()[0].manual_key)
   await reply({ type: "ok", id: creates()[1].id, made: { verified: true, undo: true, activity: "first", request: creates()[0].id } })
@@ -245,7 +244,7 @@ it("preserves the chosen date, time and duration when correcting a title", async
   expect(creates()[0].event).toMatchObject({ title: "Guitar lesson", start: +new Date(2026, 5, 20, 16, 15), end: +new Date(2026, 5, 20, 17, 45) })
 })
 
-it("keeps the retry key after closing a pending draft, but not after changing accounts", async () => {
+it("keeps the manual claim after closing a pending draft and sends the new account's epoch", async () => {
   const { enter, confirm, creates, reply, refresh, draft } = await open("googlecalendar:work")
   const text = "Guitar lesson Friday at 3"
   enter(text)
@@ -256,7 +255,7 @@ it("keeps the retry key after closing a pending draft, but not after changing ac
   const retry = await draft()
   retry.enter(text)
   act(() => retry.confirm.click())
-  expect(creates()[1].key).toBe(creates()[0].key)
+  expect(creates()[1]).toMatchObject({ recheck: true, manual_key: creates()[0].manual_key })
   await reply({ type: "settings", settings: { epoch: "another", hotkey: "", apps: [] } })
   await reply({ type: "ok", id: creates()[1].id, made: { verified: false, undo: false, activity: "old" } })
   act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click())
@@ -264,5 +263,4 @@ it("keeps the retry key after closing a pending draft, but not after changing ac
   next.enter(text)
   act(() => next.confirm.click())
   expect(creates()[2].epoch).toBe("another")
-  expect(creates()[2].key).not.toBe(creates()[0].key)
 })
