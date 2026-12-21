@@ -18,6 +18,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     var startError: String?
     /// turn.start goes unanswered until `answerStart()`.
     var holdStart = false
+    /// thread.forget goes unanswered until `answerForget()`.
+    var holdForget = false
+    private var heldForget: Int?
     private var heldStart: Int?
     var signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
     private var exitedFlag = false
@@ -46,7 +49,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         case "turn.stop":
             if stopConfirms { event("turn.finished", ["turnId": params["turnId"]!, "outcome": "stopped"]) }
             reply(id, ["stopped": stopConfirms])
-        case "thread.forget": reply(id, ["forgotten": true])
+        case "thread.forget":
+            if holdForget { return lock.withLock { heldForget = id } }
+            reply(id, ["forgotten": true])
         case "auth.connect": reply(id, ["url": signInURL])
         case "auth.disconnect":
             event("auth", ["state": "signedOut"])
@@ -56,6 +61,11 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             if shutdownConfirms, exitsAfterShutdown { lock.withLock { exitedFlag = true } }
         default: error(id, "unsupported")
         }
+    }
+
+    func answerForget() {
+        guard let id = lock.withLock({ heldForget }) else { return }
+        reply(id, ["forgotten": true])
     }
 
     func answerStart() {
@@ -405,5 +415,50 @@ private actor OpenCopy {
     await open.set(nil)
     try await perform(sessions, ["type": "forget", "threadId": task.id])
     #expect(fake.calls("thread.forget").count == 1)
+    #expect(await sessions.close())
+}
+
+@Test func forgetAndOpenTerminalNeverOverlapOnOneThread() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let gate = AsyncStream<Void>.makeStream()
+    let presenting = AsyncStream<Void>.makeStream()
+    let open = OpenCopy()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    claude: .ready, pick: { trial.project }, confirm: { _ in true },
+                                    present: { copy in
+        presenting.continuation.yield()
+        for await _ in gate.stream { break }
+        await open.set(copy)
+    }, terminal: { (.ready, await open.copy) })
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    let idle = try await until(sessions) { $0.threads.first?.status == .completed }
+    let opening = Task { try await sessions.perform(request(["type": "openTerminal", "threadId": task.id], revision: idle.revision)) }
+    for await _ in presenting.stream { break }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "forget", "threadId": task.id], revision: idle.revision))
+    }
+    gate.continuation.yield()
+    _ = try await opening.value
+    #expect(fake.calls("thread.forget").isEmpty)
+    await open.set(nil)
+    fake.holdForget = true
+    let revision = await sessions.snapshot.revision
+    let forgetting = Task { try await sessions.perform(request(["type": "forget", "threadId": task.id], revision: revision)) }
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("thread.forget").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "openTerminal", "threadId": task.id], revision: revision))
+    }
+    fake.answerForget()
+    _ = try await forgetting.value
+    #expect(await sessions.snapshot.threads.isEmpty)
+    #expect(await open.copy == nil)
     #expect(await sessions.close())
 }

@@ -31,6 +31,8 @@ public actor CodeSessions {
     private let finish: @Sendable () async -> Bool
     /// Threads whose helper copy is being forgotten: no terminal opens on them meanwhile.
     private var forgetting: Set<String> = []
+    /// Threads whose copy is being verified and presented in the terminal: not forgotten or resumed meanwhile.
+    private var opening: Set<String> = []
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -196,15 +198,19 @@ public actor CodeSessions {
             snapshot.threads[i].diff = patch
             snapshot.threads[i].baseline = String(session.workspace.baseline.prefix(8))
         case .openTerminal(let id):
-            guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), let i = position(id), !snapshot.threads[i].status.active
+            guard reviews[id] == nil, turns[id] == nil, !forgetting.contains(id), !opening.contains(id), let i = position(id),
+                  !snapshot.threads[i].status.active
             else { throw CodeError.stale }
+            opening.insert(id)
+            defer { opening.remove(id) }
             guard let session = store.session(id), let project = store.project(session.folderId),
                   session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.copies.standardizedFileURL.path
             else { throw CodeError.folder }
             if session.status.active { throw CodeError.unconfirmed }
             do { try await Task.detached { try session.workspace.verify(for: project.folder) }.value }
             catch { throw CodeError.folder }
-            guard !closed, !kept, turns[id] == nil, let current = store.session(id), current.turnId == session.turnId
+            guard !closed, !kept, turns[id] == nil, !forgetting.contains(id), let current = store.session(id),
+                  current.turnId == session.turnId
             else { throw CodeError.stale }
             if current.status.active { throw CodeError.unconfirmed }
             do { try await present(session.workspace.root) }
@@ -235,9 +241,10 @@ public actor CodeSessions {
 
     /// A thread whose copy is open in the Claude terminal is neither resumed nor forgotten.
     private func refuseWhileOpen(_ id: String, revision: Int) async throws {
+        guard !opening.contains(id) else { throw CodeError.stale }
         guard let terminal, let copy = store.session(id)?.workspace.root else { return }
         let open = await terminal().workspace
-        guard !closed, !kept, revision == snapshot.revision else { throw CodeError.stale }
+        guard !closed, !kept, !opening.contains(id), revision == snapshot.revision else { throw CodeError.stale }
         if open?.standardizedFileURL.path == copy.standardizedFileURL.path {
             throw TerminalRefusal("Quit Claude Code on this thread first.")
         }
