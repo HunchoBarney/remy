@@ -50,4 +50,6 @@ The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and th
 
 With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on and the Mac asks for `core.v1`. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
 
+With `--core`, `rig.mac.runner = new Runner(rig.mac)` (`lib/runner.mjs`) makes the Mac a device that takes coding runs, before it connects.
+
 A request the model has no script for gets an answer that says so, so a missing script never looks like a Remy bug.

@@ -2,6 +2,7 @@ import type {
   Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, type CoreStore } from "./store.ts";
+import { untrusted } from "../untrusted.ts";
 
 export const REMY_AGENT = "remy";
 export const BRAIN_RUNNER = "brain";
@@ -139,17 +140,24 @@ export class Work {
     return started;
   }
 
+  /** What whoever works on `issue` needs to know. One from another app holds other people's words, which are data. */
+  brief(issue: Issue): string {
+    const words = `${issue.title}\n${this.store.body(issue.id)}`.trim();
+    return [`This work is for issue ${issue.id}:`, issue.source ? untrusted(issue.source.app, words) : words, issue.source?.url ?? "", issue.links.length ? `Linked: ${JSON.stringify(issue.links)}` : ""].filter(Boolean).join("\n");
+  }
+
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
     const thread = store.need("thread", run.thread);
     const agent = store.need("agent", run.agent);
     const project = thread.project ? store.get("project", thread.project) : undefined;
+    const issue = run.issue ? store.get("issue", run.issue) : undefined;
     this.order(store.set("run", run, { sent: true, reason: undefined }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
       project: project && { id: project.id, name: project.name, repos: project.repos }, folder: project?.folders.find((folder) => folder.runner === run.runner)?.folder,
-      ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, parent: run.parent,
+      ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
     });
   }
 
