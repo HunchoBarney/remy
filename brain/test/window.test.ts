@@ -68,6 +68,13 @@ test("deleting a turn or a conversation returns the exchanges to unlearn; a forg
   assert.deepEqual(transcript.page(), { turns: [], more: false });
 });
 
+test("a forget reaches words kept only in an answer's Markdown, such as a link's address", () => {
+  const transcript = new Transcript(memorySql());
+  const answered = transcript.add({ who: "remy", text: "Your profile", markdown: "[Your profile](https://example.com/alice)" });
+  transcript.add({ who: "remy", text: "Your list", markdown: "**Your list**" });
+  assert.deepEqual(transcript.removeMentioning(["Alice"]).turns.map((turn) => turn.id), [answered.id]);
+});
+
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
