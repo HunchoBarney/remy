@@ -370,6 +370,7 @@ public actor CodeHelper {
         sinks.removeAll()
         early.removeAll()
         if !(clean && gone) { authSink.yield(HelperAuth(state: .unavailable)) }
+        authSink.finish()
         return gone
     }
 }

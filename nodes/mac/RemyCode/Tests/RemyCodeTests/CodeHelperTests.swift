@@ -591,15 +591,23 @@ private actor OpenCopy {
 private final class Spawned: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [FakeHelper] = []
+    private var helpers: [Weak] = []
     var configure: (FakeHelper) -> Void = { _ in }
+    var released: Int { lock.withLock { helpers.filter { $0.helper == nil }.count } }
     var count: Int { lock.withLock { all.count } }
     subscript(index: Int) -> FakeHelper { lock.withLock { all[index] } }
     func make() -> CodeHelper {
         let fake = FakeHelper()
         configure(fake)
-        lock.withLock { all.append(fake) }
-        return CodeHelper(channel: fake)
+        let helper = CodeHelper(channel: fake)
+        lock.withLock {
+            all.append(fake)
+            helpers.append(Weak(helper: helper))
+        }
+        return helper
     }
+
+    private struct Weak { weak var helper: CodeHelper? }
 }
 
 private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
@@ -764,4 +772,22 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await sessions.close(), "an idle exit in progress is not an unconfirmed close")
     #expect(spawned[0].terminations == 0)
     #expect(spawned[0].calls("shutdown").isEmpty)
+}
+
+@Test func aHelperThatExitedIdleIsReleasedOnceReplaced() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    for round in 1...3 {
+        try await perform(sessions, ["type": "wake"])
+        _ = try await until(sessions) { $0.codex == .ready }
+        #expect(spawned.count == round)
+        spawned[round - 1].exitIdle()
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    try await perform(sessions, ["type": "wake"])
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(spawned.released == 3, "a replaced helper, its process handle and its descriptors are freed")
+    #expect(await sessions.close())
 }
