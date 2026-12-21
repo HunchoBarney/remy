@@ -331,6 +331,28 @@ final class CodeHostTests: XCTestCase {
         XCTAssertTrue(stopped)
         XCTAssertEqual(terminal.stops, 4)
     }
+
+    @MainActor func testAnUnstoppedTerminalKeepsCodeClosedUntilARetryStopsIt() async throws {
+        let (window, _, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let terminal = FakeTerminal()
+        window.codeHost.terminal = terminal
+        let first = UUID()
+        try window.codeHost.attach(to: WKWebView(), account: first)
+        terminal.refusals = 1
+        let refused = await window.codeHost.shutdown()
+        XCTAssertFalse(refused, "the terminal's Stop wasn't confirmed")
+        XCTAssertFalse(window.codeHost.installed, "the Code sessions themselves closed")
+        XCTAssertThrowsError(try window.codeHost.attach(to: WKWebView(), account: UUID()))
+        XCTAssertThrowsError(try window.codeHost.attach(to: WKWebView(), account: first),
+                             "nothing attaches while the terminal may still run in a copy")
+        let stopped = await window.codeHost.shutdown()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(terminal.stops, 2)
+        try window.codeHost.attach(to: WKWebView(), account: UUID())
+        let again = await window.codeHost.shutdown()
+        XCTAssertTrue(again)
+    }
 }
 
 @MainActor private final class Tally {
