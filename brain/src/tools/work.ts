@@ -34,7 +34,7 @@ function shown(value: unknown): string {
   return typeof value === "string" ? value : Array.isArray(value) ? value.map(shown).join(", ") : value && typeof value === "object" ? Object.entries(value).map(([key, part]) => `${key.replaceAll("_", " ")}: ${shown(part)}`).join(", ") : String(value ?? "none");
 }
 
-/** Whether `command` needs his yes: whatever can't be undone, and any bot's instructions or reach. */
+/** Whether `command` needs his yes: whatever can't be undone, any bot's instructions or reach, and commands that will run on his computer. */
 function question(core: Core, command: CoreCommand): Ask | undefined {
   const { store } = core;
   const action = { tool: REMY_CORE, arguments: command as unknown as Record<string, unknown> };
@@ -46,6 +46,13 @@ function question(core: Core, command: CoreCommand): Ask | undefined {
       return Object.keys(command.set).some((key) => key !== "paused" && key !== "avatar") ? { title: `Change the bot ${name}`, details: list(command.set), yes: "Change", action } : undefined;
     }
     case "agent.delete": return { title: `Delete the bot ${store.need("agent", command.agent).name}`, details: [], yes: "Delete", action };
+    case "project.create":
+    case "project.update": {
+      const { repos } = command.op === "project.create" ? command.project : command.set;
+      const runs = (repos ?? []).flatMap(({ repo, setup, checks = [] }) => [...(setup ? [{ label: `${repo}: setup`, value: setup }] : []), ...checks.map(({ name, command }) => ({ label: `${repo}: ${name}`, value: command }))]);
+      const name = command.op === "project.create" ? command.project.name : store.need("project", command.project).name;
+      return runs.length ? { title: `Run these commands on his computer for ${name}`, details: runs, yes: "Allow", action } : undefined;
+    }
     case "project.delete": return { title: `Delete the project ${store.need("project", command.project).name}`, details: [], yes: "Delete", action };
     case "issue.delete": return { title: `Delete ${command.issue}: ${store.need("issue", command.issue).title}`, details: [], yes: "Delete", action };
     case "thread.delete": return { title: `Delete the thread ${store.need("thread", command.thread).title}`, details: [], yes: "Delete", action };
