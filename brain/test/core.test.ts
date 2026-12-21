@@ -113,7 +113,12 @@ test("a run's states move the thread, needs him first, and a late report after t
   assert.equal(object("thread", thread).state, "running");
   const request = core.change((work) => work.ask({ kind: "approval", title: "Book the Ace for $210?", run: first.id })).value;
   assert.deepEqual([object("thread", thread).state, object("run", first.id).reason], ["needs_you", "Book the Ace for $210?"]);
+  for (let i = 0; i < 60; i++) core.change((work) => work.ask({ kind: "approval", title: `Later ${i}`, thread }));
+  const also = core.change((work) => work.ask({ kind: "approval", title: "And breakfast?", run: first.id })).value;
+  for (let i = 0; i < 60; i++) core.change((work) => work.ask({ kind: "approval", title: `Newer ${i}`, thread }));
   change({ op: "request.answer", request: request.id, yes: true });
+  assert.equal(object("run", first.id).state, "needs_you", "one question is still open");
+  change({ op: "request.answer", request: also.id, yes: false });
   assert.equal(object("run", first.id).state, "running");
   core.change((work) => work.moveRun(first.id, "done"));
   assert.equal(object("thread", thread).state, "queued");
@@ -143,6 +148,14 @@ test("Stop reaches every run underneath, ends what hasn't started and names what
   assert.equal(core.store.list("request").objects[0].state, "canceled");
   assert.throws(() => core.change((work) => work.ask({ kind: "approval", title: "Again?", run: grandchild })), /ended/);
   core.change((work) => work.moveRun(child, "stopped"));
+  const helper = core.change((work) => {
+    const lead = work.startRun(work.createThread({ title: "Lead" }).id);
+    const helper = work.startRun(work.createThread({ title: "Helper" }).id, { parent: lead.id });
+    for (const run of [lead, helper]) work.moveRun(run.id, "running");
+    work.moveRun(lead.id, "done");
+    return { helper: helper.id, thread: lead.thread };
+  }).value;
+  assert.deepEqual(change({ op: "run.stop", thread: helper.thread }).unconfirmed, [helper.helper], "a finished lead's helpers stop with its thread");
   assert.equal(object("run", child).stopping, undefined);
   assert.equal(object("run", lead.id).stopping, true);
 });
@@ -174,7 +187,9 @@ test("issues become ready when the last thing blocking them closes, and can't wa
   assert.equal(object("issue", screen).ready, false, "reopening a blocker holds it again");
   assert.equal(refused({ op: "issue.update", issue: api, set: { blocked_by: [screen] } }).code, "invalid");
   assert.equal(refused({ op: "issue.update", issue: api, set: { parent: api } }).code, "invalid");
+  const about = change({ op: "thread.create", title: "About it", issue: api }).made!;
   change({ op: "issue.delete", issue: api });
+  assert.equal(object("thread", about).issue, undefined);
   assert.deepEqual([object("issue", screen).blocked_by, object("issue", screen).ready], [[store], true]);
 });
 
@@ -295,7 +310,7 @@ function homeHarness(env: Record<string, unknown>, capabilities: string[], extra
   } as never, { DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) }, ...env } as never);
   const tables = () => data.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'core_%'").toArray().length;
   const say = async (message: object) => { await home.webSocketMessage(ws as never, JSON.stringify(message)); };
-  return { sent, say, tables, hello: () => say({ type: "hello", device: "mac", tools: [], appOnly: true, capabilities }), logs: () => attachment.coreLogs };
+  return { home, sent, say, tables, hello: () => say({ type: "hello", device: "mac", tools: [], appOnly: true, capabilities }), logs: () => attachment.coreLogs };
 }
 
 test("0.2.0 never sees the core: not offered, not answered, no frames and no tables", async () => {
@@ -328,9 +343,11 @@ test("a client that negotiates the core opens, changes and watches over its sock
 });
 
 test("a device that must prove its key can't use the core without it", async () => {
-  const { hello, say, sent, tables } = homeHarness({ CORE: "on", DEVICE_KEYS: "approvals" }, ["core.v1"]);
+  const { home, hello, say, sent, tables } = homeHarness({ CORE: "on", DEVICE_KEYS: "approvals" }, ["core.v1"]);
   await hello();
   await say({ type: "core.get", id: "q", query: { op: "open" } });
   assert.equal(sent.find((message) => message.id === "q").error, "device_key_required");
   assert.equal(tables(), 0);
+  (home as any).core().change((work: any) => work.createThread({ title: "Private" }));
+  assert.equal(sent.some((message) => message.type === "core.changed"), false);
 });

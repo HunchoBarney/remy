@@ -3384,7 +3384,7 @@ export class Home extends DurableObject<Env> {
     if (this.wiped) return;
     for (const ws of this.ctx.getWebSockets()) {
       const { core, coreLogs = [] } = attached(ws);
-      if (core && !(ws.readyState >= 2) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws)) {
+      if (core && this.mayApprove(ws) && !(ws.readyState >= 2) && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws)) {
         yield { logs: coreLogs, send: (message) => this.pushToSocket(ws, JSON.stringify(message)) };
       }
     }

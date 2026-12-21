@@ -42,13 +42,13 @@ The brain also sends, with no `id`:
 
 1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads and up to 200 open issues. `more: true` means `list` has older ones.
 2. For each change, keep the copy with the higher `revision`. `{kind, gone, revision}` means it was deleted.
-3. After a reconnect, send `core.get {op: "sync", revision}` with the highest revision you hold. `reset: true` means open again.
+3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
 4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
 5. A log's `seq` goes up by one. Drop an event you already have. If you see a gap, ask for `{op: "events", log, after}`.
 
 ## Changing things
 
-- `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: the first answer comes back and nothing happens twice. Keys last 7 days.
+- `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
 - `thread.create` with `text` starts the first run. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
