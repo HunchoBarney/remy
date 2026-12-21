@@ -309,6 +309,19 @@ describe("Code workspace", () => {
     expect(v.button("Connect ChatGPT").disabled).toBe(false)
   })
 
+  it("holds Send while Disconnect is with the helper", async () => {
+    const v = mount({ codexAccount: "ChatGPT Plus" })
+    v.type("Check")
+    expect(v.button("Send").disabled).toBe(false)
+    let resolve = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await v.click("Engine")
+    await v.click("Disconnect")
+    expect(v.button("Send").disabled).toBe(true)
+    await act(async () => { resolve() })
+    expect(v.button("Send").disabled).toBe(false)
+  })
+
   it("keeps ChatGPT connected while a task runs", async () => {
     const v = mount({ threads: [{ ...thread, status: "running" }], codexAccount: "ChatGPT Plus" })
     await v.click("Engine")

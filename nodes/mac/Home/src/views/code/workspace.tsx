@@ -131,7 +131,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const approval = thread?.status === "waiting" ? thread.approval : undefined
   const unavailable = (target.threadId && !thread) || !folder
   const supported = folder && folder.mode !== "auto" && state.modes.includes(folder.mode)
-  const canSend = supported && !unavailable && !busy && !changing && !sending &&
+  const canSend = supported && !unavailable && !busy && !changing && !sending && !pending.includes("disconnect") &&
     !state.offline && state.codex === "ready" && !!draft.text.trim()
 
   const run = async (command: CodeCommand, lock = key) => {
