@@ -1,7 +1,8 @@
-import type { CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery } from "../core-contract.ts";
+import type { CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 import { apply, inbound } from "./commands.ts";
 import { type Changed, CoreError, CoreStore } from "./store.ts";
+import { type Devices, Runners } from "./runners.ts";
 import { ACTIVE, Work } from "./work.ts";
 
 export const CORE = "core.v1";
@@ -13,27 +14,55 @@ const OPEN_THREADS = 60;
 export interface Window { logs: readonly string[]; send(message: CoreOutbound): void }
 export type CoreAnswer = Omit<Extract<CoreOutbound, { type: "core" }>, "type" | "id">;
 
+/** A part of the brain that runs or asks things, told after a change is saved. Any of these may come twice for the same thing. */
+export interface Listener {
+  /** A request left `open`: answered, expired or withdrawn. */
+  settled?(request: Request): void;
+  /** Stop was pressed on a run that had started. Confirm with `moveRun(run, "stopped")` once it really has. */
+  stopping?(run: Run): void;
+}
+
 const as = <K extends CoreKind>(kind: K, objects: CoreObjects[K][]) => objects.map((object) => ({ kind, object }) as unknown as CoreChange);
 
 /** The home's shared work behind the `core.*` messages (docs/core-protocol.md). */
 export class Core {
   readonly store: CoreStore;
   readonly work: Work;
+  readonly runners: Runners;
+  readonly listeners = new Set<Listener>();
+  private settling = false;
   private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
   private timer?: ReturnType<typeof setTimeout>;
   private flushed = 0;
 
-  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, clock?: () => number) {
+  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number) {
     this.store = new CoreStore(sql, transaction, clock);
     this.work = new Work(this.store);
     this.store.change(() => this.work.seed());
+    this.runners = new Runners(this);
+    this.runners.restore();
   }
 
   /** Runs one change and tells every window. */
   change<T>(run: (work: Work) => T): Changed & { value: T } {
     const changed = this.store.change(() => run(this.work));
     this.push(changed);
+    if ((changed.changes.length || changed.ordered) && !this.settling) {
+      this.settling = true;
+      try { this.runners.settle(); } finally { this.settling = false; }
+    }
+    this.tell(changed.changes);
     return changed;
+  }
+
+  private tell(changes: CoreChange[]): void {
+    for (const change of changes) {
+      if ("gone" in change) continue;
+      for (const listener of this.listeners) {
+        if (change.kind === "request" && change.object.state !== "open") listener.settled?.(change.object);
+        else if (change.kind === "run" && change.object.stopping) listener.stopping?.(change.object);
+      }
+    }
   }
 
   /** Answers one message from `from`, the install that sent it. */
@@ -49,7 +78,14 @@ export class Core {
     }
   }
 
-  private answer(message: CoreInbound, from: string): CoreAnswer {
+  /** Answers `core.fetch` once the runner has. */
+  async fetch({ id, result, offset = 0 }: Extract<CoreInbound, { type: "core.fetch" }>): Promise<CoreOutbound> {
+    if (typeof result !== "string" || !Number.isSafeInteger(offset) || !this.store.get("result", result)) return { type: "error", id, code: "not_found", error: "That result is gone." };
+    const { error, ...part } = await this.runners.fetch(result, offset);
+    return error === undefined ? { type: "core", id, revision: this.store.revision, ...part } : { type: "error", id, code: "refused", error };
+  }
+
+  private answer(message: Exclude<CoreInbound, { type: "core.fetch" }>, from: string): CoreAnswer {
     const { store } = this;
     switch (message.type) {
       case "core.get": return { revision: store.revision, ...this.read(message.query) };

@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery } from "../core-contract.ts";
 import type { Work } from "./work.ts";
 
-const id = z.string().min(1).max(80);
+/** A request's or result's id is its run's and the runner's key for it. */
+const id = z.string().min(1).max(120);
 const line = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}]+$/u);
 const words = z.string().trim().min(1).max(32_000);
 const expect = z.number().int().nonnegative().optional();
@@ -10,9 +11,12 @@ const on = z.literal(true);
 const url = z.url({ protocol: /^https?$/ }).max(2000);
 const repo = z.string().max(140).regex(/^[\w.-]+\/[\w.-]+$/);
 
+const effort = z.enum(["low", "medium", "high"]);
+
 const link = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["thread", "run"]), id }),
-  z.strictObject({ kind: z.literal("pull_request"), url, title: line(300).optional(), state: z.enum(["draft", "open", "merged", "closed"]).optional() }),
+  z.strictObject({ kind: z.literal("pull_request"), url, title: line(300).optional(), 
+    state: z.enum(["draft", "open", "merged", "closed"]).optional(), checks: z.enum(["pending", "passing", "failing"]).optional(), head: z.string().regex(/^[0-9a-f]{7,64}$/).optional() }),
   z.strictObject({ kind: z.literal("url"), url, title: line(300).optional() }),
 ]);
 const issue = z.strictObject({
@@ -35,7 +39,7 @@ const agent = z.strictObject({
   tools: z.union([z.literal("all"), z.array(z.enum(["web", "memory", "mail", "calendar", "tasks", "apps", "issues", "agents", "code", "app"])).max(20)]).optional(),
   connections: z.union([z.literal("all"), z.array(z.strictObject({ app: line(80), key: id.optional(), access: z.enum(["read", "write"]) })).max(100)]).optional(),
   model: line(80).optional(),
-  effort: z.enum(["low", "medium", "high"]).optional(),
+  effort: effort.optional(),
   project: id.optional(),
   runner: id.optional(),
   schedule: z.strictObject({ minute: z.number().int().min(0).max(1439), days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(), time_zone: line(80) }).optional(),
@@ -47,17 +51,18 @@ const project = z.strictObject({
   repos: z.array(z.strictObject({ repo, default_branch: line(200).optional() })).max(50).optional(),
   folders: z.array(z.strictObject({ runner: id, folder: line(200), name: line(200), repo: repo.optional() })).max(50).optional(),
 });
-const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, pinned: on, archived: on });
+const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, runner: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
 /** Every field optional, and null to clear it. */
 const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
   z.strictObject(Object.fromEntries(Object.entries(shape.shape).map(([key, field]) => [key, (field as z.ZodType).nullable().optional()])));
 
 const command = z.union([
   z.discriminatedUnion("op", [
-    z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional() }),
+    z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
+      base: line(200).optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
     z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
     z.strictObject({ op: z.literal("thread.delete"), thread: id }),
-    z.strictObject({ op: z.literal("thread.send"), thread: id, text: words }),
+    z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
     z.strictObject({ op: z.literal("issue.create"), issue }),
     z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
     z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
@@ -73,7 +78,7 @@ const command = z.union([
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
   z.strictObject({ op: z.literal("request.answer"), request: id, yes: z.boolean() }),
-  z.strictObject({ op: z.literal("request.answer"), request: id, text: words }),
+  z.strictObject({ op: z.literal("request.answer"), request: id, answers: z.record(id, z.array(words).max(20)) }),
 ]);
 
 const count = z.number().int().nonnegative();
@@ -93,7 +98,7 @@ export const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("core.get"), id, query }),
   z.object({ type: z.literal("core.change"), id, key: z.string().min(8).max(80), command: command as unknown as z.ZodType<CoreCommand> }),
   z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8) }),
-]) satisfies z.ZodType<CoreInbound>;
+]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
 export interface Outcome { made?: string; unconfirmed?: string[] }
@@ -104,14 +109,14 @@ export function apply(work: Work, command: CoreCommand): Outcome {
       const made = work.createThread(command).id;
       if (command.text !== undefined) {
         work.say(made, command.text, "me");
-        work.startRun(made, { text: command.text, runner: command.runner });
+        work.startRun(made, { text: command.text });
       }
       return { made };
     }
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
     case "thread.delete": work.deleteThread(command.thread); return {};
     case "thread.send": {
-      const going = work.activeRuns(command.thread).find((run) => !run.stopping);
+      const going = command.queue ? undefined : work.activeRuns(command.thread).find((run) => !run.stopping);
       work.say(command.thread, command.text, "me", going);
       if (going) work.steer(going, command.text);
       else work.startRun(command.thread, { text: command.text });
@@ -125,7 +130,7 @@ export function apply(work: Work, command: CoreCommand): Outcome {
     case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect).id };
     case "issue.comment": work.comment(command.issue, command.text); return { made: command.issue };
     case "issue.delete": work.deleteIssue(command.issue); return {};
-    case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes } : { text: command.text }).id };
+    case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };
     case "agent.update": return { made: work.updateAgent(command.agent, command.set, command.expect).id };
     case "agent.delete": work.deleteAgent(command.agent); return {};

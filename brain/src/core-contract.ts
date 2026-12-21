@@ -32,7 +32,7 @@ export interface Agent extends Row {
   tools: "all" | ToolGroup[];
   connections: "all" | ConnectionGrant[];
   model?: string;
-  effort?: "low" | "medium" | "high";
+  effort?: Effort;
   project?: string;
   runner?: string;
   schedule?: Schedule;
@@ -52,6 +52,15 @@ export interface Thread extends Row {
   /** The thread whose run started this one. */
   parent?: string;
   workspace?: Workspace;
+  /** Where its runs execute, over its agent's own. */
+  runner?: string;
+  /** The branch a new workspace starts from; without it, the project's default. */
+  base?: string;
+  /** Its runs may only read. */
+  read_only?: true;
+  /** What he chose for this thread over its agent's own. */
+  model?: string;
+  effort?: Effort;
   /** Its runs in one word: what needs him first, then what is working, then how the last run ended. */
   state: "idle" | RunState;
   /** Runs that haven't ended. */
@@ -66,6 +75,7 @@ export interface Thread extends Row {
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
 
+export type Effort = "low" | "medium" | "high";
 export interface Usage { input: number; output: number; cached?: number; cents?: number }
 
 export interface Run extends Row {
@@ -82,6 +92,8 @@ export interface Run extends Row {
   issue?: string;
   /** Why it is queued, or how it ended, in one plain sentence. */
   reason?: string;
+  /** `write` edits, commits and pushes its own branch. Never more than its parent's. */
+  access: "read" | "write";
   /** Its runner was asked to start it, so only that runner can say how it ends. */
   sent?: true;
   /** He pressed Stop and the runner hasn't confirmed it yet. */
@@ -98,8 +110,11 @@ export type IssuePriority = "none" | "low" | "medium" | "high" | "urgent";
 export type Assignee = "me" | { agent: string };
 export type IssueLink =
   | { kind: "thread" | "run"; id: string }
-  | { kind: "pull_request"; url: string; title?: string; state?: "draft" | "open" | "merged" | "closed" }
+  | ({ kind: "pull_request"; url: string; title?: string } & PullRequest)
   | { kind: "url"; url: string; title?: string };
+
+/** `head` is the commit `checks` are about, and the only one a yes to merge covers. */
+export interface PullRequest { state?: "draft" | "open" | "merged" | "closed"; checks?: "pending" | "passing" | "failing"; head?: string }
 
 /** Work to track. One with no project is a personal to-do. Its `id` is its key, such as REMY-12, and never changes. */
 export interface Issue extends Row {
@@ -123,22 +138,26 @@ export interface Issue extends Row {
   closed_at?: number;
 }
 
+/** One question of a request. It takes one of `options`, or `several`, or his own words when it has none or is `open`. */
+export interface Question { id: string; text: string; options?: string[]; several?: true; open?: true }
 export type RequestState = "open" | "approved" | "declined" | "answered" | "expired" | "canceled";
 /** One "needs you" record, answered once from anywhere. */
 export interface Request extends Row {
   kind: "approval" | "question";
-  /** What a yes does, or the question, in one sentence. */
+  /** What a yes does, or what is being asked, in one sentence. */
   title: string;
   /** The exact scope of a yes: who, what, how much. */
   details: { label: string; value: string }[];
-  options?: string[];
+  /** At least one when it is a question. */
+  questions?: Question[];
   state: RequestState;
   run?: string;
   thread?: string;
   agent?: string;
   issue?: string;
   expires_at?: number;
-  answer?: string;
+  /** What he chose or wrote, by question. */
+  answers?: Record<string, string[]>;
   answered_at?: number;
 }
 
@@ -149,9 +168,10 @@ export interface Result extends Row {
   url?: string;
   run?: string;
   thread: string;
-  /** What to ask its runner for to see all of it. */
-  ref?: { runner: string; id: string };
+  /** Its runner has all of it, which `core.fetch` reads. */
+  full?: true;
   stats?: { files: number; added: number; removed: number };
+  pull_request?: PullRequest;
 }
 
 export interface Runner extends Row {
@@ -177,7 +197,8 @@ export type CoreKind = keyof CoreObjects;
 /** What happened in a thread or an issue. A log's `seq` goes up by one, so a gap means events were missed. */
 export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody }
 export type EventBody =
-  | { type: "message"; from: "me" | "agent"; agent?: string; text: string }
+  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. */
+  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; text: string }
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
   | { type: "run"; state: RunState; reason?: string }
   | { type: "child"; child: string; thread: string; title: string }
@@ -209,11 +230,11 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string }
-  | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; pinned: true; archived: true }> }
+  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
-  /** Goes to the run in progress when there is one, and starts a run otherwise. */
-  | { op: "thread.send"; thread: string; text: string }
+  /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
+  | { op: "thread.send"; thread: string; text: string; queue?: true }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -222,7 +243,7 @@ export type CoreCommand =
   | { op: "issue.comment"; issue: string; text: string }
   | { op: "issue.delete"; issue: string }
   | { op: "request.answer"; request: string; yes: boolean }
-  | { op: "request.answer"; request: string; text: string }
+  | { op: "request.answer"; request: string; answers: Record<string, string[]> }
   | { op: "agent.create"; agent: AgentDraft }
   | { op: "agent.update"; agent: string; expect?: number; set: Patch<AgentDraft & { paused: true }> }
   | { op: "agent.delete"; agent: string }
@@ -235,7 +256,9 @@ export type CoreInbound =
   | { type: "core.get"; id: string; query: CoreQuery }
   | { type: "core.change"; id: string; key: string; command: CoreCommand }
   /** The logs whose events this window shows, replacing the last ones; objects always arrive. */
-  | { type: "core.watch"; id: string; logs: string[] };
+  | { type: "core.watch"; id: string; logs: string[] }
+  /** All of a `full` result, read from its runner now, one part at a time: `next` in the answer is the next `offset`. */
+  | { type: "core.fetch"; id: string; result: string; offset?: number };
 
 export type CoreErrorCode = "invalid" | "not_found" | "conflict" | "limit" | "refused";
 
@@ -245,6 +268,8 @@ export type CoreOutbound =
       /** What a change made or touched: its object's id. */
       made?: string;
       body?: string;
+      text?: string;
+      next?: number;
       /** Each watched log's last `seq`. */
       heads?: Record<string, number>;
       /** Runs a Stop asked for that their runner hasn't confirmed. */
@@ -264,18 +289,20 @@ export type RunnerFeature = "runner.v1";
 export type RunnerCommand = { command: string; run: string } & (
   | {
       op: "start"; thread: string; title: string; text: string;
-      agent: { id: string; name: string; instructions: string; model?: string; effort?: "low" | "medium" | "high" };
-      /** `write` edits, commits and pushes its own branch. Merging, deploying and deleting still need a request. */
+      agent: { id: string; name: string; instructions: string };
+      model?: string; effort?: Effort;
+      /** Even with `write`, merging, deploying and deleting need a request. */
       access: "read" | "write";
       project?: { id: string; name: string; repos: Project["repos"] };
       folder?: string;
-      /** The thread's own copy to go on in, from an earlier run. */
+      /** The thread's own copy to go on in, from an earlier run; otherwise a new one, from `base`. */
       workspace?: Workspace;
+      base?: string;
       issue?: string; parent?: string;
     }
   | { op: "message"; text: string }
   | { op: "answer"; request: string; yes: boolean }
-  | { op: "answer"; request: string; text: string }
+  | { op: "answer"; request: string; answers: Record<string, string[]> }
   /** Also for a run it never heard of: it answers with a `stopped` report and refuses that run from then on. */
   | { op: "stop" }
 );
@@ -285,10 +312,10 @@ export type RunnerReport =
   | { type: "state"; state: "running" | "done" | "failed" | "stopped"; reason?: string }
   | { type: "message"; text: string }
   | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
-  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; options?: string[]; expires_at?: number }
-  /** It doesn't need that answer any more. */
+  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; questions?: Question[]; expires_at?: number }
+  /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
   | { type: "request.closed"; key: string }
-  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats">> & { state?: "draft" | "open" | "merged" | "closed" } }
+  | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full">> }
   | { type: "workspace"; id: string; repo?: string; branch?: string; base?: string }
   | { type: "usage"; usage: Usage };
 
@@ -296,11 +323,18 @@ export type RunnerReport =
 export type RunnerInbound =
   /** On every connection, and again whenever its folders or engines change. `runs`: each run it still has reports for or is working on. */
   | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; runs: { run: string; active: boolean }[] }
-  /** It has `command` safely, or can't do it, in one sentence. */
-  | { type: "runner.accept"; command: string; error?: string }
+  /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
+  | { type: "runner.accept"; command: string; waiting?: string; error?: string }
+  /**
+   * A run the runner began by itself: a child agent (`parent`), or a fix for a failing check. It names the run
+   * (`run_` and a UUID) and, for a child with its own conversation, a new thread (`thr_` and a UUID). Answered with
+   * `runner.ack` at 0, or a `stop` command when it may not run. Sending it again changes nothing.
+   */
+  | { type: "runner.begin"; run: string; thread: string; parent?: string; title: string; reason?: string }
   /** Reports `seq`, `seq + 1`… of one run, from 1. It keeps each until `runner.ack` covers it. */
   | { type: "runner.report"; run: string; seq: number; reports: RunnerReport[] }
-  | { type: "runner.live"; run: string; step?: string; text?: string };
+  | { type: "runner.live"; run: string; step?: string; text?: string }
+  | { type: "runner.part"; fetch: string; text?: string; next?: number; error?: string };
 
 /** Brain → runner. */
 export type RunnerOutbound =
@@ -309,4 +343,6 @@ export type RunnerOutbound =
   | { type: "runner.command"; command: RunnerCommand }
   | { type: "runner.ack"; run: string; seq: number }
   /** Say `runner.hello` again: the brain isn't sure what is still going. */
-  | { type: "runner.ask" };
+  | { type: "runner.ask" }
+  /** Read part of the result it called `key`, from `offset`, for someone looking at it now. */
+  | { type: "runner.fetch"; fetch: string; run: string; key: string; offset: number };

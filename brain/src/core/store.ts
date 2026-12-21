@@ -38,7 +38,8 @@ export interface Filter {
   state?: readonly string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string;
   ready?: boolean; archived?: boolean; text?: string; cursor?: string; limit?: number;
 }
-export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[] }
+/** `ordered`: a device has a new command to hear. */
+export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
 type New<K extends CoreKind> = Omit<CoreObjects[K], "revision" | "created_at" | "updated_at">;
 
 /** The columns a row is found by, taken from its object. */
@@ -55,7 +56,7 @@ function columns(kind: CoreKind, object: any): (string | number | null)[] {
  */
 export class CoreStore {
   revision: number;
-  private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[] };
+  private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean };
 
   constructor(private readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
     transaction(() => {
@@ -81,11 +82,11 @@ export class CoreStore {
   /** Runs `work` as one change. If it throws, nothing it wrote is kept. */
   change<T>(work: () => T): Changed & { value: T } {
     if (this.batch) throw new Error("A core change can't start inside another.");
-    const batch = this.batch = { revision: this.revision + 1, now: this.clock(), touched: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
+    const batch = this.batch = { revision: this.revision + 1, now: this.clock(), touched: new Map<string, CoreChange>(), events: [] as CoreEvent[], ordered: false };
     try {
       const value = this.transaction(work);
       if (batch.touched.size) this.revision = batch.revision;
-      return { value, revision: this.revision, changes: [...batch.touched.values()], events: batch.events };
+      return { value, revision: this.revision, changes: [...batch.touched.values()], events: batch.events, ordered: batch.ordered };
     } finally {
       this.batch = undefined;
     }
@@ -252,7 +253,7 @@ export class CoreStore {
 
   /** Keeps a command for `runner` until it accepts it. */
   order(runner: string, command: RunnerCommand): void {
-    void this.open;
+    this.open.ordered = true;
     this.sql.exec("INSERT INTO core_commands (id, runner, run, op, data) VALUES (?, ?, ?, ?, ?)", command.command, runner, command.run, command.op, JSON.stringify(command));
   }
 

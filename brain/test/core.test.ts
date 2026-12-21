@@ -30,7 +30,7 @@ function harness({ sql, transaction } = database()) {
   let now = 1_000_000;
   const heard: CoreOutbound[] = [];
   const window = { logs: [] as string[], send: (message: CoreOutbound) => void heard.push(message) };
-  const core = new Core(sql, transaction, () => [window], () => now);
+  const core = new Core(sql, transaction, () => [window], { online: () => [], send: () => false }, () => now);
   const send = (message: object, from = "mac") => core.handle({ id: "1", ...message }, from);
   const ok = (reply: CoreOutbound): Answer => { assert.equal(reply.type, "core", JSON.stringify(reply)); return reply as Answer; };
   const get = (query: CoreQuery) => ok(send({ type: "core.get", query }));
@@ -133,7 +133,7 @@ test("Stop reaches every run underneath, ends what hasn't started and names what
     const child = start(lead.id), grandchild = start(child), queued = start(lead.id);
     work.moveRun(child, "running");
     work.moveRun(grandchild, "running");
-    work.ask({ kind: "question", title: "Which branch?", run: grandchild });
+    work.ask({ kind: "question", title: "Which branch?", questions: [{ id: "q", text: "Which branch?" }], run: grandchild });
     return { child, grandchild, queued };
   }).value;
   assert.deepEqual([object("run", grandchild).root, object("run", grandchild).depth], [lead.id, 2]);
@@ -141,10 +141,32 @@ test("Stop reaches every run underneath, ends what hasn't started and names what
   assert.deepEqual(new Set(stopped.unconfirmed), new Set([lead.id, child, grandchild]));
   assert.equal(object("run", queued).state, "stopped");
   assert.equal(core.store.list("request").objects[0].state, "canceled");
-  assert.throws(() => core.change((work) => work.ask({ kind: "question", title: "Again?", run: grandchild })), /ended/);
+  assert.throws(() => core.change((work) => work.ask({ kind: "approval", title: "Again?", run: grandchild })), /ended/);
   core.change((work) => work.moveRun(child, "stopped"));
   assert.equal(object("run", child).stopping, undefined);
   assert.equal(object("run", lead.id).stopping, true);
+});
+
+test("whoever asked hears the answer, and whoever runs it hears Stop, after it is saved", async () => {
+  const { change, core, object, tick } = harness();
+  const heard: string[] = [];
+  core.listeners.add({
+    settled: (request) => heard.push(`${request.title} ${request.state} ${object("request", request.id).state}`),
+    stopping: (run) => { heard.push("stopping"); core.change((work) => work.moveRun(run.id, "stopped")); },
+  });
+  const thread = change({ op: "thread.create", text: "Call the store" }).made!;
+  const [run] = core.work.activeRuns(thread);
+  const ask = (title: string, extra: object = {}) => core.change((work) => work.ask({ kind: "approval", title, run: run.id, ...extra })).value.id;
+  core.change((work) => { work.moveRun(run.id, "running"); work.say(thread, "We close at six.", "other", run, "Main Street Hardware"); });
+  assert.deepEqual(bodies(core.store.events(thread).events).at(-1), { type: "message", from: "other", name: "Main Street Hardware", text: "We close at six." });
+  change({ op: "request.answer", request: ask("Call?"), yes: true });
+  ask("Late?", { expires_at: 1_000_050 });
+  tick(60);
+  core.change((work) => work.expire());
+  ask("Open?");
+  change({ op: "run.stop", run: run.id });
+  assert.deepEqual(heard, ["Call? approved approved", "Late? expired expired", "Open? canceled canceled", "stopping"].sort((a, b) => heard.indexOf(a) - heard.indexOf(b)));
+  assert.equal(object("run", run.id).state, "stopped");
 });
 
 test("a message goes to the run in progress, or starts one", () => {
@@ -189,19 +211,25 @@ test("personal to-dos have no project, and search finds a title or a key", () =>
   assert.deepEqual(kinds(get({ op: "list", kind: "issue", project: "" }).changes, "issue"), [todo]);
 });
 
-test("a question is answered once, by one of its answers, before it expires", () => {
+test("a request's questions are answered together, once, by their own choices, before it expires", () => {
   const { change, refused, core, object, tick } = harness();
-  const ask = (extra: object) => core.change((work) => work.ask({ kind: "question", title: "Which one?", options: ["Red", "Blue"], ...extra })).value.id;
-  const first = ask({});
+  const questions = [{ id: "colour", text: "Which colour?", options: ["Red", "Blue"] }, { id: "sizes", text: "Which sizes?", options: ["S", "M", "L"], several: true as const }, { id: "why", text: "Why?" }];
+  const ask = (extra: object = {}) => core.change((work) => work.ask({ kind: "question", title: "Three things about the shirts", questions, ...extra })).value.id;
+  const first = ask();
+  const good = { colour: ["Red"], sizes: ["S", "L"], why: ["For the team"] };
   assert.equal(refused({ op: "request.answer", request: first, yes: true }).code, "invalid");
-  assert.equal(refused({ op: "request.answer", request: first, text: "Green" }).code, "invalid");
-  change({ op: "request.answer", request: first, text: "Red" });
-  const second = refused({ op: "request.answer", request: first, text: "Blue" });
-  assert.equal((second.current as { object: { answer: string } }).object.answer, "Red");
+  for (const wrong of [{ colour: ["Green"] }, { colour: ["Red", "Blue"] }, { sizes: [] }, { extra: ["x"] }]) {
+    assert.equal(refused({ op: "request.answer", request: first, answers: { ...good, ...wrong } }).code, "invalid", JSON.stringify(wrong));
+  }
+  assert.equal(refused({ op: "request.answer", request: first, answers: { colour: ["Red"] } }).code, "invalid");
+  change({ op: "request.answer", request: first, answers: good });
+  const second = refused({ op: "request.answer", request: first, answers: good });
+  assert.deepEqual((second.current as { object: { answers: object } }).object.answers, good);
   const late = ask({ expires_at: 1_000_050 });
   tick(60);
-  assert.equal(refused({ op: "request.answer", request: late, text: "Red" }).code, "conflict");
+  assert.equal(refused({ op: "request.answer", request: late, answers: good }).code, "conflict");
   assert.equal(object("request", late).state, "expired");
+  assert.throws(() => core.change((work) => work.ask({ kind: "question", title: "Nothing to answer" })), /something to answer/);
 });
 
 test("bots, projects and Remy keep what depends on them", () => {
@@ -327,4 +355,49 @@ test("a device that must prove its key can't use the core without it", async () 
   await say({ type: "core.get", id: "q", query: { op: "open" } });
   assert.equal(sent.find((message) => message.id === "q").error, "device_key_required");
   assert.equal(tables(), 0);
+});
+
+test("a Mac that offers to run things is one runner across its connections, and an old socket closing late doesn't take it offline", async () => {
+  const data = database();
+  const stored = new Map<string, unknown>();
+  const sockets: any[] = [];
+  const connect = () => {
+    const sent: any[] = [];
+    let attachment: Record<string, unknown> = { home: "owner", node: "b".repeat(64), conn: crypto.randomUUID() };
+    const ws = { readyState: 1, sent, close() { ws.readyState = 3; }, deserializeAttachment: () => structuredClone(attachment),
+      serializeAttachment: (next: Record<string, unknown>) => { attachment = structuredClone(next); }, send: (message: string) => sent.push(JSON.parse(message)) };
+    sockets.push(ws);
+    return ws;
+  };
+  const home = new Home({
+    getWebSockets: () => sockets, waitUntil: (p: Promise<unknown>) => void p.catch(() => {}),
+    storage: { sql: data.sql, transactionSync: data.transaction, setAlarm: async () => {}, delete: async () => true, get: async (key: string) => stored.get(key),
+      put: async (key: string | object, value?: unknown) => { typeof key === "string" ? stored.set(key, value) : Object.entries(key).forEach(([k, v]) => stored.set(k, v)); } },
+  } as never, { CORE: "on", DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) } } as never);
+  const say = (ws: any, message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  const join = async (ws: any) => {
+    await say(ws, { type: "hello", device: "mac", tools: [], appOnly: true, capabilities: ["core.v1", "runner.v1"] });
+    await say(ws, { type: "runner.hello", name: "Studio Mac", engines: ["codex"], parallel: 2, folders: [], runs: [] });
+    return ws.sent.find((message: any) => message.type === "runner.ready").runner;
+  };
+  const online = async (ws: any) => {
+    await say(ws, { type: "core.get", id: "r", query: { op: "list", kind: "runner" } });
+    return ws.sent.findLast((message: any) => message.id === "r").changes.find((change: any) => change.object.kind === "mac").object.online;
+  };
+  const old = connect();
+  const runner = await join(old);
+  assert.equal(runner, `dev_${"b".repeat(16)}`);
+  const next = connect();
+  assert.equal(await join(next), runner);
+  old.readyState = 3;
+  await home.webSocketClose(old as never, 4000);
+  assert.equal(await online(next), true);
+  await say(next, { type: "core.change", id: "go", key: "press-0001", command: { op: "thread.create", text: "Fix it", runner } });
+  assert.equal(next.sent.find((message: any) => message.type === "runner.command").command.text, "Fix it");
+  next.readyState = 3;
+  await home.webSocketClose(next as never, 1006);
+  const phone = connect();
+  await say(phone, { type: "hello", device: "mac", tools: [], appOnly: true, capabilities: ["core.v1"] });
+  assert.equal(phone.sent.find((message: any) => message.type === "features").types.includes("runner.v1"), false);
+  assert.equal(await online(phone), false);
 });
