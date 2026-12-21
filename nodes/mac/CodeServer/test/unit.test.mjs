@@ -129,7 +129,7 @@ test("the bundled Codex runs once before T3 probes it, in a scratch home, and a 
     await warmCodex(bin);
     const [args, home, codexHome, path] = readFileSync(record, "utf8").trim().split("\n");
     assert.equal(args, "--version");
-    assert.notEqual(home, process.env.HOME, "never the person's home, so ~/.codex is untouched");
+    assert.match(home, /remy-codex-warm-/, "a scratch home, never the person's, so their Codex home is untouched");
     assert.equal(codexHome, home);
     assert.equal(path, "/usr/bin:/bin:/usr/sbin:/sbin");
     assert.equal(existsSync(home), false, "the scratch home is removed");
