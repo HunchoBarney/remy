@@ -1191,3 +1191,16 @@ test("two cards' generic to-dos for the same minute are two to-dos; the same car
   assert.deepEqual(["g1", "g2", "g3"].map((id) => sent.find((reply) => reply.id === id).made.existing ?? false), [false, false, true]);
   assert.equal(sent.find((reply) => reply.id === "g3").tasks.filter((one: { title: string }) => one.title === "Pay a bill").length, 2);
 });
+
+test("a browsed calendar read with a zero-length reminder still counts as a complete check", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "r1", summary: "Reminder", start: { dateTime: "2026-11-26T09:00:00-08:00" }, end: { dateTime: "2026-11-26T09:00:00-08:00" } }] },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    await say({ type: "calendar.get", id: "browse", from: NOW, to: NOW + 2 * DAY });
+    assert.deepEqual(sent.pop().checks.map(({ status }: { status: string }) => status), ["ok"]);
+  });
+});
