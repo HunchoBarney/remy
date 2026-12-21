@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 12:26:23 +0000
+Subject: [PATCH 16/16] Memory: the helper keeps a 1 MiB young generation
+ instead of letting V8 grow it to 64 MiB
+
+
+diff --git a/apps/server/vite.config.ts b/apps/server/vite.config.ts
+index 8055b5b..2d1c175 100644
+--- a/apps/server/vite.config.ts
++++ b/apps/server/vite.config.ts
+@@ -130,8 +130,9 @@ export default mergeConfig(
+               // Node SEA useCodeCache breaks import(), which the server needs.
+               seaConfig: {
+                 useCodeCache: false,
+-                // The bootstrap loads the embedded CLI with require(esm).
+-                execArgv: ["--require-module"],
++                // The bootstrap loads the embedded CLI with require(esm). Remy: a 1 MiB young
++                // generation; V8 otherwise grows it to 64 MiB that an idle helper keeps but barely uses.
++                execArgv: ["--require-module", "--max-semi-space-size=1"],
+                 assets: cliAssets(cliAssetDir),
+               },
+             },
