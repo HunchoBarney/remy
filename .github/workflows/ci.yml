@@ -13,8 +13,9 @@ on:
         default: false
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
-  # A newer push, or closing the pull request, stops the run before it. A run on main finishes, and only the newest waits.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
+  # A closed pull request's github.ref is main, so its number names the group. A newer push, or closing it, stops the run
+  # before it. A run on main finishes, and only the newest waits.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
