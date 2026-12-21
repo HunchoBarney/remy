@@ -8,9 +8,18 @@ Subject: [PATCH 09/16] Codex sandbox: an approval-required run's remySandbox
 
 
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-index 252a89f..94d9ebe 100644
+index 252a89f..202acdb 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+@@ -242,7 +242,7 @@ describe("CodexAdapter runtime policy", () => {
+       const auto = yield* build("auto");
+       const fullAccess = yield* build("full-access");
+ 
+-      assert.equal(approvalRequired.approvalPolicy, "untrusted");
++      assert.equal(approvalRequired.approvalPolicy, "never");
+       assert.equal(approvalRequired.approvalsReviewer, "user");
+       assert.equal(approvalRequired.sandboxPolicy?.type, "readOnly");
+       assert.equal(autoAcceptEdits.approvalPolicy, "on-request");
 @@ -296,6 +296,53 @@ describe("CodexAdapter runtime policy", () => {
      }),
    );
@@ -50,9 +59,9 @@ index 252a89f..94d9ebe 100644
 +        assert.equal(params.approvalPolicy, "never");
 +        assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
 +      }
-+      const upstream = yield* build("approval-required", undefined);
-+      assert.equal(upstream.approvalPolicy, "untrusted");
-+      assert.deepEqual(upstream.sandboxPolicy, { type: "readOnly" });
++      const missing = yield* build("approval-required", undefined);
++      assert.equal(missing.approvalPolicy, "never");
++      assert.deepEqual(missing.sandboxPolicy, { type: "readOnly" });
 +      assert.deepEqual((yield* build("full-access", "workspaceWrite")).sandboxPolicy, {
 +        type: "dangerFullAccess",
 +      });
@@ -89,10 +98,10 @@ index 252a89f..94d9ebe 100644
      "a steer changing the service tier still steers when Codex rejects settings update",
      () =>
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-index 8251676..45f6f92 100644
+index 8251676..efd14c9 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-@@ -897,6 +897,49 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
+@@ -897,6 +897,48 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
    };
  });
  
@@ -101,9 +110,9 @@ index 8251676..45f6f92 100644
 + * approval policy keeps every command inside it unless the person allows an escape:
 + * - `workspaceWrite` may write its working copy only (no extra roots, no `/tmp` or `$TMPDIR`, no
 + *   network), and Codex asks (`on-request`) only before a command leaves the sandbox.
-+ * - Any other value is read-only with `never`: nothing is asked and nothing can leave the sandbox.
-+ *   Under `untrusted`, an allowed command would run outside it.
-+ * Without the option, any other mode, or an explicit sandbox or approval policy, it is left alone.
++ * - Any other value, or none, is read-only with `never`: nothing is asked and nothing can leave the
++ *   sandbox. Under `untrusted`, an allowed command would run outside it.
++ * Any other mode, or an explicit sandbox or approval policy, is left alone.
 + */
 +function remyTurnPermissions(
 +  runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -124,7 +133,6 @@ index 8251676..45f6f92 100644
 +    return permissions;
 +  }
 +  const remySandbox = getModelSelectionStringOptionValue(modelSelection, "remySandbox");
-+  if (remySandbox === undefined) return permissions;
 +  return remySandbox === "workspaceWrite"
 +    ? {
 +        approvalPolicy: "on-request",
@@ -142,7 +150,7 @@ index 8251676..45f6f92 100644
  /**
   * A run's permissions as `thread/resume` takes them. Codex continues an active goal on load with
   * the thread's last permissions, before the run's turn can set them. A load takes a sandbox mode
-@@ -906,8 +949,15 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
+@@ -906,8 +948,15 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
  const codexLoadPermissions = Effect.fnUntraced(function* (
    runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
  ) {
@@ -160,7 +168,7 @@ index 8251676..45f6f92 100644
    return {
      approvalsReviewer,
      // A null policy leaves the choice to Codex, on a turn and on a load alike.
-@@ -985,8 +1035,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
+@@ -985,8 +1034,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
      /** The user's `model_reasoning_summary` from the Codex config, when set. */
      readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
    }) {

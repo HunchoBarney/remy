@@ -8,6 +8,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type ModelSelection,
+  type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
@@ -484,6 +485,8 @@ export class Adapter {
       emit: this.emit,
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
       onComplete: (finished) => this.attachDiff(finished),
+      readOnly: mode === "readOnly",
+      decline: (requestId) => void this.declineAtIntake(turn, requestId),
     });
     this.activeByThread.set(threadId, turn);
     try {
@@ -667,6 +670,27 @@ export class Adapter {
       return { result: { accepted: false } };
     }
     return { result: { accepted: true } };
+  }
+
+  private async declineAtIntake(turn: Turn, requestId: OrchestrationV2RuntimeRequest["id"]) {
+    try {
+      await this.call(
+        (client) =>
+          client.call(
+            client.rpc["orchestration.dispatchCommand"]({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(randomUUID()),
+              threadId: ThreadId.make(turn.threadId),
+              requestId,
+              decision: "decline",
+            }),
+          ),
+        "Could not decline the request.",
+      );
+    } catch (error) {
+      this.diagnostics.log(`read-only decline failed: ${tagOf(error)}`);
+      await this.stopTurn(turn);
+    }
   }
 
   private async turnStop(params: Record<string, unknown>): Promise<Handled> {
