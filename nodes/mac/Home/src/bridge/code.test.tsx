@@ -209,7 +209,10 @@ it("says Code isn't connected on this Mac until a host answers, instead of Offli
     expect(el.textContent).toContain("Code isn’t connected on this Mac.")
     expect(el.textContent).not.toContain("Offline")
     expect([...el.querySelectorAll("button")].some(b => b.textContent?.includes("Refresh"))).toBe(false)
-    const post = vi.fn().mockResolvedValueOnce(state(1)).mockRejectedValueOnce(new Error("lost"))
+    const post = vi.fn(async ({ command }: { command: { type: string } }) => {
+      if (command.type === "wake" || post.mock.calls.filter(([r]) => r.command.type === "refresh").length === 1) return state(1)
+      throw new Error("lost")
+    })
     const hosted = new LocalCode(post)
     await act(async () => root.render(<CodeView client={hosted} />))
     expect(el.textContent).not.toContain("isn’t connected")
@@ -250,6 +253,22 @@ it("takes fresh Mac sessions after Code reattaches to a page that saw a later re
   } finally {
     Reflect.deleteProperty(window, "webkit")
   }
+})
+
+it("wakes the Mac's Code engine only while the Code surface is open, again after a reattach, and never goes offline over it", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  const post = vi.fn().mockResolvedValue(state(1))
+  const client = new LocalCode(post)
+  await client.send({ type: "refresh" })
+  expect(post.mock.calls.map(([request]) => request.command.type)).toEqual(["refresh"])
+  post.mockRejectedValueOnce(new Error("busy"))
+  await client.wake()
+  expect(client.getSnapshot().offline).toBeFalsy()
+  await client.reattached()
+  expect(post.mock.calls.map(([request]) => request.command.type)).toEqual(["refresh", "wake", "refresh", "wake"])
+  client.sleep()
+  await client.reattached()
+  expect(post.mock.calls.map(([request]) => request.command.type)).toEqual(["refresh", "wake", "refresh", "wake", "refresh"])
 })
 
 it("forgets what the Code view kept when Home changes identity", async () => {

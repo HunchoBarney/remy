@@ -34,6 +34,7 @@ export type CodeCommand =
   | { type: "stop"; threadId: string }
   | { type: "answer"; threadId: string; approvalId: string; allow: boolean }
   | { type: "refresh" }
+  | { type: "wake" }
   | { type: "forget"; threadId: string }
   | { type: "review"; threadId: string }
   | { type: "connect" }
@@ -54,6 +55,10 @@ export type CodeClient = {
   send(command: CodeCommand): Promise<void>
   consumeOpen(): void
   connected?(): boolean
+  /** The Code surface is open: the Mac may start its Code engine. */
+  wake?(): Promise<void>
+  /** The Code surface closed. */
+  sleep?(): void
 }
 
 type Request = { command: CodeCommand; revision: number; turnId?: string }
@@ -129,11 +134,24 @@ export class LocalCode implements CodeClient {
   }
 
   /** The Mac attached Code again, maybe with fresh sessions whose revisions restart: the next refresh is taken as is. */
-  reattached = () => {
+  reattached = async () => {
     this.awaitingRefresh = true
     this.state = { ...this.state, revision: -1 }
-    return this.send({ type: "refresh" })
+    await this.send({ type: "refresh" })
+    if (this.awake) await this.wake()
   }
+
+  private awake = false
+
+  /** Asks the Mac to start its Code engine. Its answer arrives as a snapshot; a failure changes nothing here. */
+  wake = async () => {
+    this.awake = true
+    try {
+      await this.post({ command: { type: "wake" }, revision: this.state.revision })
+    } catch {}
+  }
+
+  sleep = () => { this.awake = false }
 
   receive(snapshot: CodeSnapshot) {
     if (!this.awaitingRefresh && snapshot.revision >= this.state.revision) this.update({ ...snapshot, open: this.state.open })

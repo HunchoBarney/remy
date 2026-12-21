@@ -18,14 +18,23 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     var startError: String?
     /// turn.start goes unanswered until `answerStart()`.
     var holdStart = false
+    /// The helper decides to exit idle just as a turn.start arrives.
+    var idleOnStart = false
     /// thread.forget goes unanswered until `answerForget()`.
     var holdForget = false
+    /// hello goes unanswered until `answerHello()`.
+    var holdHello = false
+    var helloError: String?
+    private var heldHello: Int?
     private var heldForget: Int?
     private var heldStart: Int?
     var signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy"
     /// auth.disconnect goes unanswered until `answerDisconnect()`.
     var holdDisconnect = false
     private var heldDisconnect: Int?
+    /// auth.connect goes unanswered until `answerConnect()`.
+    var holdConnect = false
+    private var heldConnect: Int?
     private var exitedFlag = false
     private(set) var terminations = 0
 
@@ -43,10 +52,16 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         lock.withLock { log.append((method, params)) }
         switch method {
         case "hello":
+            if let helloError { return error(id, helloError) }
+            if holdHello { return lock.withLock { heldHello = id } }
             reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
         case "turn.start":
             if let startError { return error(id, startError) }
             if holdStart { return lock.withLock { heldStart = id } }
+            if idleOnStart {
+                event("idle.exit", [:])
+                return error(id, "unavailable")
+            }
             begin(id, params)
         case "turn.answer": reply(id, ["accepted": true])
         case "turn.stop":
@@ -55,7 +70,9 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         case "thread.forget":
             if holdForget { return lock.withLock { heldForget = id } }
             reply(id, ["forgotten": true])
-        case "auth.connect": reply(id, ["url": signInURL])
+        case "auth.connect":
+            if holdConnect { return lock.withLock { heldConnect = id } }
+            reply(id, ["url": signInURL])
         case "auth.disconnect":
             if holdDisconnect { return lock.withLock { heldDisconnect = id } }
             event("auth", ["state": "signedOut"])
@@ -67,11 +84,24 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
         }
     }
 
+    func answerConnect() {
+        guard let id = lock.withLock({ heldConnect }) else { return }
+        reply(id, ["url": signInURL])
+    }
+
     func answerDisconnect() {
         guard let id = lock.withLock({ heldDisconnect }) else { return }
         event("auth", ["state": "signedOut"])
         reply(id, ["state": "signedOut"])
     }
+
+    func answerHello() {
+        guard let id = lock.withLock({ heldHello }) else { return }
+        reply(id, ["protocol": protocolVersion, "version": "0.1.0", "upstream": "t3code v0.1.17 7d83e0c", "auth": auth])
+    }
+
+    /// The helper process exits; its output isn't read to the end yet.
+    func exit() { lock.withLock { exitedFlag = true } }
 
     func answerForget() {
         guard let id = lock.withLock({ heldForget }) else { return }
@@ -94,6 +124,13 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     func event(_ name: String, _ params: [String: Any]) { emit(["event": name, "params": params]) }
     func emit(_ message: [String: Any]) { sink.yield(try! JSONSerialization.data(withJSONObject: message)) }
     func hangUp() { sink.finish() }
+
+    /// Says `idle.exit`, exits with code 0 and closes the link.
+    func exitIdle() {
+        event("idle.exit", [:])
+        lock.withLock { exitedFlag = true }
+        hangUp()
+    }
 
     func exited(within limit: Duration) async -> Bool { lock.withLock { exitedFlag } }
 
@@ -560,5 +597,274 @@ private actor OpenCopy {
     _ = try await forgetting.value
     #expect(await sessions.snapshot.threads.isEmpty)
     #expect(await open.copy == nil)
+    #expect(await sessions.close())
+}
+
+private final class Spawned: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [FakeHelper] = []
+    private var helpers: [Weak] = []
+    var configure: (FakeHelper) -> Void = { _ in }
+    var released: Int { lock.withLock { helpers.filter { $0.helper == nil }.count } }
+    var count: Int { lock.withLock { all.count } }
+    subscript(index: Int) -> FakeHelper { lock.withLock { all[index] } }
+    func make() -> CodeHelper {
+        let fake = FakeHelper()
+        configure(fake)
+        let helper = CodeHelper(channel: fake)
+        lock.withLock {
+            all.append(fake)
+            helpers.append(Weak(helper: helper))
+        }
+        return helper
+    }
+
+    private struct Weak { weak var helper: CodeHelper? }
+}
+
+private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
+    try CodeSessions(directory: trial.directory, account: trial.account, link: HelperLink { spawned.make() },
+                     pick: { trial.project }, confirm: { _ in true })
+}
+
+@Test func noHelperRunsUntilCodeWakesItAndOneThatExitsIdleIsReplacedOnNextUse() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    let folder = try #require(picked.folders.first?.id)
+    try await perform(sessions, ["type": "refresh"])
+    #expect(spawned.count == 0, "loading Home and refreshing never start a helper")
+    #expect(await sessions.snapshot.codex == .unavailable)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    #expect(spawned.count == 1)
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "a running helper is reused")
+    try await perform(sessions, ["type": "send", "folderId": folder, "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    spawned[0].event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    spawned[0].exitIdle()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(await sessions.snapshot.codex == .ready, "an idle exit is not an error")
+    #expect(spawned[0].terminations == 0, "an idle exit is never signalled")
+    #expect(spawned.count == 1, "nothing respawns until it is needed")
+    try await perform(sessions, ["type": "send", "folderId": folder, "threadId": task.id, "text": "Continue"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    #expect(spawned.count == 2)
+    #expect(spawned[1].calls("turn.start").first?["threadId"] as? String == "t3-thread-turn-1")
+    spawned[1].event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    #expect(await sessions.close())
+    #expect(spawned[0].calls("shutdown").isEmpty)
+    #expect(spawned[1].calls("shutdown").count == 1)
+}
+
+@Test func aStartTurnedAwayByAnIdleExitRunsOnTheNextHelper() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].idleOnStart = true
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    #expect(spawned[0].calls("turn.start").count == 1)
+    #expect(spawned.count == 2)
+    #expect(spawned[1].calls("turn.start").count == 1)
+    spawned[0].event("auth", ["state": "signedOut"])
+    spawned[0].exitIdle()
+    spawned[1].event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    #expect(await sessions.snapshot.codex == .ready, "a replaced helper no longer speaks for the sign-in")
+    #expect(await sessions.close())
+}
+
+@Test func signInRefusesAPageThatCarriesAnIdentityHint() async throws {
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    _ = try await helper.start()
+    for hint in ["id_token_hint=eyJ", "login_hint=someone%40example.com", "ID_TOKEN_HINT=eyJ"] {
+        fake.signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy&\(hint)"
+        await #expect(throws: HelperFailure.protocolError) { _ = try await helper.connect() }
+    }
+    fake.signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy&state=abc"
+    #expect(try await helper.connect().host == "auth.openai.com")
+    #expect(await helper.shutdown())
+}
+
+@Test func oneStaleStartKeepsTheThreadForTheNextResume() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    let (sessions, _) = try await trial.sessions(fake)
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    let folder = try #require(picked.folders.first?.id)
+    try await perform(sessions, ["type": "send", "folderId": folder, "text": "Task"])
+    let task = try #require(try await until(sessions) { $0.threads.first?.status == .running }.threads.first)
+    fake.event("turn.finished", ["turnId": "turn-1", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    fake.startError = "stale"
+    try await perform(sessions, ["type": "send", "folderId": folder, "threadId": task.id, "text": "Again"])
+    _ = try await until(sessions) { $0.threads.first?.status == .failed }
+    fake.startError = nil
+    try await perform(sessions, ["type": "send", "folderId": folder, "threadId": task.id, "text": "Again"])
+    _ = try await until(sessions) { $0.threads.first?.status == .running }
+    #expect(fake.calls("turn.start").map { $0["threadId"] as? String } == [nil, "t3-thread-turn-1", "t3-thread-turn-1"])
+    fake.event("turn.finished", ["turnId": "turn-2", "outcome": "completed"])
+    _ = try await until(sessions) { $0.threads.first?.status == .completed }
+    #expect(await sessions.close())
+}
+
+@Test func aCloseDuringAHelperStartShutsThatHelperDown() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.holdHello = true }
+    let sessions = try linked(trial, spawned)
+    let waking = Task { try await perform(sessions, ["type": "wake"]) }
+    while spawned.count == 0 || spawned[0].calls("hello").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    let closing = Task { await sessions.close() }
+    try await Task.sleep(for: .milliseconds(100))
+    spawned[0].answerHello()
+    #expect(await closing.value)
+    #expect(spawned[0].calls("shutdown").count == 1, "a confirmed close leaves no helper running")
+    _ = try? await waking.value
+}
+
+@Test func aHelperWhoseEndIsUnconfirmedIsNeverRunAlongsideAnother() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].terminates = false
+    spawned[0].hangUp()
+    _ = try await until(sessions) { $0.codex == .unavailable }
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "one helper per account: a second never starts while the first may still run")
+    #expect(await sessions.close() == false, "close stays unconfirmed while that helper may still run")
+    spawned[0].terminates = true
+    #expect(await sessions.close())
+    #expect(spawned.count == 1)
+}
+
+@Test func aNewHelperStartsOnlyOnceTheIdleOneHasExited() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].event("idle.exit", [:])
+    try await Task.sleep(for: .milliseconds(100))
+    spawned[0].exit()
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 2)
+    #expect(spawned[0].terminations == 0, "an idle exit is never signalled")
+    #expect(await sessions.snapshot.codex == .ready)
+    #expect(await sessions.close())
+}
+
+@Test func aCloseWhileTheHelperExitsIdleIsConfirmedWithoutASignal() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].event("idle.exit", [:])
+    try await Task.sleep(for: .milliseconds(100))
+    spawned[0].exit()
+    #expect(await sessions.close(), "an idle exit in progress is not an unconfirmed close")
+    #expect(spawned[0].terminations == 0)
+    #expect(spawned[0].calls("shutdown").isEmpty)
+}
+
+@Test func aHelperThatExitedIdleIsReleasedOnceReplaced() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    for round in 1...3 {
+        try await perform(sessions, ["type": "wake"])
+        _ = try await until(sessions) { $0.codex == .ready }
+        #expect(spawned.count == round)
+        spawned[round - 1].exitIdle()
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    try await perform(sessions, ["type": "wake"])
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(spawned.released == 3, "a replaced helper, its process handle and its descriptors are freed")
+    #expect(await sessions.close())
+}
+
+@Test func aStartTurnedAwayTwiceFailsInsteadOfWaiting() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.idleOnStart = true }
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    let picked = try await perform(sessions, ["type": "chooseFolder"])
+    try await perform(sessions, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(sessions) { $0.threads.first?.status == .failed }
+    #expect(spawned.count == 2, "a start turned away by an idle exit is retried once, not more")
+    #expect(spawned[1].calls("turn.start").count == 1)
+    #expect(await sessions.close())
+}
+
+@Test func aHelperWhoseHelloFailsIsEndedAndKeptUntilItsExitIsConfirmed() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = {
+        $0.helloError = "invalid"
+        $0.terminates = false
+    }
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1)
+    #expect(spawned[0].terminations > 0, "a helper whose hello fails is ended")
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "no second helper while the first may still run")
+    #expect(await sessions.close() == false)
+    spawned[0].terminates = true
+    #expect(await sessions.close())
+    #expect(await sessions.snapshot.codex == .unavailable)
+}
+
+@Test func twoConnectsNeverOverlapAndALaterOneAsksTheHelperAgain() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.auth = ["state": "signedOut"]
+    fake.holdConnect = true
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let opened = Opened()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    pick: { trial.project }, confirm: { _ in true }, open: { await opened.add($0) })
+    let revision = await sessions.snapshot.revision
+    let first = Task { try await sessions.perform(request(["type": "connect"], revision: revision)) }
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("auth.connect").isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    await #expect(throws: CodeError.stale) {
+        try await sessions.perform(request(["type": "connect"], revision: revision))
+    }
+    #expect(fake.calls("auth.connect").count == 1, "no second sign-in starts while one is on its way")
+    fake.answerConnect()
+    _ = try await first.value
+    fake.holdConnect = false
+    fake.signInURL = "https://auth.openai.com/oauth/authorize?client_id=remy&state=second"
+    try await perform(sessions, ["type": "connect"])
+    #expect(fake.calls("auth.connect").count == 2, "the helper decides: it joins a live flow or starts a fresh one")
+    #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy&state=second"])
     #expect(await sessions.close())
 }

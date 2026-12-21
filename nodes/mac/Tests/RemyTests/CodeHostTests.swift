@@ -37,6 +37,32 @@ final class CodeHostTests: XCTestCase {
         XCTAssertNil(again.codeAccount())
     }
 
+    @MainActor func testAttachingCodeStartsNoHelperUntilCodeWakesIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHostTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = directory.appending(path: "spawned")
+        let helper = directory.appending(path: "remy-code-server")
+        try "#!/bin/sh\n: > '\(marker.path)'\nexec cat\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let host = HomeWindow(appOnly: true).codeHost
+        host.directory = { directory }
+        host.helperExecutable = { helper }
+        let account = UUID()
+        let made = try CodeSessions.copies(in: directory, account: account).deletingLastPathComponent().appending(path: "Helper")
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try host.attach(to: WKWebView(), account: account)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "Home attaching Code starts no helper")
+        let copies = try CodeSessions.copies(in: directory, account: account)
+        let base = copies.deletingLastPathComponent().appending(path: "Helper")
+        let mode = try FileManager.default.attributesOfItem(atPath: base.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700, "the helper's base directory is owner-only, even one made earlier")
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped, "with no helper running, Code closes at once")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     @MainActor func testUnconfirmedStopKeepsSessionsForTheirAccountAndHoldsRemoval() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHostTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

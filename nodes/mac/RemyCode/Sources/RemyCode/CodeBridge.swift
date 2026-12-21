@@ -3,6 +3,8 @@ import Foundation
 public struct CodeRequest: Decodable, Sendable {
     public enum Command: Sendable {
         case refresh, chooseFolder
+        /// The Code surface opened: start the helper if it isn't running.
+        case wake
         case mode(folderId: String, mode: Permission)
         case send(folderId: String, threadId: String?, text: String, context: String?)
         case stop(threadId: String)
@@ -32,6 +34,7 @@ public struct CodeRequest: Decodable, Sendable {
         }
         switch try required(.type) {
         case "refresh": command = .refresh
+        case "wake": command = .wake
         case "chooseFolder": command = .chooseFolder
         case "mode":
             command = .mode(folderId: try required(.folderId), mode: try fields.decode(Permission.self, forKey: .mode))

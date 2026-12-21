@@ -1,0 +1,69 @@
+import Foundation
+
+/// One account's Code server helper, started only when Code needs it: when
+/// the Code surface opens or work reaches the helper. A helper that exits
+/// idle is dropped and the next need starts a fresh one once it has exited;
+/// nothing polls it.
+public actor HelperLink {
+    public typealias Spawn = @Sendable () throws -> CodeHelper
+    private let spawn: Spawn
+    private var current: CodeHelper?
+    private var starting: Task<(CodeHelper, HelperHello), Error>?
+    /// The helper the start spawned, kept if its hello fails until its exit is confirmed.
+    private var spawned: CodeHelper?
+    private let authSink: AsyncStream<HelperAuth>.Continuation
+    /// The sign-in state of whichever helper is current.
+    public nonisolated let authUpdates: AsyncStream<HelperAuth>
+
+    public init(spawn: @escaping Spawn) {
+        self.spawn = spawn
+        (authUpdates, authSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    /// The current helper, or a new one once its hello succeeds.
+    public func helper() async throws -> CodeHelper {
+        if let current, await current.isOpen { return current }
+        if let starting { return try await starting.value.0 }
+        let old = current
+        let task = Task { [spawn] in
+            if let old, !(await old.ended()) { throw HelperFailure.transport }
+            let helper = try spawn()
+            self.spawned = helper
+            return (helper, try await helper.start())
+        }
+        starting = task
+        defer {
+            starting = nil
+            spawned = nil
+        }
+        let helper: CodeHelper, hello: HelperHello
+        do { (helper, hello) = try await task.value } catch {
+            if let spawned { current = spawned }
+            throw error
+        }
+        current = helper
+        authSink.yield(hello.auth)
+        Task { [weak self] in
+            for await auth in helper.authUpdates {
+                guard let self else { return }
+                await self.relay(auth, from: helper)
+            }
+        }
+        return helper
+    }
+
+    /// Only the current helper speaks for the account's sign-in.
+    private func relay(_ auth: HelperAuth, from helper: CodeHelper) {
+        if current === helper { authSink.yield(auth) }
+    }
+
+    /// Confirmed when no helper is running, or the current one, or the one
+    /// starting, confirms its exit.
+    public func shutdown() async -> Bool {
+        let started = await (try? starting?.value)?.0
+        guard let helper = started ?? spawned ?? current else { return true }
+        guard await helper.shutdown() else { return false }
+        if current === helper { current = nil }
+        return true
+    }
+}

@@ -75,6 +75,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
   const update = (thread: CodeThread) => push({ threads: state.threads.map(t => t.id === thread.id ? thread : t) })
   const send = async (cmd: CodeCommand) => {
     if (cmd.type === "refresh") return push({ offline: false })
+    if (cmd.type === "wake") return
     if (scenario === "rejected") throw new Error("No reply from the Mac")
     if (cmd.type === "chooseFolder") {
       const name = `Project-${++id}`
