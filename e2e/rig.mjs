@@ -22,7 +22,7 @@ export function buildHome() {
 }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, model: modelOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, talk = false, model: modelOptions, brainVars, keysVars } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
@@ -43,7 +43,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     for (const listener of listeners) listener(url)
   }
   const { WebSocketServer, WebSocket } = cloud.require("ws")
-  const makeMac = (name = "mac", options = {}) => new Mac({ dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, code: code && ((settings) => code({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
+  const makeMac = (name = "mac", options = {}) => new Mac({ dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, code: code && ((settings) => code({ ...settings, onOpen: open })), local: macPlanner(), talk, log, ...options })
   const invite = async (name = ME.name) => {
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })
     if (made.status !== 201) throw new Error("no invite: " + made.text)
