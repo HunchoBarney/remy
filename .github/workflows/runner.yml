@@ -5,6 +5,7 @@ on:
     paths:
       - 'runner/**'
       - '.github/workflows/runner.yml'
+      - 'nodes/mac/scripts/build-code-server.sh'
   push:
     branches: [main]
     paths:
@@ -42,4 +43,18 @@ jobs:
           package-manager-cache: false
       - run: npm ci --cache "$RUNNER_TEMP/npm-cache"
       - run: npm run typecheck
+      - name: Fetch the Codex release Remy pins (nodes/mac/scripts/build-code-server.sh)
+        if: runner.os != 'Windows'
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=x86_64-unknown-linux-musl; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 ;;
+            macOS) target=aarch64-apple-darwin ;;
+          esac
+          version=$(sed -n 's/^CODEX_VERSION=//p' ../nodes/mac/scripts/build-code-server.sh)
+          sha=$(sed -n "s/.*codex_target=$target codex_sha=\([0-9a-f]*\).*/\1/p" ../nodes/mac/scripts/build-code-server.sh)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/codex.tar.gz" "https://github.com/openai/codex/releases/download/rust-v$version/codex-package-$target.tar.gz"
+          echo "$sha  $RUNNER_TEMP/codex.tar.gz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex"
+          echo "CODEX_DIR=$RUNNER_TEMP/codex" >> "$GITHUB_ENV"
       - run: npm test

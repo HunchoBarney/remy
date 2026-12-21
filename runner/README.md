@@ -2,7 +2,7 @@
 
 A runner is where a run executes. This one takes runs from the Brain, does each in its own Git worktree and process group, and reports them. It is a prototype: nothing in Remy starts it, connects to it or ships it.
 
-It has no runtime dependencies and needs Node 24. It doesn't know what a coding agent is: an `Engine` (`src/engine.ts`) edits files in a folder, and the runner does the rest.
+It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) edits files in a folder, and the runner does the rest.
 
 ## How it fits the shared shape
 
@@ -45,6 +45,17 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 - **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same worktree with the engine's saved session. After three attempts the run fails and says why.
 - **Stop.** Stops the run and its children on this runner. `stopped` is true only when their processes are gone.
 
+## Codex
+
+`src/codex.ts` runs OpenAI's Codex as OpenAI publishes it.
+
+- **One Codex, many runs.** A single `codex app-server` holds the sign-in and every conversation. OpenAI asks that one sign-in isn't shared by jobs running at once, so there is never a second process using it.
+- **Commands run elsewhere.** Each run has its own `codex-exec-server`, in the run's process group and, in a container, as another user. Ending it ends what the agent started, and a command can't read the sign-in.
+- **Nothing from the repository runs beside the sign-in.** Hooks, plugins, tool servers and Codex's own agents are off.
+- **An unreachable model is waited for.** Codex keeps trying, and the run says once that it is waiting.
+
+`codex-exec-server` and `environment/add` are marked experimental in Codex 0.166.0, the release Remy pins.
+
 ## Limits
 
 - On Linux a stop finds processes that left the run's process group. On macOS and Windows it can't, so a program that detaches itself there can outlive a stop unseen. Run it in a Linux container on those computers.
@@ -59,4 +70,4 @@ npm run typecheck
 npm test
 ```
 
-The tests use a real WebSocket, real Git repositories and real processes, with a stand-in Brain (`test/brain.ts`) and a scripted engine in place of a model (`test/scripted.ts`).
+The tests use a real WebSocket, real Git repositories and real processes, with a stand-in Brain (`test/brain.ts`) and a scripted engine in place of a model (`test/scripted.ts`). With `CODEX_DIR` set to an unpacked Codex package they also run the real Codex against a stand-in for OpenAI's API (`test/model.ts`), with no account.
