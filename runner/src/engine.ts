@@ -1,0 +1,26 @@
+import type { EventKind, RunSpec } from "./protocol.ts";
+
+/** What a coding engine gets for one run. It edits files in `cwd` and reports; the runner does everything else. */
+export interface EngineRun {
+  spec: RunSpec;
+  cwd: string;
+  /** The environment for anything the engine starts. It names the run, so a stop can find processes that left the tree. */
+  env: Record<string, string>;
+  /** Aborted by a stop, the time limit or the runner closing. The engine has ended everything it started when `run` settles. */
+  signal: AbortSignal;
+  /** What an earlier attempt saved, after the runner restarted mid-run. */
+  session?: string;
+  saveSession(session: string): void;
+  emit(kind: Extract<EventKind, "text" | "step" | "usage">, data: Record<string, unknown>): void;
+  /** Puts one question to the person and waits. A stop rejects it. */
+  ask(question: { title: string; detail?: string }): Promise<boolean>;
+  /** Calls `heard` with each message the person adds while the run works. */
+  onSay(heard: (text: string) => void): void;
+}
+
+export interface Engine {
+  /** Resolves with a short summary. A rejection fails the run with its message, which the person reads. */
+  run(run: EngineRun): Promise<{ summary: string }>;
+  /** Ends anything the engine keeps between runs. */
+  close?(): Promise<void>;
+}
