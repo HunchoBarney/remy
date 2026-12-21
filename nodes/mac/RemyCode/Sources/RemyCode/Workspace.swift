@@ -5,7 +5,8 @@ public struct ProjectFolder: Sendable, Codable, Equatable {
     public let branch: String
     private let identity: RepositoryIdentity
 
-    public static func pick(_ root: URL) throws -> ProjectFolder {
+    public static func pick(_ chosen: URL) throws -> ProjectFolder {
+        let root = try CanonicalPath.resolve(chosen)
         let identity = try RepositoryIdentity(root)
         try Git.validate(root, workspace: false)
         let branch = try Git.branch(in: root)
@@ -29,8 +30,9 @@ public struct Workspace: Sendable, Codable, Equatable {
     private let project: ProjectFolder
     private let identity: RepositoryIdentity
 
-    public static func create(for folder: ProjectFolder, in directory: URL) throws -> Workspace {
+    public static func create(for folder: ProjectFolder, in chosen: URL) throws -> Workspace {
         try folder.verify()
+        let directory = try CanonicalPath.resolve(chosen)
         guard try !folder.contains(directory) else { throw WorkspaceError.unsafePath }
         let baseline = try Git.head(in: folder.root)
         let id = UUID().uuidString
@@ -113,6 +115,29 @@ private enum WorkspaceError: LocalizedError {
     }
 }
 
+enum CanonicalPath {
+    static func resolve(_ url: URL) throws -> URL {
+        guard url.isFileURL, !url.path.contains("\0"), let resolved = realpath(url.path, nil) else {
+            throw WorkspaceError.unsafePath
+        }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved), isDirectory: url.hasDirectoryPath)
+    }
+
+    static func resolveAllowingMissing(_ url: URL) -> URL? {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        while true {
+            if let resolved = try? resolve(existing) {
+                return missing.reduce(resolved) { $0.appending(path: $1) }
+            }
+            guard existing.path != "/" else { return nil }
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+    }
+}
+
 private struct RepositoryIdentity: Sendable, Codable, Equatable {
     let root: DirectoryIdentity
     let metadata: DirectoryIdentity
@@ -139,7 +164,7 @@ private struct DirectoryIdentity: Sendable, Codable, Equatable {
 
     static func ancestors(of url: URL) throws -> [Self] {
         guard url.isFileURL, url.baseURL == nil, url.host?.isEmpty != false, url.path.hasPrefix("/"),
-              !url.path.contains("\0"), url.path == url.resolvingSymlinksInPath().path
+              (try? CanonicalPath.resolve(url).path) == url.path
         else { throw WorkspaceError.unsafePath }
         var path = url
         var identities: [Self] = []

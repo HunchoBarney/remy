@@ -206,7 +206,7 @@ final class CodexSession {
 
     private func validPath(_ path: String) -> Bool {
         guard !path.isEmpty, !path.contains("\0"), !path.contains("\n") else { return false }
-        let file = URL(fileURLWithPath: path, relativeTo: cwd).standardizedFileURL.resolvingSymlinksInPath()
+        guard let file = CanonicalPath.resolveAllowingMissing(URL(fileURLWithPath: path, relativeTo: cwd)) else { return false }
         return file.path.hasPrefix(cwd.path + "/")
     }
 

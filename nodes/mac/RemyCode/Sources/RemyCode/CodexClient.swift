@@ -10,8 +10,8 @@ public actor CodexClient: CodexRunning {
     private var closing: CodexOutcome?
 
     public init(executable: URL, home: URL, accessToken: String) {
-        self.executable = executable.resolvingSymlinksInPath()
-        self.home = home.resolvingSymlinksInPath()
+        self.executable = (try? CanonicalPath.resolve(executable)) ?? executable
+        self.home = CanonicalPath.resolveAllowingMissing(home) ?? home
         self.token = accessToken
     }
 
@@ -65,7 +65,7 @@ public actor CodexClient: CodexRunning {
 
     private func exchange(_ request: CodexRequest, sink: AsyncStream<CodexEvent>.Continuation) async throws -> CodexOutcome {
         guard !token.isEmpty, !token.contains("\0") else { return .authenticationRequired }
-        let cwd = request.cwd.resolvingSymlinksInPath()
+        guard let cwd = try? CanonicalPath.resolve(request.cwd) else { return .unsupported }
         var isDirectory: ObjCBool = false
         guard cwd.isFileURL, home.isFileURL, executable.isFileURL,
               FileManager.default.fileExists(atPath: cwd.path, isDirectory: &isDirectory), isDirectory.boolValue,

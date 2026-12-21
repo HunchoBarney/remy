@@ -30,7 +30,9 @@ struct SessionStore {
     private var index: Index
 
     init(directory: URL, account: UUID) throws {
-        let root = directory.appendingPathComponent(account.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let base = try? CanonicalPath.resolve(directory) else { throw CodeError.storage }
+        let root = base.appendingPathComponent(account.uuidString, isDirectory: true)
         file = root.appendingPathComponent("sessions.json")
         copies = root.appendingPathComponent("workspaces", isDirectory: true)
         let fm = FileManager.default

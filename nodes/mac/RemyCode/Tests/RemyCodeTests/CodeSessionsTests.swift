@@ -29,7 +29,7 @@ private actor FixtureRunner: CodexRunning {
 }
 
 private struct Fixture {
-    let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    let directory = try! CanonicalPath.resolve(FileManager.default.temporaryDirectory)
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     let account = UUID()
     let project: URL

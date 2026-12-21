@@ -166,14 +166,38 @@ struct WorkspaceTests {
         try withProject { source, copies in
             let alias = source.appendingPathExtension("alias")
             try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
-            #expect(throws: (any Error).self) { try ProjectFolder.pick(alias) }
             let folder = try ProjectFolder.pick(source)
+            #expect(try ProjectFolder.pick(alias) == folder)
             #expect(throws: (any Error).self) { try Workspace.create(for: folder, in: alias) }
             let metadata = source.appending(path: ".git")
             let moved = source.appendingPathExtension("metadata")
             try FileManager.default.moveItem(at: metadata, to: moved)
             try FileManager.default.createSymbolicLink(at: metadata, withDestinationURL: moved)
             #expect(throws: (any Error).self) { try ProjectFolder.pick(source) }
+        }
+    }
+
+    @Test func acceptsSymlinkedParentsByUsingCanonicalRoots() throws {
+        try withProject { source, copies in
+            let parent = source.deletingLastPathComponent()
+            let linked = parent.deletingLastPathComponent().appending(path: "linked-\(UUID().uuidString)")
+            try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: parent)
+            defer { try? FileManager.default.removeItem(at: linked) }
+            let folder = try ProjectFolder.pick(linked.appending(path: source.lastPathComponent))
+            #expect(folder.root.path == source.path)
+            let workspace = try Workspace.create(for: folder, in: linked.appending(path: copies.lastPathComponent))
+            #expect(workspace.root.deletingLastPathComponent().path == copies.path)
+            try workspace.verify(for: folder)
+        }
+    }
+
+    @Test func rejectsInnerLinkEscapingTheCanonicalWorkspace() throws {
+        try withProject { source, copies in
+            let folder = try ProjectFolder.pick(source)
+            let workspace = try Workspace.create(for: folder, in: copies)
+            try FileManager.default.createSymbolicLink(at: workspace.root.appending(path: "outside"),
+                                                       withDestinationURL: source.deletingLastPathComponent())
+            #expect(throws: (any Error).self) { try workspace.verify(for: folder) }
         }
     }
 
@@ -236,7 +260,7 @@ struct WorkspaceTests {
 
 private func withProject(_ body: (URL, URL) throws -> Void) throws {
     let fm = FileManager.default
-    let directory = fm.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    let directory = try resolvedTemporaryDirectory().appending(path: UUID().uuidString)
     let source = directory.appending(path: "test repo ; $(false)")
     let copies = directory.appending(path: "working copies")
     defer { try? fm.removeItem(at: directory) }
@@ -253,6 +277,12 @@ private func withProject(_ body: (URL, URL) throws -> Void) throws {
     try git(source, "add", "file", ".gitignore", ".gitattributes")
     try git(source, "commit", "-qm", "second")
     try body(source, copies)
+}
+
+private func resolvedTemporaryDirectory() throws -> URL {
+    guard let path = realpath(FileManager.default.temporaryDirectory.path, nil) else { throw CocoaError(.fileNoSuchFile) }
+    defer { free(path) }
+    return URL(fileURLWithPath: String(cString: path), isDirectory: true)
 }
 
 private func roundTrip<T: Codable>(_ value: T) throws -> T {

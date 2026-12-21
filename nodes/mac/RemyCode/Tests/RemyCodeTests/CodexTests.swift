@@ -4,7 +4,7 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct CodexTests {
-    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let root = try! CanonicalPath.resolve(FileManager.default.temporaryDirectory).appendingPathComponent(UUID().uuidString)
     private var work: URL { root.appendingPathComponent("work space") }
     private var home: URL { root.appendingPathComponent("private") }
     private var binary: URL { root.appendingPathComponent("codex") }
@@ -31,7 +31,7 @@ struct CodexTests {
             if case .approval(let approval) = event {
                 #expect(!["11", "12"].contains(approval.id))
                 #expect(!decisions.contains(approval.id))
-                #expect(approval.cwd == work.resolvingSymlinksInPath().path)
+                #expect(approval.cwd == work.path)
                 #expect(approval.scope.contains("outside"))
                 if decisions.isEmpty {
                     #expect(approval.command == "make test")
