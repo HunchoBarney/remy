@@ -35,6 +35,10 @@ class_name = "Home"
 name = "DIRECTORY"
 class_name = "Directory"
 
+[[durable_objects.bindings]]
+name = "RUNNER_GATE"
+class_name = "RunnerGate"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Home"]
@@ -42,6 +46,10 @@ new_sqlite_classes = ["Home"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["Directory"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["RunnerGate"]
 
 [[services]]
 binding = "KEYS"

@@ -36,8 +36,8 @@ const INJECTED = `(() => {
 })()`
 
 export class Mac {
-  constructor({ dir, home, brain, keys, WebSocket, open = () => {}, code, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
-    Object.assign(this, { dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, version, timeZone, port, log })
+  constructor({ dir, home, brain, keys, WebSocket, open = () => {}, code, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, core = false, log = () => {} }) {
+    Object.assign(this, { dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, version, timeZone, port, core, log })
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, "mac.json")
     this.saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { hidden: [], permissions: {}, receipts: {}, local: { calendars: [], events: [], lists: [], tasks: [], ...local } }
@@ -552,7 +552,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress"],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", ...(this.core ? ["core.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)

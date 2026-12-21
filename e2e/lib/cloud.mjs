@@ -37,7 +37,7 @@ const bundle = async (name, exportsFrom) => {
 
 export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {} }) {
   const [brain, keys] = await Promise.all([
-    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
+    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home, RunnerGate } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
     bundle("jarvis-keys", (root) => `export * from ${JSON.stringify(join(root, "src/worker.ts"))};\nexport { default } from ${JSON.stringify(join(root, "src/worker.ts"))};\n`),
   ])
   const require = createRequire(join(wrangler(), "package.json"))
@@ -52,7 +52,7 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
         bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ACCOUNT_SIGN_OUT: "on", REQUEST_RECEIPTS: "on", ...brainVars },
-        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
+        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true }, RUNNER_GATE: { className: "RunnerGate", useSQLite: true } },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
       },
