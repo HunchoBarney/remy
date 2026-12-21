@@ -63,7 +63,8 @@ jobs:
   check:
     name: ${{ matrix.id }}
     needs: plan
-    if: needs.plan.outputs.any == 'true'
+    # The plan also runs the quick repository-wide check. If that fails, these still run, and `checks` fails for it.
+    if: ${{ !cancelled() && needs.plan.outputs.any == 'true' }}
     strategy:
       fail-fast: false
       matrix:

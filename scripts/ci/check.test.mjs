@@ -116,7 +116,7 @@ test("a file that crashes, or stops before its tests finish, fails", async () =>
 })
 
 test("a test that never ends fails and is named", async () => {
-  const { ok, text } = await run({ "pending.test.mjs": "test('never', () => new Promise(() => {}))" })
+  const { ok, text } = await run({ "pending.test.mjs": "test('never', () => new Promise(() => { setInterval(() => {}, 100) }))" })
   assert.equal(ok, false)
   assert.match(text, /No test finished for 1 s. Still running: never/)
 })
