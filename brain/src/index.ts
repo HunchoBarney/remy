@@ -63,7 +63,7 @@ import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
-import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
+import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome, type ReceiptView } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
@@ -323,7 +323,7 @@ const APP_ONLY = {
 } satisfies Partial<Attachment>;
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
-/** `node`: the install that asked, by its token's SHA-256, so an iPhone stops or signs out its own run from a newer socket; `alone`: what stops an iPhone's run once its install has had no socket open for PHONE_ALONE_MS. */
+/** `node`: the install that asked, by its token's SHA-256, so an iPhone or an app-only Mac stops or signs out its own run from a newer socket; `alone`: what stops such a run once its install has had no socket open for ALONE_MS; `left`: its connection ended it, not him. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 interface RunBudget { handoff: boolean; steps: number }
@@ -331,7 +331,7 @@ const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
 interface ProposalCheck { target: Run | SendApproval; proposal: MacProposal; wait?: Promise<StopAction | undefined> }
-interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
+interface Run extends Addressable { slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; left?: true; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -554,8 +554,10 @@ const joinMessage = (ask: JoinOffer) => ({
 });
 /** Each iPhone install's APNs registration, by the SHA-256 of its install token (src/push.ts). */
 const pushKey = (node: string) => `push:${node}`;
-/** How long an iPhone's run may go on with none of its install's sockets open before it's stopped. */
-const PHONE_ALONE_MS = 10 * 60 * 1000;
+/** How long a run that outlives its socket may go on with none of its install's sockets open before it's stopped. */
+const ALONE_MS = 10 * 60 * 1000;
+/** How many replies wait at once for installs that may have missed them. */
+const UNHEARD_REPLIES = 50;
 /** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
@@ -1334,7 +1336,9 @@ export class Home extends DurableObject<Env> {
   private wiped = false;
   /** APNs, for an iPhone whose socket has closed (src/push.ts). */
   private push = new Push(this.env);
-  private alone = PHONE_ALONE_MS;
+  private alone = ALONE_MS;
+  /** Replies to requests under a receipt that their install hasn't said it got, for when it asks after a dropped connection. In memory only: the receipts keep no words. */
+  private readonly unheard = new Map<string, { node: string; conn?: string; at: number; deletions: number; asks: boolean; frames: string[] }>();
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -2342,6 +2346,7 @@ export class Home extends DurableObject<Env> {
     await this.invalidateGoogleScans(node);
     if (node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
+    for (const run of this.runs.values()) if (run.node === node) this.leave(run);
     for (const session of [...this.screenSessions.values()]) if (session.source.node === node || session.viewer.node === node) this.screenEnd(session, "reverified");
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -2896,6 +2901,28 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  /** Sends a reply its receipt's owner may not have got, and keeps it until that install says it has. */
+  private replyKept(ws: WebSocket, id: string, reply: Record<string, unknown>, turn?: object): void {
+    const { node } = attached(ws);
+    const frame = JSON.stringify({ type: "reply", id, ...reply });
+    if (isReceiptRun(id) && node && !this.wiped && this.outlives(ws)) {
+      const now = Date.now();
+      for (const [run, kept] of this.unheard) if (now - kept.at > ALONE_MS || this.unheard.size >= UNHEARD_REPLIES) this.unheard.delete(run);
+      this.unheard.set(id, { node, conn: attached(this.reach(ws) ?? ws).conn, at: now, deletions: this.deletions, asks: reply.state === "confirm", frames: [...(turn ? [JSON.stringify({ type: "turn", turn })] : []), frame] });
+    }
+    ws.send(frame);
+  }
+
+  /** Answers a status from a newer connection than the reply went to with that reply, which the install may have missed: the run as accepted, so the install knows whose reply it is, then the reply. False when there is none to give. */
+  private retell(ws: WebSocket, install: string, request: string, status: ReceiptView): boolean {
+    const { run } = status;
+    const kept = run ? this.unheard.get(run) : undefined;
+    if (!run || !kept || kept.node !== install || kept.conn === attached(ws).conn || kept.deletions !== this.deletions || Date.now() - kept.at > ALONE_MS
+      || status.stop_requested || status.outcome === "stopped" || (kept.asks ? this.pendingRun?.id !== run : status.state === "accepted")) return false;
+    for (const frame of [JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }), ...kept.frames]) ws.send(frame);
+    return true;
+  }
+
   private async receiptMessage(ws: WebSocket, message: ReceiptMessage): Promise<void> {
     if (!this.receiptSocket(ws) || !validReceiptID(message.request) || (message.type !== "request.stop" && !(await this.allow("window")))) return;
     const source = await this.receiptAdmission(ws);
@@ -2914,6 +2941,8 @@ export class Home extends DurableObject<Env> {
     const status = reserved?.state === "reserved" ? reserved
       : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run));
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
+    if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(status.run);
+    if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
     ws.send(JSON.stringify({ type: "request.receipt", ...(typeof message.id === "string" && message.id.length <= 80 ? { id: message.id } : {}), request, ...status }));
   }
 
@@ -3131,7 +3160,7 @@ export class Home extends DurableObject<Env> {
           if (attached(ws).home && await this.admitted(ws, true) && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws)) this.cancelReceipt(message.run);
           break;
         }
-        const { conn, node, registered, receiptGeneration } = attached(ws);
+        const { conn, node, receiptGeneration } = attached(ws);
         if (message.run === undefined && (receiptGeneration !== undefined || this.env.REQUEST_RECEIPTS === "on")
             && (this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
               || (receiptGeneration !== undefined && (!node || !this.requestReceipts.current(node, receiptGeneration))))) break;
@@ -3141,7 +3170,7 @@ export class Home extends DurableObject<Env> {
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
         if (message.run === undefined) {
           for (const [run, work] of this.receiptWork) {
-            if (work.conn === conn || (registered === "ios" && node && work.node === node)) this.cancelReceipt(run);
+            if (work.conn === conn || (node && work.node === node)) this.cancelReceipt(run);
           }
           if (pending && this.pendingNode === node && this.pendingRun) this.cancelReceipt(this.pendingRun.id);
         }
@@ -3164,7 +3193,7 @@ export class Home extends DurableObject<Env> {
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
         if (message.run !== undefined && !run) break;
-        const asked = (going: Run) => going.from === conn || (registered === "ios" && node !== undefined && going.node === node);
+        const asked = (going: Run) => going.from === conn || (node !== undefined && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
           if (isReceiptRun(going.id)) this.cancelReceipt(going.id);
           going.stopped = true;
@@ -3251,6 +3280,7 @@ export class Home extends DurableObject<Env> {
         if (early) {
           const known = this.requestReceipts.status(early.install, early.generation, message.id.toLowerCase(), (run) => this.receiptLive(run));
           if (known.run || known.state === "completed") {
+            if (this.retell(ws, early.install, message.id.toLowerCase(), known)) break;
             ws.send(JSON.stringify({ type: "request.receipt", request: message.id.toLowerCase(), ...known }));
             break;
           }
@@ -3333,7 +3363,7 @@ export class Home extends DurableObject<Env> {
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
           const items = this.quick.items();
-          if (JSON.stringify(items) !== before) ws.send(JSON.stringify({ type: "quick", items }));
+          if (JSON.stringify(items) !== before && ws.readyState < 2) ws.send(JSON.stringify({ type: "quick", items }));
         }).finally(() => {
           ingress.admission?.finish();
           ingress.withdrawal?.release?.();
@@ -4166,6 +4196,7 @@ export class Home extends DurableObject<Env> {
         if (receiptRun && work) this.receiptWork.set(receiptRun, work);
         const localWrite = cloud ? undefined : this.trackLocal(node, this.pendingRun?.id);
         const approval = this.pendingSend(ws);
+        if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
         this.clearConfirm(true);
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
@@ -5873,43 +5904,59 @@ export class Home extends DurableObject<Env> {
     for (const session of [...this.screenSessions.values()]) if (conn && (session.source.conn === conn || session.viewer.conn === conn)) this.screenEnd(session, "disconnected");
   }
 
-  /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed, and its bots, which finish or keep waiting for approval. Runs it only acted for go on. */
+  /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except those that outlive it, and its bots, which finish or keep waiting for approval. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     this.botSessions.delete(ws);
     this.clarifications.delete(ws);
-    const { conn, registered, node, receiptGeneration, runner } = attached(ws);
+    const { conn, node, receiptGeneration, runner } = attached(ws);
+    const outlives = this.outlives(ws);
+    if (!outlives) for (const run of this.runs.values()) if (run.from === conn) this.leave(run);
     if (conn && !this.wiped) this.bots.release((gone) => gone === conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
-    if (conn && registered !== "ios") {
+    if (conn && !outlives) {
       for (const [run, work] of this.receiptWork) if (work.conn === conn && this.pendingRun?.id !== run) this.cancelReceipt(run);
     }
     if (this.pendingConfirm?.cloud?.requester === ws) this.cancelCloudConfirm("expired");
     for (const [write, stop] of this.remoteWrites) if (write.requester === ws) stop.abort();
     this.endDeviceControl(ws);
-    for (const run of this.runs.values()) {
-      if (registered === "ios" && node !== undefined && run.node === node) {
-        clearTimeout(run.alone);
-        run.alone = setTimeout(() => { if (!this.ctx.getWebSockets().some((other) => attached(other).node === run.node)) run.turn.abort.abort(); }, this.alone);
-      } else if (run.from === conn) run.turn.abort.abort();
+    if (outlives) for (const run of this.runs.values()) {
+      if (run.node !== node) continue;
+      clearTimeout(run.alone);
+      run.alone = setTimeout(() => { if (!this.ctx.getWebSockets().some((other) => attached(other).node === run.node)) this.leave(run); }, this.alone);
     }
     this.droppedSockets.add(ws);
     if (runner && !this.wiped && this.env.CORE === "on" && !this.runnerSocket(runner)) this.core().runners.gone(runner);
   }
 
+  /** Whether what this connection asked for goes on once it closes: an iPhone's, and an app-only Mac's or PC's. A device Remy controls loses its runs instead, since their steps need the connection that asked. */
+  private outlives(ws: WebSocket): boolean {
+    const { node, registered, appOnly } = attached(ws);
+    return node !== undefined && (registered === "ios" || appOnly === true);
+  }
+
+  /** Ends a run because its device is gone, not because he stopped it, so its answer never says he did. */
+  private leave(run: Run): void {
+    if (!run.stopped && !run.turn.abort.signal.aborted) run.left = true;
+    run.turn.abort.abort();
+  }
+
+  /** The open socket that hears what `ws` would: itself, else its install's newer one. */
+  private reach(ws: WebSocket): WebSocket | undefined {
+    const { conn, node } = attached(ws);
+    const open = this.ctx.getWebSockets().filter((socket) => !(socket.readyState >= 2));
+    return open.find((socket) => conn !== undefined && attached(socket).conn === conn) ?? open.find((socket) => node !== undefined && attached(socket).node === node)
+      ?? (ws.readyState >= 2 ? undefined : ws);
+  }
+
   /**
-   * An iPhone's run outlives its socket: what it sends goes to that socket while it's open, then to the install's newer
-   * socket in this home once the phone has reconnected, and otherwise nowhere (its answer is pushed instead).
+   * What an outliving run sends goes to its own socket while that's open, then to the install's newer socket in this home
+   * once the device has reconnected, and otherwise nowhere: an iPhone's answer is pushed, a Mac's waits in `unheard`.
    */
   private outliving(ws: WebSocket): WebSocket {
-    const open = (socket: WebSocket) => this.ctx.getWebSockets().includes(socket) && !(socket.readyState >= 2);
-    const { node } = attached(ws);
     return new Proxy(ws, {
       get: (target, key) => {
-        if (key === "send") return (message: string) => {
-          const to = open(target) ? target : this.ctx.getWebSockets().find((other) => other !== target && node !== undefined && attached(other).node === node && open(other));
-          try { to?.send(message); } catch {}
-        };
+        if (key === "send") return (message: string) => { try { this.reach(target)?.send(message); } catch {} };
         const value = Reflect.get(target, key);
         return typeof value === "function" ? value.bind(target) : value;
       },
@@ -6509,7 +6556,7 @@ export class Home extends DurableObject<Env> {
     if (modelHistory) await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     this.receiptDone(id, "done");
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}), ...local }));
+    this.replyKept(ws, id, { text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}), ...local });
   }
 
   /**
@@ -6719,7 +6766,7 @@ export class Home extends DurableObject<Env> {
       return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
     }
     const requester = ws;
-    if (attached(ws).registered === "ios") ws = this.outliving(ws);
+    if (this.outlives(ws)) ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
@@ -6751,7 +6798,7 @@ export class Home extends DurableObject<Env> {
     }
     /** A fresh request (a finished sign-in's Finish it) never reads, answers or clears a question waiting on this install. */
     let mine = !separate && fresh === undefined && this.pendingNode === install;
-    const owned = this.steeringRuns().filter((run) => run.from === from || (registered === "ios" && install !== undefined && run.node === install));
+    const owned = this.steeringRuns().filter((run) => run.from === from || (install !== undefined && run.node === install));
     const offered = mine && this.pendingRun && isReceiptRun(this.pendingRun.id) ? this.pendingConfirm : undefined;
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
@@ -7539,8 +7586,9 @@ export class Home extends DurableObject<Env> {
         || (confirm.cloud && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester))))) {
       state = "done";
       stopped = true;
-      reply = "Okay, I stopped.";
+      reply = run.stopped || run.approval?.withdrawn ? "Okay, I stopped." : leftReply(attachment.kind);
     }
+    if (run.left && stopped) reply = leftReply(attachment.kind);
     if (approval?.partial && !unconfirmed) {
       reply = approval.partial;
     } else if (unconfirmed && (!stopped || approvalFor || run.approval?.withdrawn)) {
@@ -7631,11 +7679,13 @@ export class Home extends DurableObject<Env> {
     const isolatedOpen = turn.openItem && (turn.openItem.app || !turn.openItem.verified);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
+    let shown: object | undefined;
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
         ? { who: "remy", text: "Local answer not saved." }
         : { who: "remy", text: kept, actions: turn.actions, ranOn: turn.ranOn, ...(state === "done" && !turn.private ? { sources: turn.sources } : {}) });
-      ws.send(JSON.stringify({ type: "turn", turn: turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered }));
+      shown = turn.location ? { ...answered, text: kept, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}) } : answered;
+      ws.send(JSON.stringify({ type: "turn", turn: shown }));
       if (state === "done" && !turn.abort.signal.aborted && learning && !view && !chosenRecipient && !turn.recipient && !mailScope && !passportExchange && !isolatedOpen
         && !turn.location && !turn.private && !deleted && !turn.forgotAll && !turn.forgotten.length) {
         const exchange = memory.learn(`user: ${text}\nassistant: ${told}`, timeZone, turn.remembered);
@@ -7714,13 +7764,16 @@ export class Home extends DurableObject<Env> {
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
     if (!this.wiped && !deleted && !stopped && !unconfirmed && !turn.consent && turn.openItem?.inspected && !turn.openItem.verified && !turn.openItem.write
       && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
-    ws.send(JSON.stringify({ type: "reply", id, text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }));
+    this.replyKept(ws, id, { text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }, shown);
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return passportExchange ? undefined : { state, deleted };
   }
 }
+
+/** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
+const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 
 /**
  * When parts of a request happened, in ms after `answer` began, for the node's one-clock voice timeline (KAR-506):

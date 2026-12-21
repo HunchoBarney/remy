@@ -206,6 +206,17 @@ describe("from sign-in to first read", () => {
     expect(sent.some(m => m.type === "apps.connect")).toBe(false)
   })
 
+  it("calls an app checked when its one account is covered by a check that names no account", () => {
+    const { push, last, list } = harness(<StatusLine onApps={() => {}} />)
+    const slack = { slug: "slack", name: "Slack", status: "connected", accounts: [work] }
+    const feed = { type: "feed", items: [], checks: [{ slug: "slack", checked_at: Date.now(), status: "ok" }] }
+    list([slack])
+    push({ ...feed, id: last("feed.get").id })
+    expect(document.body.textContent).toContain("1 account healthy")
+    push({ type: "apps", apps: [{ ...slack, accounts: [personal, work] }] })
+    expect(document.body.textContent).not.toContain("healthy")
+  })
+
   it("keeps the failure through a pending retry and only clears it on a fresh check", () => {
     const { client, last, push, list } = harness(<NeedsYou cards />)
     list([{ ...gmail, accounts: [work] }])

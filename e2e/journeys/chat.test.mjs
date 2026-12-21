@@ -41,7 +41,7 @@ test("while Remy works, the conversation shows it and offers Stop", { todo: "Onl
   } finally { rig.model.thinks = 900 }
 })
 
-test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brain stops a Mac's request as soon as its connection closes" }, async () => {
+test("Wi-Fi dropping for two seconds doesn't lose the answer", async () => {
   rig.model.thinks = 4_000
   try {
     const answer = me.ask("Plan tomorrow", { wait: 60_000 })
@@ -51,6 +51,24 @@ test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brai
     rig.mac.setOnline(true)
     assert.match((await answer).text, /Lunch with Jordan/)
   } finally { rig.model.thinks = 900; await settle(6_000) }
+})
+
+test("an answer finished while Wi-Fi was off is there once it's back, and nobody is said to have stopped it", async () => {
+  rig.model.override = () => "Board call at four."
+  rig.model.thinks = 1_500
+  try {
+    const answer = me.ask("When is the board call?", { wait: 60_000 })
+    await settle(700)
+    rig.mac.setOnline(false)
+    await settle(4_000)
+    rig.mac.setOnline(true)
+    assert.equal((await answer).text, "Board call at four.")
+    await me.sees("Board call at four.")
+    const said = await conversation()
+    assert.equal(said.split("When is the board call?").length, 2, "the question is there once")
+    assert.equal(said.split("Board call at four.").length, 2, "the answer is there once")
+    assert.doesNotMatch(said, /I stopped|lost its connection/)
+  } finally { rig.model.override = undefined; rig.model.thinks = 900 }
 })
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

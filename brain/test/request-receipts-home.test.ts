@@ -5958,6 +5958,169 @@ test("KAR-556: app-only reconnect keeps typed receipts and Stop without re-enabl
   assert.ok(!ws.last("call") && !next.last("call"));
 });
 
+function droppedMac(t: TestContext) {
+  const f = fixture(t);
+  const held = Promise.withResolvers<string>();
+  const asked = Promise.withResolvers<void>();
+  f.hooks.model = async (req) => {
+    asked.resolve();
+    const text = await Promise.race([held.promise, new Promise<string>((_, reject) => req.signal.addEventListener("abort", () => reject(req.signal.reason)))]);
+    return modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }]);
+  };
+  const mac = (token = "mac-1", appOnly = true) => f.connect(token, { kind: "mac", appOnly, runs: true, tools: [] });
+  const request = crypto.randomUUID();
+  const ask = async (ws: Socket) => {
+    await f.frame(ws, "request.reserve", { request });
+    await f.frame(ws, "request", { id: request, text: "Plan tomorrow", via: "typed" });
+    await asked.promise;
+    return receipt(ws).run as string;
+  };
+  const drop = (ws: Socket) => {
+    ws.readyState = 3;
+    f.access().dropped(ws);
+  };
+  const said = () => f.access().transcript.page({ limit: 20 }).turns.filter((turn: any) => turn.who === "remy").map((turn: any) => turn.text);
+  return { ...f, held, mac, request, ask, drop, said };
+}
+
+test("an answer that finished while the Mac was offline is given once to that Mac when it asks", async (t) => {
+  const { frame, drain, held, mac, request, ask, drop, said } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  drop(ws);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.equal(ws.last("reply"), undefined);
+  const other = await mac("mac-2");
+  await frame(other, "request.status", { request });
+  assert.equal(receipt(other).state, "unknown");
+  assert.equal(other.last("reply"), undefined);
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  assert.deepEqual(back.sent.slice(-3).map((message) => message.type), ["request.receipt", "turn", "reply"]);
+  assert.deepEqual(receipt(back), { type: "request.receipt", request, run, state: "accepted" });
+  assert.equal(back.last("turn")!.turn.text, "Lunch with Jordan at noon.");
+  assert.equal(back.last("reply")!.id, run);
+  assert.equal(back.last("reply")!.text, "Lunch with Jordan at noon.");
+  await frame(back, "request.result_ack", { request, run });
+  assert.equal(receipt(back).result_acknowledged, true);
+  const again = await mac();
+  await frame(again, "request.status", { request });
+  assert.equal(receipt(again).state, "completed");
+  assert.equal(again.last("reply"), undefined);
+  assert.deepEqual(said(), ["Lunch with Jordan at noon."]);
+});
+
+test("a request still running when the Mac comes back answers on the new connection", async (t) => {
+  const { frame, drain, held, mac, request, ask, drop } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  assert.deepEqual(receipt(back), { type: "request.receipt", request, run, state: "accepted" });
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.deepEqual(back.sent.filter((message) => message.type === "reply").map(({ id, text, state }) => ({ id, text, state })), [{ id: run, text: "Lunch with Jordan at noon.", state: "done" }]);
+});
+
+test("an answer written to a connection that was already dead is given again on the next one", async (t) => {
+  const { frame, drain, held, mac, request, ask } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.equal(ws.last("reply")!.id, run);
+  await frame(ws, "request.status", { request });
+  assert.equal(receipt(ws).state, "completed", "the connection that got it isn't told twice");
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  assert.equal(back.last("reply")!.text, "Lunch with Jordan at noon.");
+});
+
+for (const how of ["its receipt", "Stop everything"]) test(`Stop from the new connection still stops a request that outlived the old one (${how})`, async (t) => {
+  const { frame, drain, held, mac, request, ask, drop, said } = droppedMac(t);
+  const ws = await mac();
+  await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, how === "its receipt" ? "request.stop" : "stop", how === "its receipt" ? { request } : {});
+  await drain();
+  held.resolve("Too late.");
+  assert.equal(back.last("reply")!.text, "Okay, I stopped. Check any steps already sent before trying again.");
+  assert.equal(said().length, 1);
+  const again = await mac();
+  await frame(again, "request.status", { request });
+  assert.equal(receipt(again).stop_requested, true);
+  assert.equal(again.last("reply"), undefined);
+});
+
+test("a run its connection ended never says he stopped it", async (t) => {
+  for (const appOnly of [true, false]) {
+    await t.test(appOnly ? "an app-only Mac away past the cap" : "a Mac Remy controls", async (t) => {
+      const { access, drain, mac, ask, drop, said } = droppedMac(t);
+      access().alone = 5;
+      const ws = await mac("mac-1", appOnly);
+      await ask(ws);
+      drop(ws);
+      await drain().catch(() => {});
+      assert.deepEqual(said(), ["Your Mac lost its connection to Remy, so I didn't finish that. Check what already happened before asking again."]);
+    });
+  }
+});
+
+test("a question that came up while the Mac was offline is asked when it returns", async (t) => {
+  const f = await mailFixture(t, undefined, [PIPELINE]);
+  const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const ws = await mac();
+  const request = crypto.randomUUID();
+  const model = f.hooks.model;
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  f.hooks.model = async (req) => { asked.resolve(); await held.promise; return model(req); };
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text: "Email Ada", via: "typed" });
+  await asked.promise;
+  ws.readyState = 3;
+  f.access().dropped(ws);
+  held.resolve();
+  await f.drain();
+  const back = await mac();
+  await f.frame(back, "request.status", { request });
+  assert.equal(receipt(back).state, "accepted");
+  assert.equal(back.last("reply")!.state, "confirm");
+  const card = back.last("confirm")!;
+  assert.equal(card.run, receipt(back).run);
+  assert.deepEqual(f.sent, []);
+  await f.frame(back, "confirm.answer", { id: card.id, yes: true, source: "tap" });
+  await f.drain();
+  assert.deepEqual(f.sent, ["Ada@example.test"]);
+});
+
+test("a send he approved finishes and is recorded though the connection dropped meanwhile", async (t) => {
+  const sending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const f = await mailFixture(t, async () => { sending.resolve(); await release.promise; }, [PIPELINE]);
+  const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const ws = await mac();
+  const request = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text: "Email Ada", via: "typed" });
+  await f.drain();
+  const approving = f.frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, yes: true, source: "tap" });
+  await sending.promise;
+  ws.readyState = 3;
+  f.access().dropped(ws);
+  const back = await mac();
+  release.resolve();
+  await approving;
+  await f.drain();
+  assert.deepEqual(f.sent, ["Ada@example.test"]);
+  assert.equal(back.last("turn")!.turn.text, "Done.");
+  await f.frame(back, "request.status", { request });
+  assert.equal(receipt(back).outcome, "done");
+});
+
 test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {
   const { connect, frame, drain, access } = fixture(t);
   const request = crypto.randomUUID();
