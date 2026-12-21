@@ -139,7 +139,7 @@ const scenarios = {
   "calendar": view("Calendar", (page) => wheel(page, windowMs - 2000, "[data-slot=time-grid], .overflow-y-auto")),
   "notes-graph": view("Notes & Memory", async (page) => { await page.getByRole("tab", { name: "Memory" }).click().catch(() => {}) }),
   "code": view("Code"),
-  "bots": view("Bots"),
+  "bots": view("Bots", (page) => page.getByText("Brief writer").first().waitFor({ timeout: 5000 })),
 }
 const hiddenGuard = ["idle-hidden", "notes-graph-hidden"]
 const guarded = [...hiddenGuard, "idle-reduce-motion"]
@@ -161,7 +161,7 @@ async function run(engine, browserType, name) {
     page.on("pageerror", (e) => errors.push(e.message))
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null
     if (cdp) await cdp.send("Performance.enable")
-    await page.addInitScript((flag("no-dither") ? 'localStorage.setItem("remy.dither", "off");\n' : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\n" + brainJs)
+    await page.addInitScript((flag("no-dither") ? 'localStorage.setItem("remy.dither", "off");\n' : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
     await page.goto(origin + "/index.html")
     await page.waitForTimeout(settleMs)
     const metrics = async () => cdp ? Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value])) : {}
@@ -204,7 +204,7 @@ async function runSoak(engine, browserType, minutes) {
     const page = await context.newPage()
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null
     if (cdp) await cdp.send("Performance.enable")
-    await page.addInitScript((flag("no-dither") ? 'localStorage.setItem("remy.dither", "off");\n' : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\n" + brainJs)
+    await page.addInitScript((flag("no-dither") ? 'localStorage.setItem("remy.dither", "off");\n' : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
     await page.goto(origin + "/index.html")
     await page.waitForTimeout(settleMs)
     for (let m = 0; m <= minutes; m++) {
