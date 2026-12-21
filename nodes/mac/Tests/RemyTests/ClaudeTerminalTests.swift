@@ -57,7 +57,6 @@ final class ClaudeTerminalTests: XCTestCase {
         pane.environment = ["HOME": home.path, "USER": "tester", "PATH": path ?? bin.path,
                             "ANTHROPIC_API_KEY": "sk-ant-fake", "REMY_TOKEN": "fake", "LANG": "en_US.UTF-8"]
         pane.show = { _, _ in nil }
-        pane.trampoline = Self.remy
         pane.grace = .milliseconds(400)
         return pane
     }
@@ -68,11 +67,6 @@ final class ClaudeTerminalTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
-    }
-
-    /// The built Remy executable, which the terminal runs as its trampoline.
-    private static var remy: URL {
-        Bundle(for: ClaudeTerminalTests.self).bundleURL.deletingLastPathComponent().appending(path: "Remy")
     }
 
     private static func real(_ url: URL?) -> String? {
@@ -140,7 +134,6 @@ final class ClaudeTerminalTests: XCTestCase {
 
     /// Remy's privacy grants don't reach Claude: macOS holds Claude itself responsible.
     @MainActor func testClaudeIsItsOwnResponsibleProcess() async throws {
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: Self.remy.path), "built Remy at \(Self.remy.path)")
         _ = try standIn()
         let pane = pane()
         try pane.presentOfficialCLI(in: copy)
@@ -148,6 +141,50 @@ final class ClaudeTerminalTests: XCTestCase {
         let pid = try XCTUnwrap(pane.pid)
         XCTAssertEqual(ClaudeSpawn.responsible(for: pid), pid)
         XCTAssertNotEqual(ClaudeSpawn.responsible(for: pid), ClaudeSpawn.responsible(for: getpid()))
+        let stopped = await pane.stop()
+        XCTAssertTrue(stopped)
+    }
+
+    /// macOS judges Claude's privacy requests as Claude's own, never as Remy's or the test host's:
+    /// its TCC log names the stand-in as the responsible process. Live: it reads the unified log
+    /// and lets syspolicyd see a freshly signed binary, so it runs only with JARA_LIVE_TCC_ATTRIBUTION=1.
+    @MainActor func testTCCAttributesClaudeToItself() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["JARA_LIVE_TCC_ATTRIBUTION"] == "1", "live TCC log check")
+        let source = root.appending(path: "claude.c")
+        try """
+        #include <stdio.h>
+        #include <unistd.h>
+        int main(void) { FILE *f = fopen("started", "w"); if (f) { fputs("args=0\\n", f); fclose(f); } for (;;) pause(); }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let claude = bin.appending(path: "claude")
+        for command in [["xcrun", "clang", "-o", claude.path, source.path], ["codesign", "-s", "-", "-i", "claude", claude.path]] {
+            let tool = Process()
+            tool.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            tool.arguments = command
+            try tool.run()
+            tool.waitUntilExit()
+            XCTAssertEqual(tool.terminationStatus, 0, command.joined(separator: " "))
+        }
+        let pane = pane()
+        try pane.presentOfficialCLI(in: copy)
+        _ = try await Self.started(in: copy)
+        try await Task.sleep(for: .seconds(2))
+        let log = Process()
+        let out = Pipe()
+        log.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        log.arguments = ["show", "--last", "1m", "--style", "compact", "--predicate",
+                         "subsystem == \"com.apple.TCC\" AND eventMessage CONTAINS \"AUTHREQ_ATTRIBUTION\" AND eventMessage CONTAINS \"\(claude.path)\""]
+        log.standardOutput = out
+        try log.run()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        log.waitUntilExit()
+        let requests = text.split(separator: "\n").filter { $0.contains("AUTHREQ_ATTRIBUTION") }
+        XCTAssertFalse(requests.isEmpty, "no TCC request for the stand-in to judge")
+        for request in requests {
+            let responsible = request.range(of: "responsible={").map { request[$0.upperBound...].prefix { $0 != "}" } } ?? ""
+            XCTAssertTrue(responsible.contains("responsible_path=\(claude.path)") || responsible.contains("identifier=claude,"),
+                          "TCC judged Claude as someone else: \(request)")
+        }
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
     }
