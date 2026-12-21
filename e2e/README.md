@@ -17,7 +17,7 @@ node e2e/rig.mjs --connected gmail,googlecalendar,linear,github,slack
 node e2e/rig.mjs --dir ~/somewhere                 # keep the state and come back to it
 node e2e/rig.mjs --core                            # with the Brain's CORE switched on
 node e2e/rig.mjs --code                            # with the real Code engine; --code-signed-in, --code-editing, --folder ~/project
-cd e2e && npm test                                 # every journey
+cd e2e && npm test                                 # every journey, Code included, so it builds the Code engine
 node --test e2e/journeys/chat.test.mjs             # one of them
 ```
 
