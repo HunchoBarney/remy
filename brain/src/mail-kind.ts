@@ -1,13 +1,12 @@
 import { gmailLabels, gmailHeaders, marketingAddress } from "./gmail-metadata.ts";
+import type { MailKind } from "./mail-contract.ts";
 import { humanMailSender, ownMail } from "./mail-source.ts";
 
 /**
  * What one email is, decided once for Home, the connect scan and the mail cards.
  * People and his real commitments earn a place in Needs you; promotions, newsletters, automated notices and cold outreach don't.
  */
-export type MailKind =
-  | "person" | "travel" | "event" | "appointment" | "bill" | "renewal" | "delivery" | "invite" | "account"
-  | "promotion" | "newsletter" | "notification" | "outreach";
+export type { MailKind };
 
 export interface MailEnvelope {
   from: { name: string; handle?: string };

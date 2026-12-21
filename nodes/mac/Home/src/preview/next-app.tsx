@@ -1,0 +1,75 @@
+import { useState } from "react"
+import { MotionConfig } from "motion/react"
+import { toast } from "sonner"
+import { MockBrain } from "@/bridge/mock"
+import { withBotFixtures } from "@/bridge/mock-bots"
+import { withContactFixtures } from "@/bridge/mock-contacts"
+import { RemyClient } from "@/bridge/client"
+import type { Bridge } from "@/bridge/types"
+import { setHour } from "@/lib/clock"
+import { useClientFor } from "@/lib/use-client-for"
+import { Route, type Place } from "@/next/route"
+import { NextShell, type MailSlot } from "@/next/shell"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { MailMain, MailSide } from "./mail"
+import { actOnMail, inBox, mailOf, newest, onSent, reply, show, startMail, useMail } from "./mail-store"
+
+const params = new URLSearchParams(location.search)
+const state = params.get("state")
+// A morning by default: the day has the most in it.
+if (params.get("hour") !== "now") setHour(Number(params.get("hour") ?? 8))
+
+const mail: MailSlot = {
+  Side: MailSide, Main: MailMain,
+  useOpen: () => {
+    const { mails, place } = useMail()
+    const open = mails.find((m) => m.id === place.id) ?? mails.filter(inBox(place.box, place.account)).sort((a, b) => newest(b) - newest(a))[0]
+    return open && { id: open.id, label: open.subject }
+  },
+  useUnread: () => useMail().mails.filter((m) => m.box === "inbox" && m.unread).length,
+  find: (q, go) => ["kitchen", "lease", "alex", "dmv", "stripe", "sam", "united", "github", "keyboard", "mum", "apple", "blue", "stratechery", "figma", "lumber"].flatMap((id) => mailOf(id) ?? []).filter((m) => (m.subject + m.messages.map((x) => x.from + " " + x.text).join(" ")).toLowerCase().includes(q)).map((m) => ({ id: m.id, title: m.subject, hint: m.messages.find((x) => !x.you)?.from ?? "", open: () => { show({ box: "inbox", account: "", id: m.id }); go() } })),
+}
+
+/** The work model carries what runs and what needs a yes, so today's stand-ins for those stay out. */
+const withoutWork = (bridge: Bridge): Bridge => ({
+  ...bridge,
+  send: (message) => bridge.send(message),
+  subscribe: (listener) => bridge.subscribe((message) => { if (message.type !== "run" && message.type !== "confirm") listener(message) }),
+})
+
+/** The whole app against stand-ins, for reacting to. Places are in the address, so any screen can be linked. */
+export default function NextPreview() {
+  const [source] = useState(() => {
+    startMail(state === "empty")
+    const work = new MockWork(state === "empty" ? "empty" : state === "offline" ? "offline" : "live", (about, text) => about.kind === "mail" ? actOnMail(about.id, text) : undefined)
+    // One draft, wherever he sends it from.
+    work.answered = (request) => { if (request.kind === "send" && mailOf("kitchen")?.draft) reply("kitchen", request.detail ?? "") }
+    onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", answer: "yes" }) })
+    return work
+  })
+  const [store] = useState(() => new WorkStore(source, (message) => toast.error(message)))
+  const [route] = useState(() => {
+    const [area, page, id] = location.hash.replace(/^#\/?/, "").split("/").map((p) => decodeURIComponent(p) || undefined)
+    const route = new Route(area ? { area, page: page === "-" ? undefined : page, id } as Place : undefined)
+    route.subscribe(() => { const p = route.read(); history.replaceState(null, "", "#/" + [p.area, p.page ?? (p.id && "-"), p.id].filter(Boolean).map((x) => encodeURIComponent(x!)).join("/")) })
+    return route
+  })
+  const client = useClientFor(() => {
+    const mock = new MockBrain()
+    mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
+    return new RemyClient(withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty")))
+  }, [])
+  return (
+    <MotionConfig reducedMotion="user">
+      <RemyProvider client={client}>
+        <WorkProvider store={store}>
+          <div className="grid h-dvh place-items-center bg-[var(--desk)] p-0 min-[1100px]:p-5">
+            <div className="h-full max-h-[1040px] w-full max-w-[1680px] overflow-hidden min-[1100px]:rounded-[12px] min-[1100px]:shadow-[var(--window-shadow)]"><NextShell native={false} mail={mail} route={route} /></div>
+          </div>
+        </WorkProvider>
+      </RemyProvider>
+    </MotionConfig>
+  )
+}

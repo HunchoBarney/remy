@@ -38,6 +38,8 @@ import { countByType, MailConnectScan, type ConnectScanSource, type MailScanFram
 import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
+import { MAIL_CAPABILITY, type MailRequest } from "./mail-contract.ts";
+import { isMailRead, MAIL_ROUTES, MailDesk } from "./mail-desk.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
 import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
@@ -126,6 +128,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
   BETA_DAILY_CENTS?: string;
   /** Agents at once per tier, as JSON over src/runs.ts's defaults, such as {"standard":4,"pro":6,"max":8,"owner":8}. */
   RUN_LIMITS?: string;
+  /** "on" offers Home the Mail view (src/mail-desk.ts); unset, nothing about it shows or answers. */
+  MAIL_VIEW?: string;
   /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`; unset is off. */
   CORE?: string;
   /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
@@ -240,6 +244,7 @@ type Inbound =
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
+  | MailRequest
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string }
@@ -639,6 +644,7 @@ const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", outlook: "Outlook", slack: "Slack" };
+const ACCOUNT_SESSION = "composioAccountSession:";
 const SCAN_PROGRESS_CAPABILITY = "scan.progress";
 const CONNECT_SCAN_FEATURE = "scan.connect";
 const CONNECT_SCAN_GMAIL_ACCOUNTS = 3;
@@ -663,7 +669,7 @@ const CALLS_REFUSED = {
   service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
 };
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
-const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 } };
+const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
 export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
@@ -1270,6 +1276,7 @@ export class Home extends DurableObject<Env> {
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mail = new MailActions(this.ctx.storage.sql);
+  private mailDesk?: { home: string; desk: MailDesk };
   private updateGeneration = 0;
   private gmailUnlinks = 0;
   private gmailInventoryRead = 0;
@@ -1377,6 +1384,10 @@ export class Home extends DurableObject<Env> {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
       worked: { get: () => this.ctx.storage.get<string[]>("composioWorkedAccounts"), put: (ids) => this.ctx.storage.put("composioWorkedAccounts", ids) },
+      accounts: {
+        get: (account) => this.ctx.storage.get<string>(ACCOUNT_SESSION + account),
+        put: (account, id) => id ? this.ctx.storage.put(ACCOUNT_SESSION + account, id) : this.ctx.storage.delete(ACCOUNT_SESSION + account).then(() => {}),
+      },
       suspended: () => this.removals.unresolved(home),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
   }
@@ -1385,6 +1396,7 @@ export class Home extends DurableObject<Env> {
   async appsConnected(key: string, app?: string, callback?: ConnectCallback): Promise<ConnectResult> {
     const revision = this.connectionRevision;
     if (this.wiped || !key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
+    if (app === undefined || app === "gmail") await this.forgetMailboxes();
     if (callback?.attempt) {
       if (app === "outlook" && this.outlookMailEnabled()) return this.outlookConnected(callback);
       if (googleConnectSource(app)) return this.googleConnectCallback(app, callback);
@@ -1468,7 +1480,35 @@ export class Home extends DurableObject<Env> {
     }
   }
 
+  /** The Mail view's half of the brain, while MAIL_VIEW is on; one per home, so its Composio sessions are reused. */
+  private mailDeskFor(home: string | undefined): MailDesk | undefined {
+    if (this.env.MAIL_VIEW !== "on" || !this.env.COMPOSIO_API_KEY || !home) return undefined;
+    if (this.mailDesk?.home !== home) {
+      let apps: Promise<ComposioApps | undefined> | undefined;
+      this.mailDesk = { home, desk: new MailDesk({ storage: this.ctx.storage, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }) }) };
+    }
+    return this.mailDesk.desk;
+  }
+
+  /** Gmail was connected or removed. The desk may not exist yet after a restart, but its saved list of mailboxes can. */
+  private async forgetMailboxes(): Promise<void> {
+    if (this.mailDesk) await this.mailDesk.desk.forget();
+    else if (this.env.MAIL_VIEW === "on") await this.ctx.storage.delete(MAIL_ROUTES);
+  }
+
+  private async mailRequest(ws: WebSocket, message: MailRequest): Promise<void> {
+    const send = (answer: Record<string, unknown>) => { if (!(ws.readyState >= 2)) ws.send(JSON.stringify(answer)); };
+    const refuse = (error: string) => send({ type: "error", id: message.id, error });
+    const desk = this.mailDeskFor(attached(ws).home);
+    if (!desk) return refuse("Mail isn't available");
+    if (!(await this.allow("mail"))) return refuse(TOO_FAST);
+    if (!isMailRead(message) && !this.mayApprove(ws)) return refuse("device_key_required");
+    if (this.wiped) return;
+    await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); });
+  }
+
   private async connectionRemoved(slug: string, account: string): Promise<void> {
+    if (slug === "gmail") await this.forgetMailboxes();
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
     this.feed.removeConnection(slug, hash);
     if (slug === "gmail" || slug === "outlook") this.followups.disconnect(slug, hash);
@@ -3021,7 +3061,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -3296,6 +3336,13 @@ export class Home extends DurableObject<Env> {
       }
       case "screen.stop":
         if (this.screensMode() !== "off") this.screenStop(ws, message);
+        break;
+      case "mail.accounts":
+      case "mail.list":
+      case "mail.thread":
+      case "mail.body":
+      case "mail.file":
+        this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
       case "core.get":
       case "core.change":
@@ -3694,6 +3741,7 @@ export class Home extends DurableObject<Env> {
           if (message.slug === "gmail") {
             this.gmailUnlinks++;
             this.resetMailUpdates(home);
+            await this.forgetMailboxes();
           }
           const apps = await this.apps(home, false);
           if (message.slug === "gmail") {
@@ -3723,6 +3771,7 @@ export class Home extends DurableObject<Env> {
           return send({ type: "apps", id: message.id, apps: this.withOutlookMailStatus(ws, apps ? await apps.list("home") : [], outlook) });
         } finally {
           if (message.slug === "gmail") {
+            await this.forgetMailboxes();
             this.gmailUnlinks--;
             this.updateGeneration++;
           }
