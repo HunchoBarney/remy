@@ -134,6 +134,33 @@ describe("Chat reading position", () => {
     expect(el.textContent).not.toContain("Jump to latest")
   })
 
+  it("only offsets by prepended messages when a reply and scroll happen during Load earlier", () => {
+    const { el, client, outbound, push } = mount(<Chat />)
+    const message = (id: string) => ({ id, who: "remy", text: id, conversation: "c", at: 1 })
+    act(() => client.loadHistory())
+    push({ type: "history", id: outbound.at(-1)!.id, turns: [message("first")], more: true })
+    const list = el.querySelector("ol")!.parentElement!.parentElement!
+    const first = list.querySelector("ol p")!.closest("li")!
+    const addedAbove = () => list.textContent?.includes("older message") ? 400 : 0
+    Object.defineProperty(first, "offsetTop", { get: () => 80 + addedAbove() })
+    Object.defineProperties(list, {
+      scrollHeight: { get: () => 1000 + addedAbove() + (list.textContent?.includes("reply") ? 150 : 0) },
+      clientHeight: { value: 400 },
+    })
+    act(() => list.dispatchEvent(new Event("scroll")))
+    act(() => [...list.querySelectorAll("button")].find((b) => b.textContent === "Load earlier")!.click())
+    const earlier = outbound.at(-1)!
+    expect(earlier).toMatchObject({ type: "history.get", before: "first" })
+    push({ type: "turn", turn: message("reply") })
+    expect(list.scrollTop).toBe(0)
+    act(() => {
+      list.scrollTop = 30
+      list.dispatchEvent(new Event("scroll"))
+    })
+    push({ type: "history", id: earlier.id, turns: [message("older message")], more: false })
+    expect(list.scrollTop).toBe(430)
+  })
+
   it("follows near the end or after a local send, not blank Enter", () => {
     const { el, client, list, scroll, turn } = transcript()
     scroll(60)

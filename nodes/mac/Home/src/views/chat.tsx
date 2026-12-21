@@ -22,7 +22,8 @@ export function Chat() {
   const { turns, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
-  const anchor = useRef<{ first: string; top: number; height: number } | null>(null)
+  const firstMessage = useRef<HTMLLIElement>(null)
+  const anchor = useRef<{ message: HTMLLIElement; top: number } | null>(null)
   const [following, setFollowing] = useState(true)
   const last = turns.at(-1)
   const [doomed, setDoomed] = useState<string | null>(null)
@@ -36,15 +37,14 @@ export function Chat() {
   const latest = () => {
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
-    anchor.current = null
     setFollowing(true)
   }
 
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el || !anchor.current || loadingHistory) return
-    const { first, top, height } = anchor.current
-    if (turns.findIndex((turn) => turn.id === first) > 0) el.scrollTop = el.scrollHeight - height + top
+    const { message, top } = anchor.current
+    if (el.contains(message)) el.scrollTop += message.offsetTop - top
     anchor.current = null
   }, [turns, loadingHistory])
 
@@ -54,14 +54,14 @@ export function Chat() {
   useLayoutEffect(() => { followLatest() }, [last])
 
   const earlier = () => {
-    const el = scroller.current
-    if (el && turns[0]) anchor.current = { first: turns[0].id, top: el.scrollTop, height: el.scrollHeight }
+    const message = firstMessage.current
+    if (message) anchor.current = { message, top: message.offsetTop }
     client.loadEarlier()
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onScroll={({ currentTarget: el }) => {
+      <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={({ currentTarget: el }) => {
         setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
       }}>
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
@@ -113,7 +113,7 @@ export function Chat() {
                           </DropdownMenu>}
                         </li>
                       )}
-                      <motion.li initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
+                      <motion.li ref={i === 0 ? firstMessage : undefined} initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
                         {turn.who === "you" ? (
                           <div className="flex flex-col items-end">
                             <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] text-pretty wrap-anywhere">{turn.text}</p>
