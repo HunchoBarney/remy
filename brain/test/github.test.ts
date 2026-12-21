@@ -270,6 +270,40 @@ test("disconnecting works at once when GitHub is down, and the revocation is tri
   assert.equal(f.stored().includes("ghu_"), false);
 });
 
+test("disconnecting while a sign-in is on its way in stops it, and GitHub forgets it", async () => {
+  const f = setup();
+  const allowed = f.hub.allow(await f.authorize());
+  let release!: () => void, reached!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; }), waiting = new Promise<void>((resolve) => { reached = resolve; });
+  f.hub.hold = (path) => { if (path !== "/user") return undefined; reached(); return held; };
+  const callback = f.github.callback(allowed, f.browser) as Promise<any>;
+  await waiting;
+  await f.github.disconnect();
+  release();
+  assert.match((await callback).say, /was disconnected/);
+  assert.equal(f.github.status().state, "signed_out");
+  assert.equal(f.hub.tokens.size, 0);
+  assert.equal(f.hub.refreshes.size, 0);
+});
+
+test("a new sign-in waits for an unconfirmed sign-out, which would end it too", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.fault = failing(/\/grant$/, { status: 503 });
+  await f.github.disconnect();
+  const step = await f.github.start(await f.ticket(), f.browser) as any;
+  assert.match(step.say, /hasn't finished signing Remy out/);
+  assert.match(step.again, /ticket=/);
+  f.hub.fault = () => undefined;
+  const go = (await f.github.start(await f.ticket(), f.browser) as any).go;
+  assert.equal(f.github.nextSweep(), undefined);
+  await f.github.callback(f.hub.allow(go), f.browser);
+  f.hub.now += HOUR;
+  await f.github.sweep();
+  assert.equal(f.github.status().state, "connected");
+  assert.equal((await f.github.asHim("GET", "/user")).status, 200);
+});
+
 // Installations
 
 test("suspended, uninstalled and pending installs each have their own state", async () => {
@@ -298,6 +332,10 @@ test("a stranger opening the installed address can't make Remy ask GitHub more t
   const before = f.hub.seen("/user/installations");
   for (let i = 0; i < 5; i++) await f.github.installed("made-up", undefined, false);
   assert.equal(f.hub.seen("/user/installations"), before);
+  f.hub.fault = failing("/user/installations", { status: 503 });
+  f.hub.now += 6_000;
+  for (let i = 0; i < 5; i++) await f.github.installed("made-up", undefined, false);
+  assert.equal(f.hub.seen("/user/installations"), before + 1, "failed looks count too");
 });
 
 // Tokens for the Mac
@@ -390,6 +428,15 @@ test("one Mac's asks are limited by the hour, and each limit says when to come b
   assert.ok((await f.token("octo-owner/first", {}, { node: "d".repeat(64), live: () => true })).token);
   f.hub.now += HOUR + 1;
   assert.ok((await f.token("octo-owner/first", { refused: true })).token);
+});
+
+test("asks for many repositories at once stay within the hour's limit", async () => {
+  const f = setup();
+  f.hub.repos = Array.from({ length: TOKEN_LIMITS.minted + 5 }, (_, i) => ({ id: i + 1, full_name: `octo-owner/r${i}`, owner: OWNER_ID, push: true }));
+  await f.connect("all");
+  const replies = await Promise.all(f.hub.repos.map(({ full_name }) => f.token(full_name)));
+  assert.equal(replies.filter(({ token }) => token).length, TOKEN_LIMITS.minted);
+  assert.ok(replies.filter(({ token }) => !token).every(({ error, retry_after }) => error === "rate_limited" && retry_after > 0));
 });
 
 test("the app deleted on GitHub reads as not set up, and connecting makes a new one", async () => {

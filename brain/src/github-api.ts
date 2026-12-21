@@ -63,18 +63,22 @@ export class GitHubError extends ComposioError {
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export interface GitHubReply { status: number; data: any; headers: Headers }
-export interface GitHubCall { token?: string; basic?: { id: string; secret: string }; body?: unknown; signal?: AbortSignal; /** The path as it may be logged, when the real one holds a code. */ as?: string }
+/** Asked right before a request leaves: what it must wait for first, or nothing when it may go. Throws when it may not. */
+export type Dispatch = () => Promise<unknown> | undefined;
+export interface GitHubCall { token?: string; basic?: { id: string; secret: string }; body?: unknown; signal?: AbortSignal; before?: Dispatch; /** The path as it may be logged, when the real one holds a code. */ as?: string }
 
 /** One request to GitHub. A refusal is returned for the caller to read; no answer, a server failure or a rate limit throws. */
 export async function githubCall(send: Fetch, timeout: number, now: () => number, method: string, url: string, call: GitHubCall = {}): Promise<GitHubReply> {
   const path = call.as ?? new URL(url).pathname;
-  const deadline = AbortSignal.timeout(timeout);
   const headers: Record<string, string> = { accept: url.startsWith(GITHUB_API) ? "application/vnd.github+json" : "application/json", "user-agent": "Remy", "x-github-api-version": "2026-03-10" };
   if (call.token) headers.authorization = `Bearer ${call.token}`;
   if (call.basic) headers.authorization = `Basic ${btoa(`${call.basic.id}:${call.basic.secret}`)}`;
   if (call.body !== undefined) headers["content-type"] = "application/json";
   let reply: Response;
   let text: string;
+  for (let wait = call.before?.(); wait; wait = call.before?.()) await wait;
+  if (call.signal?.aborted) throw new Error("Stopped before the step was sent.");
+  const deadline = AbortSignal.timeout(timeout);
   try {
     reply = await send(url, {
       method, headers, redirect: method === "GET" ? "follow" : "manual", signal: call.signal ? AbortSignal.any([call.signal, deadline]) : deadline,
