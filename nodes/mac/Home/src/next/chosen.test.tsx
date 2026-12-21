@@ -1,0 +1,70 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Bridge, Inbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { ChosenShell } from "./chosen"
+import { viewOf } from "./native"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("@/lib/dither", () => ({ useDither: () => false }))
+vi.mock("@/components/details", () => ({ DetailHost: () => null }))
+vi.mock("@/views/home", () => ({ Home: () => null }))
+vi.mock("@/shell", () => ({ Shell: () => <p>today</p> }))
+
+let root: Root | undefined
+const posted: { type: string; view?: string | null; revision?: number | null }[] = []
+beforeEach(() => { localStorage.clear(); posted.length = 0; vi.stubGlobal("webkit", { messageHandlers: { remy: { postMessage: (m: typeof posted[number]) => posted.push(m) } } }) })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.unstubAllGlobals() })
+
+async function open() {
+  const listeners = new Set<(m: Inbound) => void>(), sent: { type: string }[] = []
+  const bridge: Bridge = { send: (m) => { sent.push(m) }, subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } } }
+  const client = new RemyClient(bridge)
+  client.start()
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><ChosenShell bridge={bridge} native /></RemyProvider></TooltipProvider>))
+  const push = (message: object) => act(async () => { listeners.forEach((l) => l(message as Inbound)); await vi.dynamicImportSettled() })
+  const online = async (types: string[]) => { await push({ type: "connection", state: "online" }); await push({ type: "features", types }) }
+  const shown = () => (el.querySelector("[data-shell=next]") ? "new" : el.textContent!.includes("today") ? "today" : "nothing")
+  return { el, sent, push, online, shown }
+}
+
+it("keeps today's app and asks nothing new of a brain without the core", async () => {
+  const { sent, online, shown } = await open()
+  await online(["bots.v1"])
+  expect(shown()).toBe("today")
+  expect(sent.filter((m) => m.type.startsWith("core."))).toEqual([])
+})
+
+it("opens the new app when the brain has the core, starts there next time, and goes back when it is switched off", async () => {
+  const first = await open()
+  await first.online(["core.v1"])
+  await vi.waitFor(() => expect(first.shown()).toBe("new"), 5000)
+  expect(first.sent).toContainEqual(expect.objectContaining({ type: "core.get", query: { op: "open" } }))
+  act(() => root!.unmount())
+  const second = await open()
+  await second.push({ type: "connection", state: "offline" })
+  expect(second.shown()).toBe("new")
+  await second.online(["bots.v1"])
+  expect(second.shown()).toBe("today")
+})
+
+it("still asks for a yes to what today's Remy is waiting on, and goes where the Mac sends it", async () => {
+  const { el, push, online } = await open()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("[aria-label='Search'],header")).toBeTruthy(), 5000)
+  await push({ type: "confirm", id: "c1", kind: "send", action: "Send an email to Dana", expires_at: Date.now() + 60_000 })
+  expect(el.querySelector("[aria-label='1 need you']")).toBeTruthy()
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "activity", revision: 7 } })) })
+  expect(posted.filter((m) => m.type === "view.rendered").at(-1)).toEqual({ type: "view.rendered", view: "activity", revision: 7 })
+})
+
+it("tells the Mac only about places it knows", () => {
+  expect([viewOf({ area: "home" }), viewOf({ area: "home", page: "chat", id: "t" }), viewOf({ area: "home", page: "needs" }), viewOf({ area: "mail" }), viewOf({ area: "settings" })]).toEqual(["home", "chat", null, "inbox", "settings"])
+})

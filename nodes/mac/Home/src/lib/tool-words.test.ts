@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { actionWords, stepWords } from "./tool-words"
+import { actionWords, stepTitle, stepWords } from "./tool-words"
 
 it.each([
   ["Google Calendar GOOGLECALENDAR_EVENTS_LIST: done", "Google Calendar", "Checked Google Calendar"],
@@ -29,4 +29,11 @@ it("says a connector's step in plain words", () => {
   expect(stepWords("Reading gmail fetch emails")).toBe("Checking Gmail")
   expect(stepWords("gmail send email")).toBe("Sending from Gmail")
   expect(stepWords("System: GMAIL_FETCH_EMAILS")).toBe("System: Checking Gmail")
+})
+
+it("says a step of a shared conversation by how it went, and keeps what isn't a tool's name", () => {
+  expect((["started", "done", "failed"] as const).map((state) => stepTitle("Google Calendar: events list", state))).toEqual(["Checking Google Calendar", "Checked Google Calendar", "Couldn’t check Google Calendar"])
+  expect(stepTitle("Read all of Gmail: fetch emails", "done")).toBe("Checked Gmail")
+  expect(stepTitle("Add task: Call the plumber", "done")).toBe("Add task: Call the plumber")
+  expect(stepTitle("Checked his connected apps", "done")).toBe("Checked his connected apps")
 })

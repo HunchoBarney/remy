@@ -1,4 +1,4 @@
-import { lazy, StrictMode, Suspense, useLayoutEffect } from "react"
+import { lazy, StrictMode, Suspense, useLayoutEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { ThemeProvider } from "next-themes"
 import { MotionConfig } from "motion/react"
@@ -8,17 +8,18 @@ import { RemyClient } from "@/bridge/client"
 import { codeClient } from "@/bridge/code"
 import { isNative, nativeBridge } from "@/bridge/native"
 import { RemyProvider } from "@/state"
-import { Shell } from "@/shell"
+import { ChosenShell } from "@/next/chosen"
 import { useClientFor } from "@/lib/use-client-for"
 import "./index.css"
 
 function NativeApp() {
-  const client = useClientFor(() => new RemyClient(nativeBridge()), [])
+  const [bridge] = useState(nativeBridge)
+  const client = useClientFor(() => new RemyClient(bridge), [])
   useLayoutEffect(() => codeClient.bindHome(client), [client])
   return (
     <RemyProvider client={client}>
       <MotionConfig reducedMotion="user">
-        <div className="h-dvh"><Shell native /></div>
+        <div className="h-dvh"><ChosenShell bridge={bridge} native /></div>
       </MotionConfig>
     </RemyProvider>
   )

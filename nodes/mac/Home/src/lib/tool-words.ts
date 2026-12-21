@@ -49,3 +49,12 @@ export function stepWords(step: string): string {
   const { app, say } = words(tool[1] + tool[2])
   return `${say.doing} ${app}`
 }
+
+/** A step in a shared conversation, whose title is the app and then its tool: "Google Calendar: events list". */
+export function stepTitle(title: string, state: "started" | "done" | "failed"): string {
+  const [, name, tool] = /^(?:Read all of )?([A-Z][\w ]*): ([a-z0-9 ]+)$/.exec(title) ?? []
+  const slug = Object.keys(apps).find((one) => apps[one] === name)
+  if (!slug) return title
+  const { app, say } = words(slug + " " + tool)
+  return `${say[({ started: "doing", done: "done", failed: "failed" } as const)[state]]} ${app}`
+}
