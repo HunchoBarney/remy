@@ -8,5 +8,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
   server: process.env.VITEST ? { fs: { allow: [__dirname, path.resolve(__dirname, "../release-notes")] } } : undefined,
-  build: { target: "safari16", assetsInlineLimit: 0 },
+  build: {
+    target: "safari16", assetsInlineLimit: 0, chunkSizeWarningLimit: 1500,
+    // What first paint needs is one file: split by who else uses each part, it is dozens, and small files compress badly.
+    rolldownOptions: { output: { codeSplitting: { groups: [{ name: "home", tags: ["$initial"] }] } } },
+  },
 })
