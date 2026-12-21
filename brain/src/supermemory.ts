@@ -195,6 +195,7 @@ export class SupermemoryMemory implements Memory {
   }
 
   async forget(ids: number[] | "all"): Promise<Fact[]> {
+    const synced = new Set(this.local.sql.exec("SELECT fact FROM supermemory_facts").toArray().map((row) => Number(row.fact)));
     const gone = await this.local.forget(ids);
     this.unsync(gone);
     this.profile = undefined;
@@ -205,7 +206,7 @@ export class SupermemoryMemory implements Memory {
       return gone;
     }
     for (let i = 0; i < gone.length; i += 100) this.delete("/document", { ids: gone.slice(i, i + 100).map((fact) => `fact-${fact.id}`) });
-    for (const fact of gone) if (!fact.fromNote && !passportFromFact(fact.text)) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
+    for (const fact of gone) if ((!fact.fromNote || synced.has(fact.id)) && !passportFromFact(fact.text)) this.delete("/memories/semantic", { query: fact.text, dryRun: false });
     this.dropExchanges(gone.map((fact) => fact.text), gone.map((fact) => fact.id));
     return gone;
   }

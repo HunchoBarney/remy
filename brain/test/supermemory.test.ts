@@ -91,6 +91,19 @@ test("note excerpts stay out of Supermemory across sync, edits, duplicate saves 
   assert.doesNotMatch(JSON.stringify(calls), /selected/i);
 });
 
+test("a synced fact later saved from a note still has what Supermemory learned from it forgotten", async () => {
+  const { calls, local, memory, settle } = fake();
+  const fact = await local.remember("He likes green tea.", "preference");
+  const store = memory();
+  await store.context("hi");
+  await settle();
+  const excerpt = await local.remember("He likes green tea.", "note", [], { fromNote: true });
+  assert.equal(excerpt.id, fact.id);
+  await store.forget([fact.id]);
+  await settle();
+  assert.ok(calls.some((call) => call.method === "DELETE" && call.path.endsWith("/memories/semantic") && call.body.query === "He likes green tea."));
+});
+
 test("conversation learning skips quotes of marked facts but still learns unrelated replies", async () => {
   const { calls, local, memory, settle, tick } = fake();
   await local.remember("Blue tiles on Fridays.", "note", [], { fromNote: true });
