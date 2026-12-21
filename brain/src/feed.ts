@@ -6,6 +6,7 @@ import { gmailMailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
+import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -83,7 +84,7 @@ export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
 export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
 
-type AppRead = Kept[] | { items: Kept[]; incomplete?: true; failed?: true; checked_at?: number; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
+type AppRead = Kept[] | { items: Kept[]; incomplete?: true; failed?: true; checked_at?: number; good_at?: number; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 const timedRead = (read: AppRead, checked_at: number) => ({ ...(Array.isArray(read) ? { items: read } : read), checked_at });
 const incompleteRead = (read: AppRead | undefined) => !read || (!Array.isArray(read) && read.incomplete === true);
@@ -101,6 +102,8 @@ const DAY = 24 * HOUR;
  */
 export const FEED_CACHE_MS = 60 * 60 * 1000;
 const FEED_RETRY_MS = 30_000;
+/** How long an app's last good read stands in for one that failed. */
+const FEED_KEEP_MS = DAY;
 /** How long an item's detail (its thread, files and earlier threads) is reused while the item is unchanged. */
 export const DETAIL_CACHE_MS = 60 * 60 * 1000;
 /** His Gmail of the last two weeks, sent and received, read for threads he's still waiting on: one more call per Gmail refresh. */
@@ -645,7 +648,7 @@ export class Feed {
     private readonly sql: Sql,
     private readonly defer: (work: Promise<unknown>) => void,
     private readonly now: () => number = Date.now,
-    private readonly wait = FEED_WAIT_MS,
+    readonly wait = FEED_WAIT_MS,
   ) {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_hidden (id TEXT PRIMARY KEY, until INTEGER NOT NULL)");
@@ -660,9 +663,23 @@ export class Feed {
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<AppRead>>();
+  private readonly readingSince = new Map<string, number>();
   private readonly readingMail = new Map<string, { work: Promise<boolean>; recentOnly: boolean }>();
   private readonly removals = new Map<string, number>();
   private revision = 0;
+
+  /** The app reads running now. */
+  running(): Promise<unknown>[] { return [...this.reading.values()]; }
+
+  isReading(app: string): boolean {
+    return [...this.reading.keys()].some((key) => key === feedKey(app) || key.startsWith(feedKey(app) + ":"));
+  }
+
+  /** What `reading` finds within what is left of FEED_WAIT_MS since it started, or undefined if it is still running then. */
+  private withinWait(key: string, reading: Promise<AppRead>): Promise<AppRead | undefined> {
+    const left = this.wait - (this.now() - (this.readingSince.get(key) ?? this.now()));
+    return Promise.race([reading, new Promise<undefined>((resolve) => setTimeout(resolve, Math.max(0, left)))]);
+  }
 
   current(): (item?: string) => boolean {
     const revision = this.revision;
@@ -750,7 +767,8 @@ export class Feed {
       const status = !read ? "partial" : !Array.isArray(read) && read.failed ? "failed" : incompleteRead(read) ? "partial" : "ok";
       const checked_at = read && !Array.isArray(read) ? read.checked_at : now;
       if (checked_at === undefined) continue;
-      checks.push({ slug: app, ...(key ? { key } : {}), status, checked_at, ...(status === "ok" ? { last_success: checked_at } : {}) });
+      const last_success = status === "ok" ? checked_at : read && !Array.isArray(read) ? read.good_at : undefined;
+      checks.push({ slug: app, ...(key ? { key } : {}), status, checked_at, ...(last_success !== undefined ? { last_success } : {}) });
     }
     const contacts = includeContacts && !kinds?.length
       ? contactWork(items, active.flatMap(({ read }) => read && "mail" in read ? read.mail ?? [] : []).filter(visible))
@@ -789,10 +807,11 @@ export class Feed {
     if (account?.allowed?.() === false) return { items: [], incomplete: true };
     const key = feedKey(app, account?.key ?? googleKey);
     const running = this.reading.get(key);
-    if (running) return patient ? running : Promise.race([running, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
+    if (running) return patient ? running : this.withinWait(key, running);
+    let last: Exclude<AppRead, Kept[]> | undefined;
     try {
       const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-      if (cached && now - Number(cached.at) < (app === "outlook" ? HOME_MAIL_REFRESH_MS : FEED_CACHE_MS)) {
+      if (cached) {
         const found = JSON.parse(String(cached.value)) as AppRead;
         const items = Array.isArray(found) ? found : found?.items;
         if (!Array.isArray(items) || items.some((item) => !item || typeof item.id !== "string" || item.app !== app
@@ -800,7 +819,10 @@ export class Feed {
           || (item.due_at !== undefined && (!Number.isFinite(item.due_at) || Math.abs(item.due_at) > 8.64e15)))) {
           throw new TypeError("Invalid cached feed");
         }
-        if (!incompleteRead(found) || (!retry && now - Number(cached.at) < FEED_RETRY_MS)) return timedRead(found, Number(cached.at));
+        const age = now - Number(cached.at);
+        if (age < (app === "outlook" ? HOME_MAIL_REFRESH_MS : FEED_CACHE_MS) && (!incompleteRead(found) || (!retry && age < FEED_RETRY_MS))) return timedRead(found, Number(cached.at));
+        const good_at = Array.isArray(found) || !found.failed ? Number(cached.at) : found.good_at;
+        if (good_at !== undefined && now - good_at < FEED_KEEP_MS) last = { ...(Array.isArray(found) ? { items: found } : found), good_at };
       }
     } catch (error) {
       console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "read", ...feedFailure(error) }));
@@ -841,14 +863,14 @@ export class Feed {
       return timedRead(result, checked);
     }).catch((error) => {
       console.error(JSON.stringify({ event: "feed_failed", app, stage: "read", ...feedFailure(error) }));
-      const failed = timedRead({ items: [], incomplete: true, failed: true }, this.now());
+      const failed = timedRead({ items: [], ...last, incomplete: true, failed: true }, this.now());
       if (this.reading.get(key) === reading && !deadline?.aborted && allowed()) this.keepCache(app, key, failed.checked_at, failed);
       return failed;
     }).finally(() => { if (this.reading.get(key) === reading) this.reading.delete(key); });
     this.reading.set(key, reading);
+    this.readingSince.set(key, this.now());
     this.defer(reading);
-    if (patient) return reading;
-    return Promise.race([reading, new Promise<undefined>((resolve) => setTimeout(resolve, this.wait))]);
+    return patient ? reading : this.withinWait(key, reading);
   }
 
   private keepCache(app: string, key: string, at: number, value: AppRead | string): void {
@@ -909,7 +931,7 @@ export class Feed {
   }
 
   async scanMail(sources: readonly MailSource[], deadline?: AbortSignal, recentOnly = false,
-    authorization?: { cancel: AbortSignal; current: () => Promise<boolean> }): Promise<boolean> {
+    authorization?: { cancel: AbortSignal; current: () => Promise<boolean>; progress?: (mailbox: string, read: number) => void }): Promise<boolean> {
     const current = this.current();
     const partial = await Promise.all(sources.map((account) => {
       if (account.allowed?.() === false) return true;
@@ -922,7 +944,7 @@ export class Feed {
       if (!recentOnly && cached && !cached.value.recentOnly && now - cached.at < HOME_MAIL_REFRESH_MS) {
         return Promise.resolve(incompleteRead(cached.value));
       }
-      const reading = scanHomeMail(account.run, now, { deadline, recentOnly, cancel: authorization?.cancel }).then(async (scan) => {
+      const reading = scanHomeMail(account.run, now, { deadline, recentOnly, cancel: authorization?.cancel, progress: (read) => authorization?.progress?.(account.key, read) }).then(async (scan) => {
         if (authorization && (authorization.cancel.aborted || !await authorization.current() || authorization.cancel.aborted)) return true;
         if (!current(`gmail:${account.key}:`) || account.allowed?.() === false) return true;
         const { messages, pages, requests, read, partial, ms } = scan;
@@ -973,14 +995,28 @@ export class Feed {
     const key = scoped && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
     if (requireAccount && scoped && !key) return undefined;
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
-    if (!cached) return;
+    if (!cached) return key ? recentItem(this.sql, id) : undefined;
     const read = JSON.parse(String(cached.value)) as AppRead;
     const item = readItems(read).find((item) => item.id === id);
-    if (item || app !== "outlook" || Array.isArray(read)) return item;
-    const mail = read.mail?.find((one) => one.id === id && one.message && one.account);
+    if (item || !key || app === "googlecalendar") return item;
+    const mail = app === "outlook" && !Array.isArray(read) ? read.mail?.find((one) => one.id === id && one.message && one.account) : undefined;
     if (mail?.message && mail.account) return { id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: mail.text, at: mail.at,
       ...(mail.url ? { url: mail.url } : {}), ref: { message: mail.message, thread: mail.thread }, outlookAccount: mail.account,
       ...(mail.multi ? { outlookMulti: true as const } : {}) };
+    return recentItem(this.sql, id);
+  }
+
+  /** Has the next Gmail read start over if mail came in after the last one. */
+  newerMail(key: string, at: number): boolean {
+    const row = this.sql.exec("SELECT at FROM feed_cache WHERE key = ?", feedKey("gmail", key)).toArray()[0];
+    if (!row || Number(row.at) >= at || at > this.now() || this.reading.has(feedKey("gmail", key))) return false;
+    this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FEED_CACHE_MS, feedKey("gmail", key));
+    return true;
+  }
+
+  /** The email behind a row of Home's mail list, which keeps what he marked done or snoozed; for reading only. */
+  listed(id: string): Kept | undefined {
+    return recentItem(this.sql, id);
   }
 
   /** Whether he marked `id` done or snoozed it. */

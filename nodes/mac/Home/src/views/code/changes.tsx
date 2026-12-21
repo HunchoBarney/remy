@@ -11,6 +11,7 @@ const theme = EditorView.theme({
   ".cm-gutters": { background: "transparent", border: "none" },
   ".cm-deletedChunk": { background: "var(--event-red-bg)", textDecoration: "none" },
   ".cm-changedLine": { background: "var(--event-green-bg)" },
+  "&.cm-merge-b .cm-changedText": { background: "none" },
 })
 
 function Hunk({ hunk }: { hunk: StructuredPatchHunk }) {

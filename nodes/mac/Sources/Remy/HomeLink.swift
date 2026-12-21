@@ -15,6 +15,7 @@ final class HomeLink {
     /// Home's requests the brain answers. Anything else stays on the Mac.
     private static let toBrain: Set<String> = [
         "bots.get", "bots.change",
+        "core.get", "core.change", "core.watch", "core.fetch",
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
@@ -443,7 +444,7 @@ final class HomeLink {
             return
         }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
-            if paused, type == "bots.change", (message["command"] as? [String: Any])?["op"] as? String != "stop" {
+            if paused, BrainLink.startsCoreWork(message) || (type == "bots.change" && (message["command"] as? [String: Any])?["op"] as? String != "stop") {
                 return window.send(["type": "error", "id": id, "error": "Remy is paused."])
             }
             let mailOffer = type == "suggestion.act" && message["action"] as? String == "accept"

@@ -22,9 +22,9 @@ interface DurableObjectState {
       exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Record<string, unknown>[] };
     };
     get(key: string): Promise<unknown>;
-    put(key: string, value: unknown): Promise<void>;
+    put(key: string, value: unknown, options?: { allowUnconfirmed?: boolean }): Promise<void>;
     deleteAll(): Promise<void>;
-    setAlarm(scheduledTime: number): Promise<void>;
+    setAlarm(scheduledTime: number, options?: { allowUnconfirmed?: boolean }): Promise<void>;
     deleteAlarm(): Promise<void>;
   };
 }
@@ -38,13 +38,18 @@ interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-/** An outbound WebSocket from `fetch` with `Upgrade: websocket`. */
+/** An outbound WebSocket from `fetch` with `Upgrade: websocket`, or one end of a `WebSocketPair`. */
 interface WorkerWebSocket {
   accept(): void;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
   addEventListener(type: "close" | "error", listener: () => void): void;
+}
+
+declare class WebSocketPair {
+  0: WorkerWebSocket;
+  1: WorkerWebSocket;
 }
 
 interface Response {

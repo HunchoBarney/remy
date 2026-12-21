@@ -1,0 +1,109 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Down, Up } from "./protocol.ts";
+
+/** `token` is asked for on every connection, so a short-lived one is never stale. */
+export interface LinkOptions { url: string; token: () => string | Promise<string> }
+
+interface Handlers {
+  hello(): Up;
+  receive(message: Down): void;
+  /** True while something is running or unsent. An idle link sends nothing often. */
+  active(): boolean;
+}
+
+const BUSY_PING_MS = 15_000;
+const IDLE_PING_MS = 240_000;
+const PONG_MS = 10_000;
+
+/** The runner's one connection, always opened from its side, so a computer behind a home router needs no open port. */
+export class Link {
+  private socket: WebSocket | undefined;
+  private closed = false;
+  private readonly waking = new AbortController();
+  private readonly options: LinkOptions;
+  private readonly handlers: Handlers;
+  private timer: NodeJS.Timeout | undefined;
+  /** What the timer is waiting for: the next ping at one of two paces, or the answer to one. */
+  private pace: "idle" | "busy" | "pong" = "idle";
+  private beat: () => void = () => {};
+
+  constructor(options: LinkOptions, handlers: Handlers) {
+    this.options = options;
+    this.handlers = handlers;
+    void this.keep();
+  }
+
+  /** False when there is no connection: the journal keeps the event, and the next welcome says to send it. */
+  send(message: Up): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(message));
+    // Work just began on a quiet link: a dead connection must show in seconds from here on.
+    if (this.pace === "idle" && this.handlers.active()) this.beat();
+    return true;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.waking.abort();
+    clearTimeout(this.timer);
+    this.socket?.close(1000);
+  }
+
+  private async keep(): Promise<void> {
+    for (let wait = 250; !this.closed; wait = Math.min(wait * 2, 30_000)) {
+      if (await this.once()) wait = 125;
+      if (this.closed) return;
+      await sleep(wait * (0.5 + Math.random()), undefined, { signal: this.waking.signal }).catch(() => {});
+    }
+  }
+
+  /** One connection, until it ends. True if it ever opened. */
+  private async once(): Promise<boolean> {
+    let token: string;
+    try { token = await this.options.token(); } catch { return false; }
+    if (this.closed) return false;
+    return new Promise((resolve) => {
+      let opened = false;
+      // Node's WebSocket takes headers; the DOM type doesn't know them.
+      const socket = new WebSocket(this.options.url, { headers: { authorization: `Bearer ${token}` } } as never);
+      const connecting = setTimeout(() => done(), 15_000);
+      let ended = false;
+      // A socket given up on can still report its end later, when the next one is in use.
+      const done = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(connecting);
+        clearTimeout(this.timer);
+        if (this.socket === socket) this.socket = undefined;
+        socket.close();
+        resolve(opened);
+      };
+      this.beat = () => {
+        clearTimeout(this.timer);
+        this.pace = this.handlers.active() ? "busy" : "idle";
+        this.timer = setTimeout(() => {
+          this.pace = "pong";
+          this.timer = setTimeout(done, PONG_MS);
+          socket.send("ping");
+        }, this.pace === "busy" ? BUSY_PING_MS : IDLE_PING_MS);
+      };
+      socket.onopen = () => {
+        if (ended) return;
+        opened = true;
+        clearTimeout(connecting);
+        this.socket = socket;
+        this.send(this.handlers.hello());
+        this.beat();
+      };
+      socket.onmessage = ({ data }) => {
+        if (ended) return;
+        if (data === "pong") return this.beat();
+        let message: Down;
+        try { message = JSON.parse(String(data)); } catch { return; }
+        this.handlers.receive(message);
+      };
+      socket.onerror = done;
+      socket.onclose = done;
+    });
+  }
+}

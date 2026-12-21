@@ -1,0 +1,198 @@
+import type { CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
+import type { Sql } from "../memory.ts";
+import { Agents, type Body } from "./agents.ts";
+import { apply, inbound } from "./commands.ts";
+import { type Changed, CoreError, CoreStore } from "./store.ts";
+import { type Devices, Runners } from "./runners.ts";
+import { ACTIVE, Work } from "./work.ts";
+
+export const CORE = "core.v1";
+/** Changes that come faster than this travel together, so many runs at once cost one frame per window, not one per step. */
+export const FLUSH_MS = 50;
+const OPEN_THREADS = 60;
+
+/** One client that negotiated `core.v1`: the logs it shows, and a way to reach it. */
+export interface Window { logs: readonly string[]; send(message: CoreOutbound): void }
+export type CoreAnswer = Omit<Extract<CoreOutbound, { type: "core" }>, "type" | "id">;
+
+/** A part of the brain that runs or asks things, told after a change is saved. */
+export interface Listener {
+  /** A request left `open`: answered, expired or withdrawn. Once for each. */
+  settled?(request: Request): void;
+  /** Stop was pressed on a run that had started. May come again before it ends. Confirm with `moveRun(run, "stopped")` once it really has. */
+  stopping?(run: Run): void;
+}
+
+const as = <K extends CoreKind>(kind: K, objects: CoreObjects[K][]) => objects.map((object) => ({ kind, object }) as unknown as CoreChange);
+
+/** The home's shared work behind the `core.*` messages (docs/core-protocol.md). */
+export class Core {
+  readonly store: CoreStore;
+  readonly work: Work;
+  readonly runners: Runners;
+  readonly listeners = new Set<Listener>();
+  /** Runs Remy and the bots here. Without it, their runs wait. */
+  readonly agents?: Agents;
+  private settling = false;
+  private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
+  private timer?: ReturnType<typeof setTimeout>;
+  private flushed = 0;
+
+  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number, body?: Body) {
+    this.store = new CoreStore(sql, transaction, clock);
+    this.work = new Work(this.store);
+    this.store.change(() => this.work.seed());
+    this.runners = new Runners(this);
+    this.runners.restore();
+    if (body) {
+      this.agents = new Agents(this, body);
+      this.agents.tick();
+      this.runners.settle();
+    }
+  }
+
+  /** Runs one change and tells every window. */
+  change<T>(run: (work: Work) => T): Changed & { value: T } {
+    const changed = this.store.change(() => run(this.work));
+    this.push(changed);
+    if ((changed.changes.length || changed.ordered) && !this.settling) {
+      this.settling = true;
+      try { this.runners.settle(); } finally { this.settling = false; }
+    }
+    if (changed.ordered || changed.changes.some(({ kind }) => kind === "run" || kind === "request" || kind === "agent")) this.agents?.pump(changed.changes);
+    this.tell(changed.changes);
+    return changed;
+  }
+
+  private tell(changes: CoreChange[]): void {
+    for (const change of changes) {
+      if ("gone" in change) continue;
+      for (const listener of this.listeners) {
+        if (change.kind === "request" && change.object.state !== "open") listener.settled?.(change.object);
+        else if (change.kind === "run" && change.object.stopping) listener.stopping?.(change.object);
+      }
+    }
+  }
+
+  /** Answers one message from `from`, the install that sent it. */
+  handle(message: unknown, from: string): CoreOutbound {
+    const id = String((message as { id?: unknown } | null)?.id ?? "").slice(0, 80);
+    const parsed = inbound.safeParse(message);
+    if (!parsed.success) return { type: "error", id, code: "invalid", error: "Remy didn't understand that. Update Remy and try again." };
+    try {
+      return { type: "core", id, ...this.answer(parsed.data, from) };
+    } catch (error) {
+      if (!(error instanceof CoreError)) throw error;
+      return { type: "error", id, code: error.code, error: error.message, ...(error.current ? { current: error.current } : {}) };
+    }
+  }
+
+  /** Answers `core.fetch` once the runner has. */
+  async fetch({ id, result, offset = 0 }: Extract<CoreInbound, { type: "core.fetch" }>): Promise<CoreOutbound> {
+    if (typeof result !== "string" || !Number.isSafeInteger(offset) || !this.store.get("result", result)) return { type: "error", id, code: "not_found", error: "That result is gone." };
+    const { error, ...part } = await this.runners.fetch(result, offset);
+    return error === undefined ? { type: "core", id, revision: this.store.revision, ...part } : { type: "error", id, code: "refused", error };
+  }
+
+  private answer(message: Exclude<CoreInbound, { type: "core.fetch" }>, from: string): CoreAnswer {
+    const { store } = this;
+    switch (message.type) {
+      case "core.get": return { revision: store.revision, ...this.read(message.query) };
+      case "core.watch": return { revision: store.revision, heads: Object.fromEntries(message.logs.map((log) => [log, store.head(log)])) };
+      case "core.change": {
+        const { command } = message;
+        const key = `${from}:${message.key}`;
+        const before = store.answered(key);
+        if (before) {
+          if (before.op !== command.op) throw new CoreError("invalid", "That was already used for something else.");
+          return { revision: store.revision, ...before.answer };
+        }
+        if (command.op === "request.answer") this.change((work) => work.expire());
+        const { value, revision, changes, events } = this.change((work) => {
+          const outcome = apply(work, command);
+          store.keep(key, command.op, outcome);
+          return outcome;
+        });
+        return { revision, changes, events, ...value };
+      }
+    }
+  }
+
+  private read(query: CoreQuery): Partial<CoreAnswer> {
+    const { store } = this;
+    switch (query.op) {
+      case "open": {
+        store.prune();
+        const threads = store.list("thread", { archived: false, limit: OPEN_THREADS });
+        const issues = store.list("issue", { state: ["backlog", "todo", "in_progress", "in_review"], limit: 200 });
+        const runs = store.all("run", { state: ACTIVE });
+        const shown = new Set(threads.objects.map((thread) => thread.id));
+        const working = [...new Set(runs.map((run) => run.thread))].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
+        return {
+          changes: [
+            ...as("agent", store.all("agent")), ...as("project", store.all("project")), ...as("runner", store.all("runner")),
+            ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...working]), ...as("issue", issues.objects),
+          ],
+          more: Boolean(threads.cursor || issues.cursor),
+        };
+      }
+      case "sync": {
+        const changes = store.since(query.revision);
+        return changes ? { changes } : { reset: true };
+      }
+      case "list": {
+        const { op: _, kind, ...filter } = query;
+        const { objects, cursor } = store.list(kind, kind === "thread" || kind === "project" ? { ...filter, archived: filter.archived ?? false } : filter);
+        return { changes: as(kind, objects), ...(cursor ? { cursor } : {}) };
+      }
+      case "events": return store.events(query.log, query);
+      case "read": {
+        const object = store.need(query.kind, query.id);
+        const found = as(query.kind, [object]);
+        if (query.kind === "thread") {
+          found.push(...as("run", store.list("run", { thread: query.id }).objects), ...as("request", store.all("request", { state: ["open"], thread: query.id })),
+            ...as("result", store.list("result", { thread: query.id }).objects));
+        } else if (query.kind === "issue") {
+          const { blocked_by } = object as CoreObjects["issue"];
+          found.push(...as("issue", [...blocked_by.map((id) => store.need("issue", id)), ...store.list("issue", { parent: query.id }).objects]), ...as("run", store.list("run", { issue: query.id }).objects));
+          return { changes: found, body: store.body(query.id), ...store.events(query.id) };
+        } else if (query.kind === "agent" || query.kind === "run") {
+          found.push(...as("run", store.list("run", query.kind === "agent" ? { agent: query.id } : { parent: query.id }).objects));
+        }
+        return query.kind === "thread" ? { changes: found, ...store.events(query.id) } : { changes: found };
+      }
+    }
+  }
+
+  /** What a run is doing this moment: its step for every window, its words for those that show it. */
+  live({ log, run, step, text }: { log: string; run: string; step?: string; text?: string }): void {
+    for (const window of this.windows()) {
+      const words = window.logs.includes(log) ? text : undefined;
+      if (step !== undefined || words !== undefined) window.send({ type: "core.live", log, run, ...(step === undefined ? {} : { step }), ...(words === undefined ? {} : { text: words }) });
+    }
+  }
+
+  private push({ changes, events }: Changed): void {
+    if (!changes.length && !events.length) return;
+    for (const change of changes) this.waiting.changes.set(`${change.kind}:${"gone" in change ? change.gone : change.object.id}`, change);
+    this.waiting.events.push(...events);
+    if (this.timer) return;
+    const wait = this.flushed + FLUSH_MS - Date.now();
+    if (wait <= 0) return this.flush();
+    this.timer = setTimeout(() => this.flush(), wait);
+  }
+
+  private flush(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.flushed = Date.now();
+    const changes = [...this.waiting.changes.values()];
+    const events = this.waiting.events;
+    this.waiting.changes.clear();
+    this.waiting.events = [];
+    for (const window of this.windows()) {
+      const shown = events.filter((event) => window.logs.includes(event.log));
+      if (changes.length || shown.length) window.send({ type: "core.changed", revision: this.store.revision, changes, events: shown });
+    }
+  }
+}

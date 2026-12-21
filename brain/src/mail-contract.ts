@@ -1,0 +1,187 @@
+/** What one email is (mail-kind.ts decides). This file imports nothing, so Home can use its types without the brain's packages. */
+export type MailKind =
+  | "person" | "travel" | "event" | "appointment" | "bill" | "renewal" | "delivery" | "invite" | "account"
+  | "promotion" | "newsletter" | "notification" | "outreach";
+
+/**
+ * The Mail view's messages between Home and the brain. Home shows Mail only when the brain lists `MAIL_CAPABILITY` in
+ * `features`. Mail is read from Gmail when Home asks and passed on: the brain keeps none of it, except a message he
+ * pressed Send on, which waits in storage until Gmail takes it.
+ */
+export const MAIL_CAPABILITY = "mail.v1";
+
+export interface MailAddress { name: string; email: string }
+/** `id` is Gmail's: INBOX, SENT, STARRED, DRAFT, SPAM, TRASH, or Label_12 for one he made. */
+export interface MailLabel { id: string; name: string; kind: "system" | "user"; unread?: number }
+/** One connected mailbox. `key` is the connection's key in `apps[].accounts`, never the provider's own id. */
+export interface MailAccount {
+  key: string;
+  address?: string;
+  name?: string;
+  /** Gmail's own signature as plain text, which Gmail adds below what he writes. */
+  signature?: string;
+  labels: MailLabel[];
+  error?: string;
+}
+
+/** What Remy's mail sorting says of a conversation. It only ever adds to a row; it never hides one. */
+export interface MailSort {
+  kind: MailKind;
+  /** Whether it deserves an answer from him; absent until Remy has judged it. */
+  reply?: "yes" | "no" | "maybe";
+  matters?: boolean;
+  why?: string;
+  due?: number;
+}
+
+/** One conversation in a list. The same one can be on two pages: join them by `account` and `id`. */
+export interface MailRow {
+  id: string;
+  account: string;
+  subject: string;
+  /** Who wrote in it, oldest first, him included as `you`; for his own mail, who it went to. */
+  people: (MailAddress & { you?: true; to?: true })[];
+  snippet: string;
+  at: number;
+  unread: boolean;
+  starred: boolean;
+  labels: string[];
+  /** The ids of its messages on this page, oldest first. */
+  messages: string[];
+  files?: true;
+  draft?: true;
+  sort?: MailSort;
+}
+
+/** Which conversations: a label's, a Gmail search's, or a search inside a label. */
+export interface MailView { label?: string; query?: string }
+
+/** One mailbox's part of a list. A mailbox that fails says so here, and the others still arrive. */
+export interface MailPage {
+  account: string;
+  rows: MailRow[];
+  /** Gmail's cursor for the next page; none at the end. */
+  next?: string;
+  error?: string;
+}
+
+export interface MailFile { id: string; name: string; mime: string; size?: number }
+export interface MailMessage {
+  id: string;
+  from: MailAddress & { you?: true };
+  to: MailAddress[];
+  cc: MailAddress[];
+  bcc?: MailAddress[];
+  /** Where a reply goes when it isn't `from`. */
+  reply_to?: MailAddress[];
+  at: number;
+  labels: string[];
+  snippet: string;
+  /** Exactly as it was sent, unsafe until Home cleans it. */
+  html?: string;
+  text?: string;
+  files: MailFile[];
+  /** Pictures the HTML shows by `cid:`, by content id. */
+  inline?: Record<string, MailFile>;
+  /** The body was left out to keep the answer small: ask for it with mail.body. */
+  more?: true;
+  /** How many recipients were left out too, in a conversation with very many: mail.body has them all, so ask before replying to everyone. */
+  hidden?: number;
+  /** The body was longer than Remy shows. */
+  clipped?: true;
+  /** A draft: its Gmail draft id, which mail.send and mail.draft.* take as `draft`; "" when Gmail didn't say. */
+  draft?: string;
+}
+export interface MailThread { id: string; account: string; subject: string; labels: string[]; messages: MailMessage[]; /** Its oldest messages that didn't fit in one answer. */ older?: number; sort?: MailSort }
+
+/** `untrash` and `not_spam` put it back in the inbox. */
+export type MailChange = "archive" | "inbox" | "read" | "unread" | "star" | "unstar" | "trash" | "untrash" | "spam" | "not_spam" | { label: string; on: boolean };
+
+/** A file ready to send: `key` is where Composio holds the bytes, which go there from the Mac and never through the brain. */
+export interface MailUpload { key: string; name: string; mime: string; size: number }
+export interface MailCompose {
+  /** Made by Home once per message, so sending the frame twice can't send the mail twice. A message he took back with Undo needs a new one; one that failed keeps its own. */
+  key: string;
+  account: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  text: string;
+  /** Replies in this conversation. */
+  thread?: string;
+  /** Forwards this message, its files included. */
+  forward?: string;
+  files?: MailUpload[];
+  /** The Gmail draft it was saved as, deleted once it's sent. */
+  draft?: string;
+}
+/** held: Undo works until `due`. unsure: Gmail never answered, so it may have sent; sending again is his call. */
+export type MailOutState = "held" | "sending" | "sent" | "failed" | "unsure";
+export interface MailOut {
+  key: string;
+  account: string;
+  state: MailOutState;
+  to: string[];
+  subject: string;
+  /** The conversation it's in: the one it answers, or the new one once it's sent. */
+  thread?: string;
+  due?: number;
+  at: number;
+  error?: string;
+  /** What he wrote, while it can still be edited: held, failed or unsure. */
+  compose?: MailCompose;
+  /** `compose` was left out to keep the answer small: ask for it with mail.outbox.item. */
+  more?: true;
+}
+
+export interface MailEventDraft { title: string; start?: number; end?: number; all_day?: boolean; place?: string; notes?: string; guests?: string[] }
+export interface MailTaskDraft { title: string; notes?: string; due?: number }
+/** What Remy made from a conversation. Nothing here has been sent or saved anywhere. */
+export type MailHelp =
+  | { kind: "summary"; summary: string; points: string[]; asks: string[] }
+  | { kind: "reply"; text: string }
+  | { kind: "event"; event: MailEventDraft | null }
+  | { kind: "task"; task: MailTaskDraft };
+
+export type MailRequest =
+  | { type: "mail.accounts"; id: string }
+  | { type: "mail.list"; id: string; accounts?: string[]; view: MailView; /** By account: only the mailboxes named here are read, each from its cursor. */ cursors?: Record<string, string> }
+  | { type: "mail.thread"; id: string; account: string; thread: string }
+  | { type: "mail.body"; id: string; account: string; message: string }
+  | { type: "mail.file"; id: string; account: string; message: string; file: MailFile; /** A small picture's bytes as a data: URL instead of a link. */ inline?: true }
+  | { type: "mail.change"; id: string; account: string; threads: string[]; change: MailChange }
+  | { type: "mail.send"; id: string; compose: MailCompose; /** How long Undo works, in ms. */ hold?: number }
+  | { type: "mail.unsend"; id: string; key: string }
+  | { type: "mail.outbox"; id: string }
+  | { type: "mail.outbox.item"; id: string; key: string }
+  | { type: "mail.outbox.clear"; id: string; key: string }
+  | { type: "mail.draft.save"; id: string; compose: MailCompose }
+  | { type: "mail.draft.discard"; id: string; account: string; draft: string }
+  | { type: "mail.upload"; id: string; account: string; name: string; mime: string; md5: string; size: number }
+  | { type: "mail.help"; id: string; account: string; thread: string; kind: MailHelp["kind"]; /** What he wants the reply to say, in his words. */ note?: string };
+
+/** What the brain answers. A request that failed gets `{ type: "error", id, error }` like every other one. */
+export type MailAnswer =
+  | { type: "mail.accounts"; id: string; accounts: MailAccount[] }
+  /** One per mailbox as it arrives, `left` counting down to 0. With no mailbox connected: one with no page. */
+  | { type: "mail.page"; id: string; page?: MailPage; left: number }
+  | { type: "mail.thread"; id: string; thread: MailThread }
+  | { type: "mail.body"; id: string; message: MailMessage }
+  /** `url` is an https link, or a data: URL for a picture asked for `inline` and for a small file Gmail sent inside the message. */
+  | { type: "mail.file"; id: string; name: string; mime: string; url: string }
+  | { type: "mail.changed"; id: string; done: string[]; failed: { thread: string; error: string }[] }
+  /** A draft was discarded. */
+  | { type: "ok"; id: string }
+  /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
+  | { type: "mail.outbox"; id?: string; items: MailOut[] }
+  | { type: "mail.outbox.item"; id: string; item: MailOut }
+  | { type: "mail.draft"; id: string; draft: string }
+  | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
+  | ({ type: "mail.help"; id: string } & MailHelp);
+
+/** How long Undo works after Send unless Home asks for another time, and the longest it may ask for. */
+export const SEND_HOLD_MS = 8_000;
+export const SEND_HOLD_MAX_MS = 30_000;
+/** Messages, not conversations, in one mailbox's page. */
+export const MAIL_PAGE_SIZE = 50;

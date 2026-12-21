@@ -1,0 +1,194 @@
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Calendar, Columns3, List, Plus } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import { dayLabel } from "@/lib/format"
+import { live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
+import { useRun, useWork } from "@/work/store"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, Pick, priorities, Priority, useMinute } from "../bits"
+import { keptChoice, projectChoice } from "../nav"
+import { PullIcon } from "../pane"
+import { useAreaPlace, type Route } from "../route"
+import { IssueCard } from "./issue-card"
+import { useProject } from "./side"
+
+type Show = "all" | "mine" | "bots" | "done"
+const shows: { show: Show; label: string }[] = [{ show: "all", label: "Open" }, { show: "mine", label: "Yours" }, { show: "bots", label: "With bots" }, { show: "done", label: "Done" }]
+const todoShows = shows.filter((s) => s.show === "mine" || s.show === "done")
+const showChoice = keptChoice<Show>("remy.issues.show", "all", (v): v is Show => shows.some((s) => s.show === v))
+const boardChoice = keptChoice<boolean>("remy.issues.board", false, (v): v is boolean => typeof v === "boolean")
+const order: IssueState[] = ["review", "doing", "todo", "backlog", "done"]
+
+/** His to-dos are everything on his own plate; Code's issues are the ones that belong to a project. */
+export function matching(issues: Issue[], show: Show, project?: string, todos?: boolean) {
+  return issues.filter((i) => {
+    if (todos ? i.project && i.assignee !== "me" : !i.project || (project && i.project !== project)) return false
+    if (show === "done") return i.state === "done"
+    if (i.state === "done") return false
+    return show === "mine" ? i.assignee === "me" : show === "bots" ? Boolean(i.assignee) && i.assignee !== "me" : true
+  }).sort((a, b) => (todos ? (a.due ?? Infinity) - (b.due ?? Infinity) || 0 : 0) || order.indexOf(a.state) - order.indexOf(b.state) || b.priority - a.priority || b.at - a.at)
+}
+
+type Menu = "state" | "assignee" | "priority"
+function Live({ issue }: { issue: Issue }) {
+  const work = useWork()
+  const thread = issueThread(work, issue)
+  if (!thread) return null
+  const active = live(thread.state)
+  return <>
+    {active && thread.state && <span className="flex min-w-0 max-w-52 items-center gap-1.5 text-small text-muted-foreground"><Dot state={thread.state} /><span className="truncate">{thread.step}</span></span>}
+    {thread.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={thread.pull} />{thread.pull.number}</span>}
+  </>
+}
+const Due = ({ at, now }: { at: number; now: number }) => <span className={cn("flex shrink-0 items-center gap-1 text-small tabular", at < now ? "text-coral" : "text-muted-foreground")}><Calendar className="size-3" />{dayLabel(at, now)}</span>
+
+function Assignee({ issue, open, onOpenChange }: { issue: Issue; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+  const work = useWork()
+  const run = useRun()
+  const agent = agentOf(work, issue.assignee)
+  return (
+    <Pick label="Give it to" align="end" value={issue.assignee} open={open} onOpenChange={onOpenChange} choices={agentChoices(work, true)} onPick={(assignee) => void run({ type: "issue.update", issue: issue.id, patch: { assignee, ...(assignee !== "me" && issue.state !== "done" && { state: "doing" as const }) } })}>
+      <button aria-label={issue.assignee ? "With " + (agent?.name ?? "you") : "Give it to someone"} onClick={(e) => e.stopPropagation()} className="grid size-7 shrink-0 place-items-center rounded-full outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50">
+        {issue.assignee === "me" ? <span className="grid size-[20px] place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agent} size={20} />}
+      </button>
+    </Pick>
+  )
+}
+
+function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: boolean; menu?: Menu; setMenu: (menu?: Menu) => void; open: () => void; hover: () => void }) {
+  const run = useRun()
+  const now = useMinute()
+  const work = useWork()
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (on) ref.current?.scrollIntoView({ block: "nearest" }) }, [on])
+  const set = (patch: IssuePatch) => void run({ type: "issue.update", issue: issue.id, patch })
+  const blocked = issue.blocked_by?.some((id) => work.issues.find((x) => x.id === id)?.state !== "done")
+  return (
+    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-9 items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-muted/80")}>
+      <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
+        <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
+      </Pick>
+      <Pick label="Move to" value={issue.state} open={menu === "state"} onOpenChange={(o) => setMenu(o ? "state" : undefined)} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}>
+        <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
+      </Pick>
+      <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5"><AppMark slug={issue.source} className="size-3.5" /> To-do</span>)}</span>
+      <span className={cn("min-w-0 shrink truncate font-medium", issue.state === "done" && "font-normal text-muted-foreground")}>{issue.title}</span>
+      {blocked && <span className="shrink-0 text-small text-muted-foreground">Blocked</span>}
+      <span className="flex-1" />
+      <Live issue={issue} />
+      {issue.labels.map((l) => <span key={l} className="shrink-0 rounded-full border px-1.5 text-meta text-muted-foreground @max-[760px]/issues:hidden">{l}</span>)}
+      {issue.due && <Due at={issue.due} now={now} />}
+      <Assignee issue={issue} open={menu === "assignee"} onOpenChange={(o) => setMenu(o ? "assignee" : undefined)} />
+    </div>
+  )
+}
+
+function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }) {
+  const run = useRun()
+  const [over, setOver] = useState<IssueState>()
+  return (
+    <div className="flex h-full gap-3 overflow-x-auto px-4 pb-4">
+      {issueStates.map(({ state, label }) => {
+        const cards = issues.filter((i) => i.state === state)
+        return (
+          <section key={state} aria-label={label} onDragOver={(e) => { e.preventDefault(); if (over !== state) setOver(state) }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(undefined) }}
+            onDrop={(e) => { setOver(undefined); const id = e.dataTransfer.getData("text/issue"); if (id) void run({ type: "issue.update", issue: id, patch: { state } }) }}
+            className={cn("flex w-[236px] min-w-[200px] flex-1 shrink-0 flex-col rounded-card transition-colors duration-100", over === state && "bg-muted/70")}>
+            <h3 className="flex h-8 shrink-0 items-center gap-2 px-2 text-small font-semibold"><IssueGlyph state={state} /> {label} <span className="font-normal text-muted-foreground tabular">{cards.length}</span></h3>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1">
+              {cards.map((i) => (
+                <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow duration-100 hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
+                  <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
+                  <p className="mt-0.5 line-clamp-3 font-medium text-pretty">{i.title}</p>
+                  <div className="mt-1.5 flex min-w-0 items-center gap-2 empty:hidden"><Live issue={i} /></div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+export function Issues({ route, container, todos }: { route: Route; container: HTMLElement | null; todos?: boolean }) {
+  const work = useWork()
+  const run = useRun()
+  const area = todos ? "home" : "code", page = todos ? "todos" : "issues"
+  const place = useAreaPlace(route, area)
+  const chosen = useProject()
+  const project = todos ? undefined : chosen
+  const kept = showChoice.use()
+  const [mine, setMine] = useState<Show>("mine")
+  const show = todos ? mine : kept
+  const board = boardChoice.use()
+  const [cursor, setCursor] = useState<string>()
+  const [menu, setMenu] = useState<Menu>()
+  const [adding, setAdding] = useState(false)
+  const [title, setTitle] = useState("")
+  const issues = useMemo(() => matching(work.issues, show, project?.id, todos), [work.issues, show, project, todos])
+  const at = Math.max(0, issues.findIndex((i) => i.id === cursor))
+  const current = issues[at]
+  const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
+  const create = async () => {
+    const text = title.trim()
+    if (!text) return
+    setTitle("")
+    const answer = await run({ type: "issue.create", title: text, patch: todos ? { assignee: "me" } : { ...(show === "mine" && { assignee: "me" }), project: project?.id ?? work.projects[0]?.id } })
+    if (answer?.id) setCursor(answer.id)
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement
+      if (route.read().page !== page || route.read().id || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || target.closest("input, textarea, [contenteditable], [role=dialog], [cmdk-root]")) return
+      const step = (by: number) => { const next = issues[Math.min(issues.length - 1, Math.max(0, at + by))]; if (next) setCursor(next.id) }
+      const act: Record<string, () => void> = {
+        j: () => step(1), ArrowDown: () => step(1), k: () => step(-1), ArrowUp: () => step(-1),
+        Enter: () => current && open(current.id), s: () => setMenu("state"), a: () => setMenu("assignee"), p: () => setMenu("priority"),
+        c: () => setAdding(true), b: () => boardChoice.set(!board),
+      }
+      if (!act[e.key] || (e.key === "Enter" && target.closest("button"))) return
+      e.preventDefault()
+      act[e.key]()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  })
+  let group: IssueState | undefined
+  return (
+    <div className="@container/issues flex h-full flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-1 px-4 pb-1.5">
+        <div role="tablist" aria-label="Show" className="flex items-center gap-0.5">
+          {(todos ? todoShows : shows).map((s) => <button key={s.show} role="tab" aria-selected={show === s.show} onClick={() => (todos ? setMine : showChoice.set)(s.show)} className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{todos && s.show === "mine" ? "Open" : s.label}<span className="font-normal text-faint tabular">{matching(work.issues, s.show, project?.id, todos).length}</span></button>)}
+        </div>
+        <span className="flex-1" />
+        <Button size="icon-sm" variant="ghost" aria-label={board ? "List" : "Board"} title={(board ? "List" : "Board") + " (B)"} onClick={() => boardChoice.set(!board)}>{board ? <List /> : <Columns3 />}</Button>
+        <Button size="sm" variant="pill" className="rounded-full" title={(todos ? "New to-do" : "New issue") + " (C)"} onClick={() => setAdding(true)}><Plus /> {todos ? "New to-do" : "New issue"}</Button>
+      </div>
+      {adding && (
+        <form className="mx-4 mb-2 flex h-10 shrink-0 items-center gap-2.5 rounded-card border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/40" onSubmit={(e) => { e.preventDefault(); void create() }}>
+          <IssueGlyph state="todo" />
+          <input autoFocus aria-label={todos ? "New to-do" : "New issue"} placeholder={todos ? "New to-do" : "New issue in " + (project ?? work.projects[0])?.name} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setAdding(false) } }} onBlur={() => { if (!title.trim()) setAdding(false) }} className="min-w-0 flex-1 bg-transparent text-body outline-none" />
+          <Button size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
+        </form>
+      )}
+      <div className="min-h-0 flex-1">
+        {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
+          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className="h-full overflow-y-auto px-2 pb-8">
+            {issues.map((i, n) => {
+              const heading = i.state !== group ? (group = i.state) : undefined
+              return (
+                <div key={i.id}>
+                  {heading && <h3 className={cn("flex h-7 items-center gap-2 px-3 text-small text-muted-foreground", n > 0 && "mt-2.5")}>{issueStates.find((s) => s.state === heading)!.label} <span className="text-faint tabular">{issues.filter((x) => x.state === heading).length}</span></h3>}
+                  <Row issue={i} on={current?.id === i.id} menu={current?.id === i.id ? menu : undefined} setMenu={(m) => { setCursor(i.id); setMenu(m) }} open={() => open(i.id)} hover={() => !menu && setCursor(i.id)} />
+                </div>
+              )
+            })}
+            {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
+          </div>
+        )}
+      </div>
+      <IssueCard id={place.page === page ? place.id : undefined} route={route} container={container} />
+    </div>
+  )
+}

@@ -1,0 +1,428 @@
+import { Refusal } from "./calendar.ts";
+import { gmailLabels } from "./gmail-metadata.ts";
+import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailThread, type MailView } from "./mail-contract.ts";
+import { gmailMailKind } from "./mail-kind.ts";
+
+/** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
+export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
+type Raw = Record<string, any>;
+
+/** The Mac's socket refuses a message over 1 MiB, so an answer stays well under it. */
+export const FRAME_BYTES = 700_000;
+const BODY_CHARS = 400_000;
+const INLINE_BYTES = 480_000;
+const FULL_READS = 3;
+
+const list = (value: unknown): Raw[] => Array.isArray(value) ? value.filter((item): item is Raw => !!item && typeof item === "object") : [];
+const text = (value: unknown) => typeof value === "string" ? value : "";
+export const gmailId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
+export const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+function bytes(data: string): Uint8Array<ArrayBuffer> | undefined {
+  try {
+    return Uint8Array.from(atob(data.replace(/-/g, "+").replace(/_/g, "/").replace(/\s/g, "")), (c) => c.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+}
+
+function decode(data: Uint8Array | undefined, charset = ""): string {
+  if (!data) return "";
+  if (/^(?:|utf-?8|us-ascii|ascii)$/i.test(charset)) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(data);
+    } catch {
+      return new TextDecoder(/^utf/i.test(charset) ? "utf-8" : "windows-1252").decode(data);
+    }
+  }
+  try {
+    return new TextDecoder(charset).decode(data);
+  } catch {
+    return new TextDecoder().decode(data);
+  }
+}
+
+/** A header with RFC 2047 words ("=?utf-8?Q?Caf=C3=A9?=") written out. */
+export function headerText(value: unknown): string {
+  return text(value).replace(/(=\?[^?\s]+\?[bq]\?[^?]*\?=)\s+(?==\?)/gi, "$1").replace(/=\?([^?\s*]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=/gi, (_, charset, kind, word) =>
+    decode(kind.toLowerCase() === "b" ? bytes(word)
+      : Uint8Array.from(word.replace(/_/g, " ").replace(/=([0-9a-f]{2})/gi, (_all: string, hex: string) => String.fromCharCode(parseInt(hex, 16))), (c: string) => c.charCodeAt(0) & 0xff), charset))
+    .replace(/[\p{Cc}]+/gu, " ").trim();
+}
+
+const EMAIL = /^[^\s<>"(),:;@]+@[^\s<>"(),:;@]+$/;
+
+/** Every address in a To-style header, or in Composio's list of them, once each. */
+export function addresses(value: unknown): MailAddress[] {
+  const found = new Map<string, MailAddress>();
+  for (const header of Array.isArray(value) ? value : [value]) {
+    for (const [part] of text(header).matchAll(/(?:"(?:[^"\\]|\\.)*"|<[^>]*>|[^,;"<])+/g)) {
+      const angled = /<([^<>]*)>\s*$/.exec(part);
+      const email = (angled ? angled[1] : part.replace(/^[^":]*:/, "")).trim();
+      if (!EMAIL.test(email)) continue;
+      const name = angled ? headerText(part.slice(0, angled.index).trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1")) : "";
+      const key = email.toLowerCase();
+      if (!found.has(key)) found.set(key, { name: (name || email).slice(0, 200), email });
+    }
+  }
+  return [...found.values()];
+}
+
+const when = (value: unknown): number => {
+  const number = typeof value === "number" ? value : /^\d{10,}$/.test(text(value)) ? Number(value) : NaN;
+  const at = Number.isFinite(number) ? (number < 1e11 ? number * 1000 : number) : Date.parse(text(value));
+  return Number.isFinite(at) && Math.abs(at) <= 8.64e15 ? at : 0;
+};
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", zwnj: "", zwj: "", shy: "" };
+const unescape = (value: string) => value.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (all, decimal, hex, name) => {
+  if (name) return ENTITIES[name.toLowerCase()] ?? all;
+  const code = decimal ? Number(decimal) : parseInt(hex, 16);
+  return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "";
+});
+
+/** What an HTML body says, as plain text with its line breaks: for a signature, a summary or a search, never for showing. */
+export function htmlText(html: string): string {
+  return unescape(html.replace(/<(style|script|head|title)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "").replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .replace(/\s+/g, " ").replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/blockquote)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, ""))
+    .replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const HTML = /<(?:!doctype|html|body|head|div|table|p|br|span|a|img)\b[^>]*>/i;
+/** One line, without the invisible padding newsletters put after their preview text. */
+const line = (value: string, max: number) => unescape(value).replace(/[\p{Cc}\p{Default_Ignorable_Code_Point}\s]+/gu, " ").trim().slice(0, max);
+
+export const messageId = (raw: Raw) => [raw.messageId, raw.message_id, raw.id].find(gmailId);
+export const threadId = (raw: Raw) => [raw.threadId, raw.thread_id].find(gmailId);
+
+function header(raw: Raw, name: string): string | undefined {
+  const headers = list(raw.payload?.headers ?? raw.headers);
+  return headers.find((one) => text(one.name).toLowerCase() === name)?.value;
+}
+
+export const messageAt = (raw: Raw) => when(raw.messageTimestamp ?? raw.internalDate) || when(header(raw, "date"));
+const subject = (raw: Raw) => headerText(raw.subject ?? raw.preview?.subject ?? header(raw, "subject")).slice(0, 500);
+const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
+  ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
+const recipients = (raw: Raw, name: "to" | "cc" | "bcc" | "reply-to") => addresses(header(raw, name) ?? raw[name === "reply-to" ? "replyTo" : name]);
+
+function snippet(raw: Raw): string {
+  const said = text(raw.snippet) || text(raw.preview?.body) || text(raw.messageText);
+  return line(HTML.test(said) ? htmlText(said) : said, 200);
+}
+
+/** The attachments Composio lists itself, for a list row or a message that came without its parts. */
+const attached = (raw: Raw): MailFile[] => list(raw.attachmentList).filter((file) => text(file.filename)).map((file) => ({
+  id: text(file.attachmentId), name: headerText(file.filename).slice(0, 255), mime: text(file.mimeType) || "application/octet-stream", ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}),
+}));
+
+/** A small file whose bytes Gmail put in the message itself, by where its part is: "part:0.2". */
+const PART = /^part:(\d{1,4}(?:\.\d{1,4}){0,12})$/;
+const partAt = (raw: Raw, path: string): Raw | undefined => path.split(".").slice(1).reduce<Raw | undefined>((part, n) => list(part?.parts)[Number(n)], raw.payload);
+
+interface Body { html?: string; text?: string; files: MailFile[]; inline: Record<string, MailFile> }
+
+/** The parts a mail app shows: the richest body, the files beside it, and the pictures its HTML points at. */
+function parts(raw: Raw): Body {
+  const found: Body = { files: [], inline: {} };
+  const walk = (part: Raw, depth: number, path: string) => {
+    if (depth > 12) return;
+    const mime = text(part.mimeType).toLowerCase();
+    const of = (name: string) => text(list(part.headers).find((one) => text(one.name).toLowerCase() === name)?.value);
+    const name = headerText(part.filename);
+    const attachment = text(part.body?.attachmentId);
+    if ((name || attachment) && !mime.startsWith("multipart/")) {
+      const file = { id: attachment || `part:${path}`, name: name.slice(0, 255) || "Attachment", mime: mime || "application/octet-stream", ...(Number(part.body?.size) > 0 ? { size: Number(part.body.size) } : {}) };
+      const cid = of("content-id").replace(/^<|>$/g, "").trim();
+      if (cid && mime.startsWith("image/") && !/^\s*attachment/i.test(of("content-disposition"))) found.inline[cid] = file;
+      else found.files.push(file);
+      return;
+    }
+    if ((mime === "text/html" || mime === "text/plain") && text(part.body?.data)) {
+      const key = mime === "text/html" ? "html" : "text";
+      const body = decode(bytes(part.body.data), /;\s*charset\s*=\s*"?([^\s";]+)/i.exec(of("content-type"))?.[1]);
+      found[key] = found[key] === undefined ? body : `${found[key]}${key === "html" ? "<br>" : "\n\n"}${body}`;
+    }
+    list(part.parts).forEach((inner, n) => walk(inner, depth + 1, `${path}.${n}`));
+  };
+  if (raw.payload && typeof raw.payload === "object") walk(raw.payload, 0, "0");
+  const html = found.html;
+  if (html !== undefined) {
+    for (const [cid, file] of Object.entries(found.inline)) {
+      if (html.includes(`cid:${cid}`) || html.includes(`cid:${encodeURIComponent(cid)}`)) continue;
+      delete found.inline[cid];
+      found.files.push(file);
+    }
+  } else {
+    found.files.push(...Object.values(found.inline));
+    found.inline = {};
+  }
+  return found;
+}
+
+const hasParts = (raw: Raw) => Boolean(raw.payload && (text(raw.payload.body?.data) || list(raw.payload.parts).length));
+
+function message(raw: Raw, whole: boolean): MailMessage | undefined {
+  const id = messageId(raw);
+  if (!id) return;
+  const labels = [...gmailLabels(raw)];
+  const body: Body = hasParts(raw) ? parts(raw) : { files: attached(raw), inline: {} };
+  if (whole && body.html === undefined && body.text === undefined) {
+    const said = text(raw.messageText);
+    body[HTML.test(said) ? "html" : "text"] = said;
+  }
+  const clipped = [body.html, body.text].some((value) => (value?.length ?? 0) > BODY_CHARS);
+  const bcc = recipients(raw, "bcc");
+  const reply = recipients(raw, "reply-to");
+  const from = sender(raw);
+  return {
+    id, from: { ...from, ...(labels.includes("SENT") || labels.includes("DRAFT") ? { you: true as const } : {}) }, to: recipients(raw, "to"), cc: recipients(raw, "cc"),
+    ...(bcc.length ? { bcc } : {}), ...(reply.length && reply.some(({ email }) => email.toLowerCase() !== from.email.toLowerCase()) ? { reply_to: reply } : {}),
+    at: messageAt(raw), labels, snippet: snippet(raw), files: body.files,
+    ...(body.html !== undefined ? { html: body.html.slice(0, BODY_CHARS) } : {}), ...(body.text !== undefined ? { text: body.text.slice(0, BODY_CHARS) } : {}),
+    ...(Object.keys(body.inline).length ? { inline: body.inline } : {}), ...(clipped ? { clipped: true as const } : {}),
+    ...(labels.includes("DRAFT") ? { draft: "" } : {}),
+    ...(body.html === undefined && body.text === undefined ? { more: true as const } : {}),
+  };
+}
+
+const bare = ({ html: _html, text: _text, inline: _inline, clipped: _clipped, ...rest }: MailMessage): MailMessage => ({ ...rest, more: true });
+
+function fewer(message: MailMessage, most: number): MailMessage {
+  const cut = { to: message.to.slice(0, most), cc: message.cc.slice(0, most), ...(message.bcc ? { bcc: message.bcc.slice(0, most) } : {}) };
+  const count = (one: Pick<MailMessage, "to" | "cc" | "bcc">) => one.to.length + one.cc.length + (one.bcc?.length ?? 0);
+  const left = count(message) - count(cut);
+  return left ? { ...message, ...cut, hidden: (message.hidden ?? 0) + left } : message;
+}
+
+/** Leaves out bodies, then long recipient lists, then whole messages, oldest first each time, until the answer fits the Mac's socket. */
+export function fitThread(thread: MailThread, limit = FRAME_BYTES): MailThread {
+  const messages = [...thread.messages];
+  let size = jsonBytes(thread);
+  for (const shrink of [bare, (one: MailMessage) => fewer(one, 20), (one: MailMessage) => fewer(one, 3)]) {
+    for (let i = 0; i < messages.length && size > limit; i++) {
+      const smaller = shrink(messages[i]);
+      size -= jsonBytes(messages[i]) - jsonBytes(smaller);
+      messages[i] = smaller;
+    }
+  }
+  let older = 0;
+  while (size > limit && messages.length > 1) {
+    size -= jsonBytes(messages.shift()) + 1;
+    older++;
+  }
+  return { ...thread, messages, ...(older ? { older } : {}) };
+}
+
+/** One page of a mailbox, its messages joined into conversations, newest first. */
+export async function mailPage(run: MailRun, account: string, view: MailView, cursor?: string, signal?: AbortSignal): Promise<MailPage> {
+  const label = view.label;
+  const query = view.query?.trim();
+  const data = await run("GMAIL_FETCH_EMAILS", {
+    max_results: MAIL_PAGE_SIZE, include_payload: false, verbose: false, include_spam_trash: label === "SPAM" || label === "TRASH",
+    ...(label ? { label_ids: [label] } : {}), ...(query ? { query } : {}), ...(cursor ? { page_token: cursor } : {}),
+  }, signal) as Raw | null;
+  if (!data || (!Array.isArray(data.messages) && data.messages != null)
+    || (!Array.isArray(data.messages) && (data.resultSizeEstimate ?? data.result_size_estimate) !== 0)) throw new Error("Gmail did not return a message list");
+  const next = [data.nextPageToken, data.next_page_token].map(text).find(Boolean);
+  const threads = new Map<string, Raw[]>();
+  for (const raw of list(data.messages)) {
+    const id = messageId(raw);
+    const thread = threadId(raw) ?? id;
+    if (!id || !thread) continue;
+    const rest = threads.get(thread) ?? [];
+    if (!rest.some((one) => messageId(one) === id)) threads.set(thread, [...rest, raw]);
+  }
+  const rows = [...threads].map(([id, raws]) => row(id, account, raws)).sort((a, b) => b.at - a.at);
+  return { account, rows, ...(next ? { next } : {}) };
+}
+
+function row(id: string, account: string, raws: Raw[]): MailRow {
+  const messages = raws.sort((a, b) => messageAt(a) - messageAt(b));
+  const newest = messages[messages.length - 1];
+  const labels = new Set(messages.flatMap((raw) => [...gmailLabels(raw)]));
+  const people = new Map<string, MailRow["people"][number]>();
+  for (const raw of messages) {
+    const own = gmailLabels(raw);
+    const you = own.has("SENT") || own.has("DRAFT");
+    const from = sender(raw);
+    const key = you ? "you" : from.email.toLowerCase() || from.name;
+    if (!people.has(key)) people.set(key, { ...from, ...(you ? { you: true as const } : {}) });
+  }
+  if ([...people.values()].every((one) => one.you)) {
+    for (const one of messages.flatMap((raw) => recipients(raw, "to")).slice(0, 20)) people.set(`to:${one.email.toLowerCase()}`, { ...one, to: true });
+  }
+  return {
+    id, account, subject: subject(messages[0]) || subject(newest), people: [...people.values()], snippet: snippet(newest), at: messageAt(newest),
+    unread: labels.has("UNREAD"), starred: labels.has("STARRED"), labels: [...labels], messages: messages.map((raw) => messageId(raw)!),
+    ...(messages.some((raw) => attached(raw).length) ? { files: true as const } : {}), ...(labels.has("DRAFT") ? { draft: true as const } : {}),
+    ...sorted(messages),
+  };
+}
+
+/** Remy's sorting of the newest message somebody else wrote. */
+function sorted(messages: Raw[]): Pick<MailRow, "sort"> {
+  const incoming = messages.filter((raw) => !["SENT", "DRAFT"].some((label) => gmailLabels(raw).has(label))).pop();
+  const from = incoming && sender(incoming);
+  return incoming && from?.email ? { sort: { kind: gmailMailKind(incoming, { name: from.name, handle: from.email }).kind } } : {};
+}
+
+const answered = (data: unknown): Raw | undefined => {
+  const value = data as Raw | null | undefined;
+  return [value, value?.message, value?.response_data, value?.data].find((one) => one && typeof one === "object" && messageId(one));
+};
+
+/** What a message is called, for telling its forward apart from other mail to the same person. */
+export async function mailSubject(run: MailRun, id: string): Promise<string> {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "metadata" }));
+  if (!raw) throw new Error("Gmail did not return that message");
+  return subject(raw);
+}
+
+/** One message with its whole body. */
+export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
+  const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
+  const found = raw && message(raw, true);
+  if (!found || found.id !== id) throw new Error("Gmail did not return that message");
+  if (jsonBytes(found) <= FRAME_BYTES) return found;
+  if (found.html !== undefined && found.text !== undefined) delete found.text;
+  const key = found.html !== undefined ? "html" : "text";
+  while (jsonBytes(found) > FRAME_BYTES && found[key]) {
+    found[key] = found[key]!.slice(0, Math.floor(found[key]!.length / 2));
+    found.clipped = true;
+  }
+  return found;
+}
+
+/** Every message Gmail has for a conversation, oldest first. */
+export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal): Promise<Raw[]> {
+  const found = new Map<string, Raw>();
+  const seen = new Set<string>();
+  let cursor = "";
+  for (let page = 0; page < 5; page++) {
+    const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread, ...(cursor ? { page_token: cursor } : {}) }, signal) as Raw | null;
+    if (!Array.isArray(data?.messages)) throw new Error("Gmail did not return that conversation");
+    for (const raw of list(data.messages)) {
+      const id = messageId(raw);
+      if (id && !found.has(id)) found.set(id, raw);
+    }
+    cursor = [data.nextPageToken, data.next_page_token].map(text).find(Boolean) ?? "";
+    if (!cursor || seen.has(cursor)) break;
+    seen.add(cursor);
+  }
+  return [...found.values()].sort((a, b) => messageAt(a) - messageAt(b));
+}
+
+/** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
+export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal): Promise<MailThread> {
+  const raws = await threadMessages(run, thread, signal);
+  if (!raws.length) throw new Error("Gmail did not return that conversation");
+  const drafts = raws.some((raw) => gmailLabels(raw).has("DRAFT")) ? draftIds(run, signal).catch(() => new Map<string, string>()) : undefined;
+  const open = new Set(raws.filter((raw, i) => !hasParts(raw) && (i === raws.length - 1 || gmailLabels(raw).has("UNREAD"))).slice(-FULL_READS).map(messageId));
+  const messages = await Promise.all(raws.map(async (raw) => {
+    if (open.has(messageId(raw))) return mailBody(run, messageId(raw)!, signal).catch((error) => {
+      if (error instanceof Refusal) throw error;
+      return message(raw, true);
+    });
+    return message(raw, hasParts(raw));
+  }));
+  const ids = await drafts;
+  const all = messages.filter((one): one is MailMessage => one !== undefined).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
+  const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
+  return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => [...gmailLabels(raw)]))], messages: kept,
+    ...sorted(raws) });
+}
+
+/** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
+export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[] }> {
+  const all = await threadMessages(run, thread, signal);
+  const kept = all.filter((raw) => !gmailLabels(raw).has("TRASH"));
+  const raws = kept.length ? kept : all;
+  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []) };
+}
+
+/** The words of his latest sent mail, all of it or only to one address, newest first. */
+export async function sentWords(run: MailRun, max: number, to?: string, signal?: AbortSignal): Promise<string[]> {
+  const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent${to ? ` to:${to}` : ""}`, max_results: max, include_payload: false, verbose: true }, signal) as Raw | null;
+  return list(data?.messages).filter((raw) => gmailLabels(raw).has("SENT")).map((raw) => text(raw.messageText)).map((said) => HTML.test(said) ? htmlText(said) : said).filter((said) => said.trim());
+}
+
+/** Gmail's draft id for each draft message, which its message id can't stand in for. */
+export async function draftIds(run: MailRun, signal?: AbortSignal): Promise<Map<string, string>> {
+  const data = await run("GMAIL_LIST_DRAFTS", { max_results: 100, verbose: false }, signal) as Raw | null;
+  return new Map(list(data?.drafts).flatMap((draft) => {
+    const message = [draft.message?.id, draft.message?.messageId, draft.messageId, draft.message_id].find(gmailId);
+    return message && typeof draft.id === "string" ? [[message, draft.id] as [string, string]] : [];
+  }));
+}
+
+const HIDDEN_LABELS = /^(?:UNREAD|CHAT|[A-Z]+_(?:STAR|CIRCLE|SQUARE|CHECK|BANG|INFO|GUILLEMET|QUESTION))$/;
+
+function mailLabels(data: unknown): MailLabel[] {
+  const labels = (data as Raw | null)?.labels;
+  if (!Array.isArray(labels)) throw new Error("Gmail did not return its labels");
+  return list(labels).flatMap((label): MailLabel[] => {
+    if (typeof label.id !== "string" || !label.id || HIDDEN_LABELS.test(label.id) || label.labelListVisibility === "labelHide") return [];
+    const unread = Number(label.threadsUnread ?? label.messagesUnread);
+    return [{ id: label.id, name: text(label.name).slice(0, 225) || label.id, kind: text(label.type).toLowerCase() === "user" ? "user" : "system", ...(Number.isSafeInteger(unread) && unread >= 0 ? { unread } : {}) }];
+  });
+}
+
+/** One mailbox: its labels with what's unread, and who he is there. Only the labels have to answer. */
+export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal): Promise<MailAccount> {
+  const [labels, sendAs, profile] = await Promise.all([
+    run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(mailLabels).catch(async (error) => {
+      if (signal?.aborted) throw error;
+      return mailLabels(await run("GMAIL_LIST_LABELS", {}, signal));
+    }),
+    run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
+    run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
+  ]);
+  const identities = list(sendAs?.sendAs ?? sendAs?.send_as);
+  const me = identities.find((one) => one.isDefault) ?? identities.find((one) => one.isPrimary) ?? identities[0];
+  const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
+  const name = headerText(me?.displayName);
+  const signature = htmlText(text(me?.signature)).slice(0, 2000);
+  return { key, labels, ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+}
+
+/** The https link in Composio's answer for a file, wherever its version of the tool puts it. */
+function fileUrl(data: unknown, depth = 0): string | undefined {
+  if (!data || typeof data !== "object" || depth > 4) return;
+  for (const key of ["s3url", "s3_url", "download_url", "url", "uri"]) if (/^https:\/\//.test(text((data as Raw)[key]))) return (data as Raw)[key];
+  for (const inner of Object.values(data)) {
+    const found = fileUrl(inner, depth + 1);
+    if (found) return found;
+  }
+}
+
+const PICTURE = /^image\/(?:png|jpe?g|gif|webp|avif|bmp|heic)$/;
+function dataUrl(mime: string, data: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < data.length; i += 0x8000) binary += String.fromCharCode(...data.subarray(i, i + 0x8000));
+  return `data:${/^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : "application/octet-stream"};base64,${btoa(binary)}`;
+}
+
+/** A link that downloads one attachment. A picture inside a message, and a file Gmail put in the message itself, come as a data: URL. */
+export async function mailFile(run: MailRun, message: string, file: MailFile, inline: boolean, signal?: AbortSignal, send: typeof fetch = (input, init) => fetch(input, init)) {
+  const name = file.name.replace(/[/\\\p{Cc}]/gu, "_").slice(0, 255) || "Attachment";
+  const part = PART.exec(file.id)?.[1];
+  if (part) {
+    if (inline && !PICTURE.test(file.mime)) throw new Error("Not a picture Remy shows");
+    const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: message, format: "full" }, signal));
+    const said = raw && partAt(raw, part)?.body?.data;
+    const data = typeof said === "string" ? bytes(said) : undefined;
+    if (!data) throw new Error("Gmail did not return that file");
+    if (data.length > INLINE_BYTES) throw new Refusal("That file is too large to open here");
+    return { name, mime: file.mime, url: dataUrl(file.mime, data) };
+  }
+  const url = fileUrl(await run("GMAIL_GET_ATTACHMENT", { message_id: message, attachment_id: file.id, file_name: name }, signal));
+  if (!url) throw new Error("Gmail did not return that file");
+  if (!inline) return { name, mime: file.mime, url };
+  if (!PICTURE.test(file.mime)) throw new Error("Not a picture Remy shows");
+  const reply = await send(url, { signal });
+  if (!reply.ok || Number(reply.headers.get("content-length") ?? 0) > INLINE_BYTES) throw new Error("The picture is too large");
+  const data = new Uint8Array(await reply.arrayBuffer());
+  if (data.length > INLINE_BYTES) throw new Error("The picture is too large");
+  return { name, mime: file.mime, url: dataUrl(file.mime, data) };
+}
