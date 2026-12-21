@@ -164,12 +164,12 @@ the slot within about 30 s and bills to the last usage report it saved.
 Watch for `phone_live_lost`, and for `phone_start_failed`: that session was
 requested but never confirmed, so nothing was charged here for it.
 
-Deploying this adds the `PHONE_CALLS` binding and migration `v3`, which
-creates the `PhoneLive` class. The migration applies on the first deploy
-even while `PHONE_LIVE` is `off`, and Cloudflare won't roll back to a
-version from before it, so go back by turning `PHONE_LIVE` off or deploying
-older code forward with `PhoneLive` kept. The `billing-test` environment
-has no such binding, so the route is always 404 there.
+`wrangler.toml` leaves out the `PHONE_CALLS` binding and the migration that
+creates `PhoneLive`, so an ordinary deploy can still be rolled back and the
+route is a 404. `brain/scripts/phone-setup.mjs` adds both when the phone is
+switched on. Once that is deployed, Cloudflare won't roll back to a version
+from before it: turn `PHONE_LIVE` off or deploy forward instead. The
+`billing-test` environment never gets the binding.
 
 ## Brain admin interface (KAR-213)
 

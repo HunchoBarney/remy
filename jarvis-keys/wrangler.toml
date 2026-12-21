@@ -13,10 +13,6 @@ class_name = "LedgerObject"
 name = "LIVE_METER"
 class_name = "LiveMeter"
 
-[[durable_objects.bindings]]
-name = "PHONE_CALLS"
-class_name = "PhoneLive"
-
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LedgerObject"]
@@ -25,9 +21,7 @@ new_sqlite_classes = ["LedgerObject"]
 tag = "v2"
 new_sqlite_classes = ["LiveMeter"]
 
-[[migrations]]
-tag = "v3"
-new_sqlite_classes = ["PhoneLive"]
+# Phone calls have no storage here until brain/scripts/phone-setup.mjs adds it (docs/phone.md): Cloudflare can't roll back past a migration.
 
 # Crash reports (KAR-110). Create the bucket and its 90-day expiry before deploying:
 #   wrangler r2 bucket create remy-crash-reports

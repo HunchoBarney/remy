@@ -11,8 +11,9 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const TO_BRAIN = new Set(["bots.get", "bots.change", "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
   "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send", "feed.mutes", "feed.unmute", "quick.pin", "quick.remove",
   "place.set", "suggestions.get", "suggestion.act", "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp",
-  "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry"])
-const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"])
+  "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+  "phone.get", "phone.set", "phone.ring", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete", "phone.call.reply", "phone.request.answer"])
+const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"])
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".woff2": "font/woff2", ".wasm": "application/wasm" }
 
 const INJECTED = `(() => {
@@ -454,9 +455,9 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
+    if (!this.features.includes("request.receipts.v1")) return this.write(message)
     const request = randomUUID()
     this.localOf.set(request, id)
-    if (!this.features.includes("request.receipts.v1")) return this.write({ ...message, id: request })
     this.receipts.set(id, { request, frame: { ...message, id: request }, pending: true })
     this.write({ type: "request.reserve", request })
     this.expect(id)

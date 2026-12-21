@@ -46,6 +46,15 @@ describe("the phone line", () => {
     expect(state().phone!.calls[0].state).toBe("dialing")
   })
 
+  it("reads the line again when a call ends, so the minutes used today are current, and only once", () => {
+    const { of, push, load, state } = connect(undefined, phone({ calls: [call({ state: "live" })] }))
+    push({ type: "phone.call", call: call({ state: "done", seconds: 180 }) })
+    push({ type: "phone.call", call: call({ state: "done", seconds: 180, summary: "They have a table." }) })
+    expect(of("phone.get")).toHaveLength(2)
+    load(phone({ calls: [call({ state: "done", seconds: 180, summary: "They have a table." })], used_minutes: 3 }))
+    expect(state().phone!.used_minutes).toBe(3)
+  })
+
   it("carries consent only with a yes he ticked", () => {
     const { line, of } = connect(undefined, phone({ calls: [call(), call({ id: "c2" }), call({ id: "c3" })] }))
     void line.answer(call(), true, true)
