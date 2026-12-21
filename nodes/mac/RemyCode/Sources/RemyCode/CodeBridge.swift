@@ -131,8 +131,8 @@ public struct CodexApproval: Sendable, Equatable {
 
     public var scope: String {
         switch kind {
-        case .command: "Allow this command once. It may run outside the sandbox with your file and network access."
-        case .fileChange: "Allow this patch once. Codex may write outside its sandbox."
+        case .command: "Allow this command once. It will run outside the sandbox, with your files and network access."
+        case .fileChange: "Allow this patch once. It will write outside the sandbox."
         case .fileRead: "Allow Codex to read these files once."
         case .permission: "Allow this extra permission once."
         case .mcpElicitation: "Allow this tool request once."

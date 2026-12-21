@@ -64,13 +64,12 @@ node dist/remy-code-server-adapter.mjs --base-dir <dir> --allowed-root <path> \
 - `codex-resources/voice` stays out. It is Codex's own voice input, which Remy does not use.
 - `codex-resources/bwrap` is staged only on a Linux build (CI): Codex's sandbox there is bubblewrap, while a Mac uses Seatbelt.
 
-Codex's own install check (`app-server-daemon/src/prepare_install.rs`) asks for the same four files. After staging, `test/codex-turn.mjs` runs three turns on the staged `codex app-server` against a local stand-in for the Responses API, with no account and no network:
+Codex's own install check (`app-server-daemon/src/prepare_install.rs`) asks for the same four files. After staging, `test/codex-turn.mjs` runs Remy's two kinds of turn on the staged `codex app-server` against a local stand-in for the Responses API, with no account and no network:
 
-1. T3's read-only turn (`readOnly`, `untrusted`) with both checks allowed. It reads a note and runs the bundled `rg`.
-2. A turn with no approvals, where the read-only sandbox must refuse a write itself (a sandbox that cannot start fails the check).
-3. A `workspaceWrite` turn with no approvals, where the sandbox must let a write in the workspace through.
+1. Read-only + checks (`readOnly`, `never`), with any prompt allowed. It reads a note and runs the bundled `rg`. A plain write and a write that asks to leave the sandbox are both refused, and nothing is asked.
+2. Edit (patch 0009's `workspaceWrite`, `on-request`), with any prompt declined. A write in the working copy goes through and a write outside it is refused. A write that asks to leave the sandbox prompts first.
 
-The build fails if any turn needs a dropped file.
+Each refusal must come from the sandbox itself; a sandbox that cannot start fails the check. The build fails if a turn needs a dropped file or a sandbox lets through what patch 0009 keeps in.
 
 T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <dir> --bootstrap-fd 3`. Its stdin is a pipe that the adapter holds open and never writes, and its environment has `REMY_EXIT_ON_STDIN_CLOSE=1`. With U2's patch, T3 exits on that end of input, so a SIGKILLed adapter takes T3 down with it. The adapter sets that variable only on T3's environment and never reads or needs it itself. T3's environment also drops any inherited `CODEX_HOME`, because T3's agent-session scanner would follow it; the managed Codex home comes from `REMY_CODEX_HOME` or its default. The adapter exchanges the bootstrap token for an access token and a socket ticket, then holds one RPC socket. The port, the tokens and T3's RPC never reach stdout. T3's own stdout and stderr go to the helper's stderr: only its warnings and errors, with known tokens masked, each line capped at 2 KiB and 256 KiB in total. The adapter never logs prompts or credentials.
 
@@ -112,7 +111,7 @@ Covered:
 - idle exit with and without T3 running, a request after `idle.exit` refused with its id, and a pending approval blocking idle exit;
 - a SIGKILLed helper taking the whole tree down within 10 s;
 - T3 started without an inherited `CODEX_HOME` and with `REMY_EXIT_ON_STDIN_CLOSE=1`, which the adapter itself does not have (Linux, from `/proc/<pid>/environ`; the unit test covers the same rule everywhere);
-- `workspaceWrite` reaching Codex as `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` and `readOnly` as `{type:"readOnly"}`, both with `approvalPolicy:"untrusted"`.
+- `workspaceWrite` reaching Codex as `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` with `approvalPolicy:"on-request"`, and `readOnly` as `{type:"readOnly"}` with `approvalPolicy:"never"`.
 
 The fake Codex gives every replayed turn a fresh turn id, since T3 refuses a turn id it has already seen on its shared app-server.
 
@@ -133,5 +132,5 @@ Almost all idle CPU is T3's own (up to 3.4%); the adapter uses 0–0.6%. `hello`
 
 ## From U2 (vendor)
 
-- **Sandbox per turn.** Patch 0009 reads `remySandbox` under `approval-required` only: `workspaceWrite` becomes `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` and anything else read-only, with `approvalPolicy:"untrusted"` either way. The end-to-end test checks the frames the fake Codex received.
+- **Sandbox per turn.** Patch 0009 reads `remySandbox` under `approval-required` only: `workspaceWrite` becomes `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` with `approvalPolicy:"on-request"`, so Codex asks only before a command leaves the sandbox. Anything else is read-only with `approvalPolicy:"never"`, so nothing is asked and nothing leaves the sandbox. Under `untrusted`, Codex would ask before every command and run an allowed one outside the sandbox. The end-to-end test checks the frames the fake Codex received.
 - **Parent watch.** Patch 0010 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`, and adds the `--remy-adapter` entry that loads `remy-code-server-adapter.mjs` from beside the executable. Patch 0015 makes that entry the default for the single executable and puts T3 behind `--remy-t3`.

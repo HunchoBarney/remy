@@ -134,7 +134,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
     const turnStarts = frames.filter((entry) => entry.frame.method === "turn/start");
     assert.ok(turnStarts.length >= 1);
     for (const { frame } of turnStarts) {
-      assert.equal(frame.params.approvalPolicy, "untrusted");
+      assert.equal(frame.params.approvalPolicy, "never");
       assert.equal(frame.params.sandboxPolicy.type, "readOnly");
     }
     const decisions = frames.filter((entry) => entry.frame.result?.decision).map((entry) => entry.frame.result.decision);
@@ -357,9 +357,9 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
     }
     const turnStarts = codexFrames(run).filter((entry) => entry.direction === "in" && entry.frame.method === "turn/start");
     assert.equal(turnStarts.length, 2);
-    assert.equal(turnStarts[0].frame.params.approvalPolicy, "untrusted");
+    assert.equal(turnStarts[0].frame.params.approvalPolicy, "never");
     assert.deepEqual(turnStarts[0].frame.params.sandboxPolicy, { type: "readOnly" });
-    assert.equal(turnStarts[1].frame.params.approvalPolicy, "untrusted");
+    assert.equal(turnStarts[1].frame.params.approvalPolicy, "on-request");
     assert.deepEqual(turnStarts[1].frame.params.sandboxPolicy, {
       type: "workspaceWrite",
       writableRoots: [],
@@ -389,9 +389,9 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
     assert.deepEqual(
       turnStarts.map((entry) => [entry.frame.params.approvalPolicy, entry.frame.params.sandboxPolicy.type]),
       [
-        ["untrusted", "workspaceWrite"],
-        ["untrusted", "readOnly"],
-        ["untrusted", "workspaceWrite"],
+        ["on-request", "workspaceWrite"],
+        ["never", "readOnly"],
+        ["on-request", "workspaceWrite"],
       ],
     );
     assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
