@@ -197,3 +197,53 @@ test("a bot kept to one mailbox can't reach another email by linking it to an is
   assert.equal(said.filter((text) => /only he can link that email|isn't shared with Clerk/.test(text)).length, 3, said.join("\n"));
   assert.deepEqual(it.list("issue").map((issue) => issue.title).sort(), ["Given", "Not given", "Part of it"]);
 });
+
+test("in Chat a new bot waits for a tap: a typed yes doesn't make it, the tap does, once", async (t) => {
+  const it = lab(t, (ask) => ask.input.at(-1)!.type === "function_call_output" ? say("OK.") : last(ask.input).includes("bot for bills") ? use("manage", { change: { op: "agent.create", agent: { name: "Bills", instructions: "Tell me what's due.", tools: ["mail"], connections: [] } } }) : use("confirm_pending", {}));
+  const ws = await it.open();
+  const send = (message: object) => it.home.webSocketMessage(ws, JSON.stringify(message));
+  void send({ type: "request", id: "r1", text: "Make a bot for bills", via: "typed" });
+  await it.until(() => ws.sent.some((message: any) => message.type === "confirm"), "the card");
+  const card = ws.sent.find((message: any) => message.type === "confirm");
+  assert.match(card.prompt, /Create the bot Bills \(Tools: mail; .*Instructions: Tell me what's due\.\)/);
+  assert.equal(it.list("agent").length, 1);
+  void send({ type: "confirm.answer", id: card.id, yes: true, source: "spoken", final: true, speaker_verified: true });
+  void send({ type: "request", id: "r2", text: "yes", via: "typed" });
+  await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === "r2"), "the typed yes to be answered");
+  assert.equal(it.list("agent").length, 1, "only a tap makes it");
+  void send({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  await it.until(() => it.list("agent").length === 2, "the bot");
+  void send({ type: "confirm.answer", id: card.id, yes: true, source: "tap" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(it.list("agent").length, 2);
+});
+
+test("a lead works through issues in the order they depend on each other, side by side where it can, and closes them", async (t) => {
+  let together = 0;
+  const release: (() => void)[] = [];
+  const it = lab(t, async (ask) => {
+    if (ask.all.includes("You are a helper")) {
+      if (/issue TODO-[12]/.test(ask.all)) { together++; await new Promise<void>((resolve) => release.push(resolve)); }
+      return say(`Result of ${/issue (TODO-\d)/.exec(ask.all)![1]}`);
+    }
+    const said = last(ask.input);
+    const ready = [...said.matchAll(/"id":"(TODO-\d)"/g)].map(([, id]) => id);
+    const finished = [...said.matchAll(/Result of (TODO-\d)/g)].map(([, id]) => id);
+    if (ready.length) return start(...ready.reverse().map((issue) => ({ title: issue, text: "Do it", issue })));
+    if (finished.length) return [...finished.map((issue) => use("issues", { change: { op: "issue.update", issue, set: { state: "done" } } })), use("look", { kind: "issue", ready: true })];
+    if (ask.input.at(-1)!.role === "user") return use("look", { kind: "issue", ready: true });
+    return say(it.list("issue", { state: ["done"] }).length === 3 ? "All three are done." : "Working.");
+  });
+  await it.open();
+  for (const issue of [{ title: "Copy" }, { title: "Pictures" }, { title: "Publish", blocked_by: ["TODO-1", "TODO-2"] }]) await it.change({ op: "issue.create", issue });
+  const thread = (await it.change({ op: "thread.create", text: "Do my open issues" })).made;
+  await it.until(() => together === 2, "both that can start");
+  assert.deepEqual(it.list("issue").map((issue) => [issue.id, issue.state]).sort(), [["TODO-1", "in_progress"], ["TODO-2", "in_progress"], ["TODO-3", "todo"]]);
+  release[0]();
+  await it.until(() => it.list("issue", { state: ["done"] }).length === 1);
+  assert.equal(it.object("issue", "TODO-3").state, "todo", "it still waits for the other");
+  release[1]();
+  await it.ended(thread);
+  assert.equal(it.said(thread).at(-1), "All three are done.");
+  assert.equal(it.list("run", { issue: "TODO-3" }).length, 1);
+});
