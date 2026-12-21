@@ -4,7 +4,9 @@ import { MotionConfig } from "motion/react"
 import { Moon, RotateCcw, Sun } from "lucide-react"
 import { HomeDither } from "@/components/home-dither"
 import { Button } from "@/components/ui/button"
+import { Section } from "@/components/cards"
 import "@/index.css"
+import "../home.css"
 import { CodeWorkspace } from "./workspace"
 import { createCodeFixture, scenarios } from "./fixture"
 import { CodeHome, CodeWork } from "../code-home"
@@ -51,13 +53,14 @@ function Gallery() {
         </header>
         <div className="min-h-0 flex-1">
           {view === "Code" ? <CodeWorkspace key={`${scenario}:${reset}`} client={client} /> :
-            <div className="mx-auto h-full max-w-md space-y-4 overflow-y-auto p-6">
+            <div className={`mx-auto h-full ${view === "Home" ? "max-w-2xl" : "max-w-md"} space-y-4 overflow-y-auto p-6`}>
               <h2 className="text-display font-semibold">{view} · Code</h2>
-              {view === "Home" && (["decisions", "working", "ready"] as const).map(section =>
-                <section key={section} className="[&:not(:has(button))]:hidden">
-                  <h3 className="text-lead font-semibold">{{ decisions: "Needs you", working: "Working on", ready: "Ready" }[section]}</h3>
-                  <CodeHome section={section} client={client} openCode={openCode} />
-                </section>)}
+              {view === "Home" && <div data-home className="!block !h-auto"><div className="day-work !px-3 !pb-0"><div className="day-decisions">
+                {(["decisions", "working", "ready"] as const).map(section =>
+                  <Section key={section} className="day-optional" title={{ decisions: "Needs you", working: "Working on", ready: "Ready" }[section]}>
+                    <div className="day-slot"><CodeHome section={section} client={client} openCode={openCode} /></div>
+                  </Section>)}
+              </div></div></div>}
               {view === "Bots" && <CodeWork client={client} openCode={openCode} />}
               {view === "Chat" && <><p>{message}</p><UseInCode text={message} client={client} openCode={openCode} /></>}
             </div>}

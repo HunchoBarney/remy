@@ -178,14 +178,15 @@ it("keeps Chat drafts local, opens the right thread and stops only active work",
     expect(container.textContent?.match(/Use in Code/g)).toHaveLength(1)
     await act(async () => container.querySelector("button")!.click())
     expect(codeClient.getSnapshot().open?.draft).toBe("Check the cart")
-    await act(async () => sections[1].querySelector("button")!.click())
+    await act(async () => sections[1].querySelector<HTMLElement>("[data-press-row]")!.click())
     expect(codeClient.getSnapshot().open).toMatchObject({ threadId: "a" })
     expect(openCode).toHaveBeenCalledTimes(2)
     await act(async () => {
-      const stop = sections[0].querySelectorAll("button")[1]
+      const stop = sections[0].querySelector<HTMLButtonElement>('[aria-label="Stop Receipts"]')!
       stop.click()
       stop.click()
     })
+    expect(openCode).toHaveBeenCalledTimes(2)
     expect(postMessage.mock.calls.map(([request]) => request.command)).toEqual([
       { type: "refresh" }, { type: "stop", threadId: "b" },
     ])

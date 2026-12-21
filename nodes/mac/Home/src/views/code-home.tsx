@@ -3,6 +3,7 @@ import { CodeXml } from "lucide-react"
 import { toast } from "sonner"
 import { codeClient, type CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
+import { PressRow, RowActions } from "@/components/press-row"
 
 type RowsClient = Pick<typeof codeClient, "subscribe" | "getSnapshot" | "openThread" | "send">
 type Props = { openCode: () => void; client?: RowsClient }
@@ -42,20 +43,23 @@ function Row({ thread, name, openCode, client = codeClient }: Props & { thread: 
   }
   const label = thread.approval ? `Review ${thread.approval.kind === "command" ? "command" : "edit"}`
     : thread.status === "completed" && !thread.diff ? "Completed" : labels[thread.status]
+  const meta = `${name} · ${label}${client.getSnapshot().offline ? " · Offline" : ""}`
   return (
-    <div className="flex min-w-0 items-center gap-1">
-      <Button className="h-auto min-w-0 flex-1 justify-start py-1 text-left" variant="ghost" onClick={() => {
+    <div data-item={`code:${thread.id}`}>
+      <PressRow label={`${thread.title}, ${meta}`} onPress={() => {
         client.openThread(thread.id)
         openCode()
       }}>
-        <CodeXml className="text-muted-foreground" />
-        <span className="min-w-0">
-          <span className="block truncate text-body">{thread.title}</span>
-          <span className="block truncate text-meta text-muted-foreground">{name} · {label}{client.getSnapshot().offline && " · Offline"}</span>
-        </span>
-      </Button>
-      {sectionFor(thread) !== "ready" && thread.status !== "stopping" &&
-        <Button size="xs" variant="ghost" aria-label={`Stop ${thread.title}`} disabled={busy} onClick={stop}>Stop</Button>}
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><CodeXml className="size-4 text-muted-foreground" /></span>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-baseline gap-1.5 text-small text-muted-foreground"><span className="truncate">{meta}</span></p>
+          <p className="mt-0.5 truncate text-body font-medium">{thread.title}</p>
+        </div>
+        {sectionFor(thread) !== "ready" && thread.status !== "stopping" &&
+          <RowActions className="pt-0.5">
+            <Button size="xs" variant="secondary" className="rounded-full px-2.5" aria-label={`Stop ${thread.title}`} disabled={busy} onClick={stop}>Stop</Button>
+          </RowActions>}
+      </PressRow>
     </div>
   )
 }
