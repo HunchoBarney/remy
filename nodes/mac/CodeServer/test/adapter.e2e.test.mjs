@@ -314,7 +314,7 @@ describe("shutdown and exits", { timeout: 180_000 }, () => {
 });
 
 describe("Stop fences approval answers", { timeout: 120_000 }, () => {
-  test("an allow sent right after turn.stop is refused stale and never reaches Codex", async () => {
+  test("an allow sent right after turn.stop is not accepted and never reaches Codex", async () => {
     const run = scratch();
     const helper = start(run);
     await greet(helper);
@@ -327,13 +327,13 @@ describe("Stop fences approval answers", { timeout: 120_000 }, () => {
         `${JSON.stringify({ id: answerId, method: "turn.answer", params: { turnId, approvalId: approval.params.approvalId, allow: true } })}\n`,
     );
     const answer = await helper.waitFor((line) => line.id === answerId, "reply to turn.answer");
-    assert.equal(answer.error?.code, "stale");
+    assert.deepEqual(answer.result, { accepted: false });
     const stop = await helper.waitFor((line) => line.id === stopId, "reply to turn.stop", 30_000);
     assert.deepEqual(stop.result, { stopped: true });
     const unknown = await helper.request("turn.answer", { turnId, approvalId: "approval-999", allow: true });
-    assert.equal(unknown.error?.code, "invalid");
+    assert.deepEqual(unknown.result, { accepted: false });
     const late = await helper.request("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
-    assert.equal(late.error?.code, "stale");
+    assert.deepEqual(late.result, { accepted: false });
     assert.equal(helper.events("turn.finished", turnId).at(-1).params.outcome, "stopped");
     const decisions = codexFrames(run)
       .filter((entry) => entry.direction === "in" && entry.frame.result?.decision)

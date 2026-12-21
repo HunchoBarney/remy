@@ -68,7 +68,7 @@ T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <
   
   A `threadId` whose project is not the given `cwd` replies `invalid`. If T3 reports the account signed out, `turn.start` replies `authRequired`.
 - **Approvals.** `allow:true` dispatches `runtime-request.respond` with `decision:"accept"`, and `allow:false` with `"decline"`. The adapter never sends `acceptForSession` or `acceptAlways`, and the tests check what Codex received. Declining a `question` dismisses it.
-- **Stop.** `run.interrupt`, a wait of up to 15 s for T3 to end the run, then `orchestration.forceStopThread`. `stopped:true` only after T3 accepted the force stop and `turn.finished {outcome:"stopped"}` was written. Once `turn.stop` is accepted, every `turn.answer` for that turn replies `stale` (`invalid` for an unknown `approvalId`) and is never sent to T3, even before T3 confirms the stop. `shutdown`, end of stdin, SIGTERM and idle exit stop every active turn this way and then stop T3: SIGTERM to its process group, SIGKILL after 10 s, and a final SIGKILL to the group for anything it left behind.
+- **Stop.** `run.interrupt`, a wait of up to 15 s for T3 to end the run, then `orchestration.forceStopThread`. `stopped:true` only after T3 accepted the force stop and `turn.finished {outcome:"stopped"}` was written. Once `turn.stop` is accepted, every `turn.answer` for that turn replies `{accepted:false}`, as for a resolved approval, and is never sent to T3, even before T3 confirms the stop. `shutdown`, end of stdin, SIGTERM and idle exit stop every active turn this way and then stop T3: SIGTERM to its process group, SIGKILL after 10 s, and a final SIGKILL to the group for anything it left behind.
 - **Auth.** `auth.status` and `hello` map T3's `codex` provider: `authenticated` becomes `connected` (with the account email as the label), `unauthenticated` becomes `signedOut`, and anything else becomes `unavailable`. `auth.connect` starts T3's managed Sign in with ChatGPT and returns only a URL starting `https://auth.openai.com/`, with no userinfo, no port and no `login_hint` or `id_token_hint`. Any other URL replies `unavailable`, never crosses stdout, and T3's flow is cancelled. `auth.disconnect` is T3's managed logout. `auth` events follow T3's provider status stream.
 
 ## Tests
@@ -87,7 +87,7 @@ Covered:
 - 70 simultaneous requests (6 `busy`);
 - sign-in without network, disconnect plus the `auth` event, `authRequired`;
 - `test/signin.test.mjs`, against a stubbed T3 client: no idle exit while a sign-in is in progress, release on succeeded, failed, cancelled or the cap, and `unavailable` for a URL with userinfo, a port, a hint, plain http or another host;
-- `turn.stop` followed at once by `turn.answer {allow:true}`: the answer is `stale` and Codex never receives `accept`;
+- `turn.stop` followed at once by `turn.answer {allow:true}`: the answer is `{accepted:false}` and Codex never receives `accept`;
 - `shutdown` (every process in the tree gone, exit 0), shutdown during a pending approval, end of stdin;
 - idle exit with and without T3 running, a request after `idle.exit` refused with its id, and a pending approval blocking idle exit;
 - a SIGKILLed helper taking the whole tree down within 10 s;

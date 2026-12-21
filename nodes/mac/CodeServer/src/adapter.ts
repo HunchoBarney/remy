@@ -647,11 +647,10 @@ export class Adapter {
     if (typeof params.allow !== "boolean") fail("invalid", "allow must be a boolean.");
     const allow = params.allow as boolean;
     const approval = approvalId === undefined ? undefined : turn.approvals.get(approvalId);
-    if (turn.stopRequested) {
-      if (!approval) fail("invalid", "Unknown approval.");
-      fail("stale", "The turn is being stopped; its requests can no longer be answered.");
+    // Once Stop is accepted, the turn's requests count as resolved: no answer reaches T3.
+    if (turn.stopRequested || !approval || approval.resolved || approval.answered) {
+      return { result: { accepted: false } };
     }
-    if (!approval || approval.resolved || approval.answered) return { result: { accepted: false } };
     if (allow && (approval.kind === "question" || approval.kind === "other")) {
       fail("unsupported", "This request can only be declined.");
     }
