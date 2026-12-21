@@ -96,7 +96,8 @@ if (
       NodePath.dirname(NodeFS.realpathSync(process.execPath)),
       "remy-code-server-adapter.mjs",
     );
-    await import(NodeURL.pathToFileURL(adapter).href);
+    // A single executable's main resolves only built-ins; a require made for a path loads from disk.
+    NodeModule.createRequire(adapter)(adapter);
   } else if (launcher !== undefined && launcherOptions !== undefined) {
     await launcher.runServiceLauncherCli(launcherOptions);
   } else if (process.argv[2] === "__process-launcher") {
