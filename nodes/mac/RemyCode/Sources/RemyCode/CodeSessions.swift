@@ -35,6 +35,9 @@ public actor CodeSessions {
     private let wake: @Sendable () async -> Void
     /// A sign-in or sign-out is with the helper: no turn starts and no other auth change begins meanwhile.
     private var authChanging = false
+    /// The sign-in page of the flow the helper started: a second Connect reopens it rather than starting another.
+    /// It lapses with the helper's 10 minute sign-in window, or when the sign-in state changes.
+    private var pendingSignIn: (page: URL, since: ContinuousClock.Instant)?
     /// Threads whose helper copy is being forgotten: no terminal opens on them meanwhile.
     private var forgetting: Set<String> = []
     /// Threads whose copy is being verified and presented in the terminal: not forgotten or resumed meanwhile.
@@ -144,6 +147,7 @@ public actor CodeSessions {
     }
 
     private func follow(_ auth: HelperAuth) {
+        if auth.state != .signedOut { pendingSignIn = nil }
         let account = auth.state == .connected ? auth.account : nil
         guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
         snapshot.codex = auth.engine
@@ -258,11 +262,16 @@ public actor CodeSessions {
             return snapshot
         case .connect:
             guard snapshot.codex == .signedOut, !authChanging else { throw CodeError.stale }
+            if let pending = pendingSignIn, ContinuousClock.now - pending.since < .seconds(600) {
+                await open(pending.page)
+                return snapshot
+            }
             authChanging = true
             defer { authChanging = false }
             let page: URL
             do { page = try await signIn() } catch { throw CodeError.unavailable }
             guard !closed else { throw CodeError.stale }
+            pendingSignIn = (page, .now)
             await open(page)
             return snapshot
         case .disconnect:

@@ -78,6 +78,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             let base = copies.deletingLastPathComponent().appending(path: "Helper", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
             let link = HelperLink { try CodeHelper(executable: executable, baseDirectory: base, allowedRoots: [copies]) }
             sessions = try CodeSessions(
                 directory: directory, account: account, link: link, claude: claude, pick: pick, confirm: confirm,

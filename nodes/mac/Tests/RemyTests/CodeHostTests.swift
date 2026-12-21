@@ -49,13 +49,15 @@ final class CodeHostTests: XCTestCase {
         host.directory = { directory }
         host.helperExecutable = { helper }
         let account = UUID()
+        let made = try CodeSessions.copies(in: directory, account: account).deletingLastPathComponent().appending(path: "Helper")
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
         try host.attach(to: WKWebView(), account: account)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "Home attaching Code starts no helper")
         let copies = try CodeSessions.copies(in: directory, account: account)
         let base = copies.deletingLastPathComponent().appending(path: "Helper")
         let mode = try FileManager.default.attributesOfItem(atPath: base.path)[.posixPermissions] as? Int
-        XCTAssertEqual(mode, 0o700, "the helper's base directory is owner-only")
+        XCTAssertEqual(mode, 0o700, "the helper's base directory is owner-only, even one made earlier")
         let stopped = await host.shutdown()
         XCTAssertTrue(stopped, "with no helper running, Code closes at once")
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
