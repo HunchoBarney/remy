@@ -230,6 +230,10 @@ test("Needs you leads with who is really waiting on him, and drops the photos no
   await say({ type: "feed.get", id: "again", mail: true });
   await settle();
   assert.equal(asked.length, 1);
+  await say({ type: "feed.act", id: "done", item: items[1].id, action: "done" });
+  await settle();
+  assert.deepEqual(feeds().at(-1).items.map((item: any) => item.title), ["Contract redlines"]);
+  assert.equal(feeds().at(-1).mail.length, 4);
 });
 
 test("with the judge off or failing, Home keeps every person's mail and asks for nothing", async (t) => {

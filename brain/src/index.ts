@@ -325,7 +325,7 @@ const TYPING_READBACK: Record<string, string> = {
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`. */
-interface Attachment { device: string; bots?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; bots?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -3650,7 +3650,7 @@ export class Home extends DurableObject<Env> {
     const generation = this.updateGeneration;
     const inventory = attached(ws).updateInventory;
     let openMail: OpenMail[] = [];
-    const feedForWindow = async (kinds?: string[], reportFailure = false, retry = false, includeContacts = false, digest = false) => {
+    const feedForWindow = async (kinds?: string[], reportFailure = false, retry = false, includeContacts = false, digest = !kinds?.length && attached(ws).digest === true) => {
       const { gmailCurrent, open = [], ...feed } = await this.feedNow(home, timeZone, kinds, reportFailure, mailActions, retry, attached(ws).bots, includeContacts, digest);
       openMail = open;
       if (this.gmailUnlinks || gmailCurrent?.() === false || generation !== this.updateGeneration || (inventory && inventory !== attached(ws).updateInventory)) {
@@ -3926,6 +3926,7 @@ export class Home extends DurableObject<Env> {
       case "feed.get": {
         const contacts = attached(ws).kind === "mac" && message.contacts === true;
         const digest = attached(ws).kind === "mac" && message.mail === true && !message.kinds?.length;
+        if (digest && !attached(ws).digest) ws.serializeAttachment({ ...attached(ws), digest });
         const push = async () => {
           const feed = await feedForWindow(message.kinds, false, false, contacts, digest);
           this.pushToSocket(ws, JSON.stringify({ type: "feed", ...feed, updates_for: attached(ws).updateInventory }));
