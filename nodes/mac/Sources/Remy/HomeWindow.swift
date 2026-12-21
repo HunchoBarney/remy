@@ -309,7 +309,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let sender = notification.object as? NSWindow, sender === window else { return }
+        if let sender = notification.object as? NSWindow, sender !== window { return }
         if case .setup(let model) = surface?.page { model.hideSetup() }
         retirePage()
         window = nil
