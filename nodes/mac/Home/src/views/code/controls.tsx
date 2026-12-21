@@ -18,7 +18,7 @@ const engines: Record<EngineState, string> = {
   missing: "Not installed", signedOut: "Signed out", ready: "Ready", limit: "Limit reached", unavailable: "Unavailable", starting: "Starting…",
 }
 const permissions: Record<Permission, [string, string]> = {
-  ask: ["Read-only + checks", "Sandboxed commands can run. Asks for wider access."],
+  ask: ["Read-only + checks", "Sandboxed commands can run. Nothing runs outside the sandbox."],
   edit: ["Edit & run local checks", "Can write files and run commands in the workspace. Asks for wider access."],
   auto: ["Full auto", "Unavailable · isolation not verified"],
 }

@@ -41,8 +41,8 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
 
 - `turn.start {cwd:String, prompt:String, threadId:String?, mode:"readOnly"|"workspaceWrite"}` → `{turnId}`
   - The runtime mode is always `approval-required`, with an explicit Codex `sandboxPolicy` for `mode`:
-    - `readOnly` → `read-only`
-    - `workspaceWrite` → `workspace-write`, scoped to `cwd`
+    - `readOnly` → `read-only`, with approval policy `never`: no command asks and none leaves the sandbox
+    - `workspaceWrite` → `workspace-write`, scoped to `cwd`, with approval policy `on-request`: only a command that leaves the sandbox asks, and an allowed one runs outside it
   - The helper never uses `full-access`, `auto` or `auto-accept-edits`, and it never sets a full-access override.
   - `cwd` is Remy's isolated working copy, already validated by Swift. The helper also refuses any `cwd` outside the `--allowed-root` directories with `invalid`.
   - A second `turn.start` on a thread that already has a running turn replies `busy`.
