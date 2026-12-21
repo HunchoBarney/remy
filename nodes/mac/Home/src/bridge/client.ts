@@ -326,6 +326,7 @@ export class RemyClient {
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
     this.refreshOnSignIn = true
+    toast.dismiss?.("quick-event")
     this.closeCalendarGrid()
     this.todayRead = undefined
     this.key = null

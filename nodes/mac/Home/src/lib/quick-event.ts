@@ -1,6 +1,14 @@
 import { parse, type ParsedComponents } from "chrono-node"
 import { addWeeks, isSameDay, startOfDay } from "date-fns"
 
+export function repeatedHour(time: number) {
+  const offset = new Date(time).getTimezoneOffset()
+  return [-1, 1].some(direction => {
+    const other = new Date(time + direction * 86_400_000).getTimezoneOffset()
+    return other !== offset && new Date(time + (other - offset) * 60_000).getTimezoneOffset() === other
+  })
+}
+
 function localTime(part: ParsedComponents) {
   if (!part.isCertain("hour") || part.isCertain("timezoneOffset")) return
   const date = part.date()

@@ -9,9 +9,9 @@ import { useCalendar } from "@/components/calendar-provider"
 import { InlineError } from "@/components/inline-error"
 import { clock } from "@/lib/clock"
 import { pickCalendar, UNDO_MS } from "@/lib/card-apply"
-import { todaySchedule } from "@/lib/calendar-adapt"
+import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
 import { getPeriodStart } from "@/lib/event-utils"
-import { parseQuickEvent } from "@/lib/quick-event"
+import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
 import type { RemyClient } from "@/bridge/client"
 import type { NewEvent } from "@/bridge/types"
@@ -39,7 +39,7 @@ function remoteAttempt(client: RemyClient, event: NewEvent) {
 
 export function QuickEvent() {
   const client = useClient()
-  const { writing, settings } = useRemyState()
+  const { writing, settings, homeGeneration } = useRemyState()
   const [open, setOpen] = useState(false)
   return (
     <Dialog open={open} onOpenChange={next => {
@@ -49,7 +49,7 @@ export function QuickEvent() {
       <DialogTrigger asChild>
         <Button size="sm" aria-label="New event" disabled={writing["quick-event"]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
       </DialogTrigger>
-      {open && <EventDraft key={settings?.epoch} close={() => setOpen(false)} />}
+      {open && <EventDraft key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} />}
     </Dialog>
   )
 }
@@ -77,38 +77,43 @@ function EventDraft({ close }: { close: () => void }) {
   const start = new Date(`${day}T${hour}`).getTime()
   const minutes = duration ?? (parsed ? (parsed.end - parsed.start) / 60_000 : 30)
   const end = start + minutes * 60_000
-  const validTime = Number.isFinite(start) && start > clock() && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
+  const validTime = Number.isFinite(start) && Number.isFinite(new Date(end).getTime()) && start > clock() &&
+    Number.isInteger(minutes) && minutes > 0 && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
+  const ambiguous = validTime && (repeatedHour(start) || repeatedHour(end) || new Date(start).getTimezoneOffset() < new Date(end).getTimezoneOffset())
+  const longTitle = parsed && parsed.title.length > 200
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
   const name = calendar && [calendar.name, calendar.account].filter(Boolean).join(" · ")
   const overlap = [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
     .find(e => !e.all_day && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
   const epoch = state.settings?.epoch
+  const isCurrent = () => epoch === client.state.settings?.epoch && state.homeGeneration === client.state.homeGeneration
+  const supported = calendar && (calendar.id.startsWith("mac:") || calendar.manual === true)
   const saving = state.writing["quick-event"]
-  const canSave = ready && parsed && calendar && validTime && !saving
+  const canSave = ready && parsed && calendar && supported && validTime && !ambiguous && !longTitle && !saving
   const save = async () => {
     const current = todaySchedule(client.state, clock())
     if (!canSave || !current.ready || start <= clock() || client.state.writing["quick-event"] ||
-        epoch !== client.state.settings?.epoch || !current.sources.some(c => c.writable && c.id === calendar.id)) return
+        !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
     const event = { title: parsed.title, calendar: calendar.id, start, end }
     const attempt = calendar.source === "mac" || calendar.source === "remy" ? undefined : remoteAttempt(client, event)
-    const result = await client.write({ type: "calendar.create", event, dedupe: true, key: attempt?.key, epoch }, "quick-event", "ok")
+    const result = await client.write({ ...calendarAdd(event, epoch), key: attempt?.key }, "quick-event", "ok")
     if (result?.made?.existing || result?.made?.verified === true) attempt?.confirmed()
-    if (epoch !== client.state.settings?.epoch) return
+    if (!isCurrent()) return
     client.refreshCalendar()
     if (!result) {
       if (!active.current) toast.error(client.state.errors["quick-event"] || "Not confirmed. Check your calendar.")
       return
     }
     const made = result.made
-    if (made?.existing) return void toast("A matching event already exists. Nothing added.")
+    if (made?.existing) return void toast("Found a similar event. Nothing added. Check your calendar.")
     if (made?.verified !== true) return void toast.error("Not confirmed. Check your calendar before trying again.")
     const activity = made.activity
     const undo = async () => {
-      if (!activity || client.state.settings?.epoch !== epoch) return void toast.error("Calendar changed. Check the event before removing it.")
-      const type = calendar.id.startsWith("mac:") ? "undo" : "activity.undo"
-      const result = await client.write({ type, activities: [activity] }, `undo-${activity}`, "undone")
-      if (client.state.settings?.epoch !== epoch) return
+      if (!activity || !isCurrent() || client.state.connection !== "online") return void toast.error("Calendar changed. Check the event before removing it.")
+      if (client.state.writing[`undo-${activity}`]) return
+      const result = await client.write({ type: "activity.undo", activities: [activity] }, `undo-${activity}`, "undone")
+      if (!isCurrent()) return
       client.refreshCalendar()
       if (result?.undone?.includes(activity)) toast.success("Event removed")
       else toast.error("Undo not confirmed. Check your calendar.")
@@ -117,8 +122,9 @@ function EventDraft({ close }: { close: () => void }) {
       close()
       goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))
     }
-    const action = made.undo && activity ? { label: "Undo", onClick: undo } : undefined
+    const action = calendar.id === "remy" && made.undo && activity ? { label: "Undo", onClick: undo } : undefined
     toast.success(`Added ${event.title}`, {
+      id: "quick-event",
       description: `${format(start, "EEE, MMM d · h:mm a")} · ${name}${action ? "" : " · Undo unavailable"}`,
       duration: 10_000,
       action,
@@ -130,27 +136,30 @@ function EventDraft({ close }: { close: () => void }) {
       <Input aria-label="Event title and time" autoFocus placeholder="Guitar lesson Friday at 3" maxLength={240} value={text} disabled={saving}
         onChange={e => {
           setText(e.target.value)
-          setDate(undefined)
-          setTime(undefined)
-          setDuration(undefined)
+          if (!e.target.value.trim()) {
+            setDate(undefined)
+            setTime(undefined)
+            setDuration(undefined)
+          }
           client.clearError("quick-event")
         }} />
       <DialogDescription aria-live="polite" className="wrap-anywhere">
-        {!parsed ? "Include a title, day and time." : !validTime ? "Choose a future date and time." :
+        {!parsed ? "Include a title, day and time." : longTitle ? "Shorten the title to 200 characters." :
+          ambiguous ? "Choose a time outside the repeated hour." : !validTime ? "Choose a future date and time." :
           `${parsed.title} · ${format(start, "EEE, MMM d · h:mm a")} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
       </DialogDescription>
       {parsed && <div className="grid grid-cols-2 gap-2">
         <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => setDate(e.target.value)} />
         <Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => setTime(e.target.value)} />
         <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => setDuration(Number(e.target.value))}>
-          {[...new Set([15, 30, 45, 60, 90, 120, (parsed.end - parsed.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
+          {[...new Set([15, 30, 45, 60, 90, 120, minutes, (parsed.end - parsed.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
         </select>
         <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => setTarget(e.target.value)}>
           {!calendar && <option value="">Choose calendar</option>}
           {calendars.map(c => <option key={c.id} value={c.id}>{[c.name, c.account].filter(Boolean).join(" · ")}</option>)}
         </select>
       </div>}
-      {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : name ? `Add to ${name}` : "Choose a visible, writable calendar."}</p>}
+      {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !name ? "Choose a visible, writable calendar." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
       {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
       <InlineError message={state.errors["quick-event"]} />
       <DialogFooter>
