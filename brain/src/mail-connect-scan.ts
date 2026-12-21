@@ -110,7 +110,7 @@ export class MailConnectScan {
     return start();
   }
 
-  start(source: ConnectScanSource, connectedAt: number, scan: (signal: AbortSignal, cancel: AbortSignal) => Promise<ScanResult>,
+  start(source: ConnectScanSource, connectedAt: number, scan: (signal: AbortSignal, cancel: AbortSignal, progress: (read: number) => void) => Promise<ScanResult>,
     emit: (frame: MailScanFrame) => void, generation?: string, connectionKey?: string) {
     const running = this.running.get(source);
     if (running) return running;
@@ -123,13 +123,19 @@ export class MailConnectScan {
     const stop = new AbortController();
     const deadline = new AbortController();
     const signal = AbortSignal.any([stop.signal, deadline.signal]);
+    const progress = (read: number) => {
+      const active = this.running.get(source);
+      if (signal.aborted || active?.frame.scan !== frame.scan || active.frame.state !== "running" || read <= active.frame.read) return;
+      active.frame = { ...active.frame, read };
+      emit(active.frame);
+    };
     const work = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await this.storage.put(key(source), generation === undefined ? frame : { ...frame, generation } satisfies ScanRecord);
         if (stop.signal.aborted) return;
         emit(frame);
-        const result = await Promise.race([Promise.resolve().then(() => scan(signal, stop.signal)), new Promise<ScanResult>((_, reject) => {
+        const result = await Promise.race([Promise.resolve().then(() => scan(signal, stop.signal, progress)), new Promise<ScanResult>((_, reject) => {
           signal.addEventListener("abort", () => reject(signal.reason), { once: true });
           timer = setTimeout(() => deadline.abort(), Math.max(0, frame.deadline_at - this.now()));
         })]).catch((): ScanResult => ({ read: 0, found: 0, incomplete: true }));
