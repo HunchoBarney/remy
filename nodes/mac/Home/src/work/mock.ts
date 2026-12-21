@@ -1,5 +1,5 @@
 import { clock } from "@/lib/clock"
-import type { About, Answer, Command, Entry, Issue, NewAgent, Request, Thread, Work, Workspace } from "./model"
+import { live, type About, type Answer, type Command, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -288,6 +288,7 @@ export class MockWork implements WorkSource {
         const was = t.state
         this.thread(t.id, { state: "running", step: "Reading that", started_at: t.started_at ?? now })
         this.later(1600, () => {
+          if (this.work.threads.find((x) => x.id === t.id)?.state !== "running") return
           this.add(t.id, { kind: "say", agent: t.agent, text: "Got it. I’ll work that in and keep going." })
           this.thread(t.id, { state: was === "running" ? "running" : "done", step: was === "running" ? "Picking up where it was" : undefined })
         })
@@ -332,7 +333,8 @@ export class MockWork implements WorkSource {
         const before = this.work.issues.find((i) => i.id === command.issue)!
         this.set({ issues: this.work.issues.map((i) => (i === before ? { ...i, ...command.patch } : i)) })
         const { assignee } = command.patch
-        if (assignee && assignee !== "me" && assignee !== before.assignee && before.state !== "done") {
+        const busy = this.work.threads.some((t) => (t.issue === before.id || before.threads.includes(t.id)) && live(t.state))
+        if (assignee && assignee !== "me" && (assignee !== before.assignee || command.patch.state === "doing") && before.state !== "done" && !busy) {
           const { id } = await this.run({ type: "thread.start", text: before.title, agent: assignee, project: before.project, issue: before.id })
           return { id }
         }

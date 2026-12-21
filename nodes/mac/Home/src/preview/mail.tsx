@@ -54,17 +54,21 @@ function Row({ mail, on, now }: { mail: Mail; on: boolean; now: number }) {
   )
 }
 
+/** Words he typed and hasn't sent, by conversation, so looking at another never loses them. */
+const unsent = new Map<string, string>()
 function Reading({ mail, now }: { mail: Mail; now: number }) {
   const work = useWork()
-  const [text, setText] = useState(mail.draft ?? "")
-  const [by, setBy] = useState(mail.by)
+  const [text, setText] = useState(unsent.get(mail.id) ?? mail.draft ?? "")
+  const [by, setBy] = useState(unsent.has(mail.id) ? "me" : mail.by)
+  const drafted = useRef(mail.draft)
   const [older, setOlder] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (mail.draft !== undefined) { setText(mail.draft); setBy(mail.by) } }, [mail.draft, mail.by])
+  useEffect(() => { if (mail.draft !== undefined && mail.draft !== drafted.current) { unsent.delete(mail.id); setText(mail.draft); setBy(mail.by) } drafted.current = mail.draft }, [mail.id, mail.draft, mail.by])
   const who = [...mail.messages].reverse().find((m) => !m.you)?.from ?? "them"
   const send = () => {
     if (!text.trim()) return
     const kept = { draft: mail.draft, reply: mail.reply, chip: mail.chip, messages: mail.messages }
+    unsent.delete(mail.id)
     reply(mail.id, text.trim())
     setText("")
     toast("Sent to " + who, { action: { label: "Undo", onClick: () => { change(mail.id, kept); setText(text) } } })
@@ -95,8 +99,8 @@ function Reading({ mail, now }: { mail: Mail; now: number }) {
       <div className="shrink-0 px-6 pb-4">
         <div className="rounded-2xl border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]">
           <div className="flex h-8 items-center gap-1.5 px-3.5 pt-1 text-small text-muted-foreground"><CornerUpLeft className="size-3.5" /> {who}{drafter && text && <span className="ml-auto flex items-center gap-1.5"><Face agent={drafter} size={15} /> {drafter.name}’s draft</span>}</div>
-          <textarea ref={box} data-mail-reply aria-label={"Reply to " + who} placeholder="Write a reply" value={text} rows={1} onChange={(e) => { setText(e.target.value); setBy("me") }} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send() } if (e.key === "Escape") e.currentTarget.blur() }} className="field-sizing-content max-h-48 min-h-9 w-full resize-none bg-transparent px-3.5 py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
-          <div className="flex items-center gap-1 px-2 pb-2"><Button size="icon-sm" variant="ghost" aria-label="Attach" className="text-muted-foreground"><Paperclip /></Button><span className="flex-1" />{text && <Button size="sm" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { setText(""); change(mail.id, { draft: undefined }) }}>Discard</Button>}<Button size="sm" className="rounded-full px-3.5" disabled={!text.trim()} onClick={send} title="Send (⌘↩)">Send</Button></div>
+          <textarea ref={box} data-mail-reply aria-label={"Reply to " + who} placeholder="Write a reply" value={text} rows={1} onChange={(e) => { unsent.set(mail.id, e.target.value); setText(e.target.value); setBy("me") }} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send() } if (e.key === "Escape") e.currentTarget.blur() }} className="field-sizing-content max-h-48 min-h-9 w-full resize-none bg-transparent px-3.5 py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint" />
+          <div className="flex items-center gap-1 px-2 pb-2"><Button size="icon-sm" variant="ghost" aria-label="Attach" className="text-muted-foreground"><Paperclip /></Button><span className="flex-1" />{text && <Button size="sm" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => { unsent.delete(mail.id); setText(""); change(mail.id, { draft: undefined }) }}>Discard</Button>}<Button size="sm" className="rounded-full px-3.5" disabled={!text.trim()} onClick={send} title="Send (⌘↩)">Send</Button></div>
         </div>
       </div>
     </article>
