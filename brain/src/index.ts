@@ -1290,7 +1290,7 @@ export class Home extends DurableObject<Env> {
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mailJudge = new MailJudge(this.ctx.storage.sql);
-  private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
+  private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), this.feed.whole, (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private mailDesk?: { home: string; desk: MailDesk };
   private updateGeneration = 0;
@@ -3962,7 +3962,7 @@ export class Home extends DurableObject<Env> {
           if (this.env.MAIL_JUDGE !== "on" || !install || !openMail.length) return;
           const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { retry: false });
           const today = localDay(Date.now(), timeZone);
-          this.ctx.waitUntil(this.mailJudge.check(openMail, (mails) => judgeMail(client, mails, today, AbortSignal.timeout(20_000)))
+          this.ctx.waitUntil(this.mailJudge.check(openMail, async (batch) => judgeMail(client, await this.recentMail.readWhole(batch), today, AbortSignal.timeout(20_000)))
             .then(async (judged) => { if (judged && !this.wiped && ws.readyState < 2) await push(); })
             .catch((error) => console.warn(JSON.stringify({ event: "mail_judge_failed", error: error instanceof Error ? error.name : "error" }))));
         };

@@ -299,6 +299,39 @@ test("any listed mail opens, muted senders stop mattering, and a removed mailbox
   assert.equal(inside.feed.item(asked.id), undefined);
 });
 
+const flights = () => mail("trip", "Alaska Airlines <no-reply@alaskaair.test>", "Your trip to Seattle: confirmation HKQWTR", ["Thanks for flying with us. ".repeat(10), "Confirmation code HKQWTR",
+  "AS 1121 San Francisco (SFO) to Seattle (SEA)\nSunday, January 10, 2027, departs 8:15 AM, arrives 10:24 AM", "AS 1140 Seattle (SEA) to San Francisco (SFO)\nTuesday, January 12, 2027, departs 6:40 PM, arrives 8:52 PM"].join("\n\n"), HOUR, ["INBOX", "CATEGORY_UPDATES"]);
+const wholeReads = (calls: { tool: string; arguments: any }[]) => calls.filter(({ tool, arguments: args }) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && args.format === "full").map((call) => call.arguments.message_id);
+const keptWhole = (inside: any) => Number(inside.ctx.storage.sql.exec("SELECT count(*) AS n FROM mail_whole").toArray()[0].n);
+
+test("a trip whose flights sit past Gmail's preview still becomes a card, its email read whole only once, and disconnecting deletes it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 21, 18) });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [flights(), newsletter(1, HOUR), ask()] }];
+  const { inside, settle, calls } = await digest(t, accounts);
+  const scan = async () => {
+    const { gmail } = await inside.cloudReads("owner", false);
+    await inside.feed.scanMail(gmail);
+    await settle();
+    return inside.mail.candidates(inside.feed.newMail(gmail), Date.now(), {}, { timeZone: "UTC", localOnly: true });
+  };
+  const trips = (await scan()).filter(({ suggestion }: any) => suggestion.card?.type === "trip" || /Seattle/.test(suggestion.title));
+  assert.equal(trips.length, 1);
+  assert.match(JSON.stringify(trips[0].suggestion), /1121[\s\S]*1140/);
+  t.mock.timers.tick(31 * 60_000);
+  await scan();
+  assert.deepEqual(wholeReads(calls), ["trip"]);
+  assert.equal(keptWhole(inside), 1);
+  await inside.connectionRemoved("gmail", "ca_mail");
+  assert.equal(keptWhole(inside), 0);
+});
+
+test("the judge reads the whole email, past Gmail's preview", async (t) => {
+  const { asked, env } = judge({});
+  const { calls } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [mail("long", "Dana <dana@studio.test>", "Notes", "Lovely to see you all last week, here is how it went. ".repeat(6) + "Could you send me the signed copy?", HOUR)] }], env);
+  assert.match(asked[0].input, /send me the signed copy/);
+  assert.deepEqual(wholeReads(calls), ["long"]);
+});
+
 test("the preview line is the message's own first words", () => {
   assert.equal(gist("Hi Alex,\n\nCan you send the deck? https://x.test/a?b=1\n\nOn Mon, Lee wrote:\n> old"), "Can you send the deck?");
   assert.equal(gist("<html><head><style>p{color:red}</style></head><body><p>Your order&nbsp;shipped.</p></body></html>"), "Your order shipped.");

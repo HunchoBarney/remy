@@ -78,11 +78,11 @@ export class MailJudge {
   }
 
   /** Judges the newest open emails; true if any got an answer. A batch that fails is left for the next pass, and counts toward the day since the model may have been paid. */
-  check(open: readonly { id: string; mail: TriageMail }[], judge: (mails: TriageMail[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
+  check<T extends { id: string }>(open: readonly T[], judge: (batch: T[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
     return this.working ??= this.pass(open, judge).finally(() => { this.working = undefined; });
   }
 
-  private async pass(open: readonly { id: string; mail: TriageMail }[], judge: (mails: TriageMail[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
+  private async pass<T extends { id: string }>(open: readonly T[], judge: (batch: T[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
     const now = this.now(), revision = this.revision;
     this.sql.exec("DELETE FROM mail_judged WHERE at < ?", now - KEEP_MS);
     this.sql.exec("DELETE FROM mail_asked WHERE at <= ?", now - DAY_MS);
@@ -92,7 +92,7 @@ export class MailJudge {
     for (const { id } of wanted) this.sql.exec("INSERT INTO mail_asked (id, at) VALUES (?, ?)", id, now);
     const batches = Array.from({ length: Math.ceil(wanted.length / JUDGE_BATCH) }, (_, n) => wanted.slice(n * JUDGE_BATCH, (n + 1) * JUDGE_BATCH));
     const found = await Promise.all(batches.map(async (batch) => {
-      const answers = await judge(batch.map(({ mail }) => mail)).catch((error) => {
+      const answers = await judge(batch).catch((error) => {
         console.warn(JSON.stringify({ event: "mail_judge_failed", mails: batch.length, error: error instanceof Error ? error.name : "error" }));
         return [] as (Judged | undefined)[];
       });

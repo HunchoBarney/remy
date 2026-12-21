@@ -2,12 +2,13 @@ import { ComposioError, connectionKey } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
-import { gmailMailKind } from "./mail-kind.ts";
+import { gmailMailKind, type MailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
+import { WholeMail, wholeWords } from "./whole-mail.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -111,6 +112,9 @@ const WAITING_QUERY = "newer_than:14d {in:sent category:primary (category:update
 const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
+/** Mail whose dates and amounts sit past Gmail's preview, soonest useful first; one scan reads this many of them whole. */
+const DETAILED: Partial<Record<MailKind, number>> = { travel: 0, event: 0, appointment: 0, invite: 0, bill: 1, renewal: 1, delivery: 2 };
+const WHOLE_PER_SCAN = 40;
 export const HOME_MAIL_REFRESH_MS = 30 * 60 * 1000;
 const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
 const mailScanKey = (key: string) => `gmail:home-scan:v1:${key}`;
@@ -656,10 +660,13 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.promises = new Promises(sql, now);
+    this.whole = new WholeMail(sql, now);
   }
 
   /** His promises, found in what he sent (src/promises.ts). */
   private readonly promises: Promises;
+  /** The emails read whole, past Gmail's preview. */
+  readonly whole: WholeMail;
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<AppRead>>();
@@ -714,6 +721,7 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_drafts WHERE substr(item, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_promises WHERE substr(message, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_hidden WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
+    this.whole.remove(prefix);
   }
   /**
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
@@ -902,7 +910,10 @@ export class Feed {
         .filter((item) => (!legacy || (item.at >= this.now() - GMAIL_HEADER_AGE && item.at > (expanded?.value.mailSent?.[item.thread] ?? 0)
           && (app === "gmail" || (item.canReply && item.labels?.includes("UNREAD")) || mailHint(item.subject))))
           && !muted.has(`${app}:${item.from.id ?? ""}`) && !this.hidden(item.id))
-        .map((item) => ({ ...item, account })) : [];
+        .map((item) => {
+          const body = item.body ? undefined : this.whole.get(item.id);
+          return { ...item, ...(body ? { body, text: line(ownMail(wholeWords(body)), 900) ?? item.text } : {}), account };
+        }) : [];
     });
   }
 
@@ -973,9 +984,12 @@ export class Feed {
             else mail.push(item);
           }
         }
+        const stop = [deadline, authorization?.cancel].filter((signal) => signal !== undefined);
+        const detailed = mail.filter((item) => !item.body && item.kind && item.kind in DETAILED).sort((a, b) => DETAILED[a.kind!]! - DETAILED[b.kind!]! || b.at - a.at);
         this.keepCache("gmail", key, this.now(), { items: [], mail, scanned: read, mailSent: Object.fromEntries(sent), mailAnswered: Object.fromEntries(answered),
           ...(partial ? { incomplete: true as const } : {}), ...(recentOnly ? { recentOnly: true as const } : {}) });
         console.log(JSON.stringify({ event: "home_mail_scan", days: 14, pages, requests, read, candidates: mail.length, partial, ms }));
+        await this.whole.read(account, detailed.map(({ id }) => id), WHOLE_PER_SCAN, stop.length ? AbortSignal.any(stop) : undefined);
         return partial;
       }).catch((error) => {
         if (!authorization?.cancel.aborted) console.warn(JSON.stringify({ event: "home_mail_scan_failed", ...feedFailure(error) }));
@@ -1108,6 +1122,7 @@ export class Feed {
   disconnect(app: string): void {
     this.retire(app);
     this.invalidate(app);
+    this.whole.remove(`${app}:`);
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */
