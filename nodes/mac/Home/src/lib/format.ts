@@ -1,4 +1,3 @@
-import { startOfDay } from "date-fns"
 import { clock as currentTime } from "./clock"
 const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" })
 const day = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric" })
@@ -21,7 +20,7 @@ export function taskDeadline(ms: number | undefined, allDay: boolean | undefined
   if (ms === undefined) return undefined
   const day = dayLabel(ms, now)
   const time = allDay ? "" : `, ${clock(ms)}`
-  const overdue = ms < (allDay ? startOfDay(now).getTime() : now)
+  const overdue = ms < (allDay ? new Date(now).setHours(0, 0, 0, 0) : now)
   const said = day === "Yesterday" || day === "Today" || day === "Tomorrow" ? day.toLowerCase() : day
   return { label: day + time, overdue, context: `${overdue ? "it was due" : "due"} ${said}${time}` }
 }
