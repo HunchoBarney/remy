@@ -51,7 +51,7 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     workers: [
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
-        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ACCOUNT_SIGN_OUT: "on", REQUEST_RECEIPTS: "on", ...brainVars },
+        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ACCOUNT_SIGN_OUT: "on", ...brainVars },
         durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
