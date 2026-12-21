@@ -1,5 +1,5 @@
-import { useEffect, useId } from "react"
-import { animate, motion, useMotionValue, useReducedMotionConfig } from "motion/react"
+import { useEffect, useId, useRef } from "react"
+import { useReducedMotionConfig } from "motion/react"
 import { useAwake } from "@/hooks/use-awake"
 
 const eye = "M0,5.6 C0,1.6 2,0 4.3,0 C6.6,0 8.6,1.6 8.6,5.6 C8.6,9.6 6.6,11.2 4.3,11.2 C2,11.2 0,9.6 0,5.6Z"
@@ -7,13 +7,17 @@ const eye = "M0,5.6 C0,1.6 2,0 4.3,0 C6.6,0 8.6,1.6 8.6,5.6 C8.6,9.6 6.6,11.2 4.
 export function RemyMark({ size = 28, blink = true, className }: { size?: number; blink?: boolean; className?: string }) {
   const id = useId().replace(/:/g, "")
   const reduce = useReducedMotionConfig()
-  const lids = useMotionValue(1)
+  const eyes = useRef<(SVGPathElement | null)[]>([])
   const awake = useAwake()
   useEffect(() => {
     if (!blink || reduce || !awake) return
-    const timer = setInterval(() => animate(lids, [1, 0.1, 1], { duration: 0.31, ease: "easeInOut" }), 5200)
+    const timer = setInterval(() => eyes.current.forEach((el) => el?.animate?.([
+      { transform: "scaleY(1)", easing: "ease-in-out" },
+      { transform: "scaleY(0.1)", easing: "ease-in-out" },
+      { transform: "scaleY(1)" },
+    ], { duration: 310 })), 5200)
     return () => clearInterval(timer)
-  }, [blink, reduce, awake, lids])
+  }, [blink, reduce, awake])
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className={className} aria-hidden>
       <mask id={`m${id}`}>
@@ -31,12 +35,13 @@ export function RemyMark({ size = 28, blink = true, className }: { size?: number
         <path d="M0,100V0L50,50Z" fill="#F784AA" />
       </g>
       <circle cx="50" cy="50" r="19" className="fill-white dark:fill-black" />
-      {[37.7, 53.7].map((x) => (
+      {[37.7, 53.7].map((x, i) => (
         <g key={x} transform={`translate(${x} 42.8)`}>
-          <motion.path
+          <path
+            ref={(el) => { eyes.current[i] = el }}
             d={eye}
             className="fill-ink dark:fill-paper"
-            style={{ transformBox: "fill-box", transformOrigin: "center", scaleY: lids }}
+            style={{ transformBox: "fill-box", transformOrigin: "center" }}
           />
         </g>
       ))}
