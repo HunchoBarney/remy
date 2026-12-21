@@ -153,10 +153,12 @@ class RuntimeSigningTests(unittest.TestCase):
             driver = contents / "Resources/cua-driver"
             helper = contents / "Resources/linked-helper"
             library = contents / "Resources/Fixture.dylib"
+            codex = contents / "Resources/CodeServer/codex/bin"
+            codex_hosts = (codex / "codex", codex / "codex-code-mode-host")
             source = work / "fixture.c"
             source.write_text("int main(void) { return 0; }\n")
-            for binary in (host, driver):
-                binary.parent.mkdir(parents=True)
+            for binary in (host, driver, *codex_hosts):
+                binary.parent.mkdir(parents=True, exist_ok=True)
                 result = run("xcrun", "clang", "-o", binary, source)
                 self.assertEqual(result.returncode, 0, result.stderr)
             source.write_text("int fixture(void) { return 0; }\n")
@@ -199,7 +201,8 @@ class RuntimeSigningTests(unittest.TestCase):
                     info = plistlib.loads((contents / "Info.plist").read_bytes())
                     self.assertEqual(info.get("RemyCuaPeerCheck", False), strict == "1")
                     self.assertEqual(info["RemyCuaDriverSHA256"], hashlib.sha256(driver.read_bytes()).hexdigest())
-                    for binary, name in ((host, "remy"), (driver, "cua-driver"), (helper, None)):
+                    for binary, name in ((host, "remy"), (driver, "cua-driver"), (helper, None),
+                                         *((codex_host, "codex") for codex_host in codex_hosts)):
                         result = run("codesign", "-d", "--entitlements", ":-", "--verbose", binary)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertRegex(result.stderr, r"flags=.*\bruntime\b")
