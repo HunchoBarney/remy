@@ -8,7 +8,6 @@ import {
   ProviderInstanceId,
   ThreadId,
   type ModelSelection,
-  type ServerConfig,
 } from "@t3tools/contracts";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
@@ -25,7 +24,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { isUnknownThread, turnDiffText } from "./t3results.ts";
+import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { Turn } from "./turns.ts";
 
@@ -77,21 +76,6 @@ const optionalString = (value: unknown, name: string): string | undefined => {
 /** Each working copy gets one T3 project, keyed by its real path. */
 const projectIdFor = (cwd: string) =>
   ProjectId.make(`remy-${createHash("sha256").update(cwd).digest("hex").slice(0, 32)}`);
-
-const authFrom = (providers: ServerConfig["providers"]): AuthState => {
-  const codex = providers.find((provider) => provider.instanceId === CODEX);
-  if (!codex || !codex.enabled) return { state: "unavailable" };
-  switch (codex.auth.status) {
-    case "authenticated": {
-      const account = codex.auth.email ?? codex.auth.label;
-      return account ? { state: "connected", account } : { state: "connected" };
-    }
-    case "unauthenticated":
-      return { state: "signedOut" };
-    default:
-      return { state: "unavailable" };
-  }
-};
 
 /**
  * The helper: Swift's JSONL protocol on one side, T3's RPC on the other. T3 starts

@@ -66,3 +66,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+# Remy Code · pinned Codex
+
+- OpenAI Codex 0.166.0 (`codex-package-<target>.tar.gz` from the rust-v0.166.0 GitHub release, Apache-2.0 with NOTICE), checked against the SHA-256 T3 Code pins, ships beside the Code helper so Codex runs with no run-time download. Its bundled ripgrep is MIT or Unlicense. Licences in `nodes/mac/ThirdParty/Codex/`; the package's voice resources carry their own notices.

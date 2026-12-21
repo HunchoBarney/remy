@@ -106,7 +106,7 @@ jobs:
           mkdir -p "$app/MacOS" "$app/Resources"
           cp -R "$RUNNER_TEMP/helper" "$app/Resources/CodeServer"
           ln -s ../Resources/CodeServer/remy-code-server "$app/MacOS/remy-code-server"
-          node ../../nodes/mac/CodeServer/test/smoke-helper.mjs "$app/MacOS/remy-code-server"
+          node ../../nodes/mac/CodeServer/test/smoke-helper.mjs "$app/MacOS/remy-code-server" --codex
       - name: The helper exits with the parent that holds its stdin
         run: node ../scripts/smoke-parent-exit.mjs "$RUNNER_TEMP/helper/remy-code-server"
       - name: Smoke test /ws and measure idle use
