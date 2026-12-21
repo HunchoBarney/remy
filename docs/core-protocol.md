@@ -89,11 +89,13 @@ What a runner must do:
 
 What the brain does:
 
-- One run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for.
+- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
+- A paused agent's queued runs wait until he resumes it.
+- What he says in a thread goes to the run at work there, never to one still waiting.
 - While a device is away, its runs keep their last state and get `lost: true`.
 - Stopping a run that is already `stopping` sends the stop again.
 - He can start and continue coding on the device with no connection. That run arrives later as `runner.begin` with `by: "me"`, in a new thread or one that runs on that device. Work the brain has queued in the same thread waits until it ends. What he types to a run that is going comes as a `message` report with `from: "me"`.
-- Any other run the device begins must be in that device's own work, at most 3 levels deep, and never gets more `access` than its parent. Otherwise it gets a `stop`.
+- Any other run the device begins must be in that device's own work, at most 3 levels deep, never gets more `access` than its parent, and can't join a thread where another device is at work. Otherwise it gets a `stop`.
 - `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 

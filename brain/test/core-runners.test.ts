@@ -224,6 +224,58 @@ test("a message reaches the run in progress, and one that arrives too late start
   assert.equal(it.mac.started.at(-1)!.text, "And add a test");
 });
 
+test("what he says goes to the run at work, not to one he queued behind it", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.change({ op: "thread.send", thread, text: "Then the docs", queue: true });
+  it.change({ op: "thread.send", thread, text: "Use tabs" });
+  it.run();
+  assert.deepEqual(it.mac.told.filter((command) => command.op === "message").map((command) => [command.run, command.text]), [[run, "Use tabs"]]);
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "Then the docs");
+});
+
+test("a run ends even when its bot was paused, and what he said too late waits until the bot goes on", () => {
+  const it = online();
+  const agent = it.change({ op: "agent.create", agent: { name: "Coder", instructions: "", tools: ["code"] } }).made!;
+  const { thread, run } = start(it, "Fix it", { agent });
+  it.change({ op: "agent.update", agent, set: { paused: true } });
+  it.change({ op: "thread.send", thread, text: "And add a test" });
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.object("run", run).state, "done");
+  assert.equal(it.mac.runs.get(run)!.unacked.length, 0);
+  assert.deepEqual(it.runs(thread).map((other) => [other.state, other.reason]), [["queued", "Coder is paused."], ["done", undefined]]);
+  it.change({ op: "agent.update", agent, set: { paused: null } });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "And add a test");
+});
+
+test("a thread that moved to another device keeps that device's workspace, and the first can't start there while the other works", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "workspace", id: "old" }, { type: "state", state: "done" });
+  it.run();
+  const other = new RunnerStandIn("Studio PC");
+  other.link = (message) => it.core.runners.handle("dev_pc", "pc", structuredClone(message));
+  other.hello();
+  it.change({ op: "thread.update", thread, set: { runner: "dev_pc" } });
+  it.change({ op: "thread.send", thread, text: "Go on there" });
+  const next = it.runs(thread)[0].id;
+  for (const { command } of it.core.store.orders("dev_pc")) other.hear({ type: "runner.command", command });
+  other.report(next, { type: "workspace", id: "new" });
+  it.mac.report(run, { type: "workspace", id: "old", branch: "late" });
+  it.run();
+  assert.equal(it.mac.runs.get(run)!.unacked.length, 0);
+  assert.deepEqual(it.object("thread", thread).workspace, { runner: "dev_pc", id: "new" });
+  const stray = `run_${crypto.randomUUID()}`;
+  it.core.change(({ store }) => store.set("thread", it.object("thread", thread), { workspace: { runner: MAC, id: "old" } }));
+  it.mac.begin(stray, thread);
+  it.run();
+  assert.deepEqual([it.core.store.get("run", stray), it.mac.runs.get(stray)!.active], [undefined, false]);
+});
+
 test("the Mac may start child runs under its own work only, never deeper or wider than allowed", () => {
   const it = online(new RunnerStandIn("Studio Mac", 9));
   const { thread, run } = start(it, "Lead", { read_only: true });
