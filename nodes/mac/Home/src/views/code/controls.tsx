@@ -15,7 +15,7 @@ const statuses = {
   completed: "Completed", failed: "Failed", interrupted: "Interrupted",
 }
 const engines: Record<EngineState, string> = {
-  missing: "Not installed", signedOut: "Signed out", ready: "Ready", limit: "Limit reached", unavailable: "Unavailable",
+  missing: "Not installed", signedOut: "Signed out", ready: "Ready", limit: "Limit reached", unavailable: "Unavailable", starting: "Starting…",
 }
 const permissions: Record<Permission, [string, string]> = {
   ask: ["Read-only + checks", "Sandboxed commands can run. Asks for wider access."],
@@ -98,7 +98,8 @@ export function Engine({ state, refresh, busy, connect, disconnect, signingIn, w
     <Popover>
       <PopoverTrigger asChild>
         <Button aria-label="Engine" variant="ghost" className="px-2 text-small">
-          <Terminal /> Codex {state.codex !== "ready" && <span className="text-destructive">{engines[state.codex]}</span>} <ChevronDown />
+          <Terminal /> Codex {state.codex !== "ready" &&
+            <span className={state.codex === "starting" ? "text-muted-foreground" : "text-destructive"}>{engines[state.codex]}</span>} <ChevronDown />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="Engine" className="w-[286px] gap-3 p-4 text-small">

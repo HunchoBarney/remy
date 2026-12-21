@@ -1,5 +1,5 @@
 export type Permission = "ask" | "edit" | "auto"
-export type EngineState = "missing" | "signedOut" | "ready" | "limit" | "unavailable"
+export type EngineState = "missing" | "signedOut" | "ready" | "limit" | "unavailable" | "starting"
 export type CodeFolder = { id: string; name: string; path: string; mode: Permission; branch: string }
 export type CodeThread = {
   id: string
@@ -39,6 +39,7 @@ export type CodeCommand =
   | { type: "review"; threadId: string }
   | { type: "connect" }
   | { type: "disconnect" }
+  | { type: "openTerminal"; threadId: string }
 /** What the Code view keeps for this Home while it is closed: unsent text by draft, where it was, and a pending sign-in. Never a context grant. */
 export type CodeKept = {
   drafts: Record<string, string>
@@ -59,6 +60,8 @@ export type CodeClient = {
   wake?(): Promise<void>
   /** The Code surface closed. */
   sleep?(): void
+  /** Offer Open in Claude for a finished task. Off until signed native attribution evidence lands (JARA-368). */
+  openInClaude?: boolean
 }
 
 type Request = { command: CodeCommand; revision: number; turnId?: string }

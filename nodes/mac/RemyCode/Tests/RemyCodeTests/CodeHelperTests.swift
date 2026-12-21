@@ -868,3 +868,33 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy&state=second"])
     #expect(await sessions.close())
 }
+
+@Test func codexReadsStartingWhileItsHelperStartsAndUnavailableIfTheStartFails() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.holdHello = true }
+    let sessions = try linked(trial, spawned)
+    let waking = Task { try await perform(sessions, ["type": "wake"]) }
+    while spawned.count == 0 || spawned[0].calls("hello").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await sessions.snapshot.codex == .starting, "the helper is on its way")
+    spawned[0].answerHello()
+    _ = try await waking.value
+    _ = try await until(sessions) { $0.codex == .ready }
+    #expect(await sessions.close())
+
+    let failing = try Trial()
+    defer { try? FileManager.default.removeItem(at: failing.directory) }
+    let refused = Spawned()
+    refused.configure = { $0.helloError = "invalid" }
+    let broken = try linked(failing, refused)
+    let after = try await perform(broken, ["type": "wake"])
+    #expect(after.codex == .unavailable, "a start that fails never leaves Codex starting")
+
+    let unbundled = try CodeSessions(directory: failing.directory, account: UUID(), codex: .unavailable,
+                                     pick: { failing.project }, confirm: { _ in true },
+                                     makeRunner: { throw CodeError.unavailable }, createWorkspace: { _, _ in throw CodeError.unavailable })
+    let revision = await unbundled.snapshot.revision
+    #expect(try await perform(unbundled, ["type": "wake"]).codex == .unavailable)
+    #expect(await unbundled.snapshot.revision == revision, "with no helper to start, nothing reads starting")
+}

@@ -1,6 +1,6 @@
 import type { CodeClient, CodeCommand, CodeFolder, CodeSnapshot, CodeThread } from "@/bridge/code"
 
-export const scenarios = ["approval", "question", "running", "completed", "handoff", "empty", "offline", "failed", "rejected", "missing", "signedOut", "limit", "long"] as const
+export const scenarios = ["approval", "question", "running", "completed", "handoff", "empty", "offline", "failed", "rejected", "missing", "signedOut", "limit", "long", "starting", "claude"] as const
 type Scenario = typeof scenarios[number]
 
 const patch = `diff --git a/src/cart.ts b/src/cart.ts
@@ -44,7 +44,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
   const listeners = new Set<() => void>()
   let id = 1
   let selected = task
-  if (["completed", "handoff", "missing", "signedOut", "limit"].includes(scenario)) selected = { ...task, status: "completed", approval: undefined,
+  if (["completed", "handoff", "missing", "signedOut", "limit", "starting", "claude"].includes(scenario)) selected = { ...task, status: "completed", approval: undefined,
     steps: [...task.steps, { kind: "tool", text: "npm test -- cart\n8 passed · 0 failed" }, { kind: "assistant", text: "All eight cart tests passed." }] }
   if (scenario === "question") selected = { ...task, approval: { id: "cart-q", kind: "question", detail: "Should the empty cart show $0.00 or a dash?" } }
   if (scenario === "running") selected = { ...task, status: "running", approval: undefined }
@@ -54,10 +54,10 @@ export function createCodeFixture(scenario: Scenario = "approval") {
     branch: "fix/".repeat(50), approval: { ...task.approval!, detail: "npm test -- " + "long-name".repeat(140) } }
   let state: CodeSnapshot = {
     revision: 1, modes: ["ask", "edit"],
-    codex: scenario === "limit" || scenario === "missing" || scenario === "signedOut" ? scenario : "ready",
-    codexAccount: ["limit", "missing", "signedOut"].includes(scenario) ? undefined
+    codex: scenario === "limit" || scenario === "missing" || scenario === "signedOut" || scenario === "starting" ? scenario : "ready",
+    codexAccount: ["limit", "missing", "signedOut", "starting"].includes(scenario) ? undefined
       : scenario === "long" ? "alex.morgan+remy-work-projects@example.com · ChatGPT Business" : "ChatGPT Plus",
-    claude: "unavailable", offline: scenario === "offline",
+    claude: scenario === "claude" ? "ready" : "unavailable", offline: scenario === "offline",
     open: scenario === "handoff" ? { nonce: 1, draft: "Review the shipping estimate on the checkout page." } : undefined,
     folders: scenario === "empty" ? [] : [atlas, store],
     threads: scenario === "empty" ? [] : [
@@ -75,7 +75,10 @@ export function createCodeFixture(scenario: Scenario = "approval") {
   const update = (thread: CodeThread) => push({ threads: state.threads.map(t => t.id === thread.id ? thread : t) })
   const send = async (cmd: CodeCommand) => {
     if (cmd.type === "refresh") return push({ offline: false })
-    if (cmd.type === "wake") return
+    if (cmd.type === "wake") {
+      if (state.codex === "starting") setTimeout(() => push({ codex: "ready", codexAccount: "ChatGPT Plus" }), 5000)
+      return
+    }
     if (scenario === "rejected") throw new Error("No reply from the Mac")
     if (cmd.type === "chooseFolder") {
       const name = `Project-${++id}`
@@ -107,6 +110,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
     if (!thread) throw new Error("Thread expired")
     if (cmd.type === "review") return update({ ...thread, baseline: "5a70bf36", diff: thread.diff ?? "" })
     if (cmd.type === "forget") return push({ threads: state.threads.filter(t => t !== thread) })
+    if (cmd.type === "openTerminal") return
     if (cmd.type === "stop") {
       const stopping = { ...thread, status: "stopping" as const, approval: undefined }
       update(stopping)

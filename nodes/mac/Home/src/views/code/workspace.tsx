@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, FileDiff, Folder, FolderPlus, GitBranch, Paperclip, RefreshCw, ShieldQuestion, Square, SquarePen, Terminal, X } from "lucide-react"
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, FileDiff, Folder, FolderPlus, GitBranch, Paperclip, RefreshCw, ShieldQuestion, Square, SquarePen, SquareTerminal, Terminal, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Engine, Forget, Permissions, Projects, Status } from "./controls"
@@ -271,6 +271,12 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               {thread && <span role="status"><Status status={thread.status} /></span>}
               {thread && !running && <Forget key={thread.id} title={thread.title} disabled={sending || state.offline === true}
                 forget={() => void run({ type: "forget", threadId: thread.id })} />}
+              {client.openInClaude && thread && !running && <Button variant="ghost" size="xs"
+                title={state.claude === "ready" ? "Open this working copy in Claude Code" : "Claude Code isn’t connected on this Mac"}
+                disabled={sending || state.offline === true || state.claude !== "ready" || pending.includes(key)}
+                onClick={() => void run({ type: "openTerminal", threadId: thread.id })}>
+                <SquareTerminal /> Open in Claude
+              </Button>}
             </div>
           )}
           <Transcript key={key} thread={thread} />
