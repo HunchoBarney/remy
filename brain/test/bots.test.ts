@@ -456,6 +456,17 @@ test("a time the clocks skip runs as late as the skip, never early, and other da
   assert.equal(two.store.nextDue(Date.parse("2027-03-14T00:00:00-08:00"), LA), Date.parse("2027-03-14T03:00:00-07:00"));
 });
 
+test("a skipped midnight runs when the day begins, not the evening before", async () => {
+  for (const [zone, day, offset] of [["America/Santiago", "2027-09-05", "-03:00"], ["America/Havana", "2027-03-14", "-04:00"]] as const) {
+    for (const time of [0, 30]) {
+      const { store, change } = fixture();
+      change({ op: "save", bot: { ...draft, name: "Midnight", tasks: "off", trigger: "daily", time } });
+      const opens = Date.parse(`${day}T01:00:00${offset}`);
+      assert.equal(store.nextDue(opens, zone), opens + time * 60_000, `${zone} ${time}`);
+    }
+  }
+});
+
 test("a Mac hears bots.schedule only while BOT_SCHEDULES is on", async () => {
   for (const [flag, expected] of [["on", true], [undefined, false]] as const) {
     const { home, ws, sent } = (() => {

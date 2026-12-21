@@ -46,17 +46,18 @@ interface Context {
   track: (item: string) => void;
 }
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
-const wallMinutes = (at: number, zone: string) => {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
+const wallClock = (at: number, zone: string) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
     .formatToParts(at).map((part) => [part.type, part.value]));
-  return Number(parts.hour) * 60 + Number(parts.minute);
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
 };
 /** `bot`'s time on `day` in `zone`. A time the clocks skip (2:30 on the spring-forward day) comes as late as the skip, never early. */
 const dueOn = (bot: Bot, day: string, zone: string) => {
   const minutes = bot.time ?? 0;
-  const at = instant(`${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`, zone);
-  const wall = wallMinutes(at, zone);
-  return wall < minutes ? at + (minutes - wall) * 60_000 : at;
+  const local = `${day}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`;
+  const at = instant(local, zone);
+  const skipped = Date.parse(`${local}Z`) - wallClock(at, zone);
+  return skipped > 0 ? at + skipped : at;
 };
 const changed = () => new Refusal("That bot changed. Refresh and check its settings.");
 
