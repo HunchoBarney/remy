@@ -161,7 +161,7 @@ public actor CodeHelper {
     /// Confirmed only when the helper answers `stopped:true` and its process
     /// is then seen to exit. Anything else leaves it running, unconfirmed.
     public func shutdown() async -> Bool {
-        if failed { return await ended() }
+        if failed || idling { return await ended() }
         guard (try? await call("shutdown", [:], limit: shutdownLimit))?["stopped"]?.bool == true else { return false }
         return await channel.exited(within: .seconds(10))
     }

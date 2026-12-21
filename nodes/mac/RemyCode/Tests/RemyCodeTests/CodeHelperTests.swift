@@ -750,3 +750,18 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await sessions.snapshot.codex == .ready)
     #expect(await sessions.close())
 }
+
+@Test func aCloseWhileTheHelperExitsIdleIsConfirmedWithoutASignal() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .ready }
+    spawned[0].event("idle.exit", [:])
+    try await Task.sleep(for: .milliseconds(100))
+    spawned[0].exit()
+    #expect(await sessions.close(), "an idle exit in progress is not an unconfirmed close")
+    #expect(spawned[0].terminations == 0)
+    #expect(spawned[0].calls("shutdown").isEmpty)
+}
