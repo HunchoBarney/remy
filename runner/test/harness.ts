@@ -42,7 +42,7 @@ export async function setUp(t: TestContext) {
   const start = (change: Partial<RunnerOptions> = {}): Runner => {
     const runner = new Runner({
       root: join(root, "runner"),
-      info: { id: "r1", kind: "computer", name: "Test", os: process.platform, arch: process.arch, cpus: 4, memoryMb: 8192, slots: 4 },
+      info: { id: "r1", kind: "pc", name: "Test", os: process.platform, arch: process.arch, cpus: 4, memoryMb: 8192, parallel: 4 },
       engines: { scripted },
       link: { url: brain.url, token: () => "ticket" },
       remote: () => pathToFileURL(remote).href,

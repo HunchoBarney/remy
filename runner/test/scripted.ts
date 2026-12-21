@@ -24,9 +24,9 @@ export const scripted: Engine = {
       if ("write" in step) {
         mkdirSync(dirname(join(cwd, step.write)), { recursive: true });
         writeFileSync(join(cwd, step.write), step.text);
-        emit("step", { text: `Edited ${step.write}` });
+        emit("step", { title: `Edited ${step.write}` });
       } else if ("sh" in step) {
-        emit("step", { text: "Running a command" });
+        emit("step", { title: "Running a command" });
         const { code } = await run(step.sh, { cwd, env, signal });
         if (code !== 0) throw new Error(`A command failed (exit ${code}).`);
       } else if ("wait" in step) await sleep(step.wait, undefined, { signal });
@@ -41,7 +41,7 @@ export const scripted: Engine = {
       else if (session) writeFileSync(join(cwd, step.crash), session);
       else {
         saveSession(`session of ${spec.runId}`);
-        emit("step", { text: "Saved a session" });
+        emit("step", { title: "Saved a session" });
         await sleep(600_000, undefined, { signal });
       }
     }

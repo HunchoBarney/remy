@@ -11,14 +11,14 @@ export const ENDED: ReadonlySet<RunState> = new Set(["done", "failed", "stopped"
 
 export interface RunnerInfo {
   id: string;
-  kind: "mac" | "computer" | "cloud";
+  kind: "mac" | "pc" | "cloud";
   name: string;
   os: string;
   arch: string;
   cpus: number;
   memoryMb: number;
   /** Runs at once; later ones wait in order. */
-  slots: number;
+  parallel: number;
   engines: string[];
 }
 

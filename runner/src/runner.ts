@@ -269,13 +269,13 @@ export class Runner {
   }
 
   private next(): void {
-    while (!this.closing && this.working < this.options.info.slots && this.queue.length) {
+    while (!this.closing && this.working < this.options.info.parallel && this.queue.length) {
       const live = this.queue.shift()!;
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
         // Nothing a run started outlives it, however it ended.
         const left = await sweep(live.journal.id);
-        if (left.length) this.emit(live.journal, "step", { text: `${left.length} of its processes wouldn't stop` });
+        if (left.length) this.emit(live.journal, "step", { title: `${left.length} of its processes wouldn't stop` });
         this.working--;
         this.end(live, outcome);
         this.next();
@@ -311,7 +311,7 @@ export class Runner {
       const from = await this.workspaces.prepare(spec, signal);
       if (!journal.saved.from) {
         if (spec.setup) {
-          this.emit(journal, "step", { text: "Setting up" });
+          this.emit(journal, "step", { title: "Setting up" });
           const setup = await run(spec.setup, { cwd, env, signal, as: this.options.as, log: journal.log("setup") });
           if (setup.code !== 0) throw new Error(`Setup failed (exit ${setup.code}).`);
         }

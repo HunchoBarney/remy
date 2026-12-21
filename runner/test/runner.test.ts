@@ -87,7 +87,7 @@ test("a stop asked for while the runner is away is done when it returns", async 
 
 test("stopping a run stops its children, waiting ones too", async (t) => {
   const { brain, start } = await setUp(t);
-  start({ info: { id: "r1", kind: "computer", name: "Test", os: "", arch: "", cpus: 1, memoryMb: 1, slots: 2 } });
+  start({ info: { id: "r1", kind: "pc", name: "Test", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 2 } });
   await brain.command("run.start", spec("parent", [{ wait: 60_000 }]));
   await brain.command("run.start", spec("child", [{ wait: 60_000 }], { parentRunId: "parent" }));
   await brain.command("run.start", spec("grandchild", [{ wait: 60_000 }], { parentRunId: "child" }));
@@ -195,7 +195,7 @@ test("many runs share one clone and wait their turn", async (t) => {
 
 test("a killed runner picks its runs up again, with their files and session", async (t) => {
   const { root, remote, brain } = await setUp(t);
-  const options = { root: join(root, "runner"), url: brain.url, remote, env, slots: 1 };
+  const options = { root: join(root, "runner"), url: brain.url, remote, env, parallel: 1 };
   const launch = () => {
     const child = spawn(process.execPath, [fileURLToPath(new URL("scripted-runner.ts", import.meta.url)), JSON.stringify(options)], { stdio: ["ignore", "ignore", "inherit"] });
     t.after(() => child.kill("SIGKILL"));
@@ -205,7 +205,7 @@ test("a killed runner picks its runs up again, with their files and session", as
   const starting = brain.command("run.start", spec("a", [fix, { crash: "session.txt" }]));
   await starting;
   await brain.command("run.start", spec("b", [fix]));
-  await brain.event("a", (event) => event.data.text === "Saved a session");
+  await brain.event("a", (event) => event.data.title === "Saved a session");
   first.kill("SIGKILL");
   await once(first, "exit");
   // The last line it was writing was cut short.

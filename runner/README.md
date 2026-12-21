@@ -13,6 +13,17 @@ It has no runtime dependencies and needs Node 24. It doesn't know what a coding 
 | Request | A `request` event, answered once with `run.answer` |
 | Result | `commit`, `push` and `check` events. Diffs and output stay on the runner until `run.read` |
 
+The names follow `brain/src/core-contract.ts` (remy#491). A home can store these events as its own:
+
+| Runner event | Core event |
+| --- | --- |
+| `state {state, reason?}` | `run` |
+| `text {text}` | `message` from the agent |
+| `step {title, …}`, `check {name, ok, ms}` | `step` |
+| `request`, `answered` | `request`, kept as a Request |
+| `commit {files, added, removed}`, `push` | `result` with `stats`, and the thread's `workspace.branch` |
+| `usage {input, cached, output}` | the Run's `usage` |
+
 The protocol is `src/protocol.ts`. The runner opens one WebSocket to the Brain, so a computer at home needs no open port.
 
 1. The runner sends `hello` with what it is and every run it holds.
