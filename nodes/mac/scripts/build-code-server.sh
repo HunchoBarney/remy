@@ -57,6 +57,8 @@ if [ ! -x "$node_dir/bin/node" ] || [ "$(cat "$node_dir/.pinned" 2>/dev/null)" !
 fi
 NODE="$node_dir/bin/node"
 export PATH="$node_dir/bin:$PATH"
+# npm's own cache stays here, so a ~/.npm left unwritable (say, by an old sudo npm) can't fail the build.
+export npm_config_cache="$VENDOR/npm-cache"
 [ "$("$NODE" --version)" = "v$NODE_VERSION" ] || { echo "build-code-server: expected Node $NODE_VERSION" >&2; exit 1; }
 
 (cd "$ROOT/vendor/t3code" && "$node_dir/bin/npx" --yes "pnpm@$PNPM_VERSION" install --frozen-lockfile --ignore-scripts \
