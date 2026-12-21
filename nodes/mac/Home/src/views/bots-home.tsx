@@ -93,13 +93,13 @@ export function BotWork({ openBots }: { openBots: () => void }) {
   </>
 }
 
-/** Bots waiting for his yes, in Needs you: what each will read, and the same Allow once and Decline as its own page. */
+/** Bots waiting for a yes this Mac can give, in Needs you: what each will read, and the same Allow once and Decline as its own page. */
 export function BotApprovals({ openBots }: { openBots: () => void }) {
   const client = useClient()
   const { bots, writing, errors, paused, connection, features } = useRemyState()
   const online = connection === "online" && features.includes("bots.v1")
   const runs = bots?.history.flatMap((run) => {
-    const bot = run.state === "waiting" && bots.bots.find((b) => b.id === run.bot)
+    const bot = run.state === "waiting" && !run.elsewhere && bots.bots.find((b) => b.id === run.bot)
     return bot ? [{ run, bot }] : []
   })
   if (!runs?.length) return null

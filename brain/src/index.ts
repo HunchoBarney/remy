@@ -2542,7 +2542,13 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** An open Home on any of the home's Macs loads its bots again: the schedule started or queued one while nobody asked. */
+  /** Bots held by a connection that is gone, even one whose close the Brain never saw, belong to their Mac's next one. */
+  private releaseBots() {
+    const open = new Set(this.ctx.getWebSockets().map((socket) => attached(socket).conn));
+    this.bots.release((conn) => !open.has(conn));
+  }
+
+  /** An open Home on any of the home's Macs loads its bots again: the schedule started or queued one while nobody asked, or Stop everything ended some. */
   private botsChanged(home: string, revision: number) {
     const frame = JSON.stringify({ type: "bots.changed", revision });
     for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, frame);
@@ -3187,7 +3193,12 @@ export class Home extends DurableObject<Env> {
         if (current) {
           if (message.run === undefined) {
             this.botSessions.delete(ws);
+            const { revision } = this.bots.snapshot();
+            this.releaseBots();
             this.bots.stopNode(node, conn);
+            const stopped = this.bots.snapshot().revision;
+            const { home } = attached(ws);
+            if (home && stopped !== revision) this.botsChanged(home, stopped);
           }
           const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
           for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
@@ -3702,8 +3713,7 @@ export class Home extends DurableObject<Env> {
       case "bots.get":
       case "bots.change": {
         if (!home || !node || !botLive?.()) throw new Refusal("Reconnect this Mac to use bots.");
-        const open = new Set(this.ctx.getWebSockets().map((socket) => attached(socket).conn));
-        this.bots.release((conn) => !open.has(conn));
+        this.releaseBots();
         let waitingOn: Followup[] | undefined;
         if (message.type === "bots.change") {
           const op = (message.command as { op?: unknown } | null)?.op;
@@ -3731,7 +3741,7 @@ export class Home extends DurableObject<Env> {
           });
           if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
-        const snapshot = this.bots.snapshot();
+        const snapshot = this.bots.snapshot(node);
         return send({ type: "bots", id: message.id, ...snapshot, waitingOn: snapshot.tracking ? waitingOn : [] });
       }
       case "history.get":
@@ -5542,7 +5552,7 @@ export class Home extends DurableObject<Env> {
   private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
-      if (error instanceof Refusal) throw error;
+      if (error instanceof Refusal || (error instanceof ComposioError && error.refusedRemy)) throw error;
       throw new Refusal("Couldn't check connected apps. Try again.");
     });
     if (!run) return { items: [], ...(digest ? { mail: [] } : {}), at: Date.now(), gmailCurrent, ...(bots ? { waitingOn: [], botRevision: this.bots.snapshot().revision } : {}), ...(includeContacts ? { contacts: [] } : {}) };

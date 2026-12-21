@@ -237,6 +237,8 @@ export class RemyClient {
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
+  /** Lets go of the bots read in flight, so the next connection can ask again instead of waiting out its timer. */
+  private dropBotsRead?: () => void
   private lateAdds = new Set<string>()
   private sending = new Set<string>()
   private sentReplies = new Set<string>()
@@ -840,6 +842,7 @@ export class RemyClient {
     const generation = this.state.homeGeneration
     const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
     const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
+    if (!reply && command && generation === this.state.homeGeneration) void this.bots()
     if (!reply || generation !== this.state.homeGeneration || reply.revision < (this.state.bots?.revision ?? -1)) return
     const { bots, history, tracking, revision, waitingOn } = reply
     this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
@@ -940,6 +943,14 @@ export class RemyClient {
       }
       const timer = setTimeout(() => finish(), timeout)
       this.writes.set(id, finish)
+      if (message.type === "bots.get") this.dropBotsRead = () => {
+        if (this.writes.get(id) !== finish) return
+        clearTimeout(timer)
+        this.writes.delete(id)
+        this.requested.delete(id)
+        this.release(target)
+        resolve(undefined)
+      }
       if (message.type === "run.review" && message.receipt) this.reviewRequests.set(id, message.run)
       const { [target]: _cleared, ...errors } = this.state.errors
       this.set({ writing: { ...this.state.writing, [target]: true }, errors })
@@ -1539,6 +1550,7 @@ export class RemyClient {
           if (attempt.phase === "opening") errors[`connect-${slug}`] = "Remy lost its connection before the sign-in page opened. Try again once it's back."
         }
         this.cancelSignIns()
+        this.dropBotsRead?.()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
         this.historyUpdates = undefined
         const failedLate = this.connectingLong && message.retry_at !== undefined

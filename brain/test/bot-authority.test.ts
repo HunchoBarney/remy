@@ -182,6 +182,43 @@ test("a dropped connection keeps a bot waiting for his yes, and only the same Ma
   assert.deepEqual(f.internals.bots.snapshot().history.map((r) => [r.state, r.result]), [["done", "Late answer"]]);
 });
 
+test("another Mac in the home sees a bot it can't approve as waiting elsewhere, and can still decline it", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run("planner");
+  await f.finish();
+  const run = f.internals.bots.snapshot().history[0].id;
+  const seen = async (node: string) => {
+    f.attachment.node = node;
+    await f.send({ type: "bots.get" });
+    return (f.sent.at(-1) as { history: { state: string; elsewhere?: true }[] }).history[0];
+  };
+  f.internals.dropped(f.ws);
+  f.attachment.conn = "second";
+  assert.equal((await seen("mac")).elsewhere, undefined);
+  assert.equal((await seen("other-mac")).elsewhere, true);
+  await f.send({ type: "bots.change", command: { op: "stop", run } });
+  assert.deepEqual(await seen("other-mac"), await seen("mac"));
+  assert.equal(f.internals.bots.snapshot().history[0].state, "stopped");
+  assert.equal(f.calls(), 0);
+});
+
+test("Stop everything reaches a bot left waiting by a connection the Brain never saw close, and tells every open Home", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run("planner");
+  await f.finish();
+  const other: { type: string; revision?: number }[] = [];
+  f.sockets.push({ ...f.ws, deserializeAttachment: () => ({ ...f.attachment, node: "other-mac", conn: "2" }),
+    send: (data: string) => other.push(JSON.parse(data)) });
+  f.attachment.conn = "after-restart";
+  await f.stop();
+  await f.finish();
+  const { history, revision } = f.internals.bots.snapshot();
+  assert.equal(history[0].state, "stopped");
+  for (const frames of [f.sent as typeof other, other]) assert.equal(frames.findLast((m) => m.type === "bots.changed")?.revision, revision);
+});
+
 test("a bot left waiting by a connection the Brain never saw close can still be approved", async () => {
   const f = fixture();
   f.spend.resolve();

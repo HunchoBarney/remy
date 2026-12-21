@@ -1037,7 +1037,10 @@ export class ComposioApps implements Apps {
     if (action.account) {
       const { app, id } = action.account;
       if (!action.tool.startsWith(app.toUpperCase() + "_")
-          || !(await this.activeAccounts().catch(() => [])).some((active) => active.app === app && active.id === id)) {
+          || !(await this.activeAccounts().catch((error) => {
+            if (error instanceof ComposioError && error.refusedRemy) throw error;
+            return [];
+          })).some((active) => active.app === app && active.id === id)) {
         return { ok: false, text: "The account this action was prepared for is no longer available." };
       }
     }

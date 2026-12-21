@@ -54,8 +54,9 @@ test("Composio refusing Remy's own key is Remy's fault everywhere it is said, an
   for (const error of refused) {
     assert.equal(error.refusedRemy, true, error.path);
     assert.doesNotMatch(error.message + error.logged, /ak_fixture/);
-    for (const type of ["apps.list", "apps.connect", "calendar.get", "feed.get", "feed.send"]) {
-      assert.match(windowFailure(type, error), /^Couldn't .+ a problem on Remy's side, not with your account, so there's nothing to reconnect\. Try again later/);
+    for (const [type, next] of [["apps.list", "Try again later"], ["apps.connect", "Try again later"], ["calendar.get", "Try again later"], ["feed.get", "Try again later"],
+      ["feed.send", "Check whether it went through before trying again"], ["tasks.create", "Check whether it went through before trying again"]]) {
+      assert.match(windowFailure(type, error), new RegExp(`^Couldn't .+ a problem on Remy's side, not with your account, so there's nothing to reconnect\\. ${next}`));
       assert.equal(failureCode(error), "app_service_refused_remy");
     }
     assert.match(failedReply(error, false), /a problem on my side, not with your account, so there's nothing to reconnect/);
