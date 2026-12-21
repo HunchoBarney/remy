@@ -155,6 +155,14 @@ it("says why a folder was refused and what to do, and keeps his words", async ()
   expect(v.button("Start").disabled).toBe(false)
 })
 
+it("shows what the Mac warns about in a project, and still starts", async () => {
+  const detail = "Some files go through a program tasks don’t run."
+  mount({ folders: [{ ...store, project: { ...store.project!, warnings: [{ reason: "filters", detail }] } }] })
+  await v.type("Task", "Fix it")
+  expect(v.text()).toContain(detail)
+  expect(v.button("Start").disabled).toBe(false)
+})
+
 it("opens a project found inside a folder that holds several", async () => {
   const parent = { ...store, id: "parent", name: "Code", path: "/Code", project: undefined, setup: undefined,
     problem: { reason: "notRepository", detail: "", repositories: ["/Code/shop", "/Code/tools/deploy"] } }
