@@ -270,3 +270,18 @@ it("wakes the Mac's Code engine only while the Code surface is open, again after
   await client.reattached()
   expect(post.mock.calls.map(([request]) => request.command.type)).toEqual(["refresh", "wake", "refresh", "wake", "refresh"])
 })
+
+it("forgets what the Code view kept when Home changes identity", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  const listeners = new Set<() => void>()
+  const home = { state: { homeGeneration: 1 } as object, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) } }
+  const client = new LocalCode(vi.fn().mockResolvedValue(state(1)))
+  client.bindHome(home)
+  client.kept.drafts["new:store"] = "Unsent"
+  client.kept.signingIn = true
+  listeners.forEach(fn => fn())
+  expect(client.kept.drafts["new:store"]).toBe("Unsent")
+  home.state = { homeGeneration: 2 }
+  listeners.forEach(fn => fn())
+  expect(client.kept).toEqual({ drafts: {} })
+})

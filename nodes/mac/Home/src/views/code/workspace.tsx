@@ -67,6 +67,8 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const [target, setTarget] = useState<Destination>(() => {
     if (client.handoff) return { folderId: client.handoff.folderId, handoff: client.handoff.nonce }
+    const kept = client.kept?.target
+    if (kept && (!kept.threadId || state.threads.some(t => t.id === kept.threadId))) return kept
     const last = state.threads.at(-1)
     return { threadId: last?.id, folderId: last?.folderId ?? state.folders.at(-1)?.id }
   })
@@ -75,13 +77,37 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     return () => client.sleep?.()
   }, [client])
   const [panel, setPanel] = useState<"Changes" | "Context">()
-  const [signingIn, setSigningIn] = useState(false)
+  const [signingIn, setSigningIn] = useState(() => client.kept?.signingIn === true)
   if (signingIn && state.codex !== "signedOut") setSigningIn(false)
   const panelTrigger = useRef<HTMLButtonElement | null>(null)
   const back = useRef<HTMLButtonElement>(null)
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => client.handoff
-    ? { [`chat:${client.handoff.nonce}`]: { ...empty, text: client.handoff.text } }
-    : {})
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({
+    ...Object.fromEntries(Object.entries(client.kept?.drafts ?? {}).map(([key, text]) => [key, { ...empty, text }])),
+    ...client.handoff && { [`chat:${client.handoff.nonce}`]: { ...empty, text: client.handoff.text } },
+  }))
+  const [kept] = useState(() => client.kept)
+  const inFlight = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    if (!kept || client.kept !== kept) return
+    kept.drafts = Object.fromEntries(Object.entries(drafts)
+      .filter(([key, d]) => d.text && !key.startsWith("chat:") && !inFlight.current.has(key)).map(([key, d]) => [key, d.text]))
+    kept.target = target.handoff == null ? { folderId: target.folderId, threadId: target.threadId } : undefined
+    kept.signingIn = signingIn || undefined
+  }, [client, kept, drafts, target, signingIn])
+  const alive = useRef(true)
+  useLayoutEffect(() => {
+    alive.current = true
+    if (!kept || client.kept !== kept) return () => { alive.current = false }
+    const view = {
+      restore: (key: string, text: string) => setDrafts(all => all[key]?.text ? all : { ...all, [key]: { ...empty, text } }),
+      signingIn: () => setSigningIn(true),
+    }
+    kept.view = view
+    return () => {
+      alive.current = false
+      if (kept.view === view) kept.view = undefined
+    }
+  }, [client, kept])
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState<string[]>([])
   const locks = useRef(new Set<string>())
@@ -145,9 +171,20 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     setPending([...locks.current])
     setError(undefined)
     const position = navigation.current
+    const keeps = kept && client.kept === kept
+    if (command.type === "send") {
+      inFlight.current.add(key)
+      if (keeps) delete kept.drafts[key]
+    }
     try {
       await client.send(command)
-      if (command.type === "connect") setSigningIn(true)
+      if (command.type === "connect") {
+        setSigningIn(true)
+        if (keeps && client.kept === kept) {
+          kept.signingIn = true
+          if (!alive.current) kept.view?.signingIn()
+        }
+      }
       const next = client.getSnapshot()
       if (command.type === "send" || command.type === "forget") {
         if (command.type === "send" && target.handoff != null && client.handoff?.nonce === target.handoff) {
@@ -173,9 +210,14 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
           navigate({ folderId: created.folderId, threadId: created.id })
       }
     } catch (cause) {
+      if (command.type === "send" && keeps && client.kept === kept && draft.text) {
+        kept.drafts[key] ??= draft.text
+        if (!alive.current) kept.view?.restore(key, draft.text)
+      }
       if (command.type === "send") edit({ attached: false })
       if (position === navigation.current) setError(cause instanceof Error ? cause.message : "No reply")
     } finally {
+      if (command.type === "send") inFlight.current.delete(key)
       keys.forEach(id => locks.current.delete(id))
       setPending([...locks.current])
     }
