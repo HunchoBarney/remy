@@ -56,3 +56,33 @@ export function quietAt(quiet: { from: string; to: string }, at: number, timeZon
 }
 
 export const localDay = (at: number, timeZone: string) => new Date(at).toLocaleDateString("en-CA", { timeZone });
+
+/** Where each US area code keeps time; one that spans two zones lists both. */
+const ZONES: [string, string[]][] = [
+  ["201 202 203 207 212 215 216 220 223 227 229 231 234 239 240 248 252 260 267 272 276 283 301 302 304 305 313 315 317 321 324 326 329 330 332 336 339 347 351 352 363 380 386 401 404 407 410 412 413 419 423 434 436 440 443 445 463 465 470 472 475 478 484 502 508 513 516 517 518 540 551 561 567 570 571 582 585 586 603 606 607 609 610 614 616 617 631 640 645 646 656 667 678 679 680 681 689 703 704 706 716 717 718 724 727 728 732 734 740 743 754 757 762 765 770 772 774 781 786 802 803 804 810 813 814 821 826 828 835 838 839 843 845 848 854 856 857 859 860 862 863 864 865 878 904 908 910 912 914 917 919 929 934 937 941 943 947 948 954 959 973 978 980 984 989", ["America/New_York"]],
+  ["205 210 214 217 218 219 224 225 228 251 254 256 262 274 281 309 312 314 316 318 319 320 325 327 331 334 337 346 353 361 402 405 409 414 417 430 432 447 464 469 479 501 504 507 512 515 531 534 539 557 563 572 573 580 601 608 612 615 618 620 629 630 636 641 651 659 660 662 682 708 712 713 715 726 730 731 737 763 769 773 779 785 806 815 816 817 830 832 847 861 870 872 901 903 913 918 920 924 931 936 938 940 945 952 956 972 975 979 985", ["America/Chicago"]],
+  ["303 307 385 406 435 505 575 719 720 801 915 970 983", ["America/Denver"]],
+  ["480 520 602 623 928", ["America/Phoenix"]],
+  ["206 209 213 253 279 310 323 341 350 357 360 369 408 415 424 425 442 458 503 509 510 530 541 559 562 564 619 626 628 650 657 661 669 702 707 714 725 747 760 775 805 818 820 831 837 840 858 909 916 925 949 951 971", ["America/Los_Angeles"]],
+  ["448 850 812 930 270 364 906", ["America/New_York", "America/Chicago"]],
+  ["308 605 701", ["America/Chicago", "America/Denver"]],
+  ["208 986", ["America/Denver", "America/Los_Angeles"]],
+  ["907", ["America/Anchorage"]],
+  ["808", ["Pacific/Honolulu"]],
+];
+const EVERYWHERE = ["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"];
+const zoneOf = new Map(ZONES.flatMap(([list, zones]) => list.split(" ").map((area) => [area, zones] as const)));
+
+/** The hours Remy may call someone else, by their clock: California bars automatic calls before 9, and 8 leaves an hour before the federal limit. */
+export const CALL_FROM = 9 * 60;
+export const CALL_UNTIL = 20 * 60;
+
+/** Whether it's a decent hour where `number` rings: everywhere its area code covers, and in every mainland zone when that isn't known. */
+export function decentHour(number: string, at: number, timeZone: string): boolean {
+  const area = number.slice(2, 5);
+  const zones = TOLL_FREE.has(area) ? [timeZone] : zoneOf.get(area) ?? EVERYWHERE;
+  return zones.every((zone) => {
+    const minute = minuteOfDay(at, zone);
+    return minute >= CALL_FROM && minute < CALL_UNTIL;
+  });
+}

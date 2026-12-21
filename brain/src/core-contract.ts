@@ -21,6 +21,7 @@ export interface Project extends Row {
 export type ToolGroup = "web" | "memory" | "mail" | "calendar" | "tasks" | "apps" | "issues" | "agents" | "code" | "app";
 /** One connected account an agent may use; `key` is its `connection_key` in `apps`, and without it every account of that app. */
 export interface ConnectionGrant { app: string; key?: string; access: "read" | "write" }
+/** `minute` after midnight in `time_zone`, every day or on `days` (0 is Sunday). */
 export interface Schedule { minute: number; days?: number[]; time_zone: string }
 
 /** Remy (`remy`) and every bot. A coding bot is an agent with a project. */
@@ -51,6 +52,8 @@ export interface Thread extends Row {
   issue?: string;
   /** The thread whose run started this one. */
   parent?: string;
+  /** What he had open when he started it, so "this" means that. */
+  about?: About;
   workspace?: Workspace;
   /** Where its runs execute, over its agent's own. */
   runner?: string;
@@ -73,6 +76,9 @@ export interface Thread extends Row {
   pinned?: true;
   archived?: true;
 }
+
+/** `id` is the item's own, as its view knows it: a mail conversation's with `account`, its mailbox's connection key. `label` is its title. */
+export interface About { kind: "mail" | "event" | "thread" | "issue" | "agent"; id: string; label: string; account?: string }
 
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
@@ -150,6 +156,8 @@ export interface Request extends Row {
   title: string;
   /** The exact scope of a yes: who, what, how much. */
   details: { label: string; value: string }[];
+  /** The word on an approval's yes, such as Send or Merge. */
+  yes?: string;
   /** At least one when it is a question. */
   questions?: Question[];
   state: RequestState;
@@ -217,8 +225,8 @@ export type CoreQuery =
   | { op: "open" }
   /** What changed after `revision`, the last one from `open`, `sync` or `core.changed`; `reset` in the answer means it is too old, so open again. */
   | { op: "sync"; revision: number }
-  /** Newest first. A `project` of "" is work with no project. */
-  | { op: "list"; kind: CoreKind; state?: string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string; ready?: true; archived?: true; text?: string; cursor?: string; limit?: number }
+  /** Newest first. A `project` of "" is work with no project. `about` is the id of what threads are about. */
+  | { op: "list"; kind: CoreKind; state?: string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string; ready?: true; archived?: true; about?: string; text?: string; cursor?: string; limit?: number }
   /** One object with what belongs to it: a thread's runs, open requests, results and last events; an issue's body, blockers, children and events. */
   | { op: "read"; kind: CoreKind; id: string }
   /** A log's events, newest last: the last page, the page before `before`, or what came after `after`. */
@@ -232,7 +240,7 @@ type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
@@ -317,7 +325,7 @@ export type RunnerReport =
   /** With `from`, what he typed on the device itself to a run that is going. */
   | { type: "message"; text: string; from?: "me" }
   | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
-  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; questions?: Question[]; expires_at?: number }
+  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; yes?: string; questions?: Question[]; expires_at?: number }
   /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
   | { type: "request.closed"; key: string }
   | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full">> }
