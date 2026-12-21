@@ -162,6 +162,31 @@ describe("tasks in worktrees of a real repository", { timeout: 300_000 }, () => 
     assert.equal((await helper.ok("thread.read", { threadId: first })).items.filter(({ kind }) => kind === "user").length, 2);
   });
 
+  test("a finished task is committed once, cleaned up, restored, and goes on", async () => {
+    write(run.home, { ".gitconfig": "[user]\n\tname = Test Person\n\temail = person@example.invalid\n" });
+    await helper.ok("project.open", { path: run.repo });
+    const { turnId, threadId } = await startTask();
+    await helper.event("turn.approval", (event) => event.turnId === turnId, 60_000);
+    assert.equal((await helper.ok("workspace.remove", { threadId, discard: true })).kept.reason, "running");
+    await answerProbe(helper, turnId);
+    const size = await helper.event("changes.updated", (event) => event.threadId === threadId);
+    assert.equal(size.params.files, 1);
+    assert.match((await helper.ok("changes.diff", { threadId, path: PROBE })).diff, /codex app-server approval fixture/);
+    const press = { threadId, message: "Add the probe", commandId: "commit-1" };
+    const [committed, again] = await Promise.all([helper.ok("changes.commit", press), helper.ok("changes.commit", press)]);
+    assert.deepEqual(again, committed);
+    const { path, branch } = (await helper.ok("thread.list", {})).threads.find((thread) => thread.threadId === threadId);
+    assert.equal(git(run.repo, "log", "-1", "--format=%H %an %s", branch), `${committed.commit} Test Person Add the probe`);
+
+    assert.equal((await helper.ok("workspace.remove", { threadId })).kept.reason, "unmerged");
+    assert.deepEqual(await helper.ok("workspace.remove", { threadId, discard: true }), { removed: true, branchDeleted: false });
+    assert.equal(existsSync(path), false);
+    assert.deepEqual(await helper.ok("workspace.restore", { threadId }), { path, branch });
+    const next = await helper.ok("turn.start", { prompt: APPROVAL, mode: "workspaceWrite", threadId });
+    assert.equal((await answerProbe(helper, next.turnId)).params.outcome, "completed");
+    assert.equal((await helper.request("changes.push", { threadId })).error.reason, "noRemote");
+  });
+
   test("a task's folder is never forgotten by accident, and a missing one is named", async () => {
     const kept = await helper.request("thread.forget", { threadId: first });
     assert.deepEqual([kept.error.code, kept.error.reason], ["busy", "workspaceKept"]);
