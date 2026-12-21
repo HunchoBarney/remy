@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { affected, filesOf, inputHash, later, reads, ROOT } from "./check.mjs"
+import { affected, filesOf, inputHash, later, reads, ROOT, workingTree } from "./check.mjs"
 import { checks } from "./checks.mjs"
 import { runNodeTests } from "./node-tests.mjs"
 import { active } from "./quarantine.mjs"
@@ -16,7 +16,7 @@ const after = (changed) => affected(tree(base), tree({ ...base, ...changed })).s
 test("a change runs the checks that read it, and no others", () => {
   assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "test-isolation"])
   assert.deepEqual(after({ "nodes/mac/README.md": "2" }), ["test-isolation"])
-  assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), [])
+  assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), ["code-server", "code-server-mac", "code-vendor"])
   assert.deepEqual(after({}), [])
 })
 
@@ -50,7 +50,7 @@ test("only Mac checks wait, and never on main or in a batch", () => {
 })
 
 test("every input is a real path, so a rename can't quietly stop a check", () => {
-  const files = filesOf("HEAD")
+  const files = filesOf(workingTree())
   for (const [id, check] of Object.entries(checks)) for (const input of check.inputs) {
     const path = input.replace(/^!/, "")
     assert.ok(files.some(([file]) => path === "" || file === path || (path.endsWith("/") && file.startsWith(path))), `${id} reads ${input}, which isn't in the repository`)
@@ -58,7 +58,7 @@ test("every input is a real path, so a rename can't quietly stop a check", () =>
 })
 
 test("a check reads every repository file its own code imports", () => {
-  const files = filesOf("HEAD").map(([path]) => path), known = new Set(files)
+  const files = filesOf(workingTree()).map(([path]) => path), known = new Set(files)
   const missing = []
   for (const [id, check] of Object.entries(checks)) {
     if (!check.cwd || check.os === "macos") continue

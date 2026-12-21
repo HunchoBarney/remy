@@ -21,7 +21,7 @@ function git(args, options = {}) {
 const sha256 = (text) => createHash("sha256").update(text).digest("hex")
 
 /** The tree of everything in the working copy that Git doesn't ignore, committed or not. */
-function workingTree() {
+export function workingTree() {
   const dir = mkdtempSync(join(tmpdir(), "remy-check-"))
   try {
     const index = join(dir, "index")
