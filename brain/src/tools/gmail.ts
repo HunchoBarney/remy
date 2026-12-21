@@ -3,7 +3,7 @@ import { object } from "../agent.ts";
 import { Refusal } from "../calendar.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
 import { type MailDesk, mailFailure } from "../mail-desk.ts";
-import { addresses, gmailId, htmlText, mailAccount, mailPage, mailWords } from "../mail-read.ts";
+import { addresses, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
 import { composeOf, saveDraft } from "../mail-send.ts";
 import { mailBody } from "../mail-source.ts";
 import { untrusted } from "../untrusted.ts";
@@ -151,7 +151,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const question = async (args: Written): Promise<MailAsk> => {
     const { box, mail } = await written(args, false);
     if (mail.text.length > ASK_CHARS) throw new Refusal("That's too long for him to check. Leave a draft instead.");
-    const { address } = await mailAccount(box.read, box.key, signal);
+    const { address } = await mailSender(box.read, signal);
     if (!address) throw new Refusal("Gmail didn't say which address that mailbox is.");
     signal?.throwIfAborted();
     return {

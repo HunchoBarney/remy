@@ -104,6 +104,7 @@ test("send asks with the mailbox, everyone it goes to and every word, and sends 
   const { composio, give, asked, ask } = asking();
   const agent = give("all", undefined, undefined, { ask })!;
   await agent.use({ action: "send", id: "1:w", cc: "sam@acme.example", subject: "Something else", body: "Friday works" }).catch(() => {});
+  assert.equal(composio.of("GMAIL_LIST_LABELS").length, 0);
   assert.equal(asked[0].title, "Reply to desk@acme.example");
   assert.deepEqual(asked[0].details, [{ label: "From", value: "kay@work.example" }, { label: "To", value: "desk@acme.example" }, { label: "Cc", value: "sam@acme.example" }, { label: "Subject", value: "Work plan" }, { label: "Message", value: "Friday works" }]);
   assert.equal(asked[0].action.tool, MAIL_SEND);

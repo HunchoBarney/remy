@@ -332,11 +332,19 @@ function mailLabels(data: unknown): MailLabel[] {
 
 /** One mailbox: its labels with what's unread, and who he is there. Only the labels have to answer. */
 export async function mailAccount(run: MailRun, key: string, signal?: AbortSignal): Promise<MailAccount> {
-  const [labels, sendAs, profile] = await Promise.all([
+  const [labels, me] = await Promise.all([
     run("GMAIL_LIST_LABELS", { include_details: true }, signal).then(mailLabels).catch(async (error) => {
       if (signal?.aborted) throw error;
       return mailLabels(await run("GMAIL_LIST_LABELS", {}, signal));
     }),
+    mailSender(run, signal),
+  ]);
+  return { key, labels, ...me };
+}
+
+/** Who mail sent from this mailbox comes from. */
+export async function mailSender(run: MailRun, signal?: AbortSignal): Promise<Pick<MailAccount, "address" | "name" | "signature">> {
+  const [sendAs, profile] = await Promise.all([
     run("GMAIL_LIST_SEND_AS", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
     run("GMAIL_GET_PROFILE", {}, signal).catch(() => undefined) as Promise<Raw | undefined>,
   ]);
@@ -345,7 +353,7 @@ export async function mailAccount(run: MailRun, key: string, signal?: AbortSigna
   const address = addresses(me?.sendAsEmail)[0]?.email ?? addresses(profile?.emailAddress ?? profile?.email_address)[0]?.email;
   const name = headerText(me?.displayName);
   const signature = htmlText(text(me?.signature)).slice(0, 2000);
-  return { key, labels, ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
+  return { ...(address ? { address } : {}), ...(name ? { name } : {}), ...(signature ? { signature } : {}) };
 }
 
 /** The https link in Composio's answer for a file, wherever its version of the tool puts it. */
