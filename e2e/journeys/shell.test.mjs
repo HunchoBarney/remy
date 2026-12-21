@@ -44,3 +44,18 @@ test("starting again on the same folder finds the accounts and what was sent", a
   await me.sees("Design review", 20_000)
   assert.deepEqual(me.errors, [])
 })
+
+test("an event about to start keeps its guests inside its card", async () => {
+  await stop()
+  rig = await startRig({ connected: ["googlecalendar"] })
+  const review = rig.services.world.events.find(({ summary }) => summary === "Design review")
+  review.start = Date.now() + 12 * 60_000
+  review.end = review.start + 3_600_000
+  me = await person(rig)
+  await me.sees(/Maya, Priya and 2 others/, 20_000)
+  assert.deepEqual(await me.page.evaluate(() => {
+    const card = document.querySelector(".day-next [data-press-row]")
+    const edge = card.getBoundingClientRect().right
+    return [...card.querySelectorAll("*")].filter((part) => part.getBoundingClientRect().right > edge).map((part) => part.textContent)
+  }), [])
+})

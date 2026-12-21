@@ -113,19 +113,22 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
   const target = `feed-${item.id}`
   const main = mainAction(item)
   const name = app?.name ?? item.app
+  const said = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title) ? item.snippet : undefined
+  const handle = item.from?.handle ?? ""
+  const where = reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
       {item.from ? <PersonAvatar person={item.from} app={item.app} className="mt-0.5" /> : <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><AppLogo src={app?.logo} name={name} className="size-4" /></span>}
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
-          <span className="shrink-0">{reviewMail(item) ? "For review" : item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
+          <span className="shrink-0">{where}</span>
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
-        <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
+        <p className="mt-0.5 truncate text-body font-medium">{said ?? item.title}</p>
         {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
-          item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
+          !said && item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item)) && (
