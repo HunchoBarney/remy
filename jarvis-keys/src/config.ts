@@ -8,6 +8,8 @@ export interface Config {
   typeSafeURL: string;
   paused: boolean;
   liveModel: string;
+  /** Whether `GET /v1/live/phone` is served; off unless PHONE_LIVE is "on". */
+  phoneLive: boolean;
   maxLiveBytes: number;
   responsesModels: string[];
   jevModels: string[];
@@ -265,6 +267,7 @@ export function loadConfig(env: Record<string, unknown>): Config {
     typeSafeURL: text("TYPESAFE_URL") || "https://api.typesafe.ai/v1/systemone",
     paused: configuredPause(env.PAUSED),
     liveModel: text("LIVE_MODEL") || "gpt-live-1.1",
+    phoneLive: text("PHONE_LIVE") === "on",
     maxLiveBytes: number("MAX_LIVE_BYTES", 256 * 1024),
     responsesModels,
     jevModels: list("JEV_MODELS", ["jev-latest", "jev-1.14.0"]),
