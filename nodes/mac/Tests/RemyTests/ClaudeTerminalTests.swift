@@ -37,6 +37,7 @@ final class ClaudeTerminalTests: XCTestCase {
           echo "args=$#"
           echo "pwd=$(pwd -P)"
           if [ -t 0 ] && [ -t 2 ]; then echo "tty=yes"; else echo "tty=no"; fi
+          echo "ctty=$(ps -o tty= -p $$ | tr -d ' ')"
           env | cut -d= -f1 | sort | sed 's/^/env=/'
         } > started.tmp
         \(exitAtOnce ? "mv started.tmp started; exit 3" : "")
@@ -56,6 +57,7 @@ final class ClaudeTerminalTests: XCTestCase {
         pane.environment = ["HOME": home.path, "USER": "tester", "PATH": path ?? bin.path,
                             "ANTHROPIC_API_KEY": "sk-ant-fake", "REMY_TOKEN": "fake", "LANG": "en_US.UTF-8"]
         pane.show = { _, _ in nil }
+        pane.trampoline = Self.remy
         pane.grace = .milliseconds(400)
         return pane
     }
@@ -66,6 +68,11 @@ final class ClaudeTerminalTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+
+    /// The built Remy executable, which the terminal runs as its trampoline.
+    private static var remy: URL {
+        Bundle(for: ClaudeTerminalTests.self).bundleURL.deletingLastPathComponent().appending(path: "Remy")
     }
 
     private static func real(_ url: URL?) -> String? {
@@ -120,11 +127,27 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertTrue(lines.contains("args=0"), "no flags, prompt or -p")
         XCTAssertTrue(lines.contains("pwd=\(copy.path)"))
         XCTAssertTrue(lines.contains("tty=yes"), "a real terminal, so its own prompts work")
+        let ctty = try XCTUnwrap(lines.first { $0.hasPrefix("ctty=") })
+        XCTAssertFalse(["ctty=", "ctty=??"].contains(ctty), "the terminal is its controlling terminal")
         let names = Set(lines.filter { $0.hasPrefix("env=") }.map { String($0.dropFirst(4)) })
         XCTAssertFalse(names.contains("ANTHROPIC_API_KEY"))
         XCTAssertFalse(names.contains("REMY_TOKEN"))
         XCTAssertTrue(names.isSubset(of: ClaudeLaunch.inherited.union(["TERM", "COLORTERM", "PATH", "PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"])),
                       "unexpected: \(names.subtracting(ClaudeLaunch.inherited))")
+        let stopped = await pane.stop()
+        XCTAssertTrue(stopped)
+    }
+
+    /// Remy's privacy grants don't reach Claude: macOS holds Claude itself responsible.
+    @MainActor func testClaudeIsItsOwnResponsibleProcess() async throws {
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: Self.remy.path), "built Remy at \(Self.remy.path)")
+        _ = try standIn()
+        let pane = pane()
+        try pane.presentOfficialCLI(in: copy)
+        _ = try await Self.started(in: copy)
+        let pid = try XCTUnwrap(pane.pid)
+        XCTAssertEqual(ClaudeSpawn.responsible(for: pid), pid)
+        XCTAssertNotEqual(ClaudeSpawn.responsible(for: pid), ClaudeSpawn.responsible(for: getpid()))
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
     }
@@ -185,11 +208,13 @@ final class ClaudeTerminalTests: XCTestCase {
         try pane.presentOfficialCLI(in: copy)
         _ = try await Self.started(in: copy)
         let pid = pane.pid
+        XCTAssertEqual(pane.workspace, copy.standardizedFileURL, "Code keeps this copy's thread while Claude runs in it")
         try pane.presentOfficialCLI(in: copy)
         XCTAssertEqual(pane.pid, pid, "the same copy brings the running terminal forward")
         XCTAssertThrowsError(try pane.presentOfficialCLI(in: other)) { XCTAssertEqual($0 as? TerminalRefusal, .busy) }
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
+        XCTAssertNil(pane.workspace)
         try pane.presentOfficialCLI(in: other)
         _ = try await Self.started(in: other)
         let second = await pane.stop()
@@ -221,7 +246,7 @@ final class ClaudeTerminalTests: XCTestCase {
     func testTheTerminalSourceReadsNoCredentials() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Sources/Remy")
-        for name in ["ClaudeTerminal.swift", "ClaudeTerminalLaunch.swift"] {
+        for name in ["ClaudeTerminal.swift", "ClaudeTerminalLaunch.swift", "ClaudeTerminalSpawn.swift"] {
             let text = try String(contentsOf: sources.appending(path: name), encoding: .utf8)
             for word in ["credentials", "Keychain", "SecItem", "auth.json", "oauth", "apiKey", "settings.json", "send(txt", "send(data"] {
                 XCTAssertFalse(text.localizedCaseInsensitiveContains(word), "\(name) mentions \(word)")
