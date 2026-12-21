@@ -566,14 +566,14 @@ export class ComposioApps implements Apps {
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, account?: AccountRoute): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw stoppedBeforeDispatch();
-      if (method === "POST" && path === "/execute" && this.quarantined((body as { tool_slug?: unknown } | undefined)?.tool_slug, account)) {
-        throw new ComposioError(409, path, "That connection is being removed.");
-      }
+      const quarantined = () => method === "POST" && path === "/execute" && this.quarantined((body as { tool_slug?: unknown } | undefined)?.tool_slug, account);
+      if (quarantined()) throw new ComposioError(409, path, "That connection is being removed.");
       const session = await (account ? this.accountSession(account, signal) : this.session(signal)).catch((error) => {
         if (signal?.aborted) throw stoppedBeforeDispatch();
         throw error;
       });
       if (signal?.aborted) throw stoppedBeforeDispatch();
+      if (quarantined()) throw new ComposioError(409, path, "That connection is being removed.");
       const reply = await this.request(method, `/tool_router/session/${session}${path}`, body, signal);
       if (!account && (reply.status === 404 || reply.status === 410) && attempt === 0) {
         await this.store.put(undefined);
@@ -643,7 +643,7 @@ export class ComposioApps implements Apps {
   private quarantined(tool: unknown, account?: AccountRoute): boolean {
     if (account) return this.suspended(account.id);
     const apps = this.store.suspended?.().apps;
-    return typeof tool === "string" && [...apps ?? []].some((app) => tool.startsWith(app.toUpperCase() + "_"));
+    return typeof tool === "string" && [...apps ?? []].some((app) => tool.startsWith(app.toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_"));
   }
 
   async connected(): Promise<App[]> {
