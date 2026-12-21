@@ -32,6 +32,7 @@ export interface MailScanFrame {
   type: "scan";
   scan: string;
   source: ConnectScanSource;
+  connection_key?: string;
   state: "running" | "partial" | "done" | "failed";
   read: number;
   found: number;
@@ -70,8 +71,11 @@ export class MailConnectScan {
   }
 
   async clear(source?: ConnectScanSource): Promise<void> {
-    await this.cancel(source);
-    await Promise.all((source ? [source] : SOURCES).map((one) => this.storage.delete(key(one))));
+    const stopped = this.cancel(source);
+    const versions = new Map(this.versions);
+    await stopped;
+    await Promise.all((source ? [source] : SOURCES).map((one) =>
+      versions.get(one) === this.versions.get(one) ? this.storage.delete(key(one)) : undefined));
   }
 
   async status(id?: string, visible: (source: ConnectScanSource) => boolean = () => true): Promise<MailScanFrame | undefined> {
@@ -107,12 +111,13 @@ export class MailConnectScan {
   }
 
   start(source: ConnectScanSource, connectedAt: number, scan: (signal: AbortSignal, cancel: AbortSignal) => Promise<ScanResult>,
-    emit: (frame: MailScanFrame) => void, generation?: string) {
+    emit: (frame: MailScanFrame) => void, generation?: string, connectionKey?: string) {
     const running = this.running.get(source);
     if (running) return running;
     this.advance(source);
     const started = this.now();
     const frame = { type: "scan", scan: crypto.randomUUID(), source, state: "running", read: 0, found: 0,
+      ...(connectionKey ? { connection_key: connectionKey } : {}),
       window_days: source === "googlecalendar" ? CONNECT_CALENDAR_DAYS : MAIL_WINDOW_DAYS,
       started_at: started, connected_at: connectedAt, deadline_at: started + DEADLINE_MS } satisfies MailScanFrame;
     const stop = new AbortController();

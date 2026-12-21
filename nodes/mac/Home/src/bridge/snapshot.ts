@@ -1,4 +1,5 @@
 import { isNative } from "./native"
+import type { Check } from "./connections"
 import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, Part, Suggestion, Task, TaskList } from "./types"
 
 declare global {
@@ -24,7 +25,7 @@ type Halves<T> = Partial<Record<Part, T>>
 export interface Snapshot {
   v: 2
   key: string
-  feed?: { at: number; items: FeedItem[]; partial: string[] }
+  feed?: { at: number; items: FeedItem[]; partial: string[]; checks?: Check[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
   tasks?: { at: number; parts: Halves<{ lists: TaskList[]; tasks: Task[] }> }
   calendar?: { at: number; from: number; to: number; parts: Halves<{ calendars: CalendarSource[]; events: CalEvent[] }> }
@@ -70,10 +71,10 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
   }
 }
 
-const feedRow = ({ id, app, kind, from, title, at, due_at, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
-  ({ id, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, rank, chip, bundle, reply_expected })
-const suggestionRow = ({ id, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
-  ({ id, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at }) => ({ app, title, why: "", due_at })),
+const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
+  ({ id, connection_key, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, rank, chip, bundle, reply_expected })
+const suggestionRow = ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
+  ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at, connection_key }) => ({ app, title, why: "", due_at, connection_key })),
     source: source?.map(({ from, at, app, text }, i) => ({ from: { name: from.name, ...(from.avatar ? { avatar: from.avatar } : {}), ...(from.you ? { you: true } : {}) }, at, app, text: mail_actions === undefined && i === source.length - 1 ? text : "" })) })
 const taskRow = ({ id, list, title, due, due_all_day, done, priority }: Task): Task => ({ id, list, title, due, due_all_day, done, priority })
 const eventRow = ({ id, calendar, title, start, end, all_day, place }: CalEvent): CalEvent => ({ id, calendar, title, start, end, all_day, place })

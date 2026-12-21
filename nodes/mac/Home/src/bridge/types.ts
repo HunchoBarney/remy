@@ -15,7 +15,9 @@ export interface Source { url: string; site?: string; checked_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[]; sources?: Source[] }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
-export interface ConnectedApp { slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string; /** When the provider ended a connection that stopped, in ms. */ stopped_at?: number; /** Accounts of this app that stopped, labelled, even while another still works. */ lost?: { account?: string; stopped_at?: number }[] }
+export interface ConnectionAccount { key: string; account?: string; status: AppStatus; stopped_at?: number; /** A removal was sent but its result is unknown; Remy isn't reading this account until it is settled. */ removal?: "unconfirmed" }
+export interface SourceCheck { slug: string; key?: string; status: "ok" | "failed" | "partial"; checked_at: number; last_success?: number }
+export interface ConnectedApp { accounts?: ConnectionAccount[]; slug: string; name: string; logo?: string; account?: string; status: AppStatus; error?: string; /** When the provider ended a connection that stopped, in ms. */ stopped_at?: number; /** Accounts of this app that stopped, labelled, even while another still works. */ lost?: { account?: string; stopped_at?: number }[] }
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
 /** A device in this home. One with no hello yet has no kind and the name "New device". */
@@ -45,9 +47,9 @@ export interface Message { from: Person; at: number; text: string; app: string; 
 export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
 export interface Draft { app: string; to: Person[]; subject?: string; text: string }
 export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised"
-export interface FeedItem { id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
+export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
-export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned" }
+export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: boolean }
 /** breakdown: a bulk change's biggest groups with their counts, such as a Gmail cleanup's senders. */
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number; breakdown?: { label: string; count: number }[] }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
@@ -56,7 +58,7 @@ export interface AgendaItem { id: string; at: number; end?: number; title: strin
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; run?: string; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export type MailActionKind = "calendar" | "rsvp" | "reminder" | "tracking" | "availability" | "draft_reply" | "check_in_reminder" | "travel_profile"
-export interface Suggestion { id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true; card?: TypedCard }
+export interface Suggestion { connection_key?: string; id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; connection_key?: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true; card?: TypedCard }
 /** One thing he owes from a catch-up, with what finishes it: a task by its deadline, a reply, or moving his own event to a free slot. */
 export interface CatchupRow { item: string; who: string; ask: string; due_at?: number; due_all_day?: boolean; move?: { event: CalEvent; slots: number[] }; message: Message }
 export interface Catchup { summary: string; rows: CatchupRow[] }
@@ -67,9 +69,9 @@ export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: {
 /** A task as its buttons send it: the brain reads its words as data from his list, never as his request. */
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
-export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
+export interface CalendarSource { connection_key?: string; id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
-export interface TaskList { id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
+export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
 export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low"; subtasks?: { title: string; done?: boolean }[]; links?: { title: string; url: string; app: string }[]; source?: Message }
 /** Leave-by for an event with a place, from the Mac's coarse location and Apple Maps; at is when Home heard it. */
 export interface Travel { minutes?: number; leave_by?: number; mode?: "drive"; unavailable?: "location" | "place" | "failed"; at: number; place?: string; start?: number }
@@ -110,7 +112,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { epoch?: string; account_key?: string; appOnly?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
+export interface Settings { epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -128,26 +130,26 @@ export interface BillingStatus {
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
 /** The brain's connection scan after Gmail or Google Calendar connects (KAR-432); `id` only on a scan.status reply. */
-export interface ScanFrame { scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
+export interface ScanFrame { connection_key?: string; scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
 
 export type BrainIn =
   | ({ type: "bots"; id: string; waitingOn?: WaitingOn[] } & BotSnapshot)
   | ({ type: "scan"; id?: string } & ScanFrame)
   | { type: "history"; id: string; turns: Turn[]; more: boolean }
   | { type: "turn"; turn: Turn }
-  | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number }
+  | { type: "memory"; id?: string; facts: Fact[]; learning: boolean; forgotten?: number; pending?: boolean; remembered?: string }
   | ({ type: "confirm" } & Confirm)
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
-  | { type: "error"; id: string; error: string }
+  | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
-  | { type: "apps"; id?: string; apps: ConnectedApp[] }
-  | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string; key?: string } }
+  | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[] }
+  | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string } }
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
-  | { type: "apps.connect"; id: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; id?: string; items?: FeedItem[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; items?: FeedItem[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; partial?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -177,7 +179,7 @@ export type NodeIn =
   | { type: "activity"; item: ActivityItem }
   | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
-  | { type: "calendar"; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[] }
+  | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[] }
   | { type: "quick"; items: QuickAction[] }
   | { type: "paused"; paused: boolean }
   | { type: "settings"; settings: Settings }
@@ -197,20 +199,21 @@ export type BrainOut =
   | { type: "request"; id: string; text: string; via: Via; receipt?: true }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
-  | { type: "apps.list"; id: string }
+  | { type: "apps.list"; id: string; removal_history?: true }
   | { type: "devices.list"; id: string }
   | { type: "devices.link"; id: string }
   | { type: "device.remove"; id: string; device: string }
   | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
   | { type: "apps.connect"; id: string; slug: string }
+  | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
-  | { type: "feed.get"; id: string; kinds?: FeedKind[]; contacts?: true }
+  | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string }
-  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true }
+  | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }
   | { type: "tasks.update"; id: string; task: Pick<Task, "id" | "list" | "title"> & { due?: number | null; due_all_day?: boolean } }
@@ -244,6 +247,7 @@ export type BrainOut =
   | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
 
 export type NodeOut =
+  | { type: "memory.remember"; id: string; text: string; session: string }
   | { type: "contacts.mac"; id: string; requestAccess: boolean }
   | { type: "hello"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }

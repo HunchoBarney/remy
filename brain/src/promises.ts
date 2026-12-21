@@ -95,11 +95,13 @@ export class Promises {
   }
 
   /** The feed's "promised" items in `app`; messages not read yet are read within the day's allowance, newest first. */
-  async items(app: string, run: Execute, extract: Extract, timeZone: string, cache: (key: string, find: () => Promise<string>) => Promise<string>, scope = ""): Promise<Kept[]> {
+  async items(app: string, run: Execute, extract: Extract, timeZone: string, cache: (key: string, find: () => Promise<string>) => Promise<string>, scope = "",
+    allowed: () => boolean = () => true): Promise<Kept[]> {
     const source = SAID[app];
     if (!source) return [];
     const now = this.now();
     const said = (await source(run, now, cache)).sort((a, b) => b.at - a.at);
+    if (!allowed()) return [];
     const keys = said.map((one) => scope + one.id);
     const known = new Map(keys.length ? this.sql.exec("SELECT message, found FROM feed_promises WHERE message IN (" + keys.map(() => "?").join(",") + ")", ...keys).toArray()
       .map((row) => [String(row.message), String(row.found)]) : []);
@@ -120,6 +122,7 @@ export class Promises {
         console.error(JSON.stringify({ event: "feed_promises_failed", app, error: error instanceof Error ? error.name : "error" }));
         return undefined;
       });
+      if (!allowed()) return [];
       if (!found) break;
       this.sql.exec("DELETE FROM feed_promises WHERE at < ?", now - 2 * LOOK_BACK_DAYS * DAY);
       for (const [n, one] of batch.entries()) {

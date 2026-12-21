@@ -172,8 +172,9 @@ test("a Gmail unlink retires the in-flight inventory and notifies both Macs even
   await f.send({ type: "apps.disconnect", slug: "gmail" });
   await f.finish();
   inventory.resolve();
-  const { gmail } = await pending;
-  assert.equal(gmail[0].allowed?.(), false);
+  const read = await pending.catch((error: Error) => error);
+  if (read instanceof Error) assert.match(read.message, /connection changed/i);
+  else assert.equal(read.gmail[0].allowed?.(), false);
   for (const frames of [f.sent, other]) {
     assert.ok(frames.some((m: any) => m.type === "apps" && m.removed?.slug === "gmail" && !m.apps));
   }
@@ -204,9 +205,37 @@ test("unlinking Gmail does not retire a connected Outlook mailbox from the refre
   Object.assign(f.home, {
     apps: async () => ({ disconnect: async () => {}, list: async () => [] }),
     outlookMailEnabled: () => true,
-    outlookSources: async () => [{ app: "outlook" }],
+    outlookAccounts: async () => [{ key: "outlook-key", status: "connected" }],
   });
   await f.send({ type: "apps.disconnect", slug: "gmail", id: "unlink" });
   await f.finish();
-  assert.deepEqual(f.sent.at(-1), { type: "apps", id: "unlink", apps: [{ slug: "outlook", name: "Outlook", status: "connected" }] });
+  const reply = f.sent.at(-1);
+  assert.equal(reply.id, "unlink");
+  assert.deepEqual(reply.apps.map(({ slug, status }: { slug: string; status: string }) => ({ slug, status })), [{ slug: "outlook", status: "connected" }]);
+});
+
+test("removing one Gmail account forgets only its tracked threads and names its mailbox to specialist-capable Homes", async () => {
+  const f = fixture();
+  const plain: unknown[] = [];
+  f.sockets.push({ ...f.ws, deserializeAttachment: () => ({ ...f.attachment, conn: "plain", bots: false }), send: (data: string) => plain.push(JSON.parse(data)) });
+  const inside = f.home as unknown as {
+    followups: BotFollowups;
+    connectionRemoved(slug: string, account: string): Promise<void>;
+    retiredMailbox(home: string, slug: string, account: string): Promise<void>;
+  };
+  const hash = async (id: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)))]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const source = async (account: string) => ({ app: "gmail" as const, account, key: await hash(account), allowed: () => true });
+  const [gone, kept] = await Promise.all([source("removed-account"), source("kept-account")]);
+  const waiting = (mailbox: typeof gone): Kept => ({
+    id: `gmail:${mailbox.key}:one`, app: "gmail", kind: "waiting", from: { name: "Help Desk", handle: "support@example.test" }, title: "Login issue",
+    snippet: "Can you check why I still can't sign in?", at: Date.UTC(2026, 7, 22), ref: { message: "one", thread: "case" }, gmailAccount: mailbox.account,
+  } as Kept);
+  assert.equal(inside.followups.track(waiting(gone), [gone, kept]), true);
+  assert.equal(inside.followups.track(waiting(kept), [gone, kept]), true);
+  await inside.connectionRemoved("gmail", gone.account);
+  await inside.retiredMailbox("test", "gmail", gone.account);
+  assert.deepEqual(inside.followups.list([gone, kept]).map((row) => row.item), [waiting(kept).id]);
+  assert.deepEqual(f.sent, [{ type: "apps", removed: { slug: "gmail", mailKey: gone.key } }]);
+  assert.deepEqual(plain, []);
 });

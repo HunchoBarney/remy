@@ -456,7 +456,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.exportLogs = { [weak self] in self?.diagnostics.exportLogs() }
         home.signOut = { [weak self] in await self?.signOut() ?? .failed }
         home.held = { [weak self] in self?.held ?? false }
-        home.remove = { Uninstaller.remove() }
+        home.remove = { [weak self] in self?.home.window.closeBeforeRemoval(Uninstaller.remove) }
     }
 
     private func restoreAccount() {
@@ -828,6 +828,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        home.window.shouldTerminate(sender)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if appOnly { return }
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
@@ -895,7 +899,9 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Recalibrate shows only while eyes are on and the camera is allowed and there.
     private func showEyesMenu() { recalibrateItem.isHidden = !(eyes.enabled && GazeCamera.status == "allowed") }
-    @objc private func removeRemy() { Uninstaller.confirmAndRemove() }
+    @objc private func removeRemy() {
+        if Uninstaller.confirmRemoval() { home.window.closeBeforeRemoval(Uninstaller.remove) }
+    }
 
     /// The local kill switch: stops the run, the microphone and the brain link, whatever the cloud says.
     @objc private func togglePause() {

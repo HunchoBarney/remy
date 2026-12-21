@@ -22,7 +22,7 @@ const mail = (key: string, wait?: Promise<void>): MailSource => ({
   },
 });
 const inbox = (feed: Feed, sources: MailSource[]) =>
-  feed.get(["gmail"], sources[0].run, undefined, "UTC", true, undefined, sources, undefined, true);
+  feed.get(["gmail"], sources[0].run, undefined, "UTC", true, undefined, sources, undefined, false, true);
 
 test("a disconnected provider's late Gmail feed and expanded scan cannot publish, persist or create follow-ups", async () => {
   const sql = memorySql();
@@ -32,7 +32,7 @@ test("a disconnected provider's late Gmail feed and expanded scan cannot publish
   const sources = [mail("a", slow.promise)];
   const get = inbox(feed, sources);
   const scan = feed.scanMail(sources, undefined, true);
-  feed.invalidate("gmail");
+  feed.disconnect("gmail");
   tracker.disconnect("gmail");
   slow.resolve();
   const result = await get;

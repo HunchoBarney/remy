@@ -1,11 +1,13 @@
 import { expect, it } from "vitest"
 import { RemyClient } from "./client"
-import type { Inbound, Outbound } from "./types"
+import type { ConnectedApp, Inbound, Outbound } from "./types"
 
-const gmail = { slug: "gmail", name: "Gmail", status: "connected" } as const
-const outlook = { ...gmail, slug: "outlook", name: "Outlook" }
+const gmail: ConnectedApp = { slug: "gmail", name: "Gmail", status: "connected", account: "First", accounts: [
+  { key: "connection-0", account: "First", status: "connected" }, { key: "connection-1", account: "Remaining", status: "connected" },
+] }
+const outlook: ConnectedApp = { slug: "outlook", name: "Outlook", status: "connected" }
 const rows = ["gmail", "gmail", "outlook"].map((app, i) => ({
-  id: `${app}:${"abc"[i].repeat(64)}:message`, app, at: 1, title: `Subject ${i}`,
+  id: `${app}:${"abc"[i].repeat(64)}:message`, connection_key: `connection-${i}`, app, at: 1, title: `Subject ${i}`,
   name: `Contact ${i}`, handle: `sender${i}@example.test`, kind: "waiting" as const,
 }))
 const threads = rows.map(({ id, title, at }) => ({ id: `case-${id}`, title, item: id, at, detail: title }))
@@ -59,9 +61,10 @@ it("drops disconnected subjects and contacts before a failed refresh, including 
 it("retires just one Gmail mailbox and blocks delayed rows for it, including after a failed refresh", () => {
   const { push, client, feed, visible } = setup()
   client.refreshFeed()
-  const removed = { slug: "gmail", mailKey: "a".repeat(64) }
-  const changed = { type: "apps" as const, apps: [{ ...gmail, account: "Remaining" }, outlook], removed }
-  push(changed)
+  push({ type: "apps", removed: { slug: "gmail", mailKey: "a".repeat(64) } })
+  visible(1)
+  const remaining = { ...gmail, account: "Remaining", accounts: [gmail.accounts![1]] }
+  push({ type: "apps", apps: [remaining, outlook], removed: { slug: "gmail", key: "connection-0" } })
   visible(1)
   push(feed())
   visible(1)

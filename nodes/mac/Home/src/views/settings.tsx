@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import NumberFlow from "@number-flow/react"
-import { ArrowRight, CalendarDays, Camera, Check, Hand, ListChecks, MapPin, Mic, PersonStanding, ScreenShare, WifiOff, Workflow, type LucideIcon } from "lucide-react"
+import { ArrowRight, CalendarDays, Camera, Check, Hand, ListChecks, MapPin, Mic, PersonStanding, ScreenShare, Workflow, type LucideIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/button"
@@ -12,6 +12,7 @@ import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser } from "@/components/app-browser"
+import { AppConnections } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
 import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
@@ -270,32 +271,14 @@ function Permissions() {
 
 function Apps() {
   const client = useClient()
-  const { apps, mutes, loaded, connection } = useRemyState()
+  const { apps, mutes, connection } = useRemyState()
   const [adding, setAdding] = useState(false)
   return (
     <>
       <Group title="Connected apps">
-        {!loaded.apps && [0, 1].map((i) => <div key={i} className="flex items-center gap-3 px-3.5 py-3"><Skeleton className="size-6 rounded-md" /><Skeleton className="h-3 w-40" /></div>)}
-        {loaded.apps && apps.length === 0 && (connection === "offline" ? (
-          <div className="flex items-start gap-2 px-3.5 py-4 text-[12.5px] text-muted-foreground"><WifiOff className="mt-0.5 size-3.5 shrink-0" /> Your apps show here again when Remy reconnects.</div>
-        ) : (
-          <div className="px-3.5 py-4">
-            <p className="text-[13px] font-medium">No apps yet</p>
-            <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">Connect Gmail, Slack or Notion and Remy can read what's new and do things there for you.</p>
-          </div>
-        ))}
-        {apps.map((a) => (
-          <Row key={a.slug} label={a.name} hint={a.status === "connected" ? a.account : a.error ?? "Signed out"}>
-            <span className="-order-1"><AppLogo src={a.logo} name={a.name} className="size-6" /></span>
-            {a.status === "connected" ? (
-              <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "apps.disconnect", slug: a.slug }, "settings")}>Disconnect</Button>
-            ) : (
-              <Button size="xs" variant="pill" className="shrink-0 rounded-full px-2.5" onClick={() => client.send({ type: "apps.connect", slug: a.slug }, "settings")}>Reconnect</Button>
-            )}
-          </Row>
-        ))}
+        <AppConnections />
         <div className="px-3.5 py-2.5">
-          <Button size="sm" variant="pill" className="rounded-full px-3" onClick={() => setAdding(true)}>Add an app…</Button>
+          <Button size="sm" variant="pill" className="rounded-full px-3" disabled={connection !== "online"} onClick={() => setAdding(true)}>Add an app…</Button>
         </div>
       </Group>
       <AppBrowser open={adding} onOpenChange={setAdding} />
@@ -363,8 +346,8 @@ function Privacy({ go }: { go?: (view: View) => void }) {
         </Row>
       </Group>
       <Group title="This Mac">
-        <Row label="Remove Remy from this Mac" hint="Quits Remy and deletes it and its settings from this Mac. Your home, memory and apps stay in your account.">
-          <Confirm label="Remove…" title="Remove Remy from this Mac?" text="Remy quits and deletes itself and its settings from this Mac. Your home, memory and connected apps stay in your account." action="Remove Remy" onConfirm={() => client.send({ type: "remy.remove" }, "settings")} />
+        <Row label="Remove Remy from this Mac" hint="Removes the app and its settings. Your notes stay on this Mac.">
+          <Confirm label="Remove…" title="Remove Remy from this Mac?" text="Remy quits and moves to the Trash. Its settings, saved sign-in tokens and logs are deleted. Your notes, including trashed notes and saved versions, stay on this Mac. Your home, memory and connected apps stay in your account." action="Remove Remy" onConfirm={() => client.send({ type: "remy.remove" }, "settings")} />
         </Row>
       </Group>
     </>
@@ -606,7 +589,7 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
-          {!settings ? (
+          {current === "apps" ? <Apps /> : !settings ? (
             <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
             <>
@@ -614,7 +597,6 @@ export function SettingsView({ go, section }: { go?: (view: View) => void; secti
               {current === "plan" && <Plan />}
               {current === "voice" && <Voice />}
               {current === "permissions" && <Permissions />}
-              {current === "apps" && <Apps />}
               {current === "devices" && <Devices go={go} />}
               {current === "privacy" && <Privacy go={go} />}
               {current === "general" && <General />}

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Removes Remy and everything it keeps on this Mac:
+# Removes Remy and its settings from this Mac, but keeps local notes:
 #   - Open at Login (SMAppService) and Remy's Keychain items, through the
 #     app's own `--remove-remy` mode (it created them, so no prompt), which
 #     also moves the app to the Trash;
@@ -84,28 +84,33 @@ if [ "$assume_yes" != 1 ]; then
     echo "This removes Remy from this Mac: its settings, saved sign-in tokens, logs"
     echo "and Open at Login.${app:+ The app ($app) moves to the Trash.}"
     echo "It can't be undone."
+    echo "Your notes, including trashed notes and saved versions, stay on this Mac."
     read -r -p "Remove Remy? [y/N] " answer
     case "$answer" in y|Y|yes|YES) ;; *) echo "Nothing removed."; exit 1 ;; esac
 fi
 
 pid_alive() { kill -0 "$1" 2>/dev/null; }
+cancel_removal() {
+    echo "remove-remy: Remy hasn't quit; removal canceled. Save your notes and quit Remy first." >&2
+    exit 1
+}
 
 if [ -n "$after_quit" ]; then
     # The app asked for this and is quitting; its teardown may still write
     # preferences, so wait for the process to be gone.
     for _ in $(seq 120); do pid_alive "$after_quit" || break; sleep 0.5; done
-    if pid_alive "$after_quit"; then kill -TERM "$after_quit"; sleep 2; fi
+    if pid_alive "$after_quit"; then cancel_removal; fi
 else
     running=$(lsappinfo info -only pid -app "$BUNDLE_ID" 2>/dev/null | sed -n 's/.*"pid"=\([0-9]*\).*/\1/p')
     if [ -n "$running" ]; then
         echo "Quitting Remy…"
-        osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+        osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || cancel_removal
         for _ in $(seq 60); do pid_alive "$running" || break; sleep 0.5; done
-        if pid_alive "$running"; then kill -TERM "$running" 2>/dev/null || true; sleep 2; fi
+        if pid_alive "$running"; then cancel_removal; fi
     fi
     if [ -n "$app" ]; then
         # Login item, Keychain items and the move to the Trash.
-        "$app/Contents/MacOS/Remy" --remove-remy || echo "remove-remy: the app could not finish its part (see above)" >&2
+        "$app/Contents/MacOS/Remy" --remove-remy || exit 1
     else
         echo "Remy's app wasn't found, so Open at Login can't be switched off from here."
         echo "If it's still listed, remove it in System Settings → General → Login Items."

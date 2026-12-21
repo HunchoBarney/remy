@@ -55,7 +55,7 @@ export class ContactDirectory {
     if (next) this.active = new Set(next.filter(app => app.status === "connected").map(app => app.slug))
     for (const app of previous) {
       if (!next || app.status !== "connected" || (removed?.mailKey && removed.slug === app.slug)) continue
-      if (!next.some(a => a.slug === app.slug && a.status === "connected" && a.account === app.account)) retire(app.slug)
+      if (!next.some(a => a.slug === app.slug && a.status === "connected" && (a.accounts && app.accounts ? true : a.account === app.account))) retire(app.slug)
     }
     if (this.state.work) this.set({ work: this.state.work.filter(row => this.visible(row.id, row.app)) })
   }

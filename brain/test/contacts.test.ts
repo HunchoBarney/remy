@@ -24,7 +24,7 @@ test("Home gets people and recent subjects only from active, visible cached work
   cache("items:github", [{ id: "github:1", title: "Review layout", kind: "review", app: "github", at: now - 1, from: { name: "Alex", id: "alex-dev" } }]);
   feed.hide("gmail:current:2");
   sql.exec("INSERT INTO feed_muted (app, sender, name) VALUES (?, ?, ?)", "gmail", "muted@example.test", "Muted");
-  const load = (contacts: boolean) => feed.get(["gmail", "github"], read, undefined, "UTC", true, undefined, [source], undefined, contacts);
+  const load = (contacts: boolean) => feed.get(["gmail", "github"], read, undefined, "UTC", true, undefined, [source], undefined, false, contacts);
   assert.equal((await load(false)).contacts, undefined);
   assert.deepEqual((await load(true)).contacts, [
     { name: "Alex", handle: from.handle, app: "gmail", title: "Next steps", at: now, id: mail.id },

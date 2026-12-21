@@ -131,6 +131,8 @@ enum HomeHarness {
                     if attempt == 1 {
                         brain.disconnect(message: "Offline")
                         window.close()
+                        for _ in 0..<70 where window.webView != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                        guard window.webView == nil else { exit(12) }
                         open()
                         connect()
                     }

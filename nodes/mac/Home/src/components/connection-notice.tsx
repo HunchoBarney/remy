@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { WifiOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
+import { Skeleton } from "@/components/ui/skeleton"
 import { AppLogo } from "@/components/app-logo"
 import { InlineError } from "@/components/inline-error"
 import type { ConnectedApp } from "@/bridge/types"
@@ -11,21 +13,38 @@ import { useClient, useRemyState } from "@/state"
 
 const reveal = { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: { duration: 0.22, ease: [0.23, 1, 0.32, 1] }, className: "overflow-hidden" } as const
 
-/** One connection that stopped: an app that stopped working, or one of its accounts while another still works. */
-export interface Stopped { app: ConnectedApp; account?: string; stopped_at?: number }
+interface Connection { app: ConnectedApp; account?: string; stopped_at?: number; status: ConnectedApp["status"]; key?: string; id: string; number?: number; ambiguous?: boolean; removal?: "unconfirmed" }
+export type Stopped = Connection
 
-/** Every connection that needs a reconnect, from the apps list. */
-export function stoppedConnections(apps: ConnectedApp[]): Stopped[] {
-  return apps.flatMap((app): Stopped[] => app.status !== "connected"
-    ? [{ app, account: app.lost?.[0]?.account, stopped_at: app.stopped_at ?? app.lost?.[0]?.stopped_at }]
-    : (app.lost ?? []).map((lost) => ({ app, account: lost.account, stopped_at: lost.stopped_at })))
+const accountLabel = (account?: string) => account?.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase() ?? ""
+
+function connections(app: ConnectedApp): Connection[] {
+  const legacyId = (index: number) => `legacy:${app.slug}:${index}`
+  if (app.accounts) return app.accounts.map((row, i, all) => {
+    const name = accountLabel(row.account)
+    const duplicate = all.some((other, j) => i !== j && (other.key === row.key || accountLabel(other.account) === name))
+    const ambiguous = duplicate || (all.length > 1 && !name)
+    return { app, ...row, ambiguous, number: duplicate ? i + 1 : undefined, id: row.key || legacyId(i) }
+  })
+  const lost = (app.lost ?? []).map((row, i): Connection => ({ ...row, app, id: legacyId(i), status: app.status === "error" ? "error" : "needs_auth", stopped_at: row.stopped_at ?? app.stopped_at }))
+  if (app.status !== "connected" && lost.length) return lost
+  return [{ app, id: legacyId(-1), account: app.account, status: app.status, stopped_at: app.stopped_at }, ...lost]
 }
 
-const label = (s: Stopped) => (s.account ? `${s.app.name} (${s.account})` : s.app.name)
+export function stoppedConnections(apps: ConnectedApp[], hidden: string[] = []): Stopped[] {
+  return apps.flatMap(connections).filter(({ app, status, account, id, removal }) => {
+    if (status === "connected" || hidden.includes(id) || removal) return false
+    const replaced = account && app.accounts?.some((other) => other.status === "connected" && other.account === account)
+    return !replaced || app.lost?.some((lost) => lost.account === account)
+  })
+}
+
+const accountName = (row: Connection) => [row.account, row.number && `Connection ${row.number}`].filter(Boolean).join(" · ")
+const label = (row: Connection) => accountName(row) ? `${row.app.name} (${accountName(row)})` : row.app.name
 
 /** "Gmail stopped at 9:08": when the provider ended it, or what happened when that isn't known. */
 export function stopped(s: Stopped, now = currentTime()): string {
-  if (s.stopped_at === undefined) return s.app.status === "error" ? `${label(s)}'s connection failed` : `${label(s)} signed Remy out`
+  if (s.stopped_at === undefined) return s.status === "error" ? `${label(s)}'s connection failed` : `${label(s)} signed Remy out`
   const day = dayLabel(s.stopped_at, now)
   const when = day === "Today" ? `at ${clock(s.stopped_at)}` : day === "Yesterday" ? `yesterday at ${clock(s.stopped_at)}` : `on ${day}`
   return `${label(s)} stopped ${when}`
@@ -59,39 +78,109 @@ export function retrying(at: number | null, now = Date.now()): string {
   return seconds > 0 ? `Retrying in ${seconds} s` : "Retrying now…"
 }
 
-/** The one place Home asks for a reconnect: every app that stopped working, each with its Reconnect. */
-export function BrokenApps() {
+const removalIdentity = (row: Connection) => JSON.stringify([row.app.slug, row.app.name, row.key, row.account, row.status])
+
+function RemoveConnection({ row, disabled, removing }: { row: Connection; disabled: boolean; removing: boolean }) {
   const client = useClient()
-  const { apps, errors, connection } = useRemyState()
-  const broken = connection === "offline" ? [] : stoppedConnections(apps)
-  const connect = (slug: string) => client.send({ type: "apps.connect", slug }, `connect-${slug}`)
+  const submitted = useRef(false)
+  const trigger = <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={disabled || row.ambiguous || !!row.removal} aria-label={`Remove ${label(row)}`}>{removing ? "Removing…" : "Remove"}</Button>
+  if (row.ambiguous || row.removal) return trigger
+  const remove = () => {
+    if (disabled || !row.key || submitted.current) return
+    const app = client.state.apps.find(a => a.slug === row.app.slug)
+    const current = app && connections(app).find(other => other.key === row.key)
+    if (!current || current.ambiguous || removalIdentity(current) !== removalIdentity(row)) return
+    submitted.current = true
+    client.removeAccount(row.app.slug, row.key)
+  }
   return (
-    <AnimatePresence initial={false}>
-      {broken.length > 0 && (
-        <motion.div {...reveal}>
-          <section aria-label="Apps that stopped working" role="status" className="mx-5 mb-2 rounded-xl bg-muted px-3.5 py-2.5 text-[12.5px]">
-            <div className="flex items-center gap-3">
-              {broken.length === 1 ? <AppLogo src={broken[0].app.logo} name={broken[0].app.name} className="size-4 shrink-0" /> : <span className="flex shrink-0 -space-x-1">{broken.slice(0, 3).map((b, i) => <AppLogo key={i} src={b.app.logo} name={b.app.name} className="size-4 ring-2 ring-muted" />)}</span>}
-              <p className="min-w-0 flex-1">
-                <span className="font-medium">{brokenTitle(broken)}.</span>{" "}
-                <span className="text-muted-foreground">Remy can't read or act in {broken.length === 1 ? label(broken[0]) : "them"} until you reconnect.</span>
-              </p>
-              {broken.length === 1 && <Button size="xs" variant="outline" className="shrink-0 rounded-full" onClick={() => connect(broken[0].app.slug)}>Reconnect</Button>}
+    <AlertDialog onOpenChange={(open) => { if (open) submitted.current = false }}>
+      <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
+      <AlertDialogContent size="sm" className="max-h-[90vh] overflow-y-auto">
+        <AlertDialogHeader className="min-w-0 wrap-anywhere">
+          <AlertDialogTitle>Remove this connection?</AlertDialogTitle>
+          <AlertDialogDescription>Disconnect only {label(row)} from Remy. This won’t delete your account.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={disabled} onClick={remove}>Remove</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function ConnectionRow({ row, notice = false }: { row: Connection; notice?: boolean }) {
+  const client = useClient()
+  const { errors, connection, stale, removing, connectingApps, checks } = useRemyState()
+  const { app, status, key } = row
+  const pending = !!key && removing.includes(key)
+  const disabled = removing.length > 0 || connection !== "online" || stale.apps !== undefined || !!errors["load-apps"]
+  const phase = connectingApps[app.slug]?.phase
+  const signingIn = phase === "opening" || phase === "browser"
+  const target = `connect-${app.slug}`
+  const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : status === "connected" ? "Connected" : status === "error" ? "Connection failed" : "Signed out"
+  const check = checks?.find(c => c.slug === app.slug && c.key === key && c.channel === (app.slug === "googlecalendar" ? "calendar" : "feed"))
+  const last = check?.last_success
+  const read = status === "connected" && !row.removal && check && [check.status === "failed" ? "Check failed" : check.status === "partial" ? "Check incomplete" : null,
+    last && `Last checked ${new Date(last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`].filter(Boolean).join(" · ")
+  return (
+    <div className="px-3.5 py-2.5 wrap-anywhere">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-[1_1_150px] items-center gap-2.5">
+          <AppLogo src={app.logo} name={app.name} className={notice ? "size-4 shrink-0" : "size-6 shrink-0"} />
+          {notice ? <p className="min-w-0 font-medium">{stopped(row)}</p> : (
+            <div className="min-w-0">
+              <p className="text-[13px]">{app.name}</p>
+              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{[accountName(row), description, read, (!key || row.ambiguous) && "Removal unavailable"].filter(Boolean).join(" · ")}</p>
             </div>
-            {broken.length > 1 && (
-              <div className="mt-2 flex flex-wrap gap-1.5 pl-7">
-                {[...new Map(broken.map((b) => [b.app.slug, b.app])).values()].map((a) => (
-                  <Button key={a.slug} size="xs" variant="outline" className="gap-1.5 rounded-full pl-1.5" onClick={() => connect(a.slug)}>
-                    <AppLogo src={a.logo} name={a.name} className="size-3.5" /> Reconnect {a.name}
-                  </Button>
-                ))}
-              </div>
-            )}
-            {[...new Set(broken.map((b) => b.app.slug))].map((slug) => <InlineError key={slug} message={errors[`connect-${slug}`]} onDismiss={() => client.clearError(`connect-${slug}`)} />)}
-          </section>
-        </motion.div>
+          )}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          {status !== "connected" && !row.removal && (
+            <Button size="xs" variant={notice ? "outline" : "pill"} className="rounded-full px-2.5" disabled={disabled || signingIn} aria-label={`Reconnect ${label(row)}`} onClick={() => client.send({ type: "apps.connect", slug: app.slug }, target)}>Reconnect</Button>
+          )}
+          {key && !(notice && row.ambiguous) && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={pending} />}
+          {notice && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" aria-label={`Hide ${label(row)} notice`} disabled={pending} onClick={() => client.hideNotice(row.id)}>Hide</Button>}
+        </div>
+      </div>
+      {key && <InlineError message={errors[`remove-${key}`]} onDismiss={() => client.clearError(`remove-${key}`)} />}
+      {status !== "connected" && <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />}
+    </div>
+  )
+}
+
+export function AppConnections() {
+  const client = useClient()
+  const { apps, loaded, errors, connection, stale } = useRemyState()
+  const rows = apps.flatMap(connections)
+  const failure = errors["load-apps"]
+  return (
+    <>
+      {connection === "offline" ? (
+        <div className="flex items-center gap-2 px-3.5 py-3 text-[12.5px] text-muted-foreground"><WifiOff className="size-3.5 shrink-0" /> Offline</div>
+      ) : failure ? (
+        <div className="px-3.5 pb-2.5 wrap-anywhere"><InlineError message={failure} onRetry={() => client.loadApps()} /></div>
+      ) : !loaded.apps || stale.apps !== undefined ? (
+        rows.length ? <p role="status" className="px-3.5 py-3 text-small text-muted-foreground">Checking connections…</p> :
+          [0, 1].map((i) => <div key={i} className="flex items-center gap-3 px-3.5 py-3"><Skeleton className="size-6 rounded-md" /><Skeleton className="h-3 w-40" /></div>)
+      ) : !rows.length && (
+        <p className="px-3.5 py-4 text-[13px] font-medium">No apps yet</p>
       )}
-    </AnimatePresence>
+      {rows.map((row) => <ConnectionRow key={row.id} row={row} />)}
+    </>
+  )
+}
+
+export function BrokenApps() {
+  const { apps, connection, hiddenNotices, stale, errors } = useRemyState()
+  if (connection !== "online" || stale.apps !== undefined || errors["load-apps"]) return null
+  const broken = stoppedConnections(apps, hiddenNotices)
+  if (!broken.length) return null
+  return (
+    <section aria-label="Apps that stopped working" role="status" className="mx-5 mb-2 max-h-[28vh] divide-y overflow-y-auto rounded-xl bg-muted text-[12.5px]">
+      {broken.map((row) => <ConnectionRow key={row.id} row={row} notice />)}
+    </section>
   )
 }
 

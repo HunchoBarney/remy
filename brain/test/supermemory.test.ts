@@ -71,6 +71,82 @@ test("his existing facts move to Supermemory once, in the home's namespace, on t
     [["fact-1", "His sister is Priya.", "instant"], ["fact-2", "He likes his coffee black.", "instant"]]);
 });
 
+test("note excerpts stay out of Supermemory across sync, edits, duplicate saves and forgetting", async () => {
+  const { calls, local, memory, settle } = fake();
+  await local.remember("Ordinary saved note", "note");
+  const excerpt = await local.remember("Selected blue tiles", "note", [], { fromNote: true });
+  const store = memory();
+  await store.list("", 10);
+  const edited = await store.remember("Selected green tiles", "note", [excerpt.id]);
+  await store.remember("selected GREEN tiles", "note");
+  const reopened = memory();
+  assert.match(await reopened.context("tiles"), /Selected green tiles/);
+  const items = await reopened.list("tiles", 10);
+  assert.equal(items[0].fromNote, true);
+  assert.equal(items[0].source, "saved");
+  assert.ok(items.some((item) => item.source === "learned" && !item.fromNote));
+  await reopened.forget([edited.id]);
+  await settle();
+  assert.deepEqual(calls.filter((call) => call.method === "POST" && call.path.endsWith("/document")).map((call) => call.body.content), ["Ordinary saved note"]);
+  assert.doesNotMatch(JSON.stringify(calls), /selected/i);
+});
+
+test("a synced fact later saved from a note still has what Supermemory learned from it forgotten", async () => {
+  const { calls, local, memory, settle } = fake();
+  const fact = await local.remember("He likes green tea.", "preference");
+  const store = memory();
+  await store.context("hi");
+  await settle();
+  const excerpt = await local.remember("He likes green tea.", "note", [], { fromNote: true });
+  assert.equal(excerpt.id, fact.id);
+  await store.forget([fact.id]);
+  await settle();
+  assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ ids: [`fact-${fact.id}`] }]);
+});
+
+test("conversation learning skips quotes of marked facts but still learns unrelated replies", async () => {
+  const { calls, local, memory, settle, tick } = fake();
+  await local.remember("Blue tiles on Fridays.", "note", [], { fromNote: true });
+  await local.remember("東京駅", "note", [], { fromNote: true });
+  await local.remember("🪴", "note", [], { fromNote: true });
+  await local.remember("Green tiles on Mondays.", "note");
+  const store = memory();
+  assert.match(await store.context("tiles"), /Blue tiles on Fridays/);
+  const replies = [
+    "user: which tiles?\nassistant: You saved “Blue tiles on Fridays.”",
+    "user: remind me\nassistant: BLUE  tiles\non Fridays!",
+    "user: remind me\nassistant: `Blue tiles on Fridays.`",
+    "user: which station?\nassistant: 東京駅",
+    "user: what icon?\nassistant: 🪴",
+    "user: Blue tiles on Fridays.\nassistant: Yes.",
+  ];
+  for (const exchange of replies) {
+    tick(1);
+    assert.equal(store.learn(exchange, "UTC"), undefined);
+  }
+  const ordinary = "user: which tiles on Mondays?\nassistant: Green tiles on Mondays.";
+  tick(1);
+  assert.ok(store.learn(ordinary, "UTC"));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.body?.metadata?.source === "conversation").map((c) => c.body.content), [ordinary]);
+  assert.deepEqual(local.sql.exec("SELECT text FROM supermemory_exchanges").toArray().map((row) => row.text), [ordinary]);
+});
+
+test("learning checks edited note provenance after reopening, not just matching words or role labels", async () => {
+  const { calls, local, memory, settle } = fake();
+  const old = await local.remember("Old selection", "note", [], { fromNote: true });
+  const edited = await memory().remember("Café on Alder", "note", [old.id]);
+  await local.remember("assistant", "note", [], { fromNote: true });
+  await local.remember("art", "note", [], { fromNote: true });
+  const store = memory();
+  assert.equal(store.learn("user: where?\nassistant: Cafe\u0301 on Alder", "UTC"), undefined);
+  assert.equal(store.learn("user: save that\nassistant: Saved.", "UTC", [edited.id]), undefined);
+  const ordinary = "user: start a timer\nassistant: Started.";
+  assert.ok(store.learn(ordinary, "UTC"));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => c.body.content), [ordinary]);
+});
+
 test("the opted-in passport country stays in local travel memory, not Supermemory or general agent context", async () => {
   const { calls, local, memory, settle } = fake();
   const passport = await local.remember("Passport country for travel: CA", "person");
@@ -119,17 +195,14 @@ test("a slow or failing Supermemory leaves the local facts, inside the time limi
   }
 });
 
-test("forget by id drops the fact's document and what Supermemory learned of it; forget everything drops the namespace", async () => {
+test("forget by id drops the fact's document, which takes what Supermemory learned of it; forget everything drops the namespace", async () => {
   const { calls, memory, settle } = fake();
   const store = memory();
   const fact = await store.remember("His sister is Priya.", "person");
   await settle();
   await store.forget([fact.id]);
   await settle();
-  assert.deepEqual(calls.slice(-2), [
-    { method: "DELETE", path: "/ns/remy:owner/document", body: { ids: ["fact-1"] } },
-    { method: "DELETE", path: "/ns/remy:owner/memories/semantic", body: { query: "His sister is Priya.", dryRun: false } },
-  ]);
+  assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/ns/remy:owner/document", body: { ids: ["fact-1"] } });
   await store.forget("all");
   await settle();
   assert.deepEqual(calls.at(-1), { method: "DELETE", path: "/ns/remy:owner", body: undefined });
@@ -401,4 +474,16 @@ test("forgetting a saved fact drops the listed learned texts too, though its exc
   store.unlearn([exchange!]);
   await settle();
   assert.deepEqual(local.sql.exec("SELECT id FROM supermemory_listed").toArray(), []);
+});
+
+test("forgetting one fact never forgets by meaning, so what Supermemory learned of a similar kept fact stays", async () => {
+  const { calls, local, memory, settle } = fake();
+  const store = memory();
+  const coffee = await local.remember("Coffee", "preference");
+  await local.remember("Coffee with oat milk at the office", "preference");
+  await store.context("sync");
+  await settle();
+  await store.forget([coffee.id]);
+  await settle();
+  assert.deepEqual(calls.filter((call) => call.method === "DELETE").map((call) => [call.path, call.body]), [["/ns/remy:owner/document", { ids: [`fact-${coffee.id}`] }]]);
 });

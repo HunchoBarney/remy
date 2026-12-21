@@ -1,6 +1,7 @@
 import { Suspense } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
+import { issues } from "@/bridge/connections"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
@@ -17,21 +18,26 @@ type Tracked = { id: string; title: string; detail: string; at: number; item?: s
 
 function Checks() {
   const client = useClient()
-  const { apps, errors, partial, connection, stale } = useRemyState()
+  const state = useRemyState()
+  const { apps, errors, partial, connection, stale } = state
   if (connection !== "online") return null
+  const missed = [...issues(state).values()]
   const checks = [
-    { key: "calendar", name: "Calendar", retry: () => client.refreshCalendar() },
+    { key: "calendar", name: "Calendar", retry: () => client.refreshCalendar(true) },
     { key: "tasks", name: "Tasks", retry: () => client.refreshTasks() },
     { key: "apps", name: "Connected apps", retry: () => client.loadApps() },
-    { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed() },
+    { key: "feed", name: partial.length ? partial.map(slug => apps.find(a => a.slug === slug)?.name ?? slug).join(", ") : "Inbox", retry: () => client.refreshFeed(false, true) },
   ] as const
   return checks.map(({ key, name, retry }) => {
-    if (!errors[`load-${key}`] && !(key === "feed" && partial.length)) return null
+    const found = missed.filter(read => read.channel === key)
+    const failed = errors[`load-${key}`] || (key === "feed" && partial.length)
+    if (!failed && !found.length) return null
     const at = stale[key]
-    if (at !== undefined && !(key === "feed" && partial.length)) return null
+    if (at !== undefined && (errors[`load-${key}`] || !found.length) && !(key === "feed" && partial.length)) return null
+    const status = found.some(read => read.status === "failed") ? "Couldn’t check" : found.some(read => read.status === "partial") ? "Check incomplete" : "Not checked"
     return (
       <div key={key} role="status" className="flex items-center justify-between gap-2 px-3 text-small">
-        <span className="min-w-0 wrap-anywhere">Couldn’t check {name}{at !== undefined && <span className="text-muted-foreground"> · Last updated {ago(at)}</span>}</span>
+        <span className="min-w-0 wrap-anywhere">{failed ? `Couldn’t check ${name}` : `${found.map(read => read.label).join(", ")} · ${status}`}{at !== undefined && <span className="text-muted-foreground"> · Last updated {ago(at)}</span>}</span>
         <Button size="xs" variant="ghost" aria-label={`Retry ${key}`} onClick={retry}><RotateCw /> Retry</Button>
       </div>
     )

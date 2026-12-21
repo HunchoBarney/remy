@@ -1,0 +1,235 @@
+// @vitest-environment happy-dom
+import { act, cloneElement, type ReactElement } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { RemyClient, type RemyState } from "@/bridge/client"
+import type { ConnectedApp } from "@/bridge/types"
+import { RemyProvider } from "@/state"
+import { AppConnections, BrokenApps, stoppedConnections } from "./connection-notice"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+
+const personal = { key: "14a558e1", status: "connected" as const, account: "personal@example.test" }
+const work = { key: "b4aab3cb", status: "needs_auth" as const, account: "work@example.test" }
+const other = { key: "c7310771", status: "error" as const, account: "community@example.test" }
+const app = { slug: "gmail", name: "Gmail", status: "connected" as const, accounts: [personal, work, other] }
+const settings = <AppConnections />
+const buttons = (text: string, root: ParentNode = document) => [...root.querySelectorAll("button")].filter((b) => b.textContent === text)
+const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
+const click = (button: HTMLButtonElement) => act(() => button.click())
+
+let unmount: () => void
+afterEach(() => unmount?.())
+
+function mount(node: ReactElement, state: Partial<RemyState> = {}) {
+  const send = vi.fn()
+  const removeAccount = vi.fn()
+  const hideNotice = vi.fn()
+  const client = new RemyClient({ send, subscribe: () => () => {} })
+  Object.assign(client, { removeAccount, hideNotice })
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  const update = (patch: Partial<RemyState>) => {
+    client.state = { ...client.state, ...patch }
+    act(() => root.render(<RemyProvider client={client}>{cloneElement(node)}</RemyProvider>))
+  }
+  update({
+    connection: "online", loaded: { ...client.state.loaded, apps: true },
+    settings: {} as RemyState["settings"], apps: [app], removing: [], hiddenNotices: [], connectingApps: {}, checks: [],
+    ...state,
+  })
+  return { el, send, update, removeAccount, hideNotice, client }
+}
+
+describe("Managing one connection", () => {
+  it("shows an unconfirmed removal without offering Remove or Reconnect again", () => {
+    const pending = { ...personal, removal: "unconfirmed" as const }
+    const { el } = mount(settings, { apps: [{ ...app, accounts: [pending, { ...work, status: "connected" as const }] }] })
+    expect(el.textContent).toMatch(/personal@example\.test.*Removal not confirmed/)
+    expect(buttons("Remove", el).find(b => b.getAttribute("aria-label")?.includes("personal"))?.disabled).toBe(true)
+    expect(buttons("Reconnect", el)).toHaveLength(0)
+    expect(buttons("Remove", el).find(b => b.getAttribute("aria-label")?.includes("work"))?.disabled).toBe(false)
+  })
+
+  it("allows a lone Outlook connection but not an unlabeled choice among grants", () => {
+    const first = { key: personal.key, status: personal.status }
+    const outlook = { slug: "outlook", name: "Outlook", status: personal.status, accounts: [first] }
+    const { el, update, removeAccount } = mount(settings, { apps: [outlook] })
+    click(buttons("Remove", el)[0])
+    expect(dialog()?.textContent).toContain("Outlook")
+    const confirm = buttons("Remove", dialog()!)[0]
+    update({ apps: [{ ...outlook, accounts: [first, { ...first, key: work.key }] }] })
+    expect(dialog()).toBeNull()
+    click(confirm)
+    expect(buttons("Remove", el).filter(button => !button.disabled)).toHaveLength(0)
+    expect(removeAccount).not.toHaveBeenCalled()
+    update({ apps: [outlook] })
+    click(buttons("Remove", el)[0])
+    click(buttons("Remove", dialog()!)[0])
+    expect(removeAccount.mock.calls).toEqual([["outlook", first.key]])
+  })
+
+  it("only enables the unique named account, regardless of status or position", () => {
+    const apps = [{ ...app, accounts: [work, personal, { ...other, account: work.account }] }]
+    const { el, update, removeAccount } = mount(settings, { apps })
+    const enabled = buttons("Remove", el).filter(button => !button.disabled)
+    expect(enabled.map(button => button.getAttribute("aria-label"))).toEqual([`Remove Gmail (${personal.account})`])
+    update({ apps: [{ ...app, accounts: [work, { ...other, account: ` ${work.account.toUpperCase()} ` }, { ...personal, account: "  " }] }] })
+    expect(buttons("Remove", el).filter(button => !button.disabled)).toHaveLength(0)
+    expect(removeAccount).not.toHaveBeenCalled()
+  })
+
+  it("keeps Hide but not Remove on ambiguous notices, even after hiding a sibling", () => {
+    const apps = [{ ...app, accounts: [work, { ...other, account: work.account }] }]
+    const { el, update, hideNotice } = mount(<BrokenApps />, { apps })
+    expect(buttons("Remove", el)).toHaveLength(0)
+    click(buttons("Hide", el)[0])
+    expect(hideNotice.mock.calls).toEqual([[work.key]])
+    update({ hiddenNotices: [work.key] })
+    expect(buttons("Hide", el)).toHaveLength(1)
+    expect(buttons("Remove", el)).toHaveLength(0)
+  })
+
+  it("rechecks identity at confirmation even before a refreshed inventory renders", () => {
+    const { el, client, removeAccount } = mount(settings)
+    click(buttons("Remove", el)[0])
+    client.state = { ...client.state, apps: [{ ...app, accounts: [{ ...personal, account: "replacement@example.test" }] }] }
+    click(buttons("Remove", dialog()!)[0])
+    expect(removeAccount).not.toHaveBeenCalled()
+  })
+
+  it("asks about exactly the selected account, starts on Cancel and allows Escape", () => {
+    const { el, removeAccount, send } = mount(settings)
+    expect(buttons("Remove", el)).toHaveLength(3)
+    expect(buttons("Reconnect", el)).toHaveLength(2)
+    click(buttons("Remove", el)[1])
+    expect(dialog()?.textContent).toContain(work.account)
+    expect(dialog()?.textContent).toContain("Gmail")
+    expect(dialog()?.textContent).not.toContain(personal.account)
+    expect(document.activeElement).toBe(buttons("Cancel")[0])
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+    expect(dialog()).toBeNull()
+    expect(removeAccount).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "apps.disconnect" }))
+  })
+
+  it("sends one confirmed key even on a double click and keeps a pending row until inventory changes", () => {
+    const { el, update, removeAccount } = mount(<BrokenApps />)
+    expect(buttons("Remove", el)).toHaveLength(2)
+    click(buttons("Remove", el)[0])
+    const confirm = buttons("Remove", dialog()!)[0]
+    act(() => { confirm.click(); confirm.click() })
+    expect(removeAccount.mock.calls).toEqual([["gmail", work.key]])
+    update({ removing: [work.key] })
+    expect(buttons("Removing…", el)[0].disabled).toBe(true)
+    expect(el.textContent).toContain(work.account)
+    update({ removing: [], errors: { [`remove-${work.key}`]: "Removal not confirmed." } })
+    expect(el.textContent).toContain("Removal not confirmed.")
+    update({ apps: [{ ...app, accounts: [personal, other] }] })
+    expect(el.textContent).not.toContain(work.account)
+    expect(el.textContent).toContain(other.account)
+  })
+
+  it("does not retarget an open confirmation to a refreshed sibling or act on an offline inventory", () => {
+    const { el, update, removeAccount } = mount(settings)
+    click(buttons("Remove", el)[0])
+    expect(dialog()?.textContent).toContain(personal.account)
+    update({ apps: [{ ...app, accounts: [work, other] }] })
+    expect(dialog()).toBeNull()
+    click(buttons("Remove", el)[0])
+    update({ connection: "offline" })
+    expect(buttons("Remove").every((button) => button.disabled)).toBe(true)
+    expect(removeAccount).not.toHaveBeenCalled()
+  })
+
+  it("only removes an active account after confirmation, not while the saved inventory is stale", () => {
+    const { el, update, removeAccount } = mount(settings, { stale: { apps: 42 } })
+    expect(buttons("Remove", el)[0].disabled).toBe(true)
+    update({ stale: {} })
+    click(buttons("Remove", el)[0])
+    click(buttons("Cancel", dialog()!)[0])
+    expect(removeAccount).not.toHaveBeenCalled()
+    click(buttons("Remove", el)[0])
+    click(buttons("Remove", dialog()!)[0])
+    expect(removeAccount.mock.calls).toEqual([["gmail", personal.key]])
+  })
+
+  it("hides only the chosen key, not a same-label sibling or its Settings row", () => {
+    const same = { ...other, account: work.account }
+    const apps = [{ ...app, accounts: [personal, work, same] }]
+    const { el, update, hideNotice } = mount(<BrokenApps />, { apps })
+    expect(buttons("Hide", el)).toHaveLength(2)
+    click(buttons("Hide", el)[0])
+    expect(hideNotice.mock.calls).toEqual([[work.key]])
+    update({ hiddenNotices: [work.key] })
+    expect(buttons("Hide", el)).toHaveLength(1)
+    expect(stoppedConnections(apps, [work.key]).map((row) => row.key)).toEqual([other.key])
+    unmount()
+    const list = mount(settings, { apps, hiddenNotices: [work.key] })
+    expect(buttons("Remove", list.el)).toHaveLength(3)
+  })
+
+  it("never revives a deleted or reconnected account from legacy lost data", () => {
+    const stale = { ...app, lost: [{ account: work.account }] }
+    expect(stoppedConnections([{ ...stale, accounts: [personal] }])).toEqual([])
+    expect(stoppedConnections([{ ...stale, accounts: [{ ...work, status: "connected" }] }])).toEqual([])
+    expect(stoppedConnections([{ ...stale, accounts: [] }])).toEqual([])
+  })
+
+  it("keeps superseded connections manageable but doesn't warn about a named account that works again", () => {
+    const active = { ...personal, account: work.account }
+    const apps = [{ ...app, accounts: [active, work, other], lost: [{ account: other.account }] }]
+    expect(stoppedConnections(apps).map((row) => row.key)).toEqual([other.key])
+    const { el } = mount(settings, { apps })
+    expect(buttons("Remove", el)).toHaveLength(3)
+    expect(buttons("Remove", el)[0].getAttribute("aria-label")).not.toBe(buttons("Remove", el)[1].getAttribute("aria-label"))
+  })
+
+  it("never offers a slug-wide disconnect for legacy inventory", () => {
+    const apps: ConnectedApp[] = [
+      { name: "Gmail", slug: "gmail", status: "connected", account: personal.account },
+      { name: "Discord", slug: "discord", status: "needs_auth" },
+    ]
+    const { el, send } = mount(settings, { apps })
+    expect(buttons("Disconnect", el)).toHaveLength(0)
+    expect(buttons("Remove", el)).toHaveLength(0)
+    click(buttons("Reconnect", el)[0])
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "apps.connect", slug: "discord" }))
+  })
+
+  it("lets an older server's notice be hidden for this session without passing an account label", () => {
+    const apps: ConnectedApp[] = [{ name: "Gmail", slug: "gmail", status: "connected", lost: [work, other].map(({ account }) => ({ account })) }]
+    const { el, hideNotice } = mount(<BrokenApps />, { apps })
+    expect(buttons("Remove", el)).toHaveLength(0)
+    click(buttons("Hide", el)[0])
+    const id = hideNotice.mock.calls[0][0]
+    expect(id).not.toContain(work.account)
+    expect(stoppedConnections(apps, [id]).map((row) => row.account)).toEqual([other.account])
+  })
+
+  it("won't reopen sign-in while waiting for the browser or warn while offline", () => {
+    const attempt = { id: "request", started: Date.now() }
+    const { el, update } = mount(<BrokenApps />, { connectingApps: { gmail: { ...attempt, phase: "opening" } } })
+    expect(buttons("Reconnect", el)[0].disabled).toBe(true)
+    update({ connectingApps: { gmail: { ...attempt, phase: "browser" } } })
+    expect(buttons("Reconnect", el)[0].disabled).toBe(true)
+    update({ connectingApps: { gmail: { ...attempt, phase: "unverified" } } })
+    expect(buttons("Reconnect", el)[0].disabled).toBe(false)
+    update({ connection: "offline" })
+    expect(el.textContent).toBe("")
+  })
+
+  it("retries a failed cold inventory rather than showing skeletons or an empty list", () => {
+    const { el, send } = mount(settings, {
+      apps: [], loaded: { apps: false } as RemyState["loaded"], settings: null, errors: { "load-apps": "Couldn't load accounts." },
+    })
+    expect(el.textContent).toContain("Couldn't load accounts.")
+    expect(el.textContent).not.toContain("No apps yet")
+    expect(el.querySelector('[data-slot="skeleton"]')).toBeNull()
+    click(buttons("Retry", el)[0])
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "apps.list" }))
+  })
+})

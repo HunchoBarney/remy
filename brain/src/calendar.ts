@@ -1,6 +1,6 @@
-import type { AccountRoute, ActivityItem, AppAction } from "./apps.ts";
+import { type AccountRoute, type ActivityItem, type AppAction, connectionKey } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarEvents, googleEventId, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -10,7 +10,7 @@ import type { Sql } from "./memory.ts";
  */
 
 /** One calendar the window can show. `id` is "remy" or "<app>:<native id>" or an account-scoped Google Calendar id. */
-export interface CalendarSource { id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean }
+export interface CalendarSource { id: string; name: string; source: string; account?: string; connection_key?: string; color: string; writable: boolean; shown: boolean }
 
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. `prep` is the last email thread with its guests, for today's next few meetings. */
 export interface CalEvent {
@@ -188,18 +188,7 @@ export function instant(value: unknown, timeZone: string): number {
   return at;
 }
 
-export function googleCalendarPage(value: unknown) {
-  type Page = { items?: unknown[]; nextPageToken?: unknown; next_page_token?: unknown };
-  const rows = googleCalendarEvents(value);
-  const page = value as Page & { response_data?: Page };
-  const raw = page.items ?? page.response_data?.items;
-  const cursors = [page.nextPageToken, page.next_page_token, page.response_data?.nextPageToken, page.response_data?.next_page_token]
-    .filter((token) => token != null && token !== "");
-  const tokens = new Set(cursors.filter((token): token is string => typeof token === "string" && !!token.trim()));
-  const malformed = raw?.length !== rows.length || rows.some(({ id }) => typeof id !== "string" || !id.trim())
-    || cursors.some((token) => typeof token !== "string" || !token.trim()) || tokens.size > 1;
-  return { rows, cursor: tokens.size === 1 ? [...tokens][0] : undefined, malformed };
-}
+export { googleCalendarPage };
 
 export type CalendarInviteEvidence = { time?: { start: number; end: number }; response?: "pending" | "closed" };
 
@@ -243,16 +232,33 @@ export const native = (id: string) => id.slice(id.indexOf(":") + 1);
 export class PlanCache {
   /** Bumped by every drop, so a read that started before it doesn't put back what was dropped. */
   private generation = 0;
+  private readonly refreshing = new Map<string, Promise<unknown>>();
 
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
   }
 
-  async read<T>(key: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void): Promise<T> {
-    const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
-    if (row && this.now() - Number(row.at) < ttl) return JSON.parse(String(row.value)) as T;
+  guard(): () => void {
     const started = this.generation;
-    const value = await find();
+    return () => {
+      if (started !== this.generation) throw new Refusal("Your apps changed. Refresh and try again.");
+    };
+  }
+
+  async read<T>(key: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+    const pending = this.refreshing.get(key);
+    if (pending) return pending as Promise<T>;
+    const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
+    if (row && this.now() - Number(row.at) < ttl) {
+      const cached = JSON.parse(String(row.value)) as T;
+      if (!refresh?.(cached)) return cached;
+    }
+    const started = this.generation;
+    const work = find();
+    if (refresh) this.refreshing.set(key, work);
+    let value: T;
+    try { value = await work; }
+    finally { if (this.refreshing.get(key) === work) this.refreshing.delete(key); }
     if (started !== this.generation) return value;
     this.sql.exec("DELETE FROM plan_cache WHERE at < ? AND substr(key, 1, 3) != 'me:'", this.now() - FEED_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO plan_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
@@ -272,12 +278,16 @@ export class PlanCache {
 
   drop(prefix: string): void {
     this.generation++;
+    this.refreshing.clear();
     this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
   }
 }
 
 /** A calendar as an app lists it; `default` marks the one it adds to unless told otherwise. */
 type Listed = Omit<CalendarSource, "shown"> & { default?: boolean };
+type CalendarRead = { checked_at?: number; incomplete?: boolean; error?: unknown };
+type CalendarPage<T> = CalendarRead & { rows: T[] };
+type CachedPage<T> = CalendarPage<T> | T[];
 
 function calendarPage(data: any, items: unknown, limit: number, incomplete?: () => void) {
   const rows = list(items);
@@ -293,7 +303,7 @@ function calendarPage(data: any, items: unknown, limit: number, incomplete?: () 
 export const CALENDAR_APPS: Record<string, {
   name: string;
   calendars(run: Execute, incomplete?: () => void): Promise<Listed[]>;
-  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void): Promise<Omit<CalEvent, "calendar">[]>;
+  events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void, checkToday?: boolean): Promise<Omit<CalEvent, "calendar">[]>;
   create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
   update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before?: CalEvent): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
@@ -312,11 +322,12 @@ export const CALENDAR_APPS: Record<string, {
         writable: calendar.accessRole === "owner" || calendar.accessRole === "writer", ...(calendar.primary ? { default: true } : {}),
       }));
     },
-    async events(run, calendar, from, to, timeZone, evidence, incomplete) {
+    async events(run, calendar, from, to, timeZone, evidence, incomplete, checkToday) {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
         calendarId: calendar, timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: true, orderBy: "startTime", maxResults: EVENT_PAGE_SIZE,
       }) as any;
-      const page = incomplete ? undefined : googleCalendarPage(data);
+      const page = !checkToday || evidence ? googleCalendarPage(data) : undefined;
+      if (page?.malformed || page?.cursor) incomplete?.();
       if (page) evidence?.(page);
       const rows = page?.rows ?? calendarPage(data, data?.items ?? data?.response_data?.items, EVENT_PAGE_SIZE, incomplete);
       return rows.filter((event) => event.status !== "cancelled").map((event) => ({
@@ -466,14 +477,24 @@ export class Calendar {
     sql.exec("CREATE TABLE IF NOT EXISTS calendar_prep (event TEXT NOT NULL, day TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (event, day))");
   }
 
+  private async page<T>(key: string, read: (partial: () => void) => Promise<T[]>, retry: boolean, onSaved?: () => void, checkToday = false): Promise<CalendarPage<T>> {
+    const page = await this.cache.read<CachedPage<T>>(key, async () => {
+      let incomplete = false;
+      const rows = await read(() => { incomplete = true; });
+      return { rows, incomplete, checked_at: this.now() };
+    }, checkToday ? 0 : FEED_CACHE_MS, onSaved, checkToday ? undefined : (cached) => retry && !Array.isArray(cached) && cached.incomplete === true);
+    return Array.isArray(page) ? { rows: page } : page;
+  }
+
   /** Remy's own calendar and every calendar of `apps` (the connected ones), each with whether the window shows it. `strict` fails when an app can't be read instead of leaving it out. */
-  async calendars(apps: string[], run?: Execute, strict = false, google?: GoogleCalendarRoute, incomplete?: Set<string>): Promise<(CalendarSource & { default?: boolean })[]> {
+  async calendars(apps: string[], run?: Execute, strict = false, google?: GoogleCalendarRoute, reads?: Map<string, CalendarRead>, retry = false, checkToday = false): Promise<(CalendarSource & { default?: boolean })[]> {
+    const current = this.cache.guard();
     const read = run ? apps.filter((app) => CALENDAR_APPS[app]) : [];
     const found = await Promise.all(read.map((app) => {
       const route = app === "googlecalendar" ? google : undefined;
-      const load = () => CALENDAR_APPS[app].calendars(route?.run ?? run!, incomplete && (() => incomplete.add(app)));
-      return (incomplete ? load() : this.cache.read(`${calendarKey(app, route)}:calendars`, load))
-        .then((calendars) => {
+      return this.page(`${calendarKey(app, route)}:calendars${checkToday ? ":today" : ""}`, (partial) => CALENDAR_APPS[app].calendars(route?.run ?? run!, partial), retry, undefined, checkToday)
+        .then(({ rows: calendars, ...check }) => {
+          reads?.set(app, check);
           if (!route) return calendars;
           const primary = calendars.filter((calendar) => calendar.default);
           return calendars.map(({ default: _, ...calendar }, index) => ({
@@ -482,11 +503,13 @@ export class Calendar {
           }));
         })
         .catch((error) => {
-          if (strict || error instanceof Refusal) throw error;
+          if (error instanceof Refusal || (strict && !reads)) throw error;
+          reads?.set(app, { error, checked_at: this.now() });
           console.error(JSON.stringify({ event: "calendars_failed", app, error: error instanceof Error ? error.name : "error" }));
           return [] as Listed[];
         });
     }));
+    current();
     const shown = new Map(this.sql.exec("SELECT id, shown FROM calendar_shown").toArray().map((row) => [String(row.id), Number(row.shown) === 1]));
     const own: Listed = { id: REMY, name: "Remy", source: REMY, color: REMY_COLOR, writable: true };
     return [own, ...found.flat()].map((calendar) => {
@@ -499,61 +522,74 @@ export class Calendar {
   /** The calendars, and the events between `from` and `to` on the shown ones. */
   async get(apps: string[], run: Execute | undefined, from: number, to: number, timeZone: string, strict = false, google?: GoogleCalendarRoute,
     primaryRead?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void,
-    checkToday = false): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; incomplete?: string[] }> {
+    checkToday = false, retry = false): Promise<{ calendars: CalendarSource[]; events: CalEvent[]; checks?: ReadCheck[]; incomplete?: string[] }> {
     if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Refusal("Choose the days to show.");
     const end = Math.min(to, from + MAX_RANGE);
-    const incomplete = checkToday ? new Set<string>() : undefined;
-    const calendars = await this.calendars(apps, run, strict, google, incomplete);
-    if (incomplete) {
-      for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some((calendar) => calendar.source === app)) incomplete.add(app);
-      if (end < to) for (const calendar of calendars) if (calendar.shown) incomplete.add(calendar.source);
-    }
-    const read = calendars.filter((calendar) => calendar.shown && calendar.source !== REMY)
-      .filter((calendar, i, shown) => {
-        if (shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS) return true;
-        incomplete?.add(calendar.source);
-        return false;
-      });
-    const events = await Promise.all(read.map((calendar) => {
+    const current = this.cache.guard();
+    const lists = new Map<string, CalendarRead>();
+    const calendars = await this.calendars(apps, run, strict, google, lists, retry, checkToday);
+    current();
+    const shown = calendars.filter((calendar) => calendar.shown && calendar.source !== REMY);
+    const read = shown
+      .filter((calendar, i, shown) => shown.slice(0, i).filter((other) => other.source === calendar.source).length < MAX_CALENDARS);
+    const results = await Promise.all(read.map((calendar) => {
       const route = calendar.source === "googlecalendar" ? google : undefined;
-      return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, incomplete)
-        .then((found) => {
-          if (incomplete && found.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end) || event.end <= event.start)) incomplete.add(calendar.source);
+      return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
+        .then(({ rows: found, ...check }) => {
           const events = found.map(({ attendees, ...event }) => ({
             ...event, calendar: calendar.id,
             ...(route?.writable !== false && attendees ? { attendees: attendees.map((attendee) =>
               calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee) } : {}),
           }));
-          return events;
+          return { events, check };
         }, (error) => {
-          if (strict || error instanceof Refusal) throw error;
-          incomplete?.add(calendar.source);
           console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));
-          return [] as CalEvent[];
+          const check: CalendarRead = error instanceof Refusal ? { error } : { error, checked_at: this.now() };
+          return { events: [] as CalEvent[], check };
         });
     }));
+    const key = google && lists.has("googlecalendar") ? await connectionKey("googlecalendar", google.account.id) : undefined;
+    current();
+    const checks: ReadCheck[] = [];
+    for (const [slug, list] of lists) {
+      const pages = results.flatMap(({ check }, i) => read[i].source === slug ? [check] : []);
+      const failures = pages.filter((page) => "error" in page);
+      const failed = "error" in list || (pages.length > 0 && failures.length === pages.length && failures.every((page) => page.checked_at !== undefined));
+      const incomplete = list.incomplete || failures.length || pages.some((page) => page.incomplete)
+        || shown.filter((calendar) => calendar.source === slug).length > pages.length || end < to;
+      const times = [list, ...pages].flatMap((page) => page.checked_at === undefined ? [] : [page.checked_at]);
+      if (!times.length) continue;
+      const checked_at = Math.max(...times);
+      const status = failed ? "failed" : incomplete || times.length !== pages.length + 1 ? "partial" : "ok";
+      checks.push({ slug, ...(slug === "googlecalendar" && key ? { key } : {}), status, checked_at,
+        ...(status === "ok" ? { last_success: checked_at } : {}) });
+    }
+    const failure = [...lists.values(), ...results.map(({ check }) => check)].find((check) => "error" in check && (strict || check.error instanceof Refusal));
+    if (failure) throw new ReadFailure(failure.error, checks);
     const own = calendars.find((calendar) => calendar.id === REMY)?.shown ? this.own(from, end) : [];
-    const all = [...own, ...events.flat()].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
+    const all = [...own, ...results.flatMap(({ events }) => events)].filter((event) => Number.isFinite(event.start) && event.end > from && event.start < end).sort((a, b) => a.start - b.start);
     console.log(JSON.stringify({ event: "calendar_read", calendars: calendars.length, events: all.length, apps: [...new Set(read.map((calendar) => calendar.source))] }));
     const prep = run && apps.includes("gmail") ? await this.prep(all, run, timeZone) : new Map<string, Related[]>();
-    return { calendars: calendars.map(({ default: _, ...calendar }) => calendar),
-      ...(incomplete ? { incomplete: [...incomplete].map((app) => app === REMY ? "Remy" : CALENDAR_APPS[app].name).sort() } : {}),
+    current();
+    const incomplete = new Set(checks.filter(check => check.status !== "ok").map(check => CALENDAR_APPS[check.slug].name));
+    for (const app of apps) if (CALENDAR_APPS[app] && !calendars.some(c => c.source === app)) incomplete.add(CALENDAR_APPS[app].name);
+    if (end < to && calendars.some(c => c.shown && c.source === REMY)) incomplete.add("Remy");
+    return { ...(checkToday ? { incomplete: [...incomplete].sort() } : {}), ...(checks.length ? { checks } : {}), calendars: calendars.map(({ default: _, ...calendar }) =>
+      calendar.source === "googlecalendar" && key ? { ...calendar, connection_key: key } : calendar),
       events: all.map(({ guests: _, ...event }) => (prep.get(event.id)?.length ? { ...event, prep: prep.get(event.id) } : event)) };
   }
 
   private async readEvents(calendar: CalendarSource & { default?: boolean }, run: Execute, from: number, to: number,
     timeZone: string, google?: GoogleCalendarRoute,
-    onFresh?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void, incomplete?: Set<string>) {
+    onFresh?: (events: ReadonlyMap<string, CalendarInviteEvidence>, from: number, to: number, complete: boolean) => void, retry = false, checkToday = false) {
     const scope = google ? googleScope(google) : "";
     const id = google ? calendar.id.slice(scope.length) : native(calendar.id);
     let page: ReturnType<typeof googleCalendarPage> | undefined;
-    const load = async () => {
-      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone,
-        onFresh ? (read) => { page = read; } : undefined, incomplete && (() => incomplete.add(calendar.source)));
+    return this.page(`${eventKey(calendar.source, google)}${id}:${checkToday ? `today:${from}` : `${from}:${to}`}`, async (partial) => {
+      const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, partial, checkToday);
+      if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end) || (checkToday && event.end <= event.start))) partial();
       return google ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
-    };
-    if (incomplete) return this.cache.read(`${eventKey(calendar.source, google)}${id}:today:${from}`, load, 0);
-    return this.cache.read(`${eventKey(calendar.source, google)}${id}:${from}:${to}`, load, FEED_CACHE_MS, () => {
+    }, retry, () => {
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
       for (const row of page.rows) {
@@ -561,7 +597,7 @@ export class Calendar {
         evidence.set(row.id, evidence.has(row.id) ? {} : googleInviteEvidence(row, timeZone, calendar.account));
       }
       onFresh(evidence, from, to, !page.malformed && !page.cursor);
-    });
+    }, checkToday);
   }
 
   async cachePrimaryInvite(google: GoogleCalendarRoute, id: string, from: number, to: number, timeZone: string): Promise<void> {
@@ -572,6 +608,7 @@ export class Calendar {
 
   /** For today's next PREP_EVENTS meetings with guests, the last Gmail thread with any of them: one search per meeting, kept for the day. */
   private async prep(events: CalEvent[], run: Execute, timeZone: string): Promise<Map<string, Related[]>> {
+    const current = this.cache.guard();
     const now = this.now();
     const today = localDay(now, timeZone);
     const guests = (event: CalEvent) => (event.attendees ?? []).filter((attendee) => !attendee.you && attendee.email).map((attendee) => attendee.email!.replace(/[^\w.+@-]/g, "")).filter(Boolean);
@@ -585,12 +622,14 @@ export class Calendar {
       try {
         const query = guests(event).slice(0, 10).map((email) => `from:${email} OR to:${email}`).join(" OR ");
         const message = list((await run("GMAIL_FETCH_EMAILS", { query, max_results: 1, include_payload: false, verbose: false }) as any)?.messages)[0];
+        current();
         const at = time(message?.messageTimestamp, 0);
         const found: Related[] = message?.threadId ? [{ kind: "thread", app: "gmail", title: text(message.subject, 200) ?? "(no subject)", ...(at ? { at } : {}),
           url: `https://mail.google.com/mail/u/0/#all/${message.threadId}` }] : [];
         this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify(found));
         return [event.id, found];
       } catch (error) {
+        current();
         this.sql.exec("INSERT OR REPLACE INTO calendar_prep (event, day, value) VALUES (?, ?, ?)", event.id, today, JSON.stringify({ failed: now }));
         console.error(JSON.stringify({ event: "calendar_prep_failed", error: error instanceof Error ? error.name : "error" }));
         return [event.id, []];
@@ -604,7 +643,8 @@ export class Calendar {
   }
 
   private cachedEvent(id: string, prefix: string, calendar?: string): { cached: CalEvent; calendar: string } | undefined {
-    for (const [key, events] of this.cache.entries<CalEvent[]>(prefix)) {
+    for (const [key, page] of this.cache.entries<CachedPage<CalEvent>>(prefix)) {
+      const events = Array.isArray(page) ? page : page.rows;
       const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
       if (calendar !== undefined && source !== calendar) continue;
       const cached = events.find((event) => event.id === id);
@@ -711,7 +751,7 @@ export class Calendar {
     const execute = route?.run ?? run!;
     let partial = false;
     const there = byRemy || strict ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + (claim ? 1000 : 1), timeZone,
-      undefined, claim && (() => { partial = true; })).catch(() => {
+      undefined, claim && (() => { partial = true; }), Boolean(claim)).catch(() => {
       if (strict) throw new Refusal("Remy couldn't check that calendar for a copy, so it didn't add this.");
       return [];
     }) : [];
@@ -816,9 +856,22 @@ export class Calendar {
   }
 
   /** Forgets one app's cached reads, or every app's, and the prep threads when Gmail may have changed. */
-  invalidate(app?: string): void {
+  invalidate(app?: string, accountHash?: string): void {
+    if (app === "googlecalendar" && accountHash) {
+      this.cache.drop(`cal:googlecalendar:${accountHash}:`);
+      this.cache.drop(`cal:googlecalendar:view:${accountHash}:`);
+      this.cache.drop("cal:googlecalendar:calendars");
+      this.cache.drop("cal:googlecalendar:events:");
+      const prefix = `googlecalendar:${accountHash}:`;
+      this.sql.exec("DELETE FROM calendar_shown WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
+      for (const scope of [prefix, `${GOOGLE_VIEW}${accountHash}:`]) {
+        this.sql.exec("DELETE FROM calendar_prep WHERE substr(event, 1, ?) = ?", scope.length, scope);
+      }
+      return;
+    }
     this.cache.drop(app ? `cal:${app}:` : "cal:");
     if (!app || app === "gmail") this.sql.exec("DELETE FROM calendar_prep");
+    else if (app === "outlook" || app === "googlecalendar") this.sql.exec("DELETE FROM calendar_prep WHERE event LIKE ?", `${app}:%`);
   }
 
   private async writable(calendar: string, apps: string[], run?: Execute, google?: GoogleCalendarRoute): Promise<CalendarSource & { default?: boolean }> {
