@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery } from "../core-contract.ts";
 import type { Work } from "./work.ts";
 
-const id = z.string().min(1).max(80);
+/** A request's or result's id is its run's and the runner's key for it. */
+const id = z.string().min(1).max(120);
 const line = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}]+$/u);
 const words = z.string().trim().min(1).max(32_000);
 const expect = z.number().int().nonnegative().optional();
@@ -50,7 +51,7 @@ const project = z.strictObject({
   repos: z.array(z.strictObject({ repo, default_branch: line(200).optional() })).max(50).optional(),
   folders: z.array(z.strictObject({ runner: id, folder: line(200), name: line(200), repo: repo.optional() })).max(50).optional(),
 });
-const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
+const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, runner: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
 /** Every field optional, and null to clear it. */
 const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
   z.strictObject(Object.fromEntries(Object.entries(shape.shape).map(([key, field]) => [key, (field as z.ZodType).nullable().optional()])));
@@ -58,7 +59,7 @@ const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
 const command = z.union([
   z.discriminatedUnion("op", [
     z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
-      base: line(200).optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
+      base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
     z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
     z.strictObject({ op: z.literal("thread.delete"), thread: id }),
     z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
@@ -97,7 +98,7 @@ export const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("core.get"), id, query }),
   z.object({ type: z.literal("core.change"), id, key: z.string().min(8).max(80), command: command as unknown as z.ZodType<CoreCommand> }),
   z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8) }),
-]) satisfies z.ZodType<CoreInbound>;
+]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
 export interface Outcome { made?: string; unconfirmed?: string[] }
@@ -108,16 +109,17 @@ export function apply(work: Work, command: CoreCommand): Outcome {
       const made = work.createThread(command).id;
       if (command.text !== undefined) {
         work.say(made, command.text, "me");
-        work.startRun(made, { title: command.text, runner: command.runner });
+        work.startRun(made, { text: command.text });
       }
       return { made };
     }
     case "thread.update": return { made: work.updateThread(command.thread, command.set, command.expect).id };
     case "thread.delete": work.deleteThread(command.thread); return {};
     case "thread.send": {
-      const going = command.queue ? undefined : work.activeRuns(command.thread).find((run) => !run.stopping);
+      const going = command.queue ? undefined : work.taker(command.thread);
       work.say(command.thread, command.text, "me", going);
-      if (!going) work.startRun(command.thread, { title: command.text });
+      if (going) work.steer(going, command.text);
+      else work.startRun(command.thread, { text: command.text });
       return { made: command.thread };
     }
     case "run.stop": {

@@ -1,0 +1,141 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { ArrowUp, CircleDot, Folder, GitBranch, Square, X } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import type { About, Agent, Thread, Work } from "@/work/model"
+import { useRun, useStore, useWork } from "@/work/store"
+import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
+
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string }
+/** Unsent words by where they were typed, so moving around never loses them. */
+const kept = new Map<string, Kept>()
+export const keepDraft = (key: string, draft: Kept) => { kept.set(key, draft) }
+
+const codeWords = /\b(fix|bug|refactor|implement|build|code|branch|pull request|pr|tests?|repo|merge|ship|component|endpoint|crash)\b/i
+/** The project these words are probably about: one he names, or his main one when it reads like code. */
+export function guessProject(text: string, work: Work) {
+  const lower = text.toLowerCase()
+  const named = work.projects.find((p) => new RegExp("(^|[^a-z0-9-])" + p.name.toLowerCase().replace(/[^a-z0-9]/g, "\\$&") + "(?![a-z0-9-])").test(lower) && (p.name.toLowerCase() !== "remy" || codeWords.test(text)))
+  return named ?? (codeWords.test(text) && /\b(the|this|my) (app|repo|code|build|tests?)\b/i.test(text) ? work.projects[0] : undefined)
+}
+/** Who takes it when he hasn't chosen: the bot that lives in that project, or Remy. */
+export const taker = (work: Work, project?: string): Agent | undefined =>
+  (project && work.agents.find((a) => a.kind === "code" && a.project === project && !a.paused)) || work.agents.find((a) => a.id === "remy")
+
+/** The one composer. It starts a question, an email or a coding task, and carries on a conversation. */
+export function Ask({ place, thread, agent: given, project: home, about, autoFocus, quiet, placeholder, running, onStop, onStarted }: {
+  place: string; thread?: string; agent?: string; project?: string; about?: About; autoFocus?: boolean; quiet?: boolean; placeholder?: string
+  running?: boolean; onStop?: () => void; onStarted?: (thread: Pick<Thread, "id" | "project">) => void
+}) {
+  const work = useWork()
+  const run = useRun()
+  const store = useStore()
+  const [draft, setDraft] = useState<Kept>(() => kept.get(place) ?? { text: "" })
+  const [sending, setSending] = useState(false)
+  const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
+  const [at, setAt] = useState(0)
+  const area = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => { if (draft.text || draft.agent || draft.project !== undefined || draft.issue) kept.set(place, draft); else kept.delete(place) }, [place, draft])
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!el) return
+    el.style.height = "auto"
+    el.style.height = Math.min(el.scrollHeight, 180) + "px"
+  }, [draft.text])
+
+  const text = draft.text
+  const guess = !thread && !about && draft.project === undefined && !given && !home ? guessProject(text, work) : undefined
+  const project = work.projects.find((p) => p.id === draft.project) ?? (draft.project === undefined ? work.projects.find((p) => p.id === (agentOf(work, draft.agent ?? given)?.project ?? home)) : undefined)
+  const agent = agentOf(work, draft.agent ?? given) ?? taker(work, project?.id)
+  const issue = work.issues.find((i) => i.id === draft.issue)
+  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, ...patch }))
+
+  const matches = mention && !thread ? [
+    ...work.agents.map((a) => ({ key: "a" + a.id, label: a.name, hint: a.role, icon: <Face agent={a} size={18} />, pick: { agent: a.id } as Partial<Kept> })),
+    ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: { project: p.id } as Partial<Kept> })),
+    ...work.issues.filter((i) => i.state !== "done").map((i) => ({ key: "i" + i.id, label: i.title, hint: i.key, icon: <IssueGlyph state={i.state} />, pick: { issue: i.id, ...(i.project && { project: i.project }) } as Partial<Kept> })),
+  ].filter((m) => (m.label + " " + m.hint).toLowerCase().includes(mention.query.toLowerCase())).slice(0, 7) : []
+  const choose = (pick: Partial<Kept>) => {
+    if (!mention) return
+    edit({ ...pick, text: (text.slice(0, mention.from) + text.slice(mention.from + mention.query.length + 1)).replace(/ {2,}/g, " ") })
+    setMention(null)
+    area.current?.focus()
+  }
+
+  const send = async () => {
+    const words = text.trim()
+    if (!words || sending || !agent && !thread) return
+    const before = draft
+    setSending(true)
+    setDraft({ text: "" })
+    const answer = await run(thread ? { type: "thread.say", thread, text: words } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, about })
+    setSending(false)
+    if (!answer) return setDraft((now) => (now.text ? now : before))
+    if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
+  }
+
+  return (
+    <div className="relative">
+      {matches.length > 0 && (
+        <ul role="listbox" aria-label="Mention" className={cn("absolute right-0 left-0 z-30 overflow-hidden rounded-xl bg-popover p-1 text-body shadow-lg ring-1 ring-foreground/10", quiet ? "top-full mt-1.5" : "bottom-full mb-1.5")}>
+          {matches.map((m, i) => (
+            <li key={m.key} role="option" aria-selected={i === at} onMouseEnter={() => setAt(i)} onMouseDown={(e) => { e.preventDefault(); choose(m.pick) }} className={cn("flex h-8 items-center gap-2.5 rounded-lg px-2", i === at && "bg-muted")}>
+              {m.icon}<span className="truncate font-medium">{m.label}</span><span className="ml-auto truncate pl-4 text-small text-muted-foreground">{m.hint}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+        <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
+          <textarea
+            ref={area} rows={1} autoFocus={autoFocus} value={text}
+            aria-label={thread ? "Reply" : "Ask " + (agent?.name ?? "Remy")}
+            placeholder={placeholder ?? (thread ? "Reply" : "Ask, email, or build something")}
+            onChange={(e) => {
+              edit({ text: e.target.value })
+              const upTo = e.target.value.slice(0, e.target.selectionStart)
+              const found = /(?:^|\s)@([\w-]*)$/.exec(upTo)
+              setMention(found ? { query: found[1], from: upTo.length - found[1].length - 1 } : null)
+              setAt(0)
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (matches.length) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); return setAt((at + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length) }
+                if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); return choose(matches[at].pick) }
+                if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return setMention(null) }
+              }
+              if (e.key === "Tab" && guess && !e.shiftKey) { e.preventDefault(); return edit({ project: guess.id }) }
+              if (e.key !== "Enter" || e.shiftKey) return
+              e.preventDefault()
+              if (!e.repeat) void send()
+            }}
+            className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
+          />
+          {running && !text.trim() && onStop
+            ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
+            : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+        </div>
+        {!thread && !about && (
+          <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
+            {!given && (
+              <Pick label="Who takes it" value={agent?.id} choices={agentChoices(work)} onPick={(id) => edit({ agent: id })}>
+                <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal"><Face agent={agent} size={16} /> {agent?.name}</Button>
+              </Pick>
+            )}
+            <Pick label="Project" value={project?.id ?? ""} onPick={(id) => edit({ project: id || null })} choices={[{ value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
+              <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
+            </Pick>
+            {project && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
+            {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
+            {guess && !project && (
+              <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">
+                Work in {guess.name} <kbd className="font-sans text-meta text-faint">Tab</kbd>
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

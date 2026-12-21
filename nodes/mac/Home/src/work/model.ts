@@ -1,0 +1,153 @@
+/** The one shape every screen reads: a conversation, who is working in it, what it needs and what it made. */
+export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped"
+export type Access = "read" | "act"
+export type AgentKind = "lead" | "code" | "mail" | "research" | "plan" | "general"
+
+/** Remy, or one bot. A coding bot is an agent with a project. */
+export interface Agent {
+  id: string
+  name: string
+  /** -1 is Remy's own mark; 0 and up index the bot faces. */
+  face: number
+  kind: AgentKind
+  role: string
+  instructions: string
+  project?: string
+  /** When it starts by itself, in words. */
+  schedule?: string
+  next_at?: number
+  runner?: string
+  paused?: boolean
+}
+export interface Check { name: string; state: "pass" | "fail" | "running"; detail?: string }
+export interface Pull {
+  number: number
+  title: string
+  body?: string
+  state: "draft" | "open" | "merged" | "closed"
+  url?: string
+  checks: Check[]
+  comments?: { by: string; text: string; file?: string }[]
+}
+export interface Thread {
+  id: string
+  title: string
+  agent: string
+  /** The last time anything happened in it. */
+  at: number
+  state?: RunState
+  /** What it is doing this second, in a few words. */
+  step?: string
+  started_at?: number
+  parent?: string
+  project?: string
+  branch?: string
+  issue?: string
+  pull?: Pull
+  added?: number
+  removed?: number
+  runner?: string
+  unread?: boolean
+  about?: About
+}
+type Base = { id: string; at: number }
+export type Entry = Base & (
+  | { kind: "you"; text: string }
+  | { kind: "say"; agent: string; text: string }
+  | { kind: "steps"; agent: string; label: string; items: { text: string; output?: string }[] }
+  | { kind: "team"; text: string; threads: string[] }
+  | { kind: "request"; request: string }
+  | { kind: "notice"; text: string }
+)
+export type RequestKind = "send" | "merge" | "spend" | "delete" | "access" | "command" | "call" | "question"
+/** One "needs you". Answered once, from anywhere it shows. */
+export interface Request {
+  id: string
+  agent: string
+  kind: RequestKind
+  title: string
+  detail?: string
+  yes: string
+  /** A question's answers, when a yes or no isn't enough. */
+  options?: string[]
+  at: number
+  expires_at?: number
+  thread?: string
+  issue?: string
+}
+export type IssueState = "backlog" | "todo" | "doing" | "review" | "done"
+export interface Issue {
+  id: string
+  key: string
+  title: string
+  body?: string
+  state: IssueState
+  /** 0 none, 1 low, 2 medium, 3 high, 4 urgent. */
+  priority: number
+  labels: string[]
+  /** "me" or an agent. */
+  assignee?: string
+  project?: string
+  parent?: string
+  blocked_by?: string[]
+  threads: string[]
+  due?: number
+  at: number
+  /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
+  source?: string
+  comments?: { id: string; by: string; at: number; text: string }[]
+}
+export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string }
+export interface Connection {
+  id: string
+  slug: string
+  app: string
+  account: string
+  status: "connected" | "needs_auth" | "error"
+  /** Which agents may use it, and how far. Nobody outside this map can. */
+  allowed: Record<string, Access>
+}
+/** One thing an agent did, in one plain line. */
+export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string }
+
+export interface Work {
+  agents: Agent[]
+  threads: Thread[]
+  requests: Request[]
+  issues: Issue[]
+  projects: Project[]
+  connections: Connection[]
+  did: Did[]
+  offline?: boolean
+}
+export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [] }
+
+export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
+export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
+/** What was on screen when he asked, so "this" means something. */
+export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event"; id: string; label: string }
+export type Command =
+  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About }
+  | { type: "thread.say"; thread: string; text: string }
+  | { type: "stop"; thread?: string }
+  | { type: "request.answer"; request: string; answer: string }
+  | { type: "issue.create"; title: string; patch?: IssuePatch }
+  | { type: "issue.update"; issue: string; patch: IssuePatch }
+  | { type: "issue.comment"; issue: string; text: string }
+  | { type: "agent.create"; agent: NewAgent }
+  | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
+  | { type: "connection.allow"; connection: string; agent: string; access?: Access }
+  | { type: "did.undo"; did: string }
+/** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. */
+export interface Answer { id?: string; unconfirmed?: string[] }
+/** What stays where the work runs and is fetched only when looked at. */
+export interface Workspace { patch?: string; terminal?: string }
+
+export const live = (state?: RunState) => state === "running" || state === "queued" || state === "needs_you"
+export const checksState = (pull: Pull): Check["state"] => pull.checks.some((c) => c.state === "fail") ? "fail" : pull.checks.some((c) => c.state === "running") ? "running" : "pass"
+export const childrenOf = (work: Work, thread: string) => work.threads.filter((t) => t.parent === thread)
+/** The thread that says most about an issue now: one that is live, or the latest. */
+export const issueThread = (work: Work, issue: Issue) => {
+  const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id))
+  return threads.find((t) => live(t.state)) ?? threads.sort((a, b) => b.at - a.at)[0]
+}
