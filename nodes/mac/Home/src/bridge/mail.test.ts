@@ -103,7 +103,7 @@ describe("lists", () => {
     t.page(first.id, "work", [row("w1", 1)], 1)
     expect(t.ids()).toEqual(["w1"])
     expect(t.desk.snapshot().list.waiting).toEqual(["home"])
-    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(45_000)
     expect(t.desk.snapshot().list).toMatchObject({ waiting: [], errors: [{ account: "home", error: "Gmail didn't answer" }] })
     t.desk.retry("home")
     expect(t.last("mail.list").accounts).toEqual(["home"])
