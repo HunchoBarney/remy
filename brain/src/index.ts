@@ -3643,14 +3643,23 @@ export class Home extends DurableObject<Env> {
         }
       }
       case "feed.get": {
-        const feed = await feedForWindow(message.kinds, true, message.retry === true, attached(ws).kind === "mac" && message.contacts === true);
+        const contacts = attached(ws).kind === "mac" && message.contacts === true;
+        const push = async () => {
+          const feed = await feedForWindow(message.kinds, false, false, contacts);
+          this.pushToSocket(ws, JSON.stringify({ type: "feed", ...feed, updates_for: attached(ws).updateInventory }));
+          return feed;
+        };
+        const draftWaiting = (feed: Awaited<ReturnType<typeof feedForWindow>>) => {
+          const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft && !feed.waitingOn?.some((caseRow) => caseRow.item === item.id)).map((item) => this.feed.item(item.id, true))
+            .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
+          if (!waiting.length) return;
+          this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => { if (drafted) await push(); })
+            .catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
+        };
+        const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts);
         send({ type: "feed", id: message.id, ...feed });
-        const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft && !feed.waitingOn?.some((caseRow) => caseRow.item === item.id)).map((item) => this.feed.item(item.id, true))
-          .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
-        if (!waiting.length) return;
-        this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => {
-          if (drafted) send({ type: "feed", ...(await feedForWindow(message.kinds)), updates_for: attached(ws).updateInventory });
-        }).catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
+        draftWaiting(feed);
+        if (feed.reading && !message.kinds?.length) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => late && draftWaiting(late)));
         return;
       }
       case "feed.act": {
@@ -5145,6 +5154,26 @@ export class Home extends DurableObject<Env> {
     return { ...item, reply_expected, ...(reply_expected === false ? { draft: undefined } : {}) };
   }
 
+  private readonly lateFeeds = new WeakSet<WebSocket>();
+
+  /** Sends the window its feed again as each slow app's read lands, so a read longer than FEED_WAIT_MS still reaches Home. */
+  private async lateFeed<T extends { reading?: string[] }>(ws: WebSocket, push: () => Promise<T>): Promise<T | undefined> {
+    if (this.lateFeeds.has(ws)) return;
+    this.lateFeeds.add(ws);
+    try {
+      for (;;) {
+        await this.feed.landed();
+        if (this.wiped || ws.readyState >= 2) return;
+        const feed = await push();
+        if (!feed.reading) return feed;
+      }
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "feed_late_failed", ...feedFailure(error) }));
+    } finally {
+      this.lateFeeds.delete(ws);
+    }
+  }
+
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
     const current = this.feed.current();
@@ -5169,7 +5198,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false): Promise<{ items: unknown[]; at: number; partial?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false): Promise<{ items: unknown[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal) throw error;
@@ -5180,6 +5209,7 @@ export class Home extends DurableObject<Env> {
       console.error(JSON.stringify({ event: "feed_assembly_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't load the feed. Try again.");
     });
+    const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
     if (calendarUnavailable) {
       partial.push("googlecalendar");
       failed.push("googlecalendar");
@@ -5197,7 +5227,7 @@ export class Home extends DurableObject<Env> {
       const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
     }
-    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(checks.length ? { checks } : {}),
+    return { items: shown, at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
       ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 
