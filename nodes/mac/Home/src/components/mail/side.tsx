@@ -14,8 +14,8 @@ const icons: Record<string, LucideIcon> = { INBOX: Inbox, STARRED: Star, SENT: S
 const drops: Record<string, MailChange> = { INBOX: "inbox", STARRED: "star", "": "archive", SPAM: "spam", TRASH: "trash" }
 const sorts: Record<Sorted, LucideIcon> = { reply: CornerUpLeft, matters: BadgeAlert, people: UsersRound, plans: CalendarRange, bills: Receipt, updates: RefreshCw, promotions: Megaphone }
 
-function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, lead, title, total }: {
-  icon: ReactNode; label: string; count?: number; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean
+function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, lead, title, total, quiet, broken }: {
+  icon: ReactNode; label: string; count?: number; active: boolean; onOpen: () => void; onDrop?: (rows: MailRow[]) => void; takes?: (row: MailRow) => boolean; depth?: number; lead?: ReactNode; title?: string; total?: boolean; quiet?: boolean; broken?: boolean
 }) {
   const carried = useSyncExternalStore(dragging.subscribe, dragging.get, dragging.get)
   const [over, setOver] = useState(false)
@@ -26,8 +26,8 @@ function Place({ icon, label, count, active, onOpen, onDrop, takes, depth = 0, l
         onDragOver={(e) => { if (able) { e.preventDefault(); setOver(true) } }} onDragLeave={() => setOver(false)}
         onDrop={(e) => { e.preventDefault(); setOver(false); if (able) onDrop(carried); dragging.set([]) }}
         className={cn("flex h-[30px] w-full items-center gap-2.5 rounded-lg pr-2.5 pl-3 text-left text-[13px] outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/60 @max-[120px]/side:justify-center @max-[120px]/side:px-0",
-          active ? "bg-sidebar-accent font-medium text-sidebar-foreground" : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60",
-          carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
+          active ? cn("font-medium text-sidebar-foreground", !quiet && "bg-sidebar-accent") : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60",
+          broken && "pr-20", carried.length > 0 && !able && "opacity-40", over && "bg-blue/15 shadow-[inset_0_0_0_1.5px_var(--ring)]")}
         style={depth ? { paddingLeft: 12 + depth * 14 } : undefined}>
         {icon}
         <span className="min-w-0 flex-1 truncate @max-[120px]/side:hidden">{label}</span>
@@ -104,11 +104,11 @@ export function MailSide() {
       <Button className="mb-3 w-full shrink-0 rounded-full" aria-label="Compose" onClick={() => desk.write()}><PenLine /><span className="@max-[120px]/side:hidden">Compose</span></Button>
       {accounts.length > 1 && (
         <div className="mb-3">
-          <Place active={!mailbox} label="All mailboxes" count={desk.unread("INBOX")} icon={<Mails aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.pick(undefined)} />
+          <Place quiet active={!mailbox} label="All mailboxes" count={desk.unread("INBOX")} icon={<Mails aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => desk.pick(undefined)} />
           {accounts.map((account) => (
-            <Place key={account.key} active={mailbox === account.key} label={account.address ?? "Gmail"} count={desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
-              icon={<span aria-hidden className="mx-1 size-2 shrink-0 rounded-full" style={{ background: mailboxColor(accounts, account.key) }} />}
-              lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full bg-background px-1.5 text-meta font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 @max-[120px]/side:hidden" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
+            <Place quiet key={account.key} active={mailbox === account.key} label={account.address ?? "Gmail"} broken={account.error !== undefined} count={account.error ? undefined : desk.unread("INBOX", account.key)} onOpen={() => desk.pick(account.key)}
+              icon={<span aria-hidden className={cn("mx-1 size-2 shrink-0 rounded-full", mailbox === account.key && "shadow-[0_0_0_2px_var(--background),0_0_0_3.5px_currentColor]")} style={{ background: mailboxColor(accounts, account.key) }} />}
+              lead={account.error && <button type="button" title={account.error} className="absolute top-[5px] right-1.5 rounded-full px-1.5 text-meta font-medium text-coral outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 @max-[120px]/side:hidden" onClick={() => client.connectApp("gmail")}>Reconnect</button>} />
           ))}
         </div>
       )}

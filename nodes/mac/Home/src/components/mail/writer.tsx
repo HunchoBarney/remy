@@ -61,6 +61,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
+  const drafting = useRef(false)
+  useEffect(() => {
+    if (drafting.current && !composer.drafting && !card) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    drafting.current = composer.drafting === true
+  }, [composer.drafting, card])
+
   useEffect(() => {
     if (!composer.touched || !online || composer.drafting || !written(composer)) return
     const timer = setTimeout(() => {

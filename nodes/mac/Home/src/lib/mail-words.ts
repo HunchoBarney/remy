@@ -52,7 +52,7 @@ export function who(row: MailRow): { text: string; face: MailAddress } {
 }
 
 /** The one thing worth a mark on the row: when it's due, or how long someone has waited for him. */
-export function evidence(row: MailRow, now: number): { text: string; soon: boolean } | undefined {
+export function evidence(row: MailRow, now: number): { text: string; soon: boolean; waits?: number } | undefined {
   const { sort } = row
   if (sort?.due !== undefined) {
     const ahead = -daysBack(sort.due, now)
@@ -60,7 +60,7 @@ export function evidence(row: MailRow, now: number): { text: string; soon: boole
   }
   if (sort?.reply === "yes") {
     const days = Math.floor((now - row.at) / DAY)
-    return { text: days >= 1 ? `waiting ${days} d` : "to answer", soon: days >= 2 }
+    return { text: days >= 1 ? `waiting ${days} d` : "to answer", soon: days >= 2, waits: days }
   }
 }
 
