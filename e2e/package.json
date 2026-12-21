@@ -1,0 +1,10 @@
+{
+  "name": "remy-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node rig.mjs",
+    "test": "node --test --test-concurrency=1 --test-timeout=240000 journeys/*.test.mjs"
+  },
+  "engines": { "node": ">=24" }
+}

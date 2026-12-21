@@ -41,7 +41,7 @@ import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailRequest } from "./mail-contract.ts";
-import { isMailRead, MAIL_ROUTES, MailDesk } from "./mail-desk.ts";
+import { MailDesk, mailLooks } from "./mail-desk.ts";
 import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
 import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
@@ -1409,7 +1409,7 @@ export class Home extends DurableObject<Env> {
   async appsConnected(key: string, app?: string, callback?: ConnectCallback): Promise<ConnectResult> {
     const revision = this.connectionRevision;
     if (this.wiped || !key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
-    if (app === undefined || app === "gmail") await this.forgetMailboxes();
+    if (app === undefined || app === "gmail") await (await this.homeMailDesk())?.forget();
     if (callback?.attempt) {
       if (app === "outlook" && this.outlookMailEnabled()) return this.outlookConnected(callback);
       if (googleConnectSource(app)) return this.googleConnectCallback(app, callback);
@@ -1498,15 +1498,22 @@ export class Home extends DurableObject<Env> {
     if (this.env.MAIL_VIEW !== "on" || !this.env.COMPOSIO_API_KEY || !home) return undefined;
     if (this.mailDesk?.home !== home) {
       let apps: Promise<ComposioApps | undefined> | undefined;
-      this.mailDesk = { home, desk: new MailDesk({ storage: this.ctx.storage, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }) }) };
+      this.mailDesk = { home, desk: new MailDesk({
+        storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
+        push: (items) => {
+          const frame = JSON.stringify({ type: "mail.outbox", items });
+          if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
+        },
+        wake: () => { this.ctx.waitUntil(this.schedule()); },
+        timeZone: () => this.ctx.storage.get<string>("timeZone"),
+      }) };
     }
     return this.mailDesk.desk;
   }
 
-  /** Gmail was connected or removed. The desk may not exist yet after a restart, but its saved list of mailboxes can. */
-  private async forgetMailboxes(): Promise<void> {
-    if (this.mailDesk) await this.mailDesk.desk.forget();
-    else if (this.env.MAIL_VIEW === "on") await this.ctx.storage.delete(MAIL_ROUTES);
+  /** The Mail view's desk when no socket names the home: an alarm, a sign-in's callback, a removal. */
+  private async homeMailDesk(): Promise<MailDesk | undefined> {
+    return this.env.MAIL_VIEW === "on" && !this.wiped ? this.mailDeskFor(await this.ctx.storage.get<string>("homeName")) : undefined;
   }
 
   private async mailRequest(ws: WebSocket, message: MailRequest): Promise<void> {
@@ -1515,14 +1522,14 @@ export class Home extends DurableObject<Env> {
     const desk = this.mailDeskFor(attached(ws).home);
     if (!desk) return refuse("Mail isn't available");
     if (!(await this.allow("mail"))) return refuse(TOO_FAST);
-    if (!isMailRead(message) && !this.mayApprove(ws)) return refuse("device_key_required");
+    if (!mailLooks(message) && !this.mayApprove(ws)) return refuse("device_key_required");
     if (this.wiped) return;
     await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); });
   }
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
-    if (slug === "gmail") await this.forgetMailboxes();
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
+    if (slug === "gmail") await (await this.homeMailDesk())?.removed(key);
     this.feed.removeConnection(slug, hash);
     if (slug === "gmail" || slug === "outlook") this.followups.disconnect(slug, hash);
     this.calendar.invalidate(slug, hash);
@@ -2436,6 +2443,8 @@ export class Home extends DurableObject<Env> {
     }
     if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !this.cleanupLive()) this.clearConfirm();
     await this.scheduledBots();
+    const outbox = (await this.homeMailDesk())?.outbox;
+    if (outbox) this.ctx.waitUntil(outbox.run().finally(() => this.schedule()));
     if (this.hasCore()) {
       await this.coreSeat().catch(() => undefined);
       this.core().agents!.tick();
@@ -2537,7 +2546,7 @@ export class Home extends DurableObject<Env> {
     const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, this.hasCore() ? this.core().agents!.next() : Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -3361,6 +3370,14 @@ export class Home extends DurableObject<Env> {
       case "mail.thread":
       case "mail.body":
       case "mail.file":
+      case "mail.change":
+      case "mail.send":
+      case "mail.unsend":
+      case "mail.outbox":
+      case "mail.outbox.item":
+      case "mail.outbox.clear":
+      case "mail.draft.save":
+      case "mail.draft.discard":
         this.ctx.waitUntil(this.mailRequest(ws, message));
         break;
       case "core.get":
@@ -3851,7 +3868,7 @@ export class Home extends DurableObject<Env> {
           if (message.slug === "gmail") {
             this.gmailUnlinks++;
             this.resetMailUpdates(home);
-            await this.forgetMailboxes();
+            await (await this.homeMailDesk())?.removed();
           }
           const apps = await this.apps(home, false);
           if (message.slug === "gmail") {
@@ -3881,7 +3898,7 @@ export class Home extends DurableObject<Env> {
           return send({ type: "apps", id: message.id, apps: this.withOutlookMailStatus(ws, apps ? await apps.list("home") : [], outlook) });
         } finally {
           if (message.slug === "gmail") {
-            await this.forgetMailboxes();
+            await (await this.homeMailDesk())?.forget();
             this.gmailUnlinks--;
             this.updateGeneration++;
           }
