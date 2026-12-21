@@ -55,6 +55,7 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
   - `turn.approval {approvalId, kind, command:String?, changes:String?, cwd:String, reason:String?}`
     - `kind` is one of `"command"|"fileRead"|"fileChange"|"permission"|"mcpElicitation"|"question"|"other"`.
     - `"question"` is a provider question for the user. Its text is in `reason`, and Swift can only decline it for now.
+    - A `readOnly` turn sends only questions. Any other request is declined by the helper before Swift hears of it.
     - `"other"` is any request kind added upstream later, and Swift can only decline it.
   - `turn.resolved {approvalId}`: the provider withdrew or settled the request.
   - `turn.diff {diff}`: the turn's unified diff from T3's `getTurnDiff`, sent once at the end of a completed turn when there are changes. It is capped at 512 KiB, and `truncated:true` marks a cut diff. Swift's Compare keeps computing the on-disk patch from the working copy.

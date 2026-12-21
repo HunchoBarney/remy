@@ -242,7 +242,7 @@ describe("CodexAdapter runtime policy", () => {
       const auto = yield* build("auto");
       const fullAccess = yield* build("full-access");
 
-      assert.equal(approvalRequired.approvalPolicy, "untrusted");
+      assert.equal(approvalRequired.approvalPolicy, "never");
       assert.equal(approvalRequired.approvalsReviewer, "user");
       assert.equal(approvalRequired.sandboxPolicy?.type, "readOnly");
       assert.equal(autoAcceptEdits.approvalPolicy, "on-request");
@@ -331,9 +331,9 @@ describe("CodexAdapter runtime policy", () => {
         assert.equal(params.approvalPolicy, "never");
         assert.deepEqual(params.sandboxPolicy, { type: "readOnly" });
       }
-      const upstream = yield* build("approval-required", undefined);
-      assert.equal(upstream.approvalPolicy, "untrusted");
-      assert.deepEqual(upstream.sandboxPolicy, { type: "readOnly" });
+      const missing = yield* build("approval-required", undefined);
+      assert.equal(missing.approvalPolicy, "never");
+      assert.deepEqual(missing.sandboxPolicy, { type: "readOnly" });
       assert.deepEqual((yield* build("full-access", "workspaceWrite")).sandboxPolicy, {
         type: "dangerFullAccess",
       });

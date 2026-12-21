@@ -834,9 +834,9 @@ const codexTurnPermissions = Effect.fnUntraced(function* (
  * approval policy keeps every command inside it unless the person allows an escape:
  * - `workspaceWrite` may write its working copy only (no extra roots, no `/tmp` or `$TMPDIR`, no
  *   network), and Codex asks (`on-request`) only before a command leaves the sandbox.
- * - Any other value is read-only with `never`: nothing is asked and nothing can leave the sandbox.
- *   Under `untrusted`, an allowed command would run outside it.
- * Without the option, any other mode, or an explicit sandbox or approval policy, it is left alone.
+ * - Any other value, or none, is read-only with `never`: nothing is asked and nothing can leave the
+ *   sandbox. Under `untrusted`, an allowed command would run outside it.
+ * Any other mode, or an explicit sandbox or approval policy, is left alone.
  */
 function remyTurnPermissions(
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -857,7 +857,6 @@ function remyTurnPermissions(
     return permissions;
   }
   const remySandbox = getModelSelectionStringOptionValue(modelSelection, "remySandbox");
-  if (remySandbox === undefined) return permissions;
   return remySandbox === "workspaceWrite"
     ? {
         approvalPolicy: "on-request",

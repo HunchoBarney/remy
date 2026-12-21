@@ -7,7 +7,7 @@ Subject: [PATCH 13/16] Codex permissions: refuse every turn-time permission
 
 
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-index 94d9ebe..d1ed3e0 100644
+index 202acdb..2322780 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
 @@ -7269,7 +7269,7 @@ describe("CodexAdapter file-change approval paths", () => {
@@ -127,7 +127,7 @@ index 94d9ebe..d1ed3e0 100644
    );
  });
 diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-index 45f6f92..6882e5d 100644
+index efd14c9..9a80cb8 100644
 --- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 +++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
 @@ -302,43 +302,6 @@ function codexCommandApprovalPrompt(
@@ -212,7 +212,7 @@ index 45f6f92..6882e5d 100644
  function answerValueToStrings(value: unknown): ReadonlyArray<string> {
    if (Array.isArray(value)) {
      return value.map((item) => String(item));
-@@ -7237,66 +7169,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+@@ -7236,66 +7168,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
            }).pipe(Effect.orDie),
          );
  

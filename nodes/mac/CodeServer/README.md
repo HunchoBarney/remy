@@ -85,7 +85,7 @@ T3 gets `--mode desktop --host 127.0.0.1 --port <free> --no-browser --base-dir <
   - assistant messages become `turn.delta`;
   - reasoning summaries, commands and file edits become `turn.step`;
   - finished command output becomes `turn.output` (last 64 KiB);
-  - T3 runtime requests become `turn.approval` and `turn.resolved`;
+  - T3 runtime requests become `turn.approval` and `turn.resolved`. In a `readOnly` turn, which never asks, the adapter declines any request but a question itself, and Swift never sees it;
   - on completion, `orchestration.getTurnDiff` becomes `turn.diff` (512 KiB cap);
   - `turn.finished` is always last.
   
@@ -136,5 +136,5 @@ Almost all idle CPU is T3's own (up to 3.4%); the adapter uses 0–0.6%. `hello`
 
 ## From U2 (vendor)
 
-- **Sandbox per turn.** Patch 0009 reads `remySandbox` under `approval-required` only: `workspaceWrite` becomes `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` with `approvalPolicy:"on-request"`, so Codex asks only before a command leaves the sandbox. Anything else is read-only with `approvalPolicy:"never"`, so nothing is asked and nothing leaves the sandbox. Under `untrusted`, Codex would ask before every command and run an allowed one outside the sandbox. The end-to-end test checks the frames the fake Codex received.
+- **Sandbox per turn.** Patch 0009 reads `remySandbox` under `approval-required` only: `workspaceWrite` becomes `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` with `approvalPolicy:"on-request"`, so Codex asks only before a command leaves the sandbox. Anything else, including a missing option, is read-only with `approvalPolicy:"never"`, so nothing is asked and nothing leaves the sandbox. Under `untrusted`, Codex would ask before every command and run an allowed one outside the sandbox. The end-to-end test checks the frames the fake Codex received.
 - **Parent watch.** Patch 0010 makes T3 exit on stdin EOF when `REMY_EXIT_ON_STDIN_CLOSE=1`, and adds the `--remy-adapter` entry that loads `remy-code-server-adapter.mjs` from beside the executable. Patch 0015 makes that entry the default for the single executable and puts T3 behind `--remy-t3`.
