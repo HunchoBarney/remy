@@ -178,7 +178,7 @@ final class HomeLink {
     /// another account is forgotten before it could show.
     func savedHome(account: String) {
         if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
-        guard savedHomeKey() != nil else { return }
+        _ = savedHomeKey()
         defaults.set(account, forKey: Self.savedHomeAccountName)
     }
 
