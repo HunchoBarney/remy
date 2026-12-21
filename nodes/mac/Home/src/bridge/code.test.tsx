@@ -285,3 +285,8 @@ it("forgets what the Code view kept when Home changes identity", async () => {
   listeners.forEach(fn => fn())
   expect(client.kept).toEqual({ drafts: {} })
 })
+
+it("offers Open in Claude on the Mac, where the native side opens it", async () => {
+  const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+  expect(new LocalCode(vi.fn()).openInClaude).toBe(true)
+})

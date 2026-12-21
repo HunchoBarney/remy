@@ -235,6 +235,27 @@ final class ClaudeTerminalTests: XCTestCase {
         XCTAssertFalse(Self.judgedItself((request: own, subject: nil), path: path), "no subject is no verdict")
     }
 
+    func testClaudeWaitsForTheLaunchChecksAndNeverRunsWhenTheyRefuse() async throws {
+        let claude = try standIn()
+        let launch = ClaudeLaunch(executable: claude, directory: copy, environment: ["HOME=\(home.path)", "PATH=/usr/bin:/bin"])
+        var group: pid_t = 0
+        XCTAssertThrowsError(try ClaudeSpawn.start(launch, trampoline: Self.remy, size: winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)) { child in
+            group = child.pid
+            Thread.sleep(forTimeInterval: 1)
+            return false
+        }) { XCTAssertEqual($0 as? TerminalRefusal, .launch) }
+        XCTAssertGreaterThan(group, 0)
+        for name in ["started.tmp", "started"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: copy.appending(path: name).path), "Claude ran before the checks passed")
+        }
+        var empty = false
+        for _ in 0..<200 where !empty {
+            empty = kill(-group, 0) == -1 && errno == ESRCH
+            if !empty { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        XCTAssertTrue(empty, "a refused launch leaves nothing in its group")
+    }
+
     @MainActor func testStopConfirmsTheProcessAndItsChildrenExited() async throws {
         _ = try standIn()
         let pane = pane()
