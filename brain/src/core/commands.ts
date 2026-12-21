@@ -11,6 +11,7 @@ const on = z.literal(true);
 const url = z.url({ protocol: /^https?$/ }).max(2000);
 const repo = z.string().max(140).regex(/^[\w.-]+\/[\w.-]+$/);
 
+const script = z.string().trim().min(1).max(4000);
 const effort = z.enum(["low", "medium", "high"]);
 
 const link = z.discriminatedUnion("kind", [
@@ -50,7 +51,7 @@ const agent = z.strictObject({
 const project = z.strictObject({
   name: line(80),
   prefix: z.string().regex(/^[A-Z][A-Z0-9]{1,9}$/).optional(),
-  repos: z.array(z.strictObject({ repo, default_branch: line(200).optional() })).max(50).optional(),
+  repos: z.array(z.strictObject({ repo, default_branch: line(200).optional(), setup: script.optional(), checks: z.array(z.strictObject({ name: line(80), command: script })).max(20).optional() })).max(50).optional(),
   folders: z.array(z.strictObject({ runner: id, folder: line(200), name: line(200), repo: repo.optional() })).max(50).optional(),
 });
 const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, runner: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
