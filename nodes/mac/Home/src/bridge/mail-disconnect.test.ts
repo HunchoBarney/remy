@@ -117,6 +117,18 @@ it("keeps the remaining mailbox when a launch replays an old removal receipt it 
   client.dispose()
 })
 
+it("keeps hiding a mailbox that left the list without its own receipt when a launch replays an unnamed one", () => {
+  const { push, sent, client, feed, visible } = setup()
+  const remaining = { ...gmail, account: "Remaining", accounts: [gmail.accounts![1]] }
+  client.loadApps()
+  const load = sent.filter(m => m.type === "apps.list").at(-1)!.id
+  push({ type: "apps", id: load, apps: [remaining, outlook], removals: [{ slug: "gmail", key: "connection-old" }] })
+  visible(1)
+  push({ type: "error", id: feed().id, error: "Couldn't check Gmail. Try again." })
+  visible(1)
+  client.dispose()
+})
+
 it("applies confirmed retirement without an inventory response or successful refresh", () => {
   const { push, client, feed, visible } = setup()
   client.refreshFeed()
