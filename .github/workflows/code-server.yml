@@ -1,0 +1,86 @@
+name: code-server
+
+on:
+  pull_request:
+    paths:
+      - 'vendor/**'
+      - 'nodes/mac/CodeServer/**'
+      - '.github/workflows/code-server.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'vendor/**'
+      - 'nodes/mac/CodeServer/**'
+      - '.github/workflows/code-server.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: code-server-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # T3 Code's single-executable build requires exactly this Node (vendor/t3code/package.json engines).
+  NODE_VERSION: 26.14.0
+  PNPM_VERSION: 12.26.0
+
+jobs:
+  vendor-check:
+    name: vendor-check
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: vendor/t3code is the pinned upstream tag plus the patch series
+        run: node vendor/scripts/sync-t3code.mjs --check
+
+  helper:
+    name: helper (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: vendor/t3code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install the server's workspace closure
+        run: |
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+          npx --yes "pnpm@$PNPM_VERSION" install --frozen-lockfile --ignore-scripts \
+            --store-dir "$RUNNER_TEMP/pnpm-store" --filter 't3...' --filter '@t3tools/scripts'
+      - name: Build the helper
+        run: node ../scripts/stage-code-server.mjs --out "$RUNNER_TEMP/helper"
+      - name: Smoke test /ws and measure idle use
+        env:
+          SMOKE_IDLE_SECONDS: '30'
+          SMOKE_REPORT: ${{ runner.temp }}/helper/idle.json
+        run: node ../scripts/smoke-ws.mjs "$RUNNER_TEMP/helper/remy-code-server"
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "### Code server helper on $RUNNER_OS $RUNNER_ARCH (Node $NODE_VERSION)"
+            echo '```json'
+            cat "$RUNNER_TEMP/helper/helper-size.json" 2>/dev/null || echo '{"size":"not built"}'
+            cat "$RUNNER_TEMP/helper/idle.json" 2>/dev/null || echo '{"idle":"not measured"}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

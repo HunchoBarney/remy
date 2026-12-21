@@ -296,7 +296,7 @@ def check(root, show_allowed):
     files = failures = 0
     for name in sorted(set(tracked)):
         path = PurePosixPath(name)
-        if not (language := test_language(path)):
+        if path.parts[:1] == ("vendor",) or not (language := test_language(path)):
             continue
         try:
             source = (root / path).read_text(encoding="utf-8")

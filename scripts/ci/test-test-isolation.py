@@ -88,6 +88,7 @@ class IsolationGuardTests(unittest.TestCase):
         self.fixture("brain/src/production.ts", "bad.ts.txt")
         self.fixture("nodes/windows/remy_windows/production.py", "bad.py.txt")
         self.fixture("scripts/ci/check-test-isolation.py", "bad.py.txt")
+        self.fixture("vendor/t3code/apps/server/src/upstream.test.ts", "bad.ts.txt")
 
         self.assertIn("6 files, 0 allowed, 0 new, 0 stale.", self.run_guard(0))
 
