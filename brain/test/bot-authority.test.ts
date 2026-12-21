@@ -35,7 +35,7 @@ function fixture() {
       spendCheck: async () => { started.resolve(); await spend.promise; return { held: 5, heldAt: Date.now() }; },
       spendCharge: async (_home: string, ...counts: number[]) => { charges.push(counts); },
     }) },
-    KEYS: { fetch: async () => { calls++; dispatched.resolve(); return reply.promise; } },
+    KEYS: { fetch: async () => { calls++; dispatched.resolve(); return (await reply.promise).clone(); } },
   } as never);
   const internals = home as unknown as { bots: Bots; tier(): Promise<string>; dropped(ws: unknown): void };
   const send = (message: object) => home.webSocketMessage(ws as never, JSON.stringify({ id: crypto.randomUUID(), ...message }));
@@ -80,14 +80,14 @@ test("Stop during the budget check releases the hold without dispatch", async ()
   assert.deepEqual(f.charges[0].slice(0, 2), [0, 5]);
 });
 
-test("a dispatched request retains capacity through settlement but drops a stopped result", async () => {
+test("Stop frees a dispatched run's slot at once, then records its usage and drops its result", async () => {
   const f = fixture();
   f.spend.resolve();
   await f.run();
   await f.dispatched.promise;
   await f.stop();
   const bots = f.internals.bots;
-  assert.equal(bots.slots.length, 1);
+  assert.equal(bots.slots.length, 0);
   assert.equal(bots.snapshot().history[0].usage, "pending");
   await f.finish();
   assert.equal(bots.slots.length, 0);
@@ -138,7 +138,87 @@ test("a departing socket cannot cancel its replacement's pending approval", asyn
   f.internals.dropped(old);
   assert.equal(f.internals.bots.snapshot().history[0].state, "waiting");
   f.internals.dropped(f.ws);
-  assert.equal(f.internals.bots.snapshot().history[0].state, "stopped");
+  assert.equal(f.internals.bots.snapshot().history[0].state, "waiting");
+});
+
+test("a stopped bot whose model call still hangs doesn't make Chat say every agent is busy", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run();
+  await f.dispatched.promise;
+  const busy = (id: string) => f.sent.some((m: any) => m.type === "reply" && m.id === id && /All agents are busy/.test(m.text));
+  const until = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5)); };
+  const chat = (id: string) => f.send({ type: "request", id, text: "What's on today?", via: "typed" });
+  await chat("while-running");
+  await until(() => busy("while-running"));
+  assert.equal(busy("while-running"), true);
+  const { id } = f.internals.bots.snapshot().history[0];
+  await f.send({ type: "bots.change", command: { op: "stop", run: id } });
+  const calls = f.calls();
+  void chat("after-stop");
+  await until(() => f.calls() > calls || busy("after-stop"));
+  assert.equal(busy("after-stop"), false);
+  assert.equal(f.calls(), calls + 1);
+  assert.equal(f.internals.bots.snapshot().history[0].usage, "pending");
+  await f.finish();
+  assert.equal(f.internals.bots.snapshot().history[0].usage, "recorded");
+});
+
+test("a dropped connection keeps a bot waiting for his yes, and only the same Mac's next connection can give it", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run("planner");
+  await f.finish();
+  const run = f.internals.bots.snapshot().history[0].id;
+  f.internals.dropped(f.ws);
+  f.attachment.conn = "second";
+  f.attachment.node = "other-mac";
+  await f.send({ type: "bots.change", command: { op: "approve", run } });
+  await f.finish();
+  assert.equal(f.internals.bots.snapshot().history[0].state, "waiting");
+  f.attachment.node = "mac";
+  await f.send({ type: "bots.change", command: { op: "approve", run } });
+  await f.finish();
+  assert.deepEqual(f.internals.bots.snapshot().history.map((r) => [r.state, r.result]), [["done", "Late answer"]]);
+});
+
+test("a bot left waiting by a connection the Brain never saw close can still be approved", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run("planner");
+  await f.finish();
+  f.attachment.conn = "after-restart";
+  await f.send({ type: "bots.change", command: { op: "approve", run: f.internals.bots.snapshot().history[0].id } });
+  await f.finish();
+  assert.equal(f.internals.bots.snapshot().history[0].state, "done");
+});
+
+test("a dropped connection lets a running bot finish into history, billed once", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run();
+  await f.dispatched.promise;
+  f.sockets.length = 0;
+  f.internals.dropped(f.ws);
+  assert.equal(f.internals.bots.snapshot().history[0].state, "running");
+  await f.finish();
+  const [run] = f.internals.bots.snapshot().history;
+  assert.deepEqual([run.state, run.result, run.usage], ["done", "Late answer", "recorded"]);
+  assert.equal(f.calls(), 1);
+  assert.equal(f.charges.length, 1);
+});
+
+test("Stop everything on the next connection reaches bots the last one left behind", async () => {
+  const f = fixture();
+  f.spend.resolve();
+  await f.run("planner");
+  await f.run();
+  await f.dispatched.promise;
+  f.internals.dropped(f.ws);
+  f.attachment.conn = "second";
+  await f.stop();
+  await f.finish();
+  assert.deepEqual(f.internals.bots.snapshot().history.map((r) => [r.state, r.result]), [["stopped", undefined], ["stopped", undefined]]);
 });
 
 test("a disconnected device cannot commit a late result or keep an approval", async () => {

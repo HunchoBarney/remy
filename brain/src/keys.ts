@@ -82,6 +82,7 @@ export function transient(error: unknown): boolean {
 /** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
 export function failedReply(error: unknown, acted: boolean): string {
   if (acted) return "I stopped partway because of an error, so ask me to finish and I'll check what's already done first.";
+  if (error instanceof ComposioError && error.refusedRemy) return "The service that links me to your apps turned me away. That's a problem on my side, not with your account, so there's nothing to reconnect. Try again later.";
   if (error instanceof ComposioError && (error.status === 401 || error.status === 403)) return "One of your apps signed Remy out, so reconnect it at the top of Home and ask again.";
   if (error instanceof ComposioError && transient(error)) return "Your connected apps didn't answer, so try again in a minute.";
   if (transient(error)) return "My AI model didn't answer, so try again in a moment.";

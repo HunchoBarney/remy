@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ComposioError } from "../src/apps.ts";
+import { ComposioError, settle } from "../src/apps.ts";
 import { Refusal } from "../src/calendar.ts";
-import { actionFailed, windowFailure } from "../src/failure.ts";
+import { actionFailed, failureCode, windowFailure } from "../src/failure.ts";
 import { failedReply } from "../src/keys.ts";
 
 test("KAR-501: a Home request failure names what failed, why, and what to do", () => {
@@ -45,4 +45,32 @@ test("KAR-501: a spoken run failure is one sentence that names the cause", () =>
   assert.equal(failedReply(new ComposioError(502, "/execute", "x"), false), "Your connected apps didn't answer, so try again in a minute.");
   assert.equal(failedReply(new Error("boom"), false), "An error on my side stopped that, so try again or send feedback from Settings.");
   for (const error of [new ComposioError(401, "/execute", "x"), new Error("boom")]) assert.doesNotMatch(failedReply(error, false), /went wrong|didn't work/);
+});
+
+test("Composio refusing Remy's own key is Remy's fault everywhere it is said, and never sends him to reconnect", () => {
+  const key = '{"message":"Invalid API key: ak_fixture*****"}';
+  const refused = [new ComposioError(401, "/connected_accounts", "Couldn't read the home's app connections."), new ComposioError(403, "/toolkits", ""),
+    new ComposioError(401, "/link", "x"), new ComposioError(401, "/execute", key)];
+  for (const error of refused) {
+    assert.equal(error.refusedRemy, true, error.path);
+    assert.doesNotMatch(error.message + error.logged, /ak_fixture/);
+    for (const type of ["apps.list", "apps.connect", "calendar.get", "feed.get", "feed.send"]) {
+      assert.match(windowFailure(type, error), /^Couldn't .+ a problem on Remy's side, not with your account, so there's nothing to reconnect\. Try again later/);
+      assert.equal(failureCode(error), "app_service_refused_remy");
+    }
+    assert.match(failedReply(error, false), /a problem on my side, not with your account, so there's nothing to reconnect/);
+  }
+  for (const error of [new ComposioError(401, "/execute", "Auth refresh required"), new ComposioError(403, "/execute", "Insufficient Permission")]) {
+    assert.equal(error.refusedRemy, false);
+    assert.match(windowFailure("feed.get", error), /an app signed Remy out\. Reconnect it/);
+    assert.equal(failureCode(error), "app_signed_out");
+  }
+});
+
+test("an approved action that Composio refused for Remy's key doesn't blame the app", async () => {
+  const result = await settle(Promise.reject(new ComposioError(401, "/execute", "Invalid API key")));
+  assert.equal(result.ok, false);
+  const said = actionFailed("Gmail", result.text);
+  assert.match(said, /a problem on Remy's side/);
+  assert.doesNotMatch(said, /Gmail|signed Remy out/);
 });

@@ -153,6 +153,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         if (turn.abort.signal.aborted) throw error;
         const logged = error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error";
         console.error(JSON.stringify({ event: "apps_failed", action: args.action, tool: args.tool, error: logged }));
+        if (error instanceof ComposioError && error.refusedRemy) return "Failed: the service that links Remy to apps refused Remy itself. This is a problem on Remy's side, not with the person's account. Say so, don't ask them to reconnect anything, and don't try the app again in this request.";
         return `Failed: ${untrusted("Composio", error instanceof Error ? error.message : String(error))}`;
       } finally {
         if (!turn.consentAction && !turn.uncertain) activity?.finished?.();
