@@ -41,9 +41,9 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, LocalProcessTerminalVi
 
     func presentOfficialCLI(in workspace: URL) throws {
         if let session {
-            guard session.stopping == nil else { throw ClaudeTerminalError.busy }
+            guard session.stopping == nil else { throw TerminalRefusal.busy }
             if !confirm(session) {
-                guard session.directory == workspace.standardizedFileURL else { throw ClaudeTerminalError.busy }
+                guard session.directory == workspace.standardizedFileURL else { throw TerminalRefusal.busy }
                 session.window?.makeKeyAndOrderFront(nil)
                 return
             }
@@ -59,7 +59,7 @@ final class ClaudeTerminalPane: NSObject, ClaudeTerminal, LocalProcessTerminalVi
                           execName: "claude", currentDirectory: launch.directory.path)
         guard view.process.shellPid > 0 else {
             self.session = nil
-            throw ClaudeTerminalError.launch
+            throw TerminalRefusal.launch
         }
         session.pid = view.process.shellPid
         session.window = show(view, "Claude Code · \(launch.directory.lastPathComponent)")

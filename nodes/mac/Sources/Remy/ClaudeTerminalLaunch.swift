@@ -1,4 +1,5 @@
 import Foundation
+import RemyCode
 
 /// How Remy starts the person's own installed `claude`: unmodified, with no
 /// arguments or injected input, in the verified working copy. The CLI keeps
@@ -21,8 +22,8 @@ struct ClaudeLaunch: Equatable {
         var isDirectory: ObjCBool = false
         let directory = workspace.standardizedFileURL
         guard directory.isFileURL, FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else { throw ClaudeTerminalError.folder }
-        guard let executable = executable(home: home, environment: environment) else { throw ClaudeTerminalError.missing }
+              isDirectory.boolValue else { throw TerminalRefusal.folder }
+        guard let executable = executable(home: home, environment: environment) else { throw TerminalRefusal.missing }
         var variables = environment.filter { inherited.contains($0.key) }
         variables["HOME"] = variables["HOME"] ?? home.path
         variables["LANG"] = variables["LANG"] ?? "en_US.UTF-8"
@@ -76,15 +77,10 @@ struct ClaudeLaunch: Equatable {
     }
 }
 
-enum ClaudeTerminalError: LocalizedError, Equatable {
-    case missing, folder, busy, launch
-
-    var errorDescription: String? {
-        switch self {
-        case .missing: "Claude Code isn't installed on this Mac."
-        case .folder: "That working copy isn't available."
-        case .busy: "Stop Claude Code first."
-        case .launch: "Claude Code didn't start."
-        }
-    }
+/// What the person sees when the terminal doesn't open.
+extension TerminalRefusal {
+    static let missing = TerminalRefusal("Claude Code isn't installed on this Mac.")
+    static let folder = TerminalRefusal("That working copy isn't available.")
+    static let busy = TerminalRefusal("Stop Claude Code first.")
+    static let launch = TerminalRefusal("Claude Code didn't start.")
 }

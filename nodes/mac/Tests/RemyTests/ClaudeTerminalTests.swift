@@ -79,7 +79,7 @@ final class ClaudeTerminalTests: XCTestCase {
     @MainActor func testReadyOnlyWithAUsableClaude() throws {
         let pane = pane()
         XCTAssertEqual(pane.state, .missing)
-        XCTAssertThrowsError(try pane.presentOfficialCLI(in: copy)) { XCTAssertEqual($0 as? ClaudeTerminalError, .missing) }
+        XCTAssertThrowsError(try pane.presentOfficialCLI(in: copy)) { XCTAssertEqual($0 as? TerminalRefusal, .missing) }
 
         let claude = try standIn()
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: claude.path)
@@ -165,7 +165,7 @@ final class ClaudeTerminalTests: XCTestCase {
         let pid = pane.pid
         try pane.presentOfficialCLI(in: copy)
         XCTAssertEqual(pane.pid, pid, "the same copy brings the running terminal forward")
-        XCTAssertThrowsError(try pane.presentOfficialCLI(in: other)) { XCTAssertEqual($0 as? ClaudeTerminalError, .busy) }
+        XCTAssertThrowsError(try pane.presentOfficialCLI(in: other)) { XCTAssertEqual($0 as? TerminalRefusal, .busy) }
         let stopped = await pane.stop()
         XCTAssertTrue(stopped)
         try pane.presentOfficialCLI(in: other)
@@ -191,7 +191,7 @@ final class ClaudeTerminalTests: XCTestCase {
     @MainActor func testAMissingWorkingCopyIsRefused() throws {
         _ = try standIn()
         XCTAssertThrowsError(try pane().presentOfficialCLI(in: root.appending(path: "absent"))) {
-            XCTAssertEqual($0 as? ClaudeTerminalError, .folder)
+            XCTAssertEqual($0 as? TerminalRefusal, .folder)
         }
     }
 

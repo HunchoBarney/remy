@@ -71,7 +71,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
     private var relinkTask: Task<Void, Never>?
-    private lazy var home = HomeLink(brain: brain)
+    private lazy var home: HomeLink = {
+        let home = HomeLink(brain: brain)
+        home.window.codeHost.terminal = ClaudeTerminalPane()
+        return home
+    }()
     private lazy var nextEvent = NextEventItem()
     private lazy var offerAlerts = OfferAlerts()
     private lazy var localSpeech = LocalSpeech()
