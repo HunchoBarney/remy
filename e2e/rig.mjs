@@ -27,7 +27,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
-  const services = await makeServices({ model, mailbox, log: (line) => log("net " + line) })
+  const services = await makeServices({ model, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
   const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...brainVars }, keysVars })
@@ -55,14 +55,14 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     onOpen: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     fault: (match, options) => { const one = { match, ...options }; services.faults.push(one); return () => services.faults.splice(services.faults.indexOf(one), 1) },
     async restart() { await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
-    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop() },
+    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save() },
   }
   if (signIn && !mac.saved.signedIn) {
     const { code: ticket, account } = await invite()
     await mac.signIn(ticket)
     rig.account = account.id
   } else rig.account = mac.saved.accountID
-  for (const app of connected) services.connect(rig.account, app)
+  for (const app of connected) if (!services.active(rig.account, app)) services.connect(rig.account, app)
   await mac.start()
   return rig
 }

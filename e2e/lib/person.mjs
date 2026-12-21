@@ -33,9 +33,15 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
       await box.click()
       await box.fill(text)
       await page.keyboard.press("Enter")
+      const asked = () => rig.mac.pageFrames.slice(from).find(({ to, message }) => to === "mac" && message.type === "request" && message.text === text)?.message.id
       while (Date.now() - started < wait) {
-        const turn = rig.mac.pageFrames.slice(from).find(({ to, message }) => to === "page" && message.type === "turn" && message.turn.who === "remy")
+        const id = asked()
+        const turns = rig.mac.pageFrames.slice(from).filter(({ to, message }) => to === "page" && message.type === "turn" && message.turn.who === "remy")
+        const reply = id && rig.mac.frames.find(({ to, message }) => to === "mac" && message.type === "reply" && message.id === id)
+        const refused = id && rig.mac.pageFrames.slice(from).find(({ to, message }) => to === "page" && message.type === "error" && message.id === id)
+        const turn = id && turns.find(({ message }) => message.turn.id === id + ".remy" || (reply && message.turn.text === reply.message.text))
         if (turn) return { text: turn.message.turn.text, turn: turn.message.turn, ms: turn.at - started }
+        if (refused) return { text: refused.message.error, refused: true, ms: refused.at - started }
         await page.waitForTimeout(50)
       }
       throw new Error("Remy didn't answer “" + text + "” within " + wait / 1000 + " s")

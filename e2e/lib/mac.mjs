@@ -216,7 +216,7 @@ export class Mac {
     this.send(this.connection())
     if (this.features) this.send({ type: "features", types: this.features })
     this.send({ type: "voice", state: "standby" })
-    this.send({ type: "paused", paused: false })
+    this.send({ type: "paused", paused: this.saved.paused === true })
     this.send({ type: "settings", settings: this.settings() })
     this.send({ type: "activity", items: this.activity })
     if (this.place) this.send(this.place)
@@ -235,8 +235,8 @@ export class Mac {
     const ok = (extra = {}) => this.send({ type: "ok", id, ...extra })
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
-      this.confirms.delete(id)
-      if (!this.connected || typeof message.yes !== "boolean" || !card || card.expires_at <= Date.now()) return this.send({ type: "confirm.cleared", id, outcome: "expired" })
+      if (!this.saved.paused) this.confirms.delete(id)
+      if (this.saved.paused || !this.connected || typeof message.yes !== "boolean" || !card || card.expires_at <= Date.now()) return this.send({ type: "confirm.cleared", id, outcome: "expired" })
       const request = "home-" + randomUUID()
       this.typed.set(request, "home")
       return this.forward({ type, id, yes: message.yes, request }) || fail("Remy can't reach its home right now.")
@@ -252,6 +252,7 @@ export class Mac {
       return this.send({ type: "history.deleted", id, turns: found?.turns.map((turn) => turn.id) ?? [] })
     }
     if (TO_BRAIN.has(type)) {
+      if (this.saved.paused && type === "bots.change" && message.command?.op !== "stop") return fail("Remy is paused.")
       if (["feed.act", "task.help"].includes(type)) this.typed.set(id, "home")
       return this.forward(message) || LOADS.has(type) || fail("Remy can't reach its home right now.")
     }
@@ -261,6 +262,7 @@ export class Mac {
       case "request": {
         const text = message.text?.trim()
         if (!text) return
+        if (this.saved.paused) return fail("Remy is paused. Resume Remy to ask again.")
         this.typed.set(id, "home")
         this.asked.set(id, { text, at: Date.now() })
         this.update(id, { title: text, state: "running", started_at: Date.now() })
@@ -273,6 +275,7 @@ export class Mac {
         if (!message.run) for (const card of this.confirms.keys()) { this.send({ type: "confirm.cleared", id: card, outcome: "expired" }); this.confirms.delete(card) }
         this.stopRun(message.run)
         return ok()
+      case "pause": this.pause(message.on ?? !this.saved.paused); return ok()
       case "open": this.onOpen(message.target); return ok()
       case "permission.request":
         this.saved.permissions[message.app] = this.grant?.(message.app) ?? true
@@ -288,6 +291,21 @@ export class Mac {
       case "undo": return fail("Remy can't undo that yet.")
       default: return ok()
     }
+  }
+
+  /** Paused, the Mac closes its link to the Brain and keeps it closed, also after Remy is opened again. */
+  pause(on) {
+    if (on === (this.saved.paused === true)) return
+    this.saved.paused = on
+    this.save()
+    this.send({ type: "paused", paused: on })
+    if (!on) { this.backoff = 1; return void this.wake?.() }
+    this.write({ type: "stop" })
+    for (const id of [...this.sent.keys()]) this.settle(id, "Remy paused before this request finished.")
+    this.dropped()
+    const { socket } = this
+    setTimeout(() => socket?.terminate(), 100)
+    this.send(this.connection())
   }
 
   async signOut(id, fail, ok) {
@@ -502,7 +520,7 @@ export class Mac {
   async link() {
     this.backoff = 1
     while (this.running) {
-      if (this.online) await this.connect().catch((error) => this.log("link " + error.message))
+      if (this.online && !this.saved.paused) await this.connect().catch((error) => this.log("link " + error.message))
       if (!this.running) return
       this.dropped()
       this.retryAt = Date.now() + this.backoff * 1000

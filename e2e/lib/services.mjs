@@ -1,17 +1,25 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { ME, SLACK, makeWorld } from "./life.mjs"
 
 const NAMES = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub", spotify: "Spotify", googledrive: "Google Drive", todoist: "Todoist", asana: "Asana", outlook: "Outlook", figma: "Figma", discord: "Discord" }
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
 
-export async function makeServices({ model, now = Date.now(), mailbox, log = () => {} }) {
+/** `file`: where the accounts and everything in them are kept, so a rig started again on the same folder finds them as they were left. */
+export async function makeServices({ model, file, now = Date.now(), mailbox, log = () => {} }) {
+  const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
+  now = kept?.now ?? now
   const { world, CATALOG } = await makeWorld(now, mailbox)
-  const rows = []
-  const links = new Map()
+  if (kept) {
+    Object.assign(world, kept.world)
+    for (const [box, label] of [["inbox", "INBOX"], ["spam", "SPAM"]]) world.gmail[box] = world.gmail.all.filter((one) => one.labelIds.includes(label))
+  }
+  const rows = kept?.rows ?? []
+  const links = new Map(kept?.links)
   const calls = []
   const faults = []
-  const state = { rows, calls, faults, world, outbox: [], brainURL: "" }
-  let made = 0
+  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], brainURL: "" }
+  let made = kept?.made ?? 0
 
   const persona = (text) => text.replaceAll("karan@example.com", ME.email).replaceAll("Karanvir", "Sam").replaceAll("Karan ", "Sam ")
   const active = (user, app) => rows.find((row) => row.user_id === user && row.toolkit.slug === app && row.status === "ACTIVE")
@@ -31,10 +39,11 @@ export async function makeServices({ model, now = Date.now(), mailbox, log = () 
     const one = { messageId, threadId: messageId, sender: from, to: ME.email, subject, labelIds: labels, messageTimestamp: new Date(at).toISOString(), at, body, from: /<([^>]+)>/.exec(from)?.[1] ?? from, curated: true }
     world.gmail.all.unshift(one)
     world.gmail.inbox.unshift(one)
+    changed()
     return one
   }
 
-  const said = []
+  const said = kept?.said ?? []
   const slackIn = (channel) => [...SLACK.filter(([, , , id]) => id === channel).map(([hours, who, , , text]) => ({ type: "message", user: "U0" + who.toUpperCase(), text, ts: ((now - hours * 3_600_000) / 1000).toFixed(6) })), ...said.filter((one) => one.channel === channel)].sort((a, b) => b.ts - a.ts)
 
   const own = {
@@ -81,7 +90,16 @@ export async function makeServices({ model, now = Date.now(), mailbox, log = () 
     return [reply.status, body]
   }
 
-  const sessions = new Map()
+  const sessions = new Map(kept?.sessions)
+  let saving
+  const save = () => {
+    clearTimeout(saving)
+    saving = undefined
+    if (!file) return
+    const { fetch, calls, faults, ...things } = world
+    writeFileSync(file, JSON.stringify({ now, made, rows, said, outbox: state.outbox, links: [...links], sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
+  }
+  const changed = () => { saving ??= setTimeout(save, 300) }
   async function composio(method, path, query, body) {
     if (path === "/tool_router/session") { const id = "trs_" + ++made; sessions.set(id, body.user_id); return [201, { session_id: id }] }
     if (path === "/connected_accounts") {
@@ -128,6 +146,7 @@ export async function makeServices({ model, now = Date.now(), mailbox, log = () 
 
   function connect(user, app, label = app === "github" ? "samrivera" : ME.email) {
     rows.push({ id: "ca_" + app + "_" + ++made, user_id: user, status: "ACTIVE", toolkit: { slug: app }, state: { val: { displayName: label } }, updated_at: new Date().toISOString(), created_at: new Date().toISOString() })
+    changed()
   }
 
   function forecast(url) {
@@ -157,7 +176,7 @@ export async function makeServices({ model, now = Date.now(), mailbox, log = () 
       if (fault.status) return Response.json({ error: { message: fault.message ?? "The rig broke this on purpose" } }, { status: fault.status })
     }
     let status = 200, reply
-    if (url.hostname === "backend.composio.dev") [status, reply] = await composio(request.method, url.pathname.replace("/api/v3.1", ""), url.searchParams, body)
+    if (url.hostname === "backend.composio.dev") { [status, reply] = await composio(request.method, url.pathname.replace("/api/v3.1", ""), url.searchParams, body); changed() }
     else if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") [status, reply] = await model.respond(body, state)
     else if (url.hostname === "api.met.no") reply = forecast(url)
     else { status = 503; reply = { error: { message: "The rig has no stand-in for " + url.hostname } } }
@@ -177,11 +196,12 @@ export async function makeServices({ model, now = Date.now(), mailbox, log = () 
     row.status = answer === "yes" ? "ACTIVE" : "FAILED"
     if (answer === "yes") row.state.val.displayName = link.app === "github" ? "samrivera" : ME.email
     row.updated_at = new Date().toISOString()
+    changed()
     const back = new URL(link.callback)
     back.searchParams.set("status", answer === "yes" ? "success" : "failed")
     back.searchParams.set("connected_account_id", id)
     response.writeHead(302, { location: String(back) }).end()
   }
 
-  return Object.assign(state, { outbound, browser, connect, active })
+  return Object.assign(state, { outbound, browser, connect, active, save })
 }
