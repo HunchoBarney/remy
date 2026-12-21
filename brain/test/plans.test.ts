@@ -935,6 +935,64 @@ test("KAR-319: with no calendar app connected a voice add goes to the Mac's Cale
   assert.equal(sent.length, 2);
 });
 
+test("two Home windows racing through an empty duplicate read claim just one provider create", async () => {
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [] },
+    GOOGLECALENDAR_CREATE_EVENT: { response_data: { id: "created", htmlLink: "https://calendar.example.test/event" } },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const event = { calendar: googleId("me@example.com"), title: "Focus", start: FRIDAY, end: FRIDAY + HOUR };
+    const hold = { type: "calendar.create", event, dedupe: true, key: "manual:hold", recheck: true };
+    await Promise.all(["first", "second"].map(id => say({ ...hold, id })));
+    assert.equal(fake.executed.filter(c => c.tool_slug === "GOOGLECALENDAR_CREATE_EVENT").length, 1);
+    assert.equal(sent.filter(m => m.made?.verified).length, 1);
+    assert.equal(sent.filter(m => m.type === "error").length, 1);
+  });
+});
+
+test("manual Hold checks a full second, refuses partial duplicate evidence and never retries an uncertain create", async () => {
+  let page: object = { items: [], nextPageToken: "next" };
+  let lost = false;
+  const fake = composio({
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [CALENDARS.items[0]] },
+    GOOGLECALENDAR_EVENTS_LIST: ({ timeMin, timeMax }: { timeMin: string; timeMax: string }) => {
+      if (Date.parse(timeMax) - Date.parse(timeMin) < 1000) throw new Error("Empty second");
+      return page;
+    },
+    GOOGLECALENDAR_CREATE_EVENT: () => {
+      if (lost) throw new Error("Lost reply");
+      return { response_data: { id: "created", htmlLink: "https://calendar.example.test/event" } };
+    },
+  }, ["googlecalendar"]);
+  await withFetch(fake.send, async () => {
+    const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+    const event = { calendar: googleId("me@example.com"), title: "Focus", start: FRIDAY, end: FRIDAY + HOUR };
+    const hold = { type: "calendar.create", event, dedupe: true, key: "manual:hold", recheck: true };
+    const creates = () => fake.executed.filter(c => c.tool_slug === "GOOGLECALENDAR_CREATE_EVENT").length;
+    await say({ ...hold, id: "partial" });
+    assert.equal(sent.find(m => m.id === "partial").type, "error");
+    assert.equal(creates(), 0);
+    page = { items: [] };
+    await say({ ...hold, id: "first" });
+    assert.equal(sent.find(m => m.id === "first").made?.request, "first");
+    assert.equal(creates(), 1);
+    for (const malformed of [{ items: [], nextPageToken: "next" }, { items: [{ id: "no-dates" }] }, {}]) {
+      page = malformed;
+      await say({ ...hold, id: "again" });
+      assert.equal(sent.at(-1).type, "error");
+      assert.equal(creates(), 1);
+    }
+    page = { items: [] };
+    lost = true;
+    await say({ ...hold, id: "lost" });
+    await say({ ...hold, id: "retry" });
+    assert.equal(creates(), 2);
+    assert.match(sent.find(m => m.id === "retry").error, /still waiting/);
+  });
+});
+
 test("an explicit Hold rechecks a verified claim after deletion without replaying the previous receipt", async () => {
   const { sent, say } = home();
   const event = { calendar: "remy", title: "Focus", start: FRIDAY, end: FRIDAY + HOUR };

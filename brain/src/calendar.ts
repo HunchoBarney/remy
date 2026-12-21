@@ -686,7 +686,7 @@ export class Calendar {
    * Adds `event` to its calendar. `byRemy` is true for the voice tool: an event Remy made itself is deleted without asking.
    * From the voice tool, an event with the same title and start already in that calendar isn't added again (KAR-319).
    */
-  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute, strict = false): Promise<ActivityItem> {
+  async create(apps: string[], run: Execute | undefined, event: unknown, timeZone: string, byRemy = false, google?: GoogleCalendarRoute, strict = false, claim?: () => void): Promise<ActivityItem> {
     const made = checked(event);
     const said = `Added "${made.title}" to your calendar for ${when(made.start, timeZone, made.all_day, this.now())}`;
     const already = (app: string) => activity({ app, undoable: false, verified: true, existing: true,
@@ -695,6 +695,7 @@ export class Calendar {
     const same = (found: { title?: string; start: number; notes?: string }) => found.start === made.start && found.title?.trim().toLowerCase() === made.title.toLowerCase()
       && (!ref || Boolean(found.notes?.includes(ref)));
     if (made.calendar === REMY) {
+      claim?.();
       if (byRemy && this.own(made.start, made.start + 1).some(same)) return already(REMY);
       const id = "remy:" + crypto.randomUUID();
       this.sql.exec("INSERT INTO remy_events (id, title, start_at, end_at, all_day, place, link, notes, by_remy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -708,10 +709,16 @@ export class Calendar {
     const route = app === "googlecalendar" ? google : undefined;
     const calendar = route ? made.calendar.slice(googleScope(route).length) : native(made.calendar);
     const execute = route?.run ?? run!;
-    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + 1, timeZone).catch(() => {
+    let partial = false;
+    const there = byRemy ? await CALENDAR_APPS[app].events(execute, calendar, made.start, made.start + (claim ? 1000 : 1), timeZone,
+      undefined, claim && (() => { partial = true; })).catch(() => {
       if (strict) throw new Refusal("Remy couldn't check that calendar for a copy, so it didn't add this.");
-      return [] as { title?: string; start: number }[];
+      return [];
     }) : [];
+    if (claim && (partial || there.some(e => !Number.isFinite(e.start) || !Number.isFinite(e.end) || e.end <= e.start))) {
+      throw new Refusal("Remy couldn't check all events for a copy, so it didn't add this.");
+    }
+    claim?.();
     if (there.some(same)) return already(app);
     const written = await CALENDAR_APPS[app].create(execute, calendar, made, timeZone);
     this.cache.drop(eventKey(app, route));

@@ -3607,10 +3607,15 @@ export class Home extends DurableObject<Env> {
         if (prior === "pending") throw new Refusal("Remy is still waiting to hear whether this was added. Check your calendar before adding it again.");
         if (prior && !recheck) return send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)), made: prior });
         if (prior && prior.verified !== true) throw new Refusal("Not confirmed. Check your calendar before adding it again.");
-        if (key) this.undos.claim(key);
+        const claim = key && recheck ? () => {
+          const current = this.undos.receipt(key);
+          if (current === "pending" || current?.activity !== prior?.activity) throw new Refusal("Another request is adding this event. Check your calendar.");
+          this.undos.claim(key);
+        } : undefined;
+        if (key && !recheck) this.undos.claim(key);
         const { apps, run, google } = await this.cloudReads(home);
         const item = message.type === "calendar.create"
-          ? await this.calendar.create(apps, run, message.event, timeZone, card, google, card) : await this.calendar.update(apps, run, message.event, timeZone, google);
+          ? await this.calendar.create(apps, run, message.event, timeZone, card, google, card, claim) : await this.calendar.update(apps, run, message.event, timeZone, google);
         const action = this.undos.peek(item.id);
         const row = card && action?.tool === REMY_DELETE_EVENT ? this.calendar.ownRow(String(action.arguments.id)) : undefined;
         const undo = Boolean(action) && !item.existing && (!card || row !== undefined);
