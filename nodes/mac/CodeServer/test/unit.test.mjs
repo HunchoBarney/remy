@@ -86,12 +86,12 @@ test("arguments: base dir and at least one allowed root are required", () => {
 });
 
 test("T3's environment drops an inherited CODEX_HOME and carries the parent watch only for T3", () => {
-  const parent = { PATH: "/usr/bin", HOME: "/home/x", CODEX_HOME: "/home/x/.codex", REMY_CODEX_HOME: "/home/x/managed" };
+  const parent = { PATH: "/usr/bin", HOME: "/fixture/x", CODEX_HOME: "/fixture/x/.codex", REMY_CODEX_HOME: "/fixture/x/managed" };
   const env = t3Environment(parent);
   assert.equal("CODEX_HOME" in env, false);
-  assert.equal(env.REMY_CODEX_HOME, "/home/x/managed");
+  assert.equal(env.REMY_CODEX_HOME, "/fixture/x/managed");
   assert.equal(env.REMY_EXIT_ON_STDIN_CLOSE, "1");
   assert.equal(env.PATH, "/usr/bin");
-  assert.deepEqual(parent, { PATH: "/usr/bin", HOME: "/home/x", CODEX_HOME: "/home/x/.codex", REMY_CODEX_HOME: "/home/x/managed" });
+  assert.deepEqual(parent, { PATH: "/usr/bin", HOME: "/fixture/x", CODEX_HOME: "/fixture/x/.codex", REMY_CODEX_HOME: "/fixture/x/managed" });
   assert.equal(t3Environment({ REMY_EXIT_ON_STDIN_CLOSE: "0" }).REMY_EXIT_ON_STDIN_CLOSE, "1");
 });
