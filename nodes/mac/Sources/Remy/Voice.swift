@@ -36,6 +36,8 @@ final class Voice {
     private static let listenFor: TimeInterval = 25
     /// This long after the person last spoke to Remy, the session closes.
     private static let standbyFor: TimeInterval = 20
+    /// The talk button's microphone waits this long for an answer; a later one lands in the chat.
+    private static let answerFor: TimeInterval = 60
     /// Said to someone else in the room: Live closes at once.
     private static let dismissals = ["not talking to you", "wasn't talking to you", "talking to someone else"]
     /// How long a request's transcript may trail its delegation.
@@ -59,10 +61,12 @@ final class Voice {
     /// Off for the app's talk button (`AppVoice`): no wake engine runs, and the microphone closes with the conversation.
     var wakes = true
     var instructions: String = Voice.instructions
+    /// Talking in the app window: nobody speaking closes the conversation, also while Remy works.
+    var inApp = false
     /// This conversation was opened by a press, so his words are for Remy and keep it open.
     private var pressed = false
     /// His words and Live's as they're transcribed, and each time Live hands words over as a request.
-    var onHeard: ((LiveTranscriptDelta) -> Void)?
+    var onHeard: ((_ delta: LiveTranscriptDelta, _ taken: Bool) -> Void)?
     var onSpoke: ((LiveTranscriptDelta) -> Void)?
     var onDelegated: (() -> Void)?
     var onLevel: ((Double) -> Void)?
@@ -745,7 +749,8 @@ final class Voice {
                 confirmationWhenHeard[delta.startMs] = captureConfirmation?(began)
             }
             arrivedWhenHeard[delta.startMs] = now
-            if !requests.consume(delta) {
+            let taken = requests.consume(delta)
+            if !taken {
                 heard.append(delta)
                 ambient = true
                 if let session, Self.dismisses(heard.map(\.text).joined()) {
@@ -755,7 +760,7 @@ final class Voice {
                 }
             }
             if !wakes || pressed { lastActivity = now }
-            onHeard?(delta)
+            onHeard?(delta, taken)
             onState?(.listening)
         case .outputTranscript(let delta):
             onSpoke?(delta)
@@ -812,7 +817,7 @@ final class Voice {
             logUsage(usage, closed: nil)
         case .closed(let reason, _):
             if pauseHold.holding { return dropHeld() }
-            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty, wakes: wakes))
+            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty && !inApp, wakes: wakes))
         case .started, .paused:
             break
         }
@@ -861,6 +866,12 @@ final class Voice {
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
+        if inApp {
+            guard let session, onMac == nil, !awaitingConfirm,
+                  Self.quietTooLong(ProcessInfo.processInfo.systemUptime - lastActivity, waiting: !working.isEmpty || requests.waiting) else { return }
+            Self.log.notice("live_idle_close")
+            return ended(closing: session)
+        }
         guard let session, onMac == nil, working.isEmpty, !requests.waiting, !awaitingConfirm, holdOpen?() != true else { return }
         let quiet = ProcessInfo.processInfo.systemUptime - lastActivity
         if quiet > Self.standbyFor {
@@ -883,11 +894,15 @@ final class Voice {
         }
     }
 
+    /// Whether the talk button's microphone closes: nobody has spoken for `quiet`, `waiting` for an answer or not.
+    static func quietTooLong(_ quiet: TimeInterval, waiting: Bool) -> Bool { quiet > (waiting ? answerFor : standbyFor) }
+
     /// `working`: a request this conversation sent is still with the brain, which has its own connection,
-    /// so its answer still arrives and the voice dropping is no reason to show an error or ask again.
+    /// so its answer still arrives and the voice dropping is no reason to show an error or ask again. The talk button's
+    /// microphone closes either way, so there the drop is always said.
     static func stateAfterLiveClosed(_ reason: LiveCloseReason, listening: Bool, working: Bool = false, wakes: Bool = true) -> RemyState {
         guard reason == .connectionLost, listening else { return .idle }
-        return working ? .thinking : .error("Remy's voice dropped. \(wakes ? "Say “Hey Remy”" : "Press the microphone") to pick it back up.")
+        return working && wakes ? .thinking : .error("Remy's voice dropped. \(wakes ? "Say “Hey Remy”" : "Press the microphone") to pick it back up.")
     }
 
     private func ended(closing: LiveSession? = nil, state: RemyState = .idle) {

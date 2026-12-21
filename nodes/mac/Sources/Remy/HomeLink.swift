@@ -438,11 +438,13 @@ final class HomeLink {
                 allowed = true
             case "voice.start", "voice.stop", "wake.settings":
                 let on = type == "wake.settings" ? Self.wakeSetting(message["on"]) : type == "voice.start"
-                guard let talk, talk.available(), let on else {
+                guard let talk, let on, !on || talk.available() else {
                     allowed = false
                     break
                 }
+                let page = window.page
                 Task {
+                    guard !on || window.page == page else { return }
                     let reason = type == "wake.settings" ? await talk.setWake(on) : await talk.press(on)
                     if type == "wake.settings" { settingsChanged() }
                     if let reason {

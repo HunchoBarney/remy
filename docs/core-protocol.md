@@ -30,6 +30,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
 | `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?}` |
 | `core.watch {id, logs}` | `core {id, revision, heads}` |
+| `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
 Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
 
@@ -56,6 +57,48 @@ The brain also sends, with no `id`:
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
+## Runners
+
+A device that executes runs, such as the Mac's coding helper, adds `runner.v1` to `capabilities` and uses the same socket. The brain keeps the record, decides what starts and when, and owns the queue. The device keeps the work, so nothing stops when the link drops.
+
+| Runner sends | Meaning |
+|---|---|
+| `runner.hello {name, engines, parallel, folders, runs}` | On every connection, and when its folders or engines change. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
+| `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
+| `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run |
+| `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
+| `runner.live {run, step?, text?}` | The current step or streaming words. Never stored |
+| `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |
+
+| Brain sends | Meaning |
+|---|---|
+| `runner.ready {runner, commands, acked}` | Answers `runner.hello` |
+| `runner.command {command}` | `start`, `message`, `answer` or `stop` |
+| `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
+| `runner.ask` | Send `runner.hello` again |
+| `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now |
+
+What a runner must do:
+
+1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Accept a command seen before again, and do nothing.
+2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. Send no report before `runner.ready`.
+3. **List honestly.** An active run the brain knows and `runs` leaves out ends as failed. An active run the brain doesn't want gets a `stop`.
+4. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.
+5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it.
+6. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
+
+What the brain does:
+
+- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
+- A paused agent's queued runs wait until he resumes it.
+- What he says in a thread goes to the run at work there, never to one still waiting.
+- While a device is away, its runs keep their last state and get `lost: true`.
+- Stopping a run that is already `stopping` sends the stop again.
+- He can start and continue coding on the device with no connection. That run arrives later as `runner.begin` with `by: "me"`, in a new thread or one that runs on that device. Work the brain has queued in the same thread waits until it ends. What he types to a run that is going comes as a `message` report with `from: "me"`.
+- Any other run the device begins must be in that device's own work, at most 3 levels deep, never gets more `access` than its parent, and can't join a thread where another device is at work. Otherwise it gets a `stop`.
+- `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
+- After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
+
 ## Not yet
 
-This is the record and its messages. Nothing executes a queued run yet: the Brain's agents, the runner protocol for the Mac and issue import come in the changes that follow. Until they land, leave `CORE` unset.
+A run on the Brain itself (`runner: "brain"`) stays queued: the Brain's agents and issue import come in the changes that follow. Until they land, leave `CORE` unset.

@@ -126,6 +126,12 @@ final class BrainLink {
     var offerVoice = false
     private(set) var appVoice = false
     private var canStartWork: Bool { !appOnly || (connected && acknowledgedAppOnly) }
+    /// This connection, not an earlier one, takes speech.
+    var takesVoice: Bool { connected && acknowledgedAppOnly && appVoice }
+    /// Whether `request` may go out now. A held or resent one is asked again: the brain can have stopped taking speech since.
+    private func canSend(_ request: [String: Any]?) -> Bool {
+        canStartWork && (!appOnly || request?["via"] as? String != "voice" || takesVoice)
+    }
     private var receipts = false
     /// Whether it also echoed `pipelineCapability`.
     private var pipelined = false
@@ -393,7 +399,7 @@ final class BrainLink {
             if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
             return hold(id, message)
         }
-        guard canStartWork else { return settle(id, Self.notSentMessage) }
+        guard canSend(message) else { return settle(id, Self.notSentMessage) }
         let startedAt = sentAt[id]
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
@@ -496,7 +502,7 @@ final class BrainLink {
                 close(id, Self.disconnectedMessage)
                 continue
             }
-            if canStartWork, pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+            if canSend(receipt.frame), pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
                let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
@@ -525,7 +531,7 @@ final class BrainLink {
         switch state {
         case "reserved":
             guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
-            guard canStartWork else { return close(id, Self.notSentMessage) }
+            guard canSend(receipt.frame) else { return close(id, Self.notSentMessage) }
             if receipt.lost, frame["clarification"] != nil { return settle(id, "That clarification is no longer connected.") }
             if let confirmation = receipt.confirmation, captureConfirmation(began: confirmation.began) != confirmation {
                 return settle(id, Self.untakenMessage)
@@ -551,7 +557,7 @@ final class BrainLink {
             localOf[run] = id
         case "unsent":
             guard receipt.lost, !receipt.stopping, receipt.run == nil else { return }
-            guard canStartWork else { return close(id, Self.notSentMessage) }
+            guard canSend(receipt.frame) else { return close(id, Self.notSentMessage) }
             guard let frame = receipt.frame else { return settle(id, Self.untakenMessage) }
             if frame["clarification"] != nil {
                 return settle(id, "That clarification is no longer connected.")

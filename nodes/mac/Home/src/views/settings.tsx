@@ -538,7 +538,7 @@ function About() {
   )
 }
 
-export function SettingsView({ go, section, personal }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp }) {
+export function SettingsView({ go, section, personal, apps }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp; /** Shown above the app list: every account once, and which bots may use it. */ apps?: ReactNode }) {
   const client = useClient()
   const { settings, errors, features, appOnly } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
@@ -590,7 +590,7 @@ export function SettingsView({ go, section, personal }: { go?: (view: View) => v
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
-          {current === "apps" ? <Apps personal={personal} /> : !settings ? (
+          {current === "apps" ? <>{apps && <div className="mb-6">{apps}</div>}<Apps personal={personal} /></> : !settings ? (
             <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
             <>
