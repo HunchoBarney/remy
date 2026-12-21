@@ -7,8 +7,8 @@
       "@t3tools/contracts": ["../../../vendor/t3code/packages/contracts/src/index.ts"],
       "effect": ["../../../vendor/t3code/packages/contracts/node_modules/effect/dist/index.d.ts"],
       "effect/*": [
-        "../../../vendor/t3code/packages/contracts/node_modules/effect/dist/*/index.d.ts",
-        "../../../vendor/t3code/packages/contracts/node_modules/effect/dist/*.d.ts"
+        "../../../vendor/t3code/packages/contracts/node_modules/effect/dist/*.d.ts",
+        "../../../vendor/t3code/packages/contracts/node_modules/effect/dist/*/index.d.ts"
       ]
     }
   },
