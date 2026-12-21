@@ -264,3 +264,54 @@ it("keeps the manual claim after closing a pending draft and sends the new accou
   act(() => next.confirm.click())
   expect(creates()[2].epoch).toBe("another")
 })
+
+it("does not carry a refusal or a pending write into the draft after a same-epoch clear", async () => {
+  const { enter, confirm, creates, reply, refresh } = await open("remy")
+  enter("Guitar lesson Friday at 3")
+  act(() => confirm.click())
+  await reply({ type: "error", id: creates()[0].id, error: "Access denied" })
+  expect(document.body.textContent).toContain("Access denied")
+  await refresh()
+  act(() => confirm.click())
+  expect(creates()).toHaveLength(2)
+  expect(document.body.textContent).toContain("Adding…")
+  await reply({ type: "snapshot.clear" })
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  await refresh()
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="New event"]')!.disabled).toBe(false)
+  const input = document.querySelector<HTMLInputElement>('[aria-label="Event title and time"]')!
+  expect(input.value).toBe("")
+  expect(input.disabled).toBe(false)
+  expect(document.body.textContent).not.toContain("Access denied")
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Guitar lesson Friday at 3")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const add = [...document.querySelectorAll("button")].find(b => b.textContent === "Add event")!
+  expect(add.disabled).toBe(false)
+})
+
+it.each([["googlecalendar", false], ["outlook", true]] as const)("names the destination unambiguously when two calendars share a label (%s)", async (other, distinct) => {
+  const { reply, sent, draft, creates } = await open("googlecalendar:work")
+  act(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Cancel")!.click())
+  await reply({ type: "connection", state: "offline" })
+  await reply({ type: "connection", state: "online" })
+  const read = sent.filter(m => m.type === "calendar.get" && m.check_today).at(-1)!
+  const studio = { name: "Studio", writable: true, shown: true, color: "#507EEC", manual: true }
+  await reply({ ...read, type: "calendar", events: [], calendars: [
+    { ...studio, id: "googlecalendar:work", source: "googlecalendar" }, { ...studio, id: `${other}:copy`, source: other }] } as Inbound)
+  const { enter, confirm } = await draft()
+  enter("Guitar lesson Friday at 3")
+  const text = document.querySelector('[role="dialog"]')!.textContent!
+  if (distinct) {
+    expect(text).toContain("Add to Studio · Google Calendar")
+    act(() => confirm.click())
+    expect(creates()).toHaveLength(1)
+  } else {
+    expect(text).toContain("Two calendars share this name")
+    expect(confirm.disabled).toBe(true)
+    act(() => confirm.click())
+    expect(creates()).toHaveLength(0)
+  }
+})

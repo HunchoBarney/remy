@@ -13,6 +13,23 @@ import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
 import { getPeriodStart } from "@/lib/event-utils"
 import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
+import type { CalendarSource } from "@/bridge/types"
+
+const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
+
+/** A label for each calendar that names it unambiguously, or nothing when two would still read the same. */
+function calendarLabels(calendars: CalendarSource[]) {
+  const base = (c: CalendarSource) => [c.name, c.account].filter(Boolean).join(" · ").trim()
+  const seen = (label: (c: CalendarSource) => string) => {
+    const counts = new Map<string, number>()
+    for (const c of calendars) counts.set(label(c), (counts.get(label(c)) ?? 0) + 1)
+    return (c: CalendarSource) => !!label(c) && counts.get(label(c)) === 1
+  }
+  const unique = seen(base)
+  const qualified = (c: CalendarSource) => unique(c) ? base(c) : [base(c), SOURCE[c.source] ?? c.source].filter(Boolean).join(" · ")
+  const distinct = seen(qualified)
+  return new Map(calendars.map(c => [c.id, distinct(c) ? qualified(c) : undefined]))
+}
 
 export function QuickEvent() {
   const client = useClient()
@@ -20,11 +37,11 @@ export function QuickEvent() {
   const [open, setOpen] = useState(false)
   return (
     <Dialog open={open} onOpenChange={next => {
-      if (next) client.clearError("quick-event")
+      if (next) client.clearError(`quick-event-${homeGeneration}`)
       setOpen(next)
     }}>
       <DialogTrigger asChild>
-        <Button size="sm" aria-label="New event" disabled={writing["quick-event"]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
+        <Button size="sm" aria-label="New event" disabled={writing[`quick-event-${homeGeneration}`]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
       </DialogTrigger>
       {open && <EventDraft key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} />}
     </Dialog>
@@ -60,24 +77,26 @@ function EventDraft({ close }: { close: () => void }) {
   const longTitle = parsed && parsed.title.length > 200
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
-  const name = calendar && [calendar.name, calendar.account].filter(Boolean).join(" · ")
+  const labels = calendarLabels(calendars)
+  const name = calendar && labels.get(calendar.id)
   const overlap = [state.calendar, state.calendarGrid].flatMap(c => c?.events ?? [])
     .find(e => !e.all_day && e.start < end && e.end > start && sources.some(c => c.id === e.calendar))
   const epoch = state.settings?.epoch
   const isCurrent = () => epoch === client.state.settings?.epoch && state.homeGeneration === client.state.homeGeneration
   const supported = calendar && (calendar.id.startsWith("mac:") || calendar.manual === true)
-  const saving = state.writing["quick-event"]
-  const canSave = ready && parsed && calendar && supported && validTime && !ambiguous && !longTitle && !saving
+  const writeTarget = `quick-event-${state.homeGeneration}`
+  const saving = state.writing[writeTarget]
+  const canSave = ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
   const save = async () => {
     const current = todaySchedule(client.state, clock())
-    if (!canSave || !current.ready || start <= clock() || client.state.writing["quick-event"] ||
+    if (!canSave || !current.ready || start <= clock() || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
     const event = { title: parsed.title, calendar: calendar.id, start, end }
-    const result = await client.write(calendarAdd(event, epoch), "quick-event", "ok")
+    const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
     if (!result) {
-      if (!active.current) toast.error(client.state.errors["quick-event"] || "Not confirmed. Check your calendar.")
+      if (!active.current) toast.error(client.state.errors[writeTarget] || "Not confirmed. Check your calendar.")
       return
     }
     const made = result.made
@@ -116,7 +135,7 @@ function EventDraft({ close }: { close: () => void }) {
             setTime(undefined)
             setDuration(undefined)
           }
-          client.clearError("quick-event")
+          client.clearError(writeTarget)
         }} />
       <DialogDescription aria-live="polite" className="wrap-anywhere">
         {!parsed ? "Include a title, day and time." : longTitle ? "Shorten the title to 200 characters." :
@@ -131,12 +150,12 @@ function EventDraft({ close }: { close: () => void }) {
         </select>
         <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => setTarget(e.target.value)}>
           {!calendar && <option value="">Choose calendar</option>}
-          {calendars.map(c => <option key={c.id} value={c.id}>{[c.name, c.account].filter(Boolean).join(" · ")}</option>)}
+          {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
         </select>
       </div>}
-      {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !name ? "Choose a visible, writable calendar." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
+      {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
       {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
-      <InlineError message={state.errors["quick-event"]} />
+      <InlineError message={state.errors[writeTarget]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost">{saving ? "Close" : "Cancel"}</Button></DialogClose>
         <Button size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>
