@@ -13,6 +13,10 @@ class_name = "LedgerObject"
 name = "LIVE_METER"
 class_name = "LiveMeter"
 
+[[durable_objects.bindings]]
+name = "PHONE_CALLS"
+class_name = "PhoneLive"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LedgerObject"]
@@ -20,6 +24,10 @@ new_sqlite_classes = ["LedgerObject"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["LiveMeter"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["PhoneLive"]
 
 # Crash reports (KAR-110). Create the bucket and its 90-day expiry before deploying:
 #   wrangler r2 bucket create remy-crash-reports
@@ -51,6 +59,8 @@ crons = ["*/5 * * * *"]
 [vars]
 PAUSED = "0"
 LIVE_MODEL = "gpt-live-1.1"
+# "on" serves phone calls at GET /v1/live/phone; anything else answers 404.
+PHONE_LIVE = "off"
 RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna"
 JEV_MODELS = "jev-latest,jev-1.14.0"
 INSTALL_DAILY_CENTS = "100"
