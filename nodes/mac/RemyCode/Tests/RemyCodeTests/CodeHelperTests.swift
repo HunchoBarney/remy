@@ -315,7 +315,22 @@ private func pending(_ fake: FakeHelper) async throws {
         #expect(fake.calls("turn.stop").isEmpty)
         fake.answerStart()
         await #expect(throws: HelperError(code: "unavailable")) { try await helper.forget(threadId: "t") }
+        fake.terminates = true
+        #expect(await runner.stop(), "a later Stop asks again and confirms once the group is gone")
     }
+}
+
+@Test func aTurnStoppedBeforeItStartsNeverStarts() async throws {
+    let fake = FakeHelper()
+    let helper = CodeHelper(channel: fake)
+    _ = try await helper.start()
+    let runner = helper.runner()
+    #expect(await runner.stop())
+    var seen: [CodexEvent] = []
+    for await event in await runner.start(CodexRequest(cwd: URL(fileURLWithPath: "/tmp"), prompt: "Task")) { seen.append(event) }
+    #expect(seen == [.finished(.stopped)])
+    #expect(fake.calls("turn.start").isEmpty)
+    #expect(await helper.shutdown())
 }
 
 @Test func eventsBeforeTheStartReplyAreKeptInOrder() async throws {

@@ -220,7 +220,7 @@ public actor CodeHelper {
     }
 
     /// After a broken link: true once the helper's process group is gone, trying the kill again.
-    private func ended() async -> Bool {
+    func ended() async -> Bool {
         if await fail() { return true }
         return await channel.terminate()
     }
@@ -359,6 +359,8 @@ actor HelperTurn: CodexRunning {
     private let helper: CodeHelper
     private var turn: String?
     private var started = false
+    /// Stopped before it started: it never starts.
+    private var cancelled = false
     /// Known once `turn.start` has an outcome; a Stop before then waits for it.
     private var settled = false
     private var released = true
@@ -368,8 +370,8 @@ actor HelperTurn: CodexRunning {
 
     func start(_ request: CodexRequest) async -> AsyncStream<CodexEvent> {
         let (events, sink) = AsyncStream<CodexEvent>.makeStream()
-        guard !started else {
-            sink.yield(.finished(.failed))
+        guard !started, !cancelled else {
+            sink.yield(.finished(started ? .failed : .stopped))
             sink.finish()
             return events
         }
@@ -387,8 +389,13 @@ actor HelperTurn: CodexRunning {
     }
 
     func stop() async -> Bool {
-        if started, !settled { await withCheckedContinuation { waiting.append($0) } }
-        guard let turn else { return released }
-        return await helper.stop(turn: turn)
+        guard started else {
+            cancelled = true
+            return true
+        }
+        if !settled { await withCheckedContinuation { waiting.append($0) } }
+        if let turn { return await helper.stop(turn: turn) }
+        if !released { released = await helper.ended() }
+        return released
     }
 }
