@@ -4,6 +4,7 @@ public actor CodeSessions {
     public typealias Confirm = @Sendable (String) async -> Bool
     public typealias PickFolder = @Sendable () async -> URL?
     public typealias MakeRunner = @Sendable () throws -> any CodexRunning
+    public typealias Present = @Sendable (URL) async throws -> Void
 
     private struct Turn {
         let id: String
@@ -22,6 +23,7 @@ public actor CodeSessions {
     private let makeRunner: MakeRunner
     private let createWorkspace: @Sendable (ProjectFolder, URL) async throws -> Workspace
     private let compare: @Sendable (Workspace) async throws -> String
+    private let present: Present
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -31,11 +33,12 @@ public actor CodeSessions {
     public init(
         directory: URL, account: UUID, codex: EngineState, claude: EngineState = .unavailable,
         editingEnabled: Bool = false, pick: @escaping PickFolder,
-        confirm: @escaping Confirm, makeRunner: @escaping MakeRunner
+        confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
+        present: @escaping Present = { _ in throw CodeError.unavailable }
     ) throws {
         try self.init(directory: directory, account: account, codex: codex, claude: claude,
                       editingEnabled: editingEnabled, pick: pick, confirm: confirm, makeRunner: makeRunner,
-                      createWorkspace: { try Workspace.create(for: $0, in: $1) })
+                      createWorkspace: { try Workspace.create(for: $0, in: $1) }, present: present)
     }
 
     init(
@@ -43,13 +46,15 @@ public actor CodeSessions {
         editingEnabled: Bool = false, pick: @escaping PickFolder,
         confirm: @escaping Confirm, makeRunner: @escaping MakeRunner,
         createWorkspace: @escaping @Sendable (ProjectFolder, URL) async throws -> Workspace,
-        compare: @escaping @Sendable (Workspace) async throws -> String = { try $0.patch() }
+        compare: @escaping @Sendable (Workspace) async throws -> String = { try $0.patch() },
+        present: @escaping Present = { _ in throw CodeError.unavailable }
     ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
         self.makeRunner = makeRunner
         self.createWorkspace = createWorkspace
         self.compare = compare
+        self.present = present
         self.pick = pick
         self.confirm = confirm
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -137,6 +142,19 @@ public actor CodeSessions {
                   snapshot.threads[i].turnId == session.turnId else { throw CodeError.stale }
             snapshot.threads[i].diff = patch
             snapshot.threads[i].baseline = String(session.workspace.baseline.prefix(8))
+        case .openTerminal(let id):
+            guard reviews[id] == nil, turns[id] == nil, let i = position(id), !snapshot.threads[i].status.active
+            else { throw CodeError.stale }
+            guard let session = store.session(id), let project = store.project(session.folderId),
+                  session.workspace.root.deletingLastPathComponent().standardizedFileURL.path == store.copies.standardizedFileURL.path
+            else { throw CodeError.folder }
+            do { try await Task.detached { try session.workspace.verify(for: project.folder) }.value }
+            catch { throw CodeError.folder }
+            guard !closed, !kept, turns[id] == nil, store.session(id)?.turnId == session.turnId else { throw CodeError.stale }
+            do { try await present(session.workspace.root) }
+            catch let refusal as TerminalRefusal { throw refusal }
+            catch { throw CodeError.unavailable }
+            return snapshot
         case .forget(let id):
             guard reviews[id] == nil, let i = position(id), !snapshot.threads[i].status.active else { throw CodeError.stale }
             try store.forget(id)

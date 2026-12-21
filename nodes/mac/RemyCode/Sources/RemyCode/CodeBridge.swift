@@ -9,6 +9,7 @@ public struct CodeRequest: Decodable, Sendable {
         case answer(threadId: String, approvalId: String, allow: Bool)
         case review(threadId: String)
         case forget(threadId: String)
+        case openTerminal(threadId: String)
     }
 
     public let command: Command
@@ -49,6 +50,7 @@ public struct CodeRequest: Decodable, Sendable {
             )
         case "review": command = .review(threadId: try required(.threadId))
         case "forget": command = .forget(threadId: try required(.threadId))
+        case "openTerminal": command = .openTerminal(threadId: try required(.threadId))
         default: throw CodeError.invalid
         }
     }

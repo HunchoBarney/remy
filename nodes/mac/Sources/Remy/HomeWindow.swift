@@ -350,7 +350,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     /// sealed and Code must confirm every Stop. Later answers through reply.
     func requestQuit(_ reply: @escaping @MainActor (Bool) -> Void) -> NSApplication.TerminateReply {
         guard !leaving else { return .terminateCancel }
-        guard codeHost.installed || closeNotes != nil || (window != nil && webView != nil && pageReady) else { return .terminateNow }
+        guard codeHost.installed || codeHost.terminal != nil || closeNotes != nil || (window != nil && webView != nil && pageReady)
+        else { return .terminateNow }
         leaving = true
         leave { [self] stopped in
             if !stopped { leaving = false }

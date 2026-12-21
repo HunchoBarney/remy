@@ -28,6 +28,9 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
     /// Closes an account's sessions, confirming every Stop. Tests replace it.
     var close: @MainActor (CodeSessions) async -> Bool = { await $0.close() }
+    /// The person's own Claude Code CLI in a native terminal, opened on a
+    /// verified working copy. Its Stop is part of every confirmed close.
+    var terminal: (any ClaudeTerminal)?
 
     static func trusted(_ url: URL?) -> Bool {
         url?.absoluteString == "remy-home://app/index.html"
@@ -55,10 +58,14 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     private func open(_ account: UUID) throws {
         let generation = UUID()
         let sessions = try CodeSessions(
-            directory: directory(), account: account, codex: .unavailable,
+            directory: directory(), account: account, codex: .unavailable, claude: terminal?.state ?? .unavailable,
             pick: { [weak self] in await self?.pick(generation) },
             confirm: { [weak self] detail in await self?.confirm(detail, generation) ?? false },
-            makeRunner: { throw CodeError.unavailable }
+            makeRunner: { throw CodeError.unavailable },
+            present: { [weak self] copy in
+                guard let self else { throw CodeError.unavailable }
+                try await self.present(copy, generation)
+            }
         )
         self.sessions = sessions
         self.account = account
@@ -109,6 +116,11 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }
+    }
+
+    private func present(_ copy: URL, _ generation: UUID) throws {
+        guard generation == self.generation, !kept, attachment != nil, admits, let terminal else { throw CodeError.unavailable }
+        try terminal.presentOfficialCLI(in: copy)
     }
 
     private func pick(_ generation: UUID) async -> URL? {
@@ -177,7 +189,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 do { state = try await sessions.perform(request) }
                 catch {
                     state = await sessions.snapshot
-                    rejection = (error as? CodeError ?? .unavailable).localizedDescription
+                    rejection = (error as? TerminalRefusal)?.message ?? (error as? CodeError ?? .unavailable).localizedDescription
                 }
             }
             guard let self, self.attachment == attachment, self.sessions === sessions, let page = self.page,
@@ -227,10 +239,12 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     /// closes the sessions. They stay with this host if a Stop isn't confirmed.
     func retire() {
         detach()
-        guard let sessions, closing == nil else { return }
-        closing = Task { [weak self, close] in
-            let stopped = await close(sessions)
-            if let self, self.sessions === sessions {
+        guard closing == nil, sessions != nil || terminal != nil else { return }
+        let sessions = sessions
+        closing = Task { [weak self, close, terminal] in
+            let stopped = if let sessions { await close(sessions) } else { true }
+            let ended = await terminal?.stop() ?? true
+            if let self, let sessions, self.sessions === sessions {
                 if stopped {
                     self.sessions = nil
                     self.account = nil
@@ -241,7 +255,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
             self?.closing = nil
-            return stopped
+            return stopped && ended
         }
     }
 

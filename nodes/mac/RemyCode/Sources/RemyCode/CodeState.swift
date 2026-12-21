@@ -131,6 +131,13 @@ public struct CodeThread: Encodable, Sendable {
 }
 
 public protocol ClaudeTerminal: Sendable {
+    @MainActor var state: EngineState { get }
     @MainActor func presentOfficialCLI(in workspace: URL) throws
     @MainActor func stop() async -> Bool
+}
+
+/// The terminal declined to open, with a message fit to show the person.
+public struct TerminalRefusal: Error, Sendable, Equatable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
 }
