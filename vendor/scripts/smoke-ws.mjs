@@ -128,6 +128,23 @@ console.log(`smoke: ready in ${Date.now() - started} ms on 127.0.0.1:${port}`);
 const unauth = await fetch(`${base}/ws?orchestrationProtocol=2`);
 if (unauth.status !== 401 && unauth.status !== 403) fail(`unauthenticated /ws returned ${unauth.status}`);
 console.log(`smoke: unauthenticated /ws refused with ${unauth.status}`);
+for (const query of ["", "&wsTicket=invalid"]) {
+  const outcome = await new Promise((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?orchestrationProtocol=2${query}`);
+    const timer = setTimeout(() => resolve("no answer in 15 s"), 15_000);
+    socket.onopen = () => {
+      clearTimeout(timer);
+      socket.close();
+      resolve("accepted");
+    };
+    socket.onerror = () => {
+      clearTimeout(timer);
+      resolve("refused");
+    };
+  });
+  if (outcome !== "refused") fail(`WebSocket upgrade with ${query ? "an invalid" : "no"} ticket was ${outcome}`);
+}
+console.log("smoke: WebSocket upgrade without a valid ticket refused");
 
 const tokenRes = await fetch(`${base}/oauth/token`, {
   method: "POST",
