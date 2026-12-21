@@ -2,7 +2,6 @@ import { useEffect, useSyncExternalStore } from "react"
 import { useClient, useRemyState } from "@/state"
 import type { RemyClient } from "./client"
 import { isNative } from "./native"
-import { previewNotes } from "./preview-notes"
 
 export interface NoteLink { kind: "event" | "task" | "code"; id: string; label: string }
 export interface Note {
@@ -25,6 +24,12 @@ type Snapshot = { notes: Note[]; status: "initial" | "loading" | "ready" | "erro
 
 declare global {
   interface Window { remyFlushNotes?: () => Promise<boolean> }
+}
+
+/** The browser preview's sample notebook, loaded only there. */
+function previewBridge(): NotesBridge {
+  const bridge = import("./preview-notes").then(m => m.previewNotes())
+  return async request => (await bridge)(request)
 }
 
 function macBridge(session: string): NotesBridge {
@@ -173,7 +178,7 @@ export function useNotebook() {
   const session = sessionFor(client)
   let book = books.get(client)
   if (!book?.current()) {
-    book = new Notebook(session, isNative() ? macBridge(session) : previewNotes(),
+    book = new Notebook(session, isNative() ? macBridge(session) : previewBridge(),
       () => client.state.homeGeneration === homeGeneration && sessionFor(client) === session)
     books.set(client, book)
   }
