@@ -76,7 +76,7 @@ import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQU
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
 import { type GitHubEnv, gitHubRoute, gitHubStep } from "./github-pages.ts";
-import { withGitHub } from "./github-tools.ts";
+import { type GitHubGuard, withGitHub } from "./github-tools.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
@@ -1416,7 +1416,26 @@ export class Home extends DurableObject<Env> {
       suspended: () => this.removals.unresolved(home),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
     const github = this.gitHub(home);
-    return github ? withGitHub(apps, github) : apps;
+    return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
+  }
+
+  /** What metered() checks before Composio runs an action, for one GitHub runs itself: a stopped, withdrawn or spent approval sends nothing. */
+  private gitHubGuard(canDispatch?: () => boolean, approval?: SendApproval): GitHubGuard {
+    return (tool, args) => {
+      let sent = false;
+      return () => {
+        if (approval?.checks.size) return Promise.all(approval.checks);
+        if (approval?.withdrawn) throw new Refusal("That approval is no longer available.");
+        if (canDispatch?.() === false) throw new Refusal("Stopped before the step was sent.");
+        if (!approval || sent || tool !== connectorTool(approval.action)) return undefined;
+        if (approval.batches && approval.batch?.args !== JSON.stringify(args)) throw new Refusal("That batch is no longer approved.");
+        if (approval.batches ? approval.batch?.used : approval.dispatched) throw new Refusal("That approval is no longer available.");
+        checkRecipients(approval);
+        if (approval.batch) approval.batch.used = true;
+        approval.dispatched = sent = true;
+        return undefined;
+      };
+    };
   }
 
   /** The owner's GitHub App (src/github.ts), or undefined while its switch is off, so GitHub stays with Composio. */

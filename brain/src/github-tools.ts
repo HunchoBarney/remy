@@ -5,7 +5,7 @@
  */
 
 import { type AppAction, type AppStatus, type ComposioApps, connectionKey, shown } from "./apps.ts";
-import { GitHubError } from "./github-api.ts";
+import { type Dispatch, GitHubError } from "./github-api.ts";
 import type { GitHubApp } from "./github.ts";
 import { stripReserved } from "./untrusted.ts";
 
@@ -74,8 +74,11 @@ export class GitHubRefusal extends Error {
   override name = "AppError";
 }
 
+/** Makes the check one action's requests pass right before they leave: whether it was stopped, or its approval withdrawn or used. */
+export type GitHubGuard = (tool: string, args: Record<string, unknown>) => Dispatch;
+
 export class GitHubTools {
-  constructor(private readonly github: GitHubApp, private readonly grant: GitHubGrant = REMY_GRANT) {}
+  constructor(private readonly github: GitHubApp, private readonly grant: GitHubGrant = REMY_GRANT, private readonly guard?: GitHubGuard) {}
 
   private may(repository: string): boolean {
     return this.grant.repositories === "all" || this.grant.repositories.some((one) => one.toLowerCase() === repository.toLowerCase());
@@ -105,7 +108,7 @@ export class GitHubTools {
     const query = new URLSearchParams(route.method ? [] : taken.map(([name, value]) => [name, Array.isArray(value) ? value.join(",") : String(value)]));
     const search = route.path.startsWith("/search/");
     if (search) query.set("q", this.search(String(args.q ?? ""), route.path === "/search/issues"));
-    const { status, data } = await this.github.asHim(route.method ?? "GET", `${path}${query.size ? `?${query}` : ""}`, { signal, ...(route.method ? { body: Object.fromEntries(taken) } : {}) });
+    const { status, data } = await this.github.asHim(route.method ?? "GET", `${path}${query.size ? `?${query}` : ""}`, { signal, before: this.guard?.(tool, args), ...(route.method ? { body: Object.fromEntries(taken) } : {}) });
     if (status >= 300) throw new GitHubError(status, route.path);
     return slim(this.found(typeof data?.content === "string" && data.encoding === "base64" ? { ...data, content: words(data.content), encoding: undefined } : data));
   }
@@ -156,8 +159,8 @@ export async function gitHubStatus(github: GitHubApp): Promise<AppStatus> {
  * except Connect, which starts the App's sign-in. From then on Composio's own GitHub connection is hidden and unused, not
  * removed, so nothing shows twice and turning the switch off brings it back. Disconnecting GitHub removes both.
  */
-export function withGitHub(apps: ComposioApps, github: GitHubApp): ComposioApps {
-  const tools = new GitHubTools(github);
+export function withGitHub(apps: ComposioApps, github: GitHubApp, guard?: GitHubGuard): ComposioApps {
+  const tools = new GitHubTools(github, REMY_GRANT, guard);
   const { connect, connected, activeAccounts, activeAccount, connectedAccount, list, removalInventory, remove, disconnect, find, execute, run } = apps;
   const others = <T extends { slug?: string; app?: string }>(rows: T[]) => rows.filter((row) => (row.slug ?? row.app) !== "github");
   const shownAs = async (rows: AppStatus[], accounts = true) => {

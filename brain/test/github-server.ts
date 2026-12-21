@@ -33,6 +33,8 @@ export class StandInGitHub {
   /** Every request, without its credentials. */
   calls: { method: string; path: string; body?: any; version: string | null }[] = [];
   fault: (method: string, path: string, nth: number) => Fault = () => undefined;
+  /** Holds a request's answer until it resolves. */
+  hold: (path: string) => Promise<void> | undefined = () => undefined;
   private count = 0;
 
   private mint(prefix: string) { return `${prefix}_standin${String(++this.count).padStart(6, "0")}`; }
@@ -90,6 +92,7 @@ export class StandInGitHub {
     }
     if (fault && fault !== "lost") return json(fault.body ?? { message: "stand-in fault" }, fault.status, fault.headers);
     const reply = url.host === "github.com" ? this.web(path, body) : url.host === "api.github.com" ? this.api(method, path, url.searchParams, body, headers) : json({}, 404);
+    await this.hold(path);
     if (fault === "lost") throw new TypeError("connection lost");
     return reply;
   };

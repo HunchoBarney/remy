@@ -258,3 +258,34 @@ test("wiping the home revokes the sign-in first, and keeps everything to try aga
   try { await f.home.wipe("owner"); } finally { mock.timers.reset(); }
   assert.equal(f.hub.refreshes.size, 0);
 });
+
+test("an approved GitHub change stopped, withdrawn or already used before it leaves is never sent", async () => {
+  const args = { owner: "octo-owner", repo: "first", issue_number: 1, body: "hi" };
+  const action = { tool: "GITHUB_CREATE_AN_ISSUE_COMMENT", arguments: args };
+  const path = "/repos/octo-owner/first/issues/1/comments";
+  const f = setup();
+  const mac = f.connect();
+  await f.say(mac, hello);
+  await signIn(f, mac);
+  const run = async (canDispatch?: () => boolean, approval?: object) =>
+    (await f.home.apps("owner", true, canDispatch, approval)).run(action).then((result: any) => result.ok, (error: Error) => error.name);
+  const approval = (extra: object = {}) => ({ action, checks: new Set<Promise<void>>(), ...extra }) as any;
+
+  let live = true;
+  mock.timers.enable({ apis: ["Date"], now: f.hub.now + 8 * 60 * 60_000 - 20 * 60_000 });
+  f.hub.now = Date.now();
+  f.hub.hold = (at) => { if (at.endsWith("/access_token")) live = false; return undefined; };
+  try { assert.equal(await run(() => live, approval()), "Refusal", "stopped while his sign-in was being renewed"); } finally { mock.timers.reset(); }
+  assert.equal(await run(undefined, approval({ withdrawn: true })), "Refusal");
+  const checked = approval();
+  checked.checks.add(Promise.resolve().then(() => { checked.checks.clear(); checked.withdrawn = true; }));
+  assert.equal(await run(undefined, checked), "Refusal", "withdrawn by a check still running");
+  assert.equal(await run(undefined, approval({ batches: [][Symbol.iterator](), batch: { args: "{}", count: 1, used: false } })), "Refusal");
+  assert.equal(f.hub.seen(path), 0);
+
+  const once = approval();
+  assert.equal(await run(() => true, once), true);
+  assert.equal(once.dispatched, true);
+  assert.equal(await run(() => true, once), "Refusal");
+  assert.equal(f.hub.seen(path), 1);
+});

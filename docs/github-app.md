@@ -59,6 +59,8 @@ needs it.
 
 **Sign in.** The web application flow with `state`, PKCE (`S256`) and `offline_access`. Each `state` works once, for 10
 minutes, in the browser that started. An account other than the app's owner is refused and its sign-in is revoked.
+Disconnecting stops a sign-in that is still on its way in. If GitHub hasn't confirmed an earlier disconnect, a new sign-in
+waits for it, because revoking the old one would end the new one too.
 
 **Stay signed in.** Access lasts 8 hours and the refresh token 6 months, and using a refresh token ends the pair before it.
 The brain renews with 30 minutes left, one request at a time, and saves the new pair in one write. If GitHub can't renew
@@ -118,7 +120,8 @@ seconds. Keep the token in memory only.
 ## Agents
 
 Remy keeps the action names it already uses (`GITHUB_LIST_PULL_REQUESTS` and so on), and every change still asks first as it
-does today. `GitHubTools` takes a grant that names the agent, its repositories, and `read` or `write`. No bot has a GitHub
+does today. A change that was stopped, or whose yes was withdrawn or already used, is checked for right before the request
+leaves, and isn't sent. `GitHubTools` takes a grant that names the agent, its repositories, and `read` or `write`. No bot has a GitHub
 grant yet, so bots can't reach GitHub until one is added to their settings. An action the App doesn't cover, or an argument
 it can't pass on, is refused in words instead of being dropped.
 
