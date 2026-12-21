@@ -164,6 +164,44 @@ it.each(["ok", "calendar"] as const)("only a matching verified %s confirms the a
   expect(button("Hold")).toBeUndefined()
 })
 
+it("does not write a gap that expired between rendering and clicking Hold", () => {
+  const { button, creates } = open([])
+  const hold = button("Hold")!
+  vi.setSystemTime(at(13, 46))
+  act(() => hold.click())
+  expect(creates()).toHaveLength(0)
+})
+
+it("does not write when the selected calendar changed before the click was handled", () => {
+  const { button, creates, client, reads, push } = open([])
+  const hold = button("Hold")!
+  act(() => {
+    client.refreshCalendar()
+    push({ ...reads().at(-1)!, type: "calendar", calendars: [{ ...work, id: "other" }], events: [] })
+    hold.click()
+  })
+  expect(creates()).toHaveLength(0)
+})
+
+it("requests deduplication and never claims an existing event as a new Hold", async () => {
+  const { button, creates, push } = open([])
+  push({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
+  act(() => button("Hold")!.click())
+  expect(creates()[0]).toMatchObject({ dedupe: true, epoch: "first" })
+  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: true, existing: true, undo: false } }) })
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("already exists"))
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("does not show the previous account's Hold receipt after switching accounts", async () => {
+  const { button, creates, push } = open([])
+  push({ type: "settings", settings: { epoch: "first", hotkey: "", apps: [] } })
+  act(() => button("Hold")!.click())
+  push({ type: "settings", settings: { epoch: "second", hotkey: "", apps: [] } })
+  await act(async () => { push({ type: "ok", id: creates()[0].id, made: { verified: true, undo: true } }) })
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
 it("does not claim a Hold on an unverified result or a timeout, or repeat it on reconnection", async () => {
   const { button, creates, push, reads, answer, el } = open([])
   act(() => button("Hold")!.click())
