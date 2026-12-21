@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react"
 import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
+import { useAwake } from "@/hooks/use-awake"
 
 /**
  * The desktop buddy's character on the web: the Pillow D-pad with Drops
@@ -7,7 +8,8 @@ import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform, 
  * BuddyModel.swift, MarkMotion). Same 100-unit grid, colours, eye poses,
  * timings and per-state motion: arms reach with the voice while listening,
  * a wave runs round them while thinking, one arm presses while working, a
- * hop on done and a shake on error. Reduce Motion keeps only the pose cross-fades.
+ * hop on done and a shake on error. Reduce Motion keeps only the pose cross-fades. The idle glances, blinks and the
+ * working press run only while the window is shown and focused.
  */
 export type CharacterState = "idle" | "listening" | "speaking" | "thinking" | "acting" | "confirm" | "done" | "error"
 
@@ -83,6 +85,7 @@ function Arm({ index, press, x, y, id }: { index: number; press: MotionValue<num
 export function RemyCharacter({ state = "idle", level = 0, size = 28, className, label }: { state?: CharacterState; level?: number; size?: number; className?: string; label?: string }) {
   const id = useId().replace(/:/g, "")
   const reduce = Boolean(useReducedMotionConfig())
+  const awake = useAwake()
   const pose = { dx: useMotionValue(rest.dx), cy: useMotionValue(rest.cy), rx: useMotionValue(rest.rx), top: useMotionValue(rest.top), bottom: useMotionValue(rest.bottom) }
   const open = useMotionValue(1)
   const presses = [useMotionValue(0), useMotionValue(0), useMotionValue(0), useMotionValue(0)]
@@ -111,23 +114,6 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
     animate(waving, state === "thinking" && !reduce ? 1 : 0, { duration: 0.3, ease: "easeOut" })
     if (state !== "error") presses.forEach((p) => animate(p, 0, { type: "spring", duration: 0.4, bounce: 0 }))
     to(poses[state], state === "listening" || state === "speaking" ? listen : state === "done" || state === "error" ? settle : glance)
-    const timers: ReturnType<typeof setTimeout>[] = []
-    const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms))
-    if (state === "idle" && !reduce) {
-      const look = () => later(9000 + Math.random() * 7000, () => {
-        to({ ...rest, dx: Math.random() < 0.5 ? -2.6 : 2.6 }, glance)
-        later(600 + Math.random() * 500, () => { to(rest, glance); look() })
-      })
-      look()
-    }
-    if (state === "acting" && !reduce) {
-      const press = () => {
-        animate(presses[1], 3, { duration: 0.12, ease: "easeOut" })
-        later(120, () => animate(presses[1], 0, { duration: 0.16, ease: "easeOut" }))
-        later(1600, press)
-      }
-      later(60, press)
-    }
     if (state === "done" && !reduce) {
       animate(lift, [0, 4, 0, 0], { duration: 0.62, times: [0, 0.27, 0.52, 1], ease: "easeInOut" })
       animate(stretch, [1, 1.04, 1, 0.9], { duration: 0.32, times: [0, 0.31, 0.84, 1], ease: "easeInOut" }).then(() => animate(stretch, 1, { type: "spring", duration: 0.3, bounce: 0.35 }))
@@ -136,22 +122,51 @@ export function RemyCharacter({ state = "idle", level = 0, size = 28, className,
       animate(shake, [0, -3, 3, -2, 2, 0], { duration: 0.44, times: [0, 0.14, 0.32, 0.5, 0.66, 1] })
       presses.forEach((p) => animate(p, 1.4, { duration: 0.25, ease: "easeOut" }))
     }
-    return () => timers.forEach(clearTimeout)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, reduce])
 
   useEffect(() => {
-    if (state === "done" || state === "error") return
+    if (reduce || !awake) return
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms))
+    if (state === "idle") {
+      const look = () => later(9000 + Math.random() * 7000, () => {
+        to({ ...rest, dx: Math.random() < 0.5 ? -2.6 : 2.6 }, glance)
+        later(600 + Math.random() * 500, () => { to(rest, glance); look() })
+      })
+      look()
+    }
+    if (state === "acting") {
+      const press = () => {
+        animate(presses[1], 3, { duration: 0.12, ease: "easeOut" })
+        later(120, () => animate(presses[1], 0, { duration: 0.16, ease: "easeOut" }))
+        later(1600, press)
+      }
+      later(60, press)
+    }
+    return () => {
+      timers.forEach(clearTimeout)
+      if (state === "idle") to(rest, glance)
+      if (state === "acting") animate(presses[1], 0, { duration: 0.16, ease: "easeOut" })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, reduce, awake])
+
+  useEffect(() => {
+    if (state === "done" || state === "error" || reduce || !awake) return
     let timer: ReturnType<typeof setTimeout>
     const blink = () => {
       timer = setTimeout(() => {
-        animate(open, 0.1, reduce ? { duration: 0.1 } : { duration: 0.07, ease: [0.77, 0, 0.175, 1] })
-        timer = setTimeout(() => { animate(open, 1, reduce ? { duration: 0.1 } : { duration: 0.13, ease: [0.23, 1, 0.32, 1] }); blink() }, reduce ? 100 : 70)
+        animate(open, 0.1, { duration: 0.07, ease: [0.77, 0, 0.175, 1] })
+        timer = setTimeout(() => { animate(open, 1, { duration: 0.13, ease: [0.23, 1, 0.32, 1] }); blink() }, 70)
       }, 3500 + Math.random() * 3500)
     }
     blink()
-    return () => clearTimeout(timer)
-  }, [state, reduce, open])
+    return () => {
+      clearTimeout(timer)
+      animate(open, 1, { duration: 0.13, ease: [0.23, 1, 0.32, 1] })
+    }
+  }, [state, reduce, awake, open])
 
   useEffect(() => {
     const moving = state === "listening" || state === "speaking" || state === "thinking"
