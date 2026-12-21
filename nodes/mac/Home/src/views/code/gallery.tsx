@@ -19,14 +19,16 @@ function Gallery() {
   const [reduced, setReduced] = useState(query.get("motion") === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches)
   const [reset, setReset] = useState(0)
   const [view, setView] = useState("Code")
+  const [claudeFlag, setClaudeFlag] = useState(query.get("claude") !== "off")
   const client = useMemo(() => {
     const fixture = createCodeFixture(scenario)
     return {
       ...fixture,
+      openInClaude: claudeFlag,
       openDraft: (draft: string) => fixture.push({ open: { draft, nonce: Date.now() } }),
       openThread: (threadId: string) => fixture.push({ open: { threadId, nonce: Date.now() } }),
     }
-  }, [scenario, reset])
+  }, [scenario, reset, claudeFlag])
   const openCode = () => setView("Code")
   const message = "Make the cart total readable at narrow widths."
   document.documentElement.classList.toggle("dark", dark)
@@ -49,10 +51,12 @@ function Gallery() {
           <Button variant="ghost" size="icon" title="Dark mode" aria-label="Dark mode" aria-pressed={dark} onClick={() => setDark(!dark)}>
             {dark ? <Sun /> : <Moon />}
           </Button>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={claudeFlag}
+            onChange={() => setClaudeFlag(!claudeFlag)} /> Open in Claude flag</label>
           <label className="flex items-center gap-1"><input type="checkbox" checked={reduced} onChange={() => setReduced(!reduced)} /> Reduce Motion</label>
         </header>
         <div className="min-h-0 flex-1">
-          {view === "Code" ? <CodeWorkspace key={`${scenario}:${reset}`} client={client} /> :
+          {view === "Code" ? <CodeWorkspace key={`${scenario}:${reset}:${claudeFlag}`} client={client} /> :
             <div className={`mx-auto h-full ${view === "Home" ? "max-w-2xl" : "max-w-md"} space-y-4 overflow-y-auto p-6`}>
               <h2 className="text-display font-semibold">{view} · Code</h2>
               {view === "Home" && <div data-home className="!block !h-auto"><div className="day-work !px-3 !pb-0"><div className="day-decisions">

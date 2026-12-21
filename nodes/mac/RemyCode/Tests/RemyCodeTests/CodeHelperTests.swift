@@ -876,6 +876,67 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     #expect(await sessions.close())
 }
 
+@Test func codexReadsStartingWhileItsHelperStartsAndUnavailableIfTheStartFails() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.holdHello = true }
+    let sessions = try linked(trial, spawned)
+    let waking = Task { try await perform(sessions, ["type": "wake"]) }
+    while spawned.count == 0 || spawned[0].calls("hello").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await sessions.snapshot.codex == .starting, "the helper is on its way")
+    spawned[0].answerHello()
+    _ = try await waking.value
+    _ = try await until(sessions) { $0.codex == .ready }
+    #expect(await sessions.close())
+
+    let failing = try Trial()
+    defer { try? FileManager.default.removeItem(at: failing.directory) }
+    let refused = Spawned()
+    refused.configure = { $0.helloError = "invalid" }
+    let broken = try linked(failing, refused)
+    let after = try await perform(broken, ["type": "wake"])
+    #expect(after.codex == .unavailable, "a start that fails never leaves Codex starting")
+
+    let unbundled = try CodeSessions(directory: failing.directory, account: UUID(), codex: .unavailable,
+                                     pick: { failing.project }, confirm: { _ in true },
+                                     makeRunner: { throw CodeError.unavailable }, createWorkspace: { _, _ in throw CodeError.unavailable })
+    let revision = await unbundled.snapshot.revision
+    #expect(try await perform(unbundled, ["type": "wake"]).codex == .unavailable)
+    #expect(await unbundled.snapshot.revision == revision, "with no helper to start, nothing reads starting")
+}
+
+@Test func aWakeOnAnOpenHelperThatReadsUnavailableNeverLeavesCodexStarting() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let spawned = Spawned()
+    spawned.configure = { $0.auth = ["state": "unavailable"] }
+    let sessions = try linked(trial, spawned)
+    try await perform(sessions, ["type": "wake"])
+    _ = try await until(sessions) { $0.codex == .unavailable && spawned.count == 1 }
+    try await perform(sessions, ["type": "wake"])
+    #expect(spawned.count == 1, "the open helper is reused")
+    #expect(try await until(sessions) { $0.codex != .starting }.codex == .unavailable,
+            "the helper already said Codex is unavailable")
+    #expect(await sessions.close())
+
+    let turned = try Trial()
+    defer { try? FileManager.default.removeItem(at: turned.directory) }
+    let unsupported = Spawned()
+    let refused = try linked(turned, unsupported)
+    try await perform(refused, ["type": "wake"])
+    _ = try await until(refused) { $0.codex == .ready }
+    unsupported[0].startError = "unsupported"
+    let picked = try await perform(refused, ["type": "chooseFolder"])
+    try await perform(refused, ["type": "send", "folderId": try #require(picked.folders.first?.id), "text": "Task"])
+    _ = try await until(refused) { $0.codex == .unavailable }
+    try await perform(refused, ["type": "wake"])
+    #expect(unsupported.count == 1)
+    #expect(try await until(refused) { $0.codex != .starting }.codex == .ready,
+            "a wake on the open helper reads the sign-in it last reported")
+    #expect(await refused.close())
+}
+
 @Test func aConfirmedCloseSealsTheLinkSoNoLaterWorkStartsAHelper() async throws {
     let spawned = Spawned()
     let link = HelperLink { spawned.make() }

@@ -14,7 +14,7 @@ const waiting: CodeThread = { ...thread, status: "waiting", approval }
 let unmount: () => void
 afterEach(() => unmount())
 
-function mount(initial: Partial<CodeSnapshot> = {}, engine: Pick<CodeClient, "wake" | "sleep"> = {}) {
+function mount(initial: Partial<CodeSnapshot> = {}, engine: Pick<CodeClient, "wake" | "sleep" | "openInClaude"> = {}) {
   let state: CodeSnapshot = {
     folders: [store], threads: [thread], codex: "ready", claude: "unavailable",
     modes: ["ask", "edit"], revision: 1, ...initial,
@@ -459,6 +459,44 @@ describe("Code workspace", () => {
     expect(wake).toHaveBeenCalledTimes(opened + 1)
     unmount()
     expect(sleep.mock.calls.length).toBe(wake.mock.calls.length - 1)
+  })
+
+  it("reads Starting, not an error, while the Mac starts the Code engine", async () => {
+    const v = mount({ codex: "starting" })
+    expect(v.button("Engine").textContent).toContain("Starting…")
+    expect(v.button("Engine").querySelector(".text-destructive")).toBeNull()
+    v.type("Fix the cart")
+    expect(v.button("Send").disabled).toBe(true)
+    act(() => v.push({ codex: "ready" }))
+    expect(v.button("Engine").textContent).not.toContain("Starting")
+    expect(v.button("Send").disabled).toBe(false)
+  })
+
+  it("opens a finished task's working copy in Claude only behind its flag, and only once Claude Code is ready", async () => {
+    const hidden = mount({ claude: "ready" })
+    expect(hidden.el.textContent).not.toContain("Open in Claude")
+    unmount()
+    const v = mount({ claude: "unavailable" }, { openInClaude: true })
+    expect(v.button("Open in Claude").disabled).toBe(true)
+    act(() => v.push({ claude: "ready" }))
+    v.send.mockRejectedValueOnce(new Error("Claude Code isn’t installed on this Mac."))
+    await v.click("Open in Claude")
+    expect(v.send.mock.lastCall?.[0]).toEqual({ type: "openTerminal", threadId: thread.id })
+    expect(v.el.querySelector("[role=alert]")?.textContent).toBe("Claude Code isn’t installed on this Mac.")
+    act(() => v.push({ threads: [{ ...thread, status: "running" }] }))
+    expect(v.el.textContent).not.toContain("Open in Claude")
+  })
+
+  it("says why Open in Claude is unavailable where a pointer can reach it, and the Engine menu agrees with Claude's state", async () => {
+    const v = mount({ claude: "unavailable" }, { openInClaude: true })
+    const open = v.button("Open in Claude")
+    expect(open.disabled).toBe(true)
+    expect(open.closest("[title]")?.getAttribute("title")).toBe("Claude Code isn’t connected on this Mac")
+    expect(open.closest("[title]")).not.toBe(open)
+    await v.click("Engine")
+    expect(document.body.textContent).toContain("Official terminal not connected")
+    act(() => v.push({ claude: "ready" }))
+    expect(document.body.textContent).not.toContain("Official terminal not connected")
   })
 
   it("keeps ChatGPT connected while a task runs", async () => {

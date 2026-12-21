@@ -5,7 +5,7 @@ public enum Permission: String, Codable, Sendable {
 }
 
 public enum EngineState: String, Codable, Sendable {
-    case missing, signedOut, ready, limit, unavailable
+    case missing, signedOut, ready, limit, unavailable, starting
 }
 
 public struct CodeSnapshot: Encodable, Sendable {
