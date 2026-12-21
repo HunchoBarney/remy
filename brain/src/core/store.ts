@@ -26,6 +26,10 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_commands (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, runner TEXT NOT NULL, run TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE INDEX core_commands_run ON core_commands (run)",
   "CREATE TABLE core_reports (run TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_agent_runs (run TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID",
+  "CREATE TABLE core_agent_items (run TEXT NOT NULL, n INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY (run, n)) WITHOUT ROWID",
+  "CREATE TABLE core_agent_calls (run TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run, id))",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -36,7 +40,7 @@ export const MAX_PAGE = 200;
 
 export interface Filter {
   state?: readonly string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string;
-  ready?: boolean; archived?: boolean; text?: string; cursor?: string; limit?: number;
+  ready?: boolean; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
 }
 /** `ordered`: a device has a new command to hear. */
 export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
@@ -59,7 +63,7 @@ export class CoreStore {
   private added = 0;
   private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean };
 
-  constructor(private readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
+  constructor(readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
     transaction(() => {
       sql.exec("CREATE TABLE IF NOT EXISTS core_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
       const from = this.meta("schema") ?? 0;
@@ -152,6 +156,10 @@ export class CoreStore {
       where.push(value === "" ? `${key} IS NULL` : `${key} = ?`);
       if (value !== "") bound.push(value);
     }
+    if (filter.about !== undefined) {
+      where.push("json_extract(data, '$.about.id') = ?");
+      bound.push(filter.about);
+    }
     if (filter.ready) where.push("json_extract(data, '$.ready') = 1");
     if (filter.archived !== undefined) where.push(`json_extract(data, '$.archived') IS ${filter.archived ? "NOT " : ""}NULL`);
     if (filter.text) {
@@ -241,6 +249,16 @@ export class CoreStore {
     const next = used ?? (this.meta(`issue:${prefix}`) ?? 0) + 1;
     if (next > (this.meta(`issue:${prefix}`) ?? 0)) this.setMeta(`issue:${prefix}`, next);
     return next;
+  }
+
+  /** When `agent`'s schedule last came due and was dealt with. */
+  fired(agent: string, since: number): number {
+    return this.meta(`fired:${agent}`) ?? since;
+  }
+
+  setFired(agent: string, at: number): void {
+    void this.open;
+    this.setMeta(`fired:${agent}`, at);
   }
 
   /** The answer a press already got. */
