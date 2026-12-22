@@ -318,7 +318,15 @@ export type CoreOutbound =
   | { type: "core.changed"; revision: number; changes: CoreChange[]; events: CoreEvent[] }
   /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. */
   | { type: "core.live"; log: string; run: string; step?: string; text?: string }
+  /**
+   * For a device that lists `core.alerts.v1`: everything that waits for him, oldest first, when it connects and each time
+   * that changes. It notifies him once for each new `id` and takes away the notifications of those that are gone.
+   */
+  | { type: "core.alerts"; open: CoreAlert[] }
   | { type: "error"; id: string; error: string; code: CoreErrorCode; current?: CoreChange };
+
+/** One open request, by its `id`. `agent` is the bot's id. `text` names the bot and never what the request is about, so it may show on a locked screen. */
+export interface CoreAlert { id: string; thread?: string; agent?: string; text: string; at: number }
 
 /**
  * The runner protocol (`runner.v1`, docs/core-protocol.md): how a device that executes runs, such as the Mac's coding
