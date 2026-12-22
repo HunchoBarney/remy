@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { NodeTool } from "../src/agent.ts";
+import { APP_VOICE_CAPABILITY } from "../src/app-voice.ts";
 import { ApprovalKeys } from "../src/approval-keys.ts";
 import { sha256 } from "../src/homes.ts";
 import { remoteConfirm, remoteYes, type RemoteFields, type RemoteStep } from "../src/remote-approval.ts";
@@ -6274,6 +6275,39 @@ test("signing out with no connection open sends nothing he had approved and star
   });
 });
 
+test("a request waiting its turn keeps its place over a dropped connection, and never starts once its Mac is signed out", async (t) => {
+  for (const [how, end] of [["reconnected", undefined], ["signed out", "installSignedOut"], ["away past the cap", "alone"]] as const) await t.test(how, async (t) => {
+    const { frame, drain, held, mac, ask, id, drop, access, env, models, said } = plainMac(t);
+    env.RUN_LIMITS = '{"standard":1,"plus":1,"pro":1}';
+    access().tier = async () => "standard";
+    const ws = await mac();
+    await ask(ws);
+    await frame(ws, "request", { id: "second", text: "Read my notes", via: "typed" });
+    for (let i = 0; i < 50 && ws.last("status")?.state !== "queued"; i++) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual([ws.last("status")!.id, ws.last("status")!.state], ["second", "queued"]);
+    if (end === "alone") access().alone = 5;
+    drop(ws);
+    if (end) {
+      if (end === "installSignedOut") await access().installSignedOut(ws.attachment.node);
+      await drain();
+      assert.equal(models(), 1);
+      assert.ok(!said().some((text: string) => /I stopped/.test(text)), said().join());
+      assert.equal(access().runs.size, 0);
+      return;
+    }
+    const back = await mac();
+    for (const waiting of [id, "second"]) {
+      await frame(back, "request.resume", { id: waiting });
+      assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id: waiting, state: "running" });
+    }
+    assert.equal(models(), 1);
+    held.resolve("Lunch with Jordan at noon.");
+    await drain();
+    assert.deepEqual(back.sent.filter((message) => message.type === "reply").map((message) => message.id), [id, "second"]);
+    assert.equal(models(), 2);
+  });
+});
+
 test("a request answered without the model still answers after its connection dropped", async (t) => {
   const { frame, drain, mac, drop, access, said } = plainMac(t);
   const ws = await mac();
@@ -6469,6 +6503,29 @@ test("a send he approved finishes and is recorded though the connection dropped 
   await f.frame(back, "request.status", { request });
   assert.equal(receipt(back).outcome, "done");
 });
+
+for (const [text, stops] of [["Stop that", true], ["Is it still going?", false]] as const) {
+  test(`app voice: a spoken "${text}" ${stops ? "stops" : "leaves"} the work typed in Chat, on the same receipts`, async (t) => {
+    const { connect, frame, drain, hooks } = fixture(t);
+    const ws = await connect("mac-1", { kind: "mac", appOnly: true, runs: true, tools: [], capabilities: [PIPELINE, APP_VOICE_CAPABILITY] });
+    const began = Promise.withResolvers<AbortSignal>();
+    hooks.model = async (req) => {
+      began.resolve(req.signal);
+      return new Promise<Response>((_, reject) => req.signal.addEventListener("abort", () => reject(req.signal.reason)));
+    };
+    const typed = crypto.randomUUID();
+    await frame(ws, "request", { id: typed, text: "Compare two cities", via: "typed", reserve: true });
+    const signal = await began.promise;
+    const spoken = crypto.randomUUID();
+    await frame(ws, "request", { id: spoken, text, via: "voice", final: true, reserve: true });
+    assert.deepEqual([receipt(ws).request, receipt(ws).state], [spoken, "accepted"]);
+    for (let i = 0; i < 50 && !ws.sent.some((sent) => sent.type === "reply" && sent.id === receipt(ws).run); i++) await new Promise((done) => setTimeout(done, 5));
+    assert.equal(signal.aborted, stops);
+    if (!stops) await frame(ws, "request.stop", { request: typed });
+    await drain();
+    assert.ok(signal.aborted);
+  });
+}
 
 test("closed old socket cannot submit after replacement; only an older unsubmitted reservation is unsent", async (t) => {
   const { connect, frame, drain, access } = fixture(t);

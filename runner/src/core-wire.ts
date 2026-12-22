@@ -1,0 +1,166 @@
+import type { Command, Down, RunEvent, RunnerInfo, RunSpec, Up } from "./protocol.ts";
+
+/**
+ * The runner's messages as the Brain's core speaks them: `runner.v1`, in docs/core-protocol.md and the end of
+ * brain/src/core-contract.ts. Only the messages change. Each event becomes exactly one report, so the two number a run
+ * the same way and either side can pick up where it was.
+ */
+type Json = Record<string, any>;
+
+export interface CoreWireOptions {
+  /** The engine for a run, which the Brain doesn't name. */
+  engine: string;
+  /** The run as this runner has it. */
+  spec(runId: string): RunSpec | undefined;
+}
+
+const PART = 200_000;
+const HELD = 1_000;
+
+export class CoreWire {
+  private readonly options: CoreWireOptions;
+  /** How a reply to each command goes back. */
+  private readonly replies = new Map<string, (reply: Extract<Up, { type: "reply" }>) => Json[]>();
+  /** Runs too old to list, with the last event the Brain said it has. */
+  private unlisted: Record<string, number> = {};
+
+  constructor(options: CoreWireOptions) { this.options = options; }
+
+  up(message: Up): Json[] {
+    if (message.type === "event") return [{ type: "runner.report", run: message.event.runId, seq: message.event.seq, reports: [this.report(message.event)] }];
+    if (message.type === "reply") {
+      const reply = this.replies.get(message.key)?.(message) ?? [];
+      this.replies.delete(message.key);
+      return reply;
+    }
+    const active = (run: { state: string }) => !["done", "failed", "stopped"].includes(run.state);
+    const owed = (run: (typeof message.runs)[number]) => active(run) || run.seen < run.seq;
+    const runs = [...message.runs].sort((a, b) => Number(owed(a)) - Number(owed(b)));
+    this.unlisted = Object.fromEntries(runs.splice(0, Math.max(0, runs.length - HELD)).map(({ runId, seen }) => [runId, seen]));
+    const { name, engines, parallel }: RunnerInfo = message.runner;
+    return [{ type: "runner.hello", name, engines, parallel, folders: [], runs: runs.map((run) => ({ run: run.runId, active: active(run) })) }];
+  }
+
+  /** What the runner should do, and what to say at once. */
+  down(message: Json): { down: Down[]; up: Json[] } {
+    const down: Down[] = [];
+    const up: Json[] = [];
+    const take = (command: Json): Command[] => {
+      const { made, error } = this.command(command);
+      if (!made) up.push({ type: "runner.accept", command: command.command, error });
+      return made ? [made] : [];
+    };
+    if (message.type === "runner.ready") down.push({ type: "welcome", protocol: 1, seen: { ...this.unlisted, ...message.acked }, commands: message.commands.flatMap(take) });
+    else if (message.type === "runner.command") down.push(...take(message.command));
+    else if (message.type === "runner.ack") down.push({ type: "seen", runId: message.run, seq: message.seq });
+    else if (message.type === "runner.ask") down.push({ type: "again" });
+    else if (message.type === "runner.fetch") {
+      const { fetch, run, offset } = message;
+      if (message.key !== "changes") up.push({ type: "runner.part", fetch, error: "This runner doesn't have that." });
+      else {
+        this.replies.set(fetch, (reply) => {
+          if ("error" in reply) return [{ type: "runner.part", fetch, error: reply.error.message.slice(0, 500) }];
+          const { text, truncated } = reply.result as { text: string; truncated: boolean };
+          return [{ type: "runner.part", fetch, text: text.slice(0, PART), ...((truncated || text.length > PART) && { next: offset + PART }) }];
+        });
+        down.push({ type: "command", key: fetch, method: "run.read", params: { runId: run, what: "diff", offset } });
+      }
+    }
+    return { down, up };
+  }
+
+  private command(command: Json): { made?: Command; error?: string } {
+    const { command: key, run: runId, op } = command;
+    const accept = (error?: string) => [{ type: "runner.accept", command: key, ...(error && { error: error.slice(0, 500) }) }];
+    /** Accepts it when it was done, and says `no` when the runner couldn't. */
+    const send = (made: Command, no: (result: Json) => string | undefined) => {
+      this.replies.set(key, (reply) => accept("error" in reply ? reply.error.message : no(reply.result as Json)));
+      return { made };
+    };
+    switch (op) {
+      case "start": {
+        const params = this.spec(command);
+        return typeof params === "string" ? { error: params } : send({ type: "command", key, method: "run.start", params }, () => undefined);
+      }
+      case "message": return send({ type: "command", key, method: "run.say", params: { runId, text: command.text } }, ({ accepted }) => (accepted ? undefined : "That work already ended."));
+      case "answer": {
+        if (typeof command.yes !== "boolean") return { error: "This runner only asks for a yes or a no." };
+        // One that is no longer asked changes nothing, and its run has already said so.
+        return send({ type: "command", key, method: "run.answer", params: { runId, requestId: `${runId}.${String(command.request).slice(1)}`, allow: command.yes } }, () => undefined);
+      }
+      case "stop": {
+        this.replies.set(key, (reply) => {
+          if ("error" in reply) return reply.error.code === "unknown" ? [...accept(), { type: "runner.report", run: runId, seq: 1, reports: [{ type: "state", state: "stopped" }] }] : accept(reply.error.message);
+          return accept((reply.result as Json).stopped ? undefined : "Something it started may still be running.");
+        });
+        return { made: { type: "command", key, method: "run.stop", params: { runId } } };
+      }
+      // A thread was deleted, and with it the need for its copy, which has the name of the first run in it.
+      case "close": {
+        this.replies.set(key, (reply) => {
+          if ("error" in reply) return accept(reply.error.code === "unknown" ? undefined : reply.error.message);
+          const { closed, reason } = reply.result as Json;
+          return accept(closed ? undefined : reason);
+        });
+        return { made: { type: "command", key, method: "run.close", params: { runId: command.workspace.id, place: true } } };
+      }
+      default: return { error: "Update this runner to do that." };
+    }
+  }
+
+  private spec(start: Json): RunSpec | string {
+    const { workspace } = start;
+    const repos: Json[] = start.project?.repos ?? [];
+    const repo: string | undefined = workspace?.repo ?? repos[0]?.repo;
+    const known = repos.find((one) => one.repo.toLowerCase() === repo?.toLowerCase());
+    if (!repo) return "This work has no repository.";
+    if (start.include_uncommitted) return "Uncommitted changes are only on his own computer.";
+    const words = String(start.title).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "") || "work";
+    return {
+      runId: start.run, repo, engine: this.options.engine, prompt: start.text, access: start.access,
+      base: workspace?.base ?? start.base ?? known?.default_branch ?? "main",
+      branch: workspace?.branch ?? `remy/${words}-${String(start.thread).slice(-6)}`,
+      ...(workspace && { workspace: workspace.id }),
+      ...(start.parent && { parentRunId: start.parent }),
+      ...(start.model && { model: start.model }), ...(start.effort && { effort: start.effort }),
+      ...(start.agent?.instructions && { instructions: start.agent.instructions }),
+      ...(known?.setup && { setup: known.setup }), ...(known?.checks?.length && { checks: known.checks }),
+    };
+  }
+
+  private report({ runId, seq, kind, data }: RunEvent): Json {
+    const line = (value: unknown) => String(value ?? "").trim().slice(0, 500);
+    const step = (title: string, ok = true, more: Json = {}) => ({ type: "step", key: `e${seq}`, title: line(title) || "Working", state: ok ? "done" : "failed", ...more });
+    switch (kind) {
+      case "state": {
+        const { state, reason, summary } = data;
+        // Queued is the Brain's own word. What it lacks at that point is where the work happens.
+        if (state === "queued") {
+          const spec = this.options.spec(runId)!;
+          return { type: "workspace", id: spec.workspace ?? runId, repo: spec.repo, branch: spec.branch, base: spec.base };
+        }
+        const why = line(reason ?? summary);
+        // A request is what makes a run wait for him, so the run itself just carries on.
+        return { type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }) };
+      }
+      case "text": return String(data.text).trim() ? { type: "message", text: data.text } : step("Thinking");
+      case "step": return step(String(data.title), true, {
+        ...(data.command !== undefined && { tool: "command", detail: String(data.command).slice(0, 4_000) }),
+        ...(Array.isArray(data.files) && { detail: data.files.join("\n").slice(0, 4_000) }),
+        ...(typeof data.ms === "number" && { ms: data.ms }),
+      });
+      case "request": return {
+        type: "request", key: `q${seq}`, kind: "approval", title: line(data.title) || "Codex needs a yes",
+        ...(data.detail !== undefined && { details: [{ label: "What", value: String(data.detail).slice(0, 8_000) }] }),
+      };
+      case "answered": return { type: "request.closed", key: `q${String(data.requestId).split(".").at(-1)}` };
+      case "check": return step(`Check: ${data.name}`, data.ok === true, { ms: data.ms });
+      case "commit": {
+        const { files, added, removed } = data as Record<string, number>;
+        return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed`, stats: { files, added, removed }, full: true } };
+      }
+      case "push": return data.ok ? step(`Pushed to ${data.branch}`) : step(`Couldn't push to ${data.branch}`, false);
+      case "usage": return { type: "usage", usage: { input: data.input, output: data.output, ...(typeof data.cached === "number" && { cached: data.cached }) } };
+    }
+  }
+}

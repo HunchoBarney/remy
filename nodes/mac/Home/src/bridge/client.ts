@@ -1142,6 +1142,12 @@ export class RemyClient {
   }
 
   private composerDraftRevision = Symbol()
+  private draftCard?: string
+
+  /** The card a yes would mean: the only one waiting. */
+  private onlyCard() {
+    return this.state.confirms.length === 1 ? this.state.confirms[0].id : undefined
+  }
 
   beginComposerDraftEdit() {
     this.composerDraftRevision = Symbol()
@@ -1149,6 +1155,7 @@ export class RemyClient {
 
   setComposerDraft(composerDraft: string) {
     this.beginComposerDraftEdit()
+    if (!this.state.composerDraft) this.draftCard = this.onlyCard()
     this.set({ composerDraft })
   }
 
@@ -1165,7 +1172,8 @@ export class RemyClient {
         return
       }
     }
-    const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
+    const card = prompt === undefined && this.draftCard === this.onlyCard() ? this.draftCard : undefined
+    const result = await this.write({ type: "request", text, via: "typed", receipt: true, ...(card ? { card } : {}) }, "composer-request", "ok")
     if (result && revision === this.composerDraftRevision) this.setComposerDraft("")
   }
 
@@ -1596,8 +1604,11 @@ export class RemyClient {
       case "contacts.revoked":
         return this.contacts.receive(message)
       case "voice":
-        if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
-        return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
+        if (s.appOnly && !s.settings?.talk) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
+        return this.set({
+          voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" },
+          ...(message.error ? { errors: { ...s.errors, composer: message.error } } : {}),
+        })
       case "history": {
         const target = this.pending.get(message.id)
         if ((target !== "load-history" && target !== "load-earlier") || !Array.isArray(message.turns)) return
@@ -1791,7 +1802,7 @@ export class RemyClient {
         const { tv: previous, ...others } = s.deviceStates
         const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
         const appOnly = s.appOnly || settings.appOnly === true
-        return this.set({ settings, appOnly, voice: appOnly && !s.appOnly ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
+        return this.set({ settings, appOnly, voice: appOnly && (!s.appOnly || (s.settings?.talk && !settings.talk)) ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
       }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })

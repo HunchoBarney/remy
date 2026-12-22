@@ -131,7 +131,17 @@ final class BrainLink {
     var onClarificationRetired: ((ClarificationPrompt.Selection?) -> Void)?
     private var negotiated = false
     private var acknowledgedAppOnly = false
+    /// Whether an app-only link offers speech (`AppVoice`), and whether the brain took the offer. The answer stands through a
+    /// reconnect, so the talk button doesn't come and go with the connection.
+    var offerVoice = false
+    private(set) var appVoice = false
     private var canStartWork: Bool { !appOnly || (connected && acknowledgedAppOnly) }
+    /// This connection, not an earlier one, takes speech.
+    var takesVoice: Bool { connected && acknowledgedAppOnly && appVoice }
+    /// Whether `request` may go out now. A held or resent one is asked again: the brain can have stopped taking speech since.
+    private func canSend(_ request: [String: Any]?) -> Bool {
+        canStartWork && (!appOnly || request?["via"] as? String != "voice" || takesVoice)
+    }
     private var receipts = false
     /// Whether it also echoed `pipelineCapability`.
     private var pipelined = false
@@ -371,11 +381,17 @@ final class BrainLink {
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
     /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
-    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
+    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false, card: String? = nil) {
         if appOnly {
             var frame: [String: Any] = ["type": "request", "id": id, "text": text, "via": "typed"]
             if receipt { frame["receipt"] = true }
+            if speech == nil { frame["card"] = card ?? NSNull() }
             recordRequest(id)
+            if speech != nil {
+                guard appVoice else { return settle(id, "Talking to Remy isn't available yet.") }
+                frame["via"] = "voice"
+                frame["final"] = true
+            }
             return submit(id, frame)
         }
         Self.log.notice("request id=\(id, privacy: .public)")
@@ -399,6 +415,12 @@ final class BrainLink {
             submit(id, message.merging(["type": "request", "id": id, "text": text, "via": "typed"]) { $1 })
         }
         if local, connected { MacPlace.shared.requestPermission() }
+    }
+
+    /// What he and Live said with no request, for the chat this Mac's typed and spoken requests share.
+    func keepSpoken(you: String, remy: String) {
+        guard connected, acknowledgedAppOnly, appVoice else { return }
+        send(["type": "voice.turns", "turns": [["who": "you", "text": you], ["who": "remy", "text": remy]]])
     }
 
     func captureConfirmation(began: TimeInterval?) -> SpokenConfirmations.Capture? {
@@ -469,7 +491,7 @@ final class BrainLink {
             if Self.spokenApproval(message) { return settle(id, Self.notSentMessage) }
             return hold(id, message)
         }
-        guard canStartWork else { return settle(id, Self.notSentMessage) }
+        guard canSend(message) else { return settle(id, Self.notSentMessage) }
         let startedAt = sentAt[id]
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
@@ -595,7 +617,7 @@ final class BrainLink {
                 close(id, Self.disconnectedMessage)
                 continue
             }
-            if canStartWork, pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+            if canSend(receipt.frame), pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
                let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
@@ -624,7 +646,7 @@ final class BrainLink {
         switch state {
         case "reserved":
             guard receipt.pending || receipt.lost, !receipt.sent, !receipt.stopping, let frame = receipt.frame else { return }
-            guard canStartWork else { return close(id, Self.notSentMessage) }
+            guard canSend(receipt.frame) else { return close(id, Self.notSentMessage) }
             if receipt.lost, frame["clarification"] != nil { return settle(id, "That clarification is no longer connected.") }
             if let confirmation = receipt.confirmation, captureConfirmation(began: confirmation.began) != confirmation {
                 return settle(id, Self.untakenMessage)
@@ -650,7 +672,7 @@ final class BrainLink {
             localOf[run] = id
         case "unsent":
             guard receipt.lost, !receipt.stopping, receipt.run == nil else { return }
-            guard canStartWork else { return close(id, Self.notSentMessage) }
+            guard canSend(receipt.frame) else { return close(id, Self.notSentMessage) }
             guard let frame = receipt.frame else { return settle(id, Self.untakenMessage) }
             if frame["clarification"] != nil {
                 return settle(id, "That clarification is no longer connected.")
@@ -801,6 +823,7 @@ final class BrainLink {
         } else {
             frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
+                + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
         }
         return frame
     }
@@ -1021,6 +1044,7 @@ final class BrainLink {
             let types = (message["types"]?.array ?? []).compactMap(\.string)
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
+            appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
             voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)
