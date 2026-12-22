@@ -60,6 +60,7 @@ export function mailFailure(error: unknown): string {
   const limit = limitReply(error);
   if (limit) return limit;
   if (error instanceof ComposioError) {
+    if (error.refusedRemy) return "Remy can't reach Gmail because of a problem on Remy's side";
     if (error.status === 401 || error.status === 403 || error.status === 409) return "Gmail signed Remy out";
     if (error.status === 429) return "Gmail is limiting requests";
     if (error.status >= 500 || error.status === 408) return "Gmail didn't answer";
