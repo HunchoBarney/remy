@@ -143,7 +143,7 @@ export function TellSeveral({ several }: { several: Several }) {
           }}
           className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
         />
-        <Button size="sm" className="rounded-full" disabled={!text.trim() || !able.length || sending || work.offline} onClick={() => void several.send()}><ArrowUp />{sending ? "Sending…" : sent ? "Send again" : able.length ? `Send to ${count}` : "Send"}</Button>
+        <Button size="sm" className="mb-0.5 rounded-full" disabled={!text.trim() || !able.length || sending || work.offline} onClick={() => void several.send()}><ArrowUp />{sending ? "Sending…" : sent ? "Send again" : able.length ? `Send to ${count}` : "Send"}</Button>
       </div>
       {sent && !sending && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">Remy didn’t confirm this. Send again won’t reach a task twice.</p>}
     </section>
