@@ -29,7 +29,7 @@ extension HarnessSessions {
     /// A task's folder was deleted by hand: the list says whose, so the page can offer to put it back.
     private func noticeMissingFolder(_ error: any Error) async {
         guard (error as? HelperError)?.reason == "workspaceMissing", let current else { return }
-        await list(on: current, fresh: false)
+        await relist(on: current)
         publish()
     }
 
@@ -143,9 +143,17 @@ extension HarnessSessions {
             try? await look(id)
         case .removeWorkspace(let id, let discard):
             edit(id) { $0.kept = nil }
-            let done = try await acting(id, "removeWorkspace") { sessions, thread in
-                try await sessions.takeAway(thread, { try await $0.removeWorkspace(thread: thread, discard: discard) },
-                                            done: .init(removed: true, branchDeleted: false, kept: nil)) { $0?.workspaceMissing != false }
+            // One that never started has no folder.
+            if lives[id]?.thread == nil, try !task(id).status.active { return }
+            let done: CodeHelper.Removal
+            do {
+                done = try await acting(id, "removeWorkspace") { sessions, thread in
+                    try await sessions.takeAway(thread, { try await $0.removeWorkspace(thread: thread, discard: discard) },
+                                                done: .init(removed: true, branchDeleted: false, kept: nil)) { $0?.workspaceMissing != false }
+                }
+            } catch let error as HelperError where error.code == "stale" && error.reason == nil {
+                // Nor has one he stopped before it was made. Forgetting looks at the folder again.
+                return
             }
             edit(id) {
                 $0.kept = done.removed ? nil : done.kept
@@ -174,7 +182,7 @@ extension HarnessSessions {
             publish()
         case .removeFolder(let id):
             guard let folder = store.folder(id), !folder.removed else { throw CodeError.stale }
-            guard !snapshot.threads.contains(where: { $0.folderId == folder.id && $0.working })
+            guard !snapshot.threads.contains(where: { $0.folderId == folder.id && ($0.working || $0.restored) })
             else { throw CodeRefusal("Stop this project’s tasks and tests first.") }
             try store.update(folder.id) { $0.removed = true }
             snapshot.folders.removeAll { $0.id == folder.id }
@@ -228,8 +236,8 @@ extension HarnessSessions {
     }
 
     private func helperId(_ id: String) throws -> String {
-        _ = try task(id)
-        guard let thread = lives[id]?.thread else { throw CodeRefusal("This task is still starting.") }
+        let active = try task(id).status.active
+        guard let thread = lives[id]?.thread else { throw CodeRefusal(active ? "This task is still starting." : "This task never started. Start a new one.") }
         return thread
     }
 
@@ -239,7 +247,7 @@ extension HarnessSessions {
         return current
     }
 
-    private func project(_ id: String) async throws -> (HarnessFolder, String) {
+    func project(_ id: String) async throws -> (HarnessFolder, String) {
         _ = try await engine()
         guard let saved = store.folder(id), !saved.removed, let folder = snapshot.folders.first(where: { $0.id == saved.id }) else { throw CodeError.stale }
         guard let project = folder.project else { throw CodeRefusal(folder.problem?.detail ?? "Code couldn’t open this project. Try again.") }
@@ -380,7 +388,7 @@ extension HarnessSessions {
         let helper = try await engine()
         // A helper that just started has opened it with the rest.
         if helper === already { await openProject(folder.id, on: helper) }
-        if !known { await list(on: helper, fresh: false) }
+        if !known { await relist(on: helper) }
         publish()
     }
 
@@ -394,75 +402,124 @@ extension HarnessSessions {
             guard thread.turnId == turnId ?? "" else { throw CodeError.stale }
             if thread.status.active { return try await message(id, prompt, steer: false) }
         }
+        var request = HarnessStart(prompt: prompt, mode: options?.mode ?? .ask, model: options?.model, effort: options?.effort)
+        if let id {
+            request.threadId = try helperId(id)
+            request.mode = options?.mode ?? thread(id)?.mode ?? .ask
+        } else {
+            guard let folder = store.folder(folderId), !folder.removed else { throw CodeError.stale }
+            request.mode = options?.mode ?? folder.mode
+            request.title = String(text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first.map(String.init)?.prefix(80) ?? "Task")
+            request.projectId = folder.projectId
+            (request.base, request.startFromOrigin, request.includeUncommitted) = (options?.base, options?.startFromOrigin, options?.includeUncommitted)
+        }
+        try await sending(HarnessStore.Start(taskId: id ?? UUID().uuidString, folderId: folderId, text: text, context: context, request: request)) {
+            try await start($0, request)
+        }
+    }
+
+    private func start(_ start: HarnessStore.Start, _ request: HarnessStart) async throws {
+        var start = start
+        let id = start.taskId
         _ = try await engine()
+        guard !stopped(start) else { throw CodeError.cancelled }
         guard snapshot.codex == .ready || snapshot.codex == .limit else {
             throw snapshot.codex == .signedOut ? CodeRefusal("Connect ChatGPT first.") : CodeError.unavailable
         }
-        if let id {
-            let thread = try task(id)
-            var start = HarnessStart(prompt: prompt, mode: options?.mode ?? thread.mode ?? .ask, threadId: try helperId(id))
-            (start.model, start.effort) = (options?.model, options?.effort)
-            guard !thread.status.active else { throw CodeError.stale }
+        if request.threadId != nil {
+            guard try !task(id).status.active else { throw CodeError.stale }
             edit(id) {
-                $0.mode = start.mode
-                $0.model = start.model ?? $0.model
-                $0.effort = start.effort ?? $0.effort
+                $0.mode = request.mode
+                $0.model = request.model ?? $0.model
+                $0.effort = request.effort ?? $0.effort
             }
-            return begin(id, text: text, context: context) { [start] in try await $0.begin(start, commandId: $1) }
+        } else {
+            let (folder, project) = try await project(start.folderId)
+            guard !stopped(start) else { throw CodeError.cancelled }
+            // Never opened before, it had no project yet.
+            if request.projectId == nil {
+                start.request?.projectId = project
+                try store.put(start)
+            }
+            guard !moved(start) else { throw Self.moved }
+            snapshot.threads.append(Self.made(by: start, in: folder.id))
+            lives[id] = Live()
+            keep(id)
         }
-        let (folder, project) = try await project(folderId)
-        let mode = options?.mode ?? folder.mode
-        let title = String(text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first.map(String.init)?.prefix(80) ?? "Task")
-        let start = HarnessStart(prompt: prompt, mode: mode, projectId: project, title: title, base: options?.base,
-                                 startFromOrigin: options?.startFromOrigin, includeUncommitted: options?.includeUncommitted,
-                                 model: options?.model, effort: options?.effort)
-        let new = UUID().uuidString
-        var thread = HarnessThread(id: new, folderId: folder.id, title: title, status: .starting, createdAt: Self.now())
-        (thread.mode, thread.model, thread.effort, thread.base, thread.loaded) = (mode, options?.model, options?.effort, options?.base, true)
-        snapshot.threads.append(thread)
-        lives[new] = Live()
-        keep(new)
-        begin(new, text: text, context: context) { try await $0.begin(start, commandId: $1) }
+        begin(start)
     }
 
-    /// Shows the turn at once and starts it, under an id the page can stop it by.
-    private func begin(_ id: String, text: String, context: String? = nil,
-                       _ call: @escaping @Sendable (CodeHelper, String) async throws -> CodeHelper.Started) {
+    private static let moved = CodeRefusal("This folder is another project now. Start this task again.")
+
+    /// Shows the turn at once and starts it, under an id the page can stop it by. One from before Remy closed may
+    /// have run already, so the helper is asked how its task stands.
+    func begin(_ start: HarnessStore.Start, again: Bool = false) {
+        let id = start.taskId, helper = current
+        let before = store.starts.filter { $0.taskId == id && $0.ended != nil }
+        // He went on, so what never got anywhere before is over.
+        func wentOn() { store.drop { start in before.contains { $0.commandId == start.commandId } } }
         edit(id) {
+            $0.restored = false
             $0.turnId = UUID().uuidString
             $0.work = count()
             $0.status = .starting
             $0.error = nil
             $0.kept = nil
             $0.setup = nil
-            $0.context = context
-            if $0.loaded { $0.append(.user, text) }
+            $0.context = start.context
+            if $0.loaded { $0.append(.user, start.text, at: start.at) }
         }
+        lives[id]?.said = [HarnessStep(kind: .user, text: start.text, at: start.at)]
+        lives[id]?.begun = false
         lives[id]?.unnamed = true
         lives[id]?.begin = Task {
+            func wanted() -> Bool { stopped(start) ? false : !moved(start) }
             do {
-                let started = try await once(call)
+                let started = try await once(try await call(start), commandId: start.commandId, while: wanted)
+                if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread) {
+                    // Only the answer is left of it. It may be over because he stopped it, so it isn't started anew by itself.
+                    throw CodeRefusal("This task ended before it began. Start it again if you still want it.")
+                }
                 if let thread = started.threadId { bind(id, to: thread) }
                 link(turn: started.turnId, to: id)
+                wentOn()
+                if !start.begins { answered(start) }
             } catch {
                 // A turn may have begun and said so before its reply was lost.
-                if lives[id]?.turn == nil {
+                if stopped(start), thread(id)?.status == .stopping {
+                    // The Stop says how this ends, once the helper confirmed it.
+                } else if lives[id]?.turn == nil {
+                    var error = error
+                    if moved(start) {
+                        // The list may have been cut off, so the helper is told: he is to start it again, and it must not run twice.
+                        store.revoke { $0.commandId == start.commandId }
+                        error = await revoke([start.commandId]) && saved(id) ? Self.moved : CodeError.unconfirmed
+                    }
                     settle(id, Self.outcome(error))
+                    lives[id]?.said.insert(contentsOf: before.map { HarnessStep(kind: .user, text: $0.text, at: $0.at) }, at: 0)
                     let gone = (error as? HelperError)?.code == "stale" ? "This task can’t go on. Start a new one." : nil
                     let detail = (error as? HelperError)?.detail ?? gone ?? (error as? CodeRefusal)?.message
                         ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
                     if let detail { edit(id) { if $0.status == .failed { $0.error = detail } } }
+                    // He may not have been looking when this failed, so it stays until he goes on or forgets it.
+                    if again, !closed, let thread = thread(id) { end(start, thread.status, thread.error) }
+                    if !again, !closed { answered(start) }
                     await noticeMissingFolder(error)
+                } else {
+                    wentOn()
+                    if !start.begins { answered(start) }
                 }
             }
-            await settled(id)
+            // It may be a turn that another helper took and that is over.
+            await settled(id, again: again || current !== helper)
             publish()
         }
         publish()
     }
 
     private static func outcome(_ error: any Error) -> CodexOutcome {
-        switch (error as? HelperError)?.code {
+        if error as? CodeError == .stale { return .stopped }
+        return switch (error as? HelperError)?.code {
         case "authRequired": .authenticationRequired
         case "limitReached": .limitReached
         case "unsupported": .unsupported
@@ -471,31 +528,52 @@ extension HarnessSessions {
     }
 
     private func message(_ id: String, _ text: String, steer: Bool) async throws {
-        _ = try own(id)
+        let folder = try own(id).folderId
+        try await sending(HarnessStore.Start(taskId: id, folderId: folder, text: text, steer: steer)) { try await deliver($0) }
+    }
+
+    func deliver(_ start: HarnessStore.Start, again: Bool = false) async throws {
+        let id = start.taskId, text = start.text, steer = start.steer == true
         await lives[id]?.begin?.value
+        guard !stopped(start) else { throw CodeError.cancelled }
         guard !authChanging else { throw CodeRefusal("Wait until ChatGPT has finished connecting or disconnecting.") }
         let thread = try helperId(id)
         edit(id) { $0.kept = nil }
         // With messages held after a Stop, one more joins them, and they go on.
         let held = !steer && lives[id]?.messages.isEmpty == false
         guard try task(id).status.active || held else {
-            return begin(id, text: text) { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
+            return begin(start, again: again)
         }
         guard try task(id).status != .stopping else { throw CodeError.stale }
-        let message = Message(id: UUID().uuidString, text: text, steer: steer, work: count())
+        let message = Message(id: start.commandId, text: text, steer: steer, work: count(), at: start.at, again: again)
         lives[id]?.messages.append(message)
         showQueue(id)
         publish()
         func waiting() -> Int? { lives[id]?.messages.firstIndex { $0.id == message.id } }
         do {
-            let reply = try await once { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
+            let reply = try await once({ try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) },
+                                       commandId: start.commandId, while: { !stopped(start) })
+            // Stopped or taken back meanwhile, it doesn't wait any more. A steer may have been read.
+            guard steer || !stopped(start) else { throw CodeError.cancelled }
+            answered(start)
+            // He went on.
+            store.drop { $0.taskId == id && $0.ended != nil }
+            // It joined one that still waits.
+            if steer, let i = lives[id]?.messages.firstIndex(where: { $0.id != message.id && $0.turn == reply.turnId }), let words = lives[id]?.messages[i].text {
+                if !words.contains(text) { lives[id]?.messages[i].text = words + "\n\n" + text }
+                lives[id]?.messages.removeAll { $0.id == message.id }
+                showQueue(id)
+                return publish()
+            }
             // Gone means its turn already began.
             // Listed by a new helper before its reply was repeated: it is the same message.
             lives[id]?.messages.removeAll { $0.id != message.id && $0.turn == reply.turnId }
             guard let i = waiting() else { return showQueue(id) }
             if reply.turnId == lives[id]?.turn {
                 lives[id]?.messages.remove(at: i)
-                edit(id) { if $0.loaded { $0.append(.user, text) } }
+                lives[id]?.said.append(HarnessStep(kind: .user, text: text, at: start.at))
+                // Read back meanwhile, the conversation has it already.
+                edit(id) { if $0.loaded, !again || $0.steps.last(where: { $0.kind == .user })?.text != text { $0.append(.user, text, at: start.at) } }
             } else {
                 lives[id]?.messages[i].turn = reply.turnId
                 link(turn: reply.turnId, to: id)
@@ -512,11 +590,39 @@ extension HarnessSessions {
 
     private func unqueue(_ id: String, _ turn: String) async throws {
         _ = try task(id)
-        guard let message = lives[id]?.messages.first(where: { $0.id == turn }), let turn = message.turn else { throw CodeError.stale }
-        guard try await act({ try await $0.unqueue(turn: turn) }) else { throw CodeError.stale }
-        lives[id]?.messages.removeAll { $0.id == message.id }
-        showQueue(id)
-        publish()
+        guard let message = lives[id]?.messages.first(where: { $0.id == turn }) else { throw CodeError.stale }
+        func gone() {
+            lives[id]?.messages.removeAll { $0.id == message.id }
+            showQueue(id)
+            publish()
+        }
+        guard let turn = message.turn else {
+            // Not answered yet, only its command names it.
+            store.revoke { $0.commandId == message.id }
+            guard await revoke([message.id]) else { throw CodeError.unconfirmed }
+            gone()
+            guard saved(id) else { throw CodeError.unconfirmed }
+            return
+        }
+        var sent = 0
+        if try await act({ try await $0.unqueue(turn: turn) }, while: { sent += 1; return true }) {
+            gone()
+            guard saved(id) else { throw CodeError.unconfirmed }
+            return
+        }
+        // Asked again, a no may only mean that the first one took it back. It may also have run meanwhile.
+        guard sent > 1, await waitsNoMore(turn, on: id) else { throw CodeError.stale }
+        gone()
+        if thread(id)?.loaded == true { try? await read(id, quietly: true) }
+        throw CodeError.unconfirmed
+    }
+
+    /// Whether the helper has a message neither waiting nor running, as far as it can say, and it isn't known to have run.
+    private func waitsNoMore(_ turn: String, on id: String) async -> Bool {
+        guard let thread = lives[id]?.thread, let all = try? await current?.threads() else { return false }
+        let record = all.threads.first { $0.threadId == thread }
+        guard record != nil || !all.more else { return false }
+        return record?.turnId != turn && record?.queue?.contains { $0.turnId == turn } != true && !ended.contains(turn)
     }
 
     private func answer(_ id: String, turnId: String?, approval: String, allow: Bool) async throws {
@@ -552,6 +658,20 @@ extension HarnessSessions {
 
     private func forget(_ id: String) async throws {
         guard !(try task(id).working) else { throw CodeError.stale }
+        if try !task(id).status.active {
+            // Something he sent it may still be with the helper, or on its way there.
+            withdraw(id)
+            store.revoke { $0.taskId == id }
+            guard await revoke(revoked(of: id)), saved(id) else { throw CodeError.unconfirmed }
+        }
+        if lives[id]?.thread == nil, try !task(id).status.active {
+            // One he stopped before the first list may still be with the helper, for what waits behind it.
+            if !listed, store.starts.contains(where: { $0.taskId == id && $0.ended == .interrupted }) { _ = try await engine() }
+            if lives[id]?.thread == nil {
+                try drop(id)
+                return publish()
+            }
+        }
         let thread = try helperId(id)
         guard try await takeAway(thread, { try await $0.forget(threadId: thread) }, done: true, if: { $0 == nil }) else { throw CodeError.unavailable }
         try drop(id)
@@ -604,7 +724,12 @@ extension HarnessSessions {
         guard let thread = lives[id]?.thread else { return }
         func turn() -> (String, Bool)? { position(id).map { (snapshot.threads[$0].turnId, snapshot.threads[$0].status.active) } }
         let before = turn()
-        let page = try await look(quietly) { try await $0.read(thread: thread, before: nil, limit: 100) }
+        let page: CodeHelper.Items
+        do { page = try await look(quietly) { try await $0.read(thread: thread, before: nil, limit: 100) } } catch let error as HelperError
+            where error.code == "stale" && lives[id]?.said.isEmpty == false {
+            // Stopped before its agent began, so the helper has nothing of it. His words are still his.
+            page = .init(items: [], more: false)
+        }
         guard let i = position(id), let before, let now = turn() else { throw CodeError.stale }
         // A turn ended or began meanwhile, so this may stop short of what it said.
         guard before == now else { return try await read(id, quietly: quietly) }
@@ -613,17 +738,27 @@ extension HarnessSessions {
             let live = Array(snapshot.threads[i].steps.drop { $0.id != nil })
             if live.isEmpty {
                 lives[id]?.mixed = true
+                steps += unread(id, in: steps, more: page.more)
+            } else if let since = live[0].at {
+                steps.removeSubrange((steps.firstIndex { $0.kind == .user && ($0.at ?? "") >= since } ?? steps.count)...)
+                steps += live
+            } else if snapshot.threads[i].steps[0].id != nil {
+                // This turn was read before, and the rest was watched since.
+                return
             } else {
                 let turns = live.count { $0.kind == .user } + (live[0].kind == .user ? 0 : 1)
                 let users = steps.indices.filter { steps[$0].kind == .user }
                 if users.count >= turns, turns > 0 { steps.removeSubrange(users[users.count - turns]...) } else { steps = [] }
                 steps += live
             }
+        } else {
+            steps += unread(id, in: steps, more: page.more)
         }
         snapshot.threads[i].steps = steps
         snapshot.threads[i].more = page.more
         snapshot.threads[i].room = max(400, steps.count + 200)
         snapshot.threads[i].loaded = true
+        showQueue(id)
         publish()
     }
 

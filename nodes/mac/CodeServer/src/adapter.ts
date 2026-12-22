@@ -325,6 +325,8 @@ export class Adapter {
         return { result: await this.threadStop(harness, params) };
       case "turn.message":
         return this.turnMessage(harness, params);
+      case "turn.revoke":
+        return { result: { stopped: await this.revoke(harness, params.commandIds) } };
       case "turn.unqueue":
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
       default: {
@@ -867,7 +869,8 @@ export class Adapter {
   private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
-    const plan = harness.unmade(task);
+    const unmade = harness.unmade(task);
+    const plan = unmade && (await harness.stillThere(unmade));
     if (!plan) harness.folder(task);
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? harness.folder(task);
@@ -1107,7 +1110,7 @@ export class Adapter {
     const now = harness.task(task.threadId);
     const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
     const result = known();
-    if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
+    if (result && !result.revoked) return { result, ...(typeof after === "function" ? { after } : {}) };
     if (typeof after === "function") after();
     return undefined;
   }
@@ -1177,8 +1180,9 @@ export class Adapter {
     const before = optionalString(params.before, "before");
     const { server } = await this.connect();
     const task = harness.task(threadId);
-    // One that waits in the queue is shown there, though the engine may still have it from an earlier turn.
-    const hidden = [...(task?.replaced ?? []), ...(task?.queue ?? []).flatMap(({ messageId }) => messageId ?? [])];
+    const turn = this.activeByThread.get(threadId);
+    // One that waits in the queue or is on its way is shown there, though the engine may still have it from an earlier turn.
+    const hidden = [...(task?.replaced ?? []), ...(task?.queue ?? []).flatMap(({ messageId }) => messageId ?? []), ...(turn?.preparing ? [turn.messageId] : [])];
     try {
       return await page(history(server, threadId), before, limit, hidden);
     } catch (error) {
@@ -1377,6 +1381,22 @@ export class Adapter {
     if (harness.unqueue(threadId, turnId)) return true;
     harness.overSent(threadId, { turnId });
     return this.isOver(harness, threadId);
+  }
+
+  /** Stops what he sent by its commands, for one whose reply never came. Before the first list nothing of it runs yet. */
+  private async revoke(harness: Harness, commandIds: unknown): Promise<boolean> {
+    const valid = (id: unknown): id is string => typeof id === "string" && id !== "" && id.length <= 200;
+    if (!Array.isArray(commandIds) || !commandIds.every(valid)) return fail("invalid", "commandIds must be a list of short strings.");
+    const stopped = await Promise.all(
+      (await harness.revoke(commandIds)).flatMap((had) => [had, ...harness.carried(had.turnId)]).map(async ({ threadId, turnId }) => {
+        const over = await this.stopCarried(harness, threadId, turnId);
+        const task = harness.task(threadId);
+        // Only a task whose own first message went. One that still waits to begin stays, whatever was taken back behind it.
+        if (over && task && !this.activeByThread.has(threadId) && harness.queued(threadId, task.turnId) === undefined) await harness.abandon(threadId);
+        return over;
+      }),
+    );
+    return stopped.every(Boolean);
   }
 
   /** The person's own Stop. Its message is forgotten first, or a helper that ends meanwhile would leave it for the next one. */

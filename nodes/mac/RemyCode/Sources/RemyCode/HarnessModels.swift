@@ -79,6 +79,8 @@ struct HarnessRecord: Decodable, Equatable, Sendable {
     let workspaceMissing: Bool
     let turnId: String?
     let watching: HarnessWatch?
+    /// The command that made it.
+    var commandId: String?
     /// Messages waiting to run. A turn waiting for its place is the first.
     var queue: [HarnessQueued]?
 }
@@ -98,6 +100,7 @@ struct HarnessItem: Decodable, Equatable, Sendable {
     }
 
     let id: String
+    let at: String?
     let kind: Kind
     let text: String
 }

@@ -126,6 +126,129 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     await helper.exited;
   };
 
+  test("what is revoked before the first list after a crash never runs, and neither does what comes later", async () => {
+    const run = scratch();
+    let helper = await start(run, [], { env: { FAKE_CODEX_START_MS: "10000" } });
+    const { threadId } = await helper.task(RUNS_ON);
+    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    const file = join(run.base, "harness", "state.json");
+    const sends = [
+      [() => helper.request("turn.message", { threadId, text: "Queue.", delivery: "queue", commandId: "queue" }, 60_000), ({ tasks }) => tasks[threadId].queue?.length === 1],
+      [() => helper.task("Launched.", { commandId: "launched" }), ({ tasks }) => Object.values(tasks).some(({ commandId, sent }) => commandId === "launched" && sent)],
+      [() => helper.task("Making.", { commandId: "making" }), ({ tasks }) => Object.values(tasks).some(({ commandId }) => commandId === "making")],
+      // T3 answers nothing more, so this one never has a reply noted.
+      [() => (process.kill(t3, "SIGSTOP"), helper.request("turn.message", { threadId, text: "Steer.", delivery: "steer", commandId: "steer" }, 10_000)), ({ tasks }) => tasks[threadId].sent.length === 2],
+    ];
+    const t3 = t3Of(helper);
+    for (const [send, noted] of sends) {
+      send().catch(() => {});
+      await until(() => noted(JSON.parse(readFileSync(file, "utf8"))), "it to be noted");
+    }
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).commands.steer, undefined);
+    helper.child.kill("SIGKILL");
+    process.kill(t3, "SIGKILL");
+    endCodex(run);
+    await helper.exited;
+
+    helper = await start(run);
+    assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["steer", "queue", "launched", "making", "never"] }, 60_000), { stopped: true });
+    const { threads } = await helper.ok("thread.list", {}, 60_000);
+    assert.deepEqual(threads.map(({ status, queue }) => [status, queue]), threads.map(() => ["stopped", undefined]));
+    assert.ok(threads.some(({ commandId }) => commandId === "launched"));
+    await assert.rejects(helper.task("Late.", { commandId: "never" }), /revoked/);
+    const [revoked, behind] = await Promise.allSettled([helper.ok("turn.revoke", { commandIds: ["behind"] }), helper.task("Behind.", { commandId: "behind" })]);
+    assert.deepEqual([revoked.value, behind.status], [{ stopped: true }, "rejected"]);
+    await sleep(4_000);
+    assert.deepEqual(inputs(run), [RUNS_ON]);
+    const { turnId } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(turnId), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+  });
+
+  test("a message revoked behind a task that still waits leaves the task, also when it is revoked again", async () => {
+    const run = scratch();
+    const one = ["--max-running", "1"];
+    let helper = await start(run, one);
+    await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const { turnId, threadId } = await helper.task("Second.", { commandId: "second" });
+    await helper.event("turn.queued", (event) => event.turnId === turnId, 60_000);
+    for (const commandId of ["taken", "back"]) await helper.ok("turn.message", { threadId, text: commandId, delivery: "queue", commandId }, 60_000);
+    assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["taken"] }, 60_000), { stopped: true });
+    await crash(helper);
+
+    helper = await start(run, one);
+    assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["taken", "back"] }, 60_000), { stopped: true });
+    const { status, queue } = await helper.thread(threadId);
+    assert.deepEqual([status, queue], ["queued", [{ turnId, text: "Second." }]]);
+    assert.equal(await helper.ended(turnId), "completed");
+    await sleep(1_000);
+    assert.deepEqual(inputs(run), [RUNS_ON, "Second."]);
+  });
+
+  for (const crashed of [false, true]) {
+    test(`a message behind a task he stopped before it began waits for him${crashed ? ", also when he stopped it after a crash" : ""}`, async () => {
+      const run = scratch();
+      const one = ["--max-running", "1"];
+      let helper = await start(run, one);
+      const blocker = await helper.task(RUNS_ON);
+      await reached(run, RUNS_ON);
+      const { turnId, threadId } = await helper.task("Second.", { commandId: "second" });
+      const { turnId: later } = await helper.say(threadId, "After that.", "queue");
+      if (crashed) await crash(helper);
+      else assert.equal((await helper.ok("turn.stop", { turnId }, 60_000)).stopped, true);
+      if (crashed) {
+        helper = await start(run, one);
+        assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["second"] }, 60_000), { stopped: true });
+      } else await helper.ok("turn.stop", { turnId: blocker.turnId }, 60_000);
+      const shown = async () => {
+        const { status, queue } = await helper.thread(threadId);
+        return [status, queue];
+      };
+      const waits = ["stopped", [{ turnId: later, text: "After that." }]];
+      assert.deepEqual(await shown(), waits);
+      await sleep(2_000);
+      await helper.ok("shutdown", {}, 60_000);
+      await helper.exited;
+      helper = await start(run, one);
+      assert.deepEqual(await shown(), waits);
+      await sleep(2_000);
+      assert.deepEqual(inputs(run), [RUNS_ON]);
+      const { turnId: next } = await helper.say(threadId, "Go on.", "steer");
+      assert.equal(await helper.ended(next), "completed");
+      assert.equal(await helper.ended(later), "completed");
+      assert.deepEqual(inputs(run), [RUNS_ON, "Go on.", "After that."]);
+      assert.equal(existsSync((await helper.thread(threadId)).path), true);
+    });
+  }
+
+  test("what waited behind a stopped task runs in its own project, though his folder holds another one by now", async () => {
+    const run = scratch();
+    const first = run.repo;
+    run.repo = join(run.root, "picked");
+    const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    git(first, "worktree", "add", "-q", "-b", "picked", run.repo);
+    const one = ["--max-running", "1"];
+    let helper = await start(run, one);
+    const blocker = await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const { turnId, threadId } = await helper.task("Second.");
+    const { turnId: held } = await helper.say(threadId, "Held.", "queue");
+    for (const stopped of [turnId, blocker.turnId]) await helper.ok("turn.stop", { turnId: stopped }, 60_000);
+    await helper.ok("shutdown", {}, 60_000);
+    await helper.exited;
+    git(first, "worktree", "move", run.repo, join(run.root, "his"));
+    git(run.root, "clone", "-q", first, run.repo);
+
+    helper = await start(run, one);
+    await helper.ok("thread.list", {});
+    const { turnId: next } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(held), "completed", helper.stderr.slice(-2000));
+    assert.equal(await helper.ended(next), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "Held.", "Go on."]);
+    assert.equal(git(run.repo, "worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
+  });
+
   test("a message the agent hadn't read when Remy was closed is shown once while it waits for a place", async () => {
     const run = scratch();
     let helper = await start(run);
@@ -678,18 +801,21 @@ test("a helper started while a crashed one's engine still ends waits for that to
   const earlier = await start(run);
   const engine = descendants(earlier.pid).filter((pid) => pid !== earlier.pid);
   assert.ok(engine.length > 0);
-  engine.forEach((pid) => process.kill(pid, "SIGSTOP"));
+  // A short one may end by itself meanwhile.
+  const signal = (name) =>
+    engine.forEach((pid) => {
+      try {
+        process.kill(pid, name);
+      } catch {}
+    });
+  signal("SIGSTOP");
   earlier.child.kill("SIGKILL");
   await earlier.exited;
   const helper = startHelper(run, { args: ["--worktrees", run.worktrees] });
   helpers.push(helper);
   const greeting = helper.ok("hello", { protocol: 1 }, 60_000);
   await until(() => helper.stderr.includes("already owns"), "the engine to be refused");
-  for (const pid of engine) {
-    try {
-      process.kill(pid, "SIGCONT");
-    } catch {}
-  }
+  signal("SIGCONT");
   assert.equal((await greeting).protocol, 1);
 });
 

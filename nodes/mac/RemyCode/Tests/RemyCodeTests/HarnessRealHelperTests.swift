@@ -14,13 +14,14 @@ private struct RealHelper: Decodable {
 
     static var prepared: String? { ProcessInfo.processInfo.environment["REMY_REAL_HELPER"] }
 
-    func sessions(_ account: UUID, _ more: [String] = [], repo: String? = nil, github: (any GitHubTokens)? = nil) throws -> HarnessSessions {
+    func sessions(_ account: UUID, _ more: [String] = [], repo: String? = nil, github: (any GitHubTokens)? = nil,
+                  through: @escaping @Sendable (HelperProcess) -> any HelperChannel = { $0 }) throws -> HarnessSessions {
         let place = HarnessPlace(worktrees: URL(fileURLWithPath: root + "/worktrees"), userHome: URL(fileURLWithPath: home))
         let link = HelperLink {
-            CodeHelper(channel: try HelperProcess(
+            CodeHelper(channel: through(try HelperProcess(
                 executable: URL(fileURLWithPath: executable),
                 arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place) + more,
-                environment: environment, directory: URL(fileURLWithPath: root)))
+                environment: environment, directory: URL(fileURLWithPath: root))))
         }
         return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link, github: github,
                                    pick: { [repo = repo ?? self.repo] in URL(fileURLWithPath: repo) })
@@ -130,12 +131,17 @@ private struct RealTrial {
         return try #require(state.threads.first { !known.contains($0.id) }?.id)
     }
 
+    /// How often Codex itself was given a message with these words.
+    func times(_ text: String) -> Int {
+        let log = URL(fileURLWithPath: real.root + "/codex.ndjson")
+        let frames = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
+        return frames.count { $0.contains("turn/start") && $0.contains(text) && $0.contains("\"in\"") }
+    }
+
     /// Waits until Codex itself was given a message starting with these words, this many times.
     func reached(_ text: String, _ times: Int = 1) async throws {
-        let log = URL(fileURLWithPath: real.root + "/codex.ndjson")
         for _ in 0..<1200 {
-            let frames = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
-            if frames.count(where: { $0.contains("turn/start") && $0.contains(text) && $0.contains("\"in\"") }) >= times { return }
+            if self.times(text) >= times { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         Issue.record("Codex never got \(text)")
@@ -198,8 +204,10 @@ func messagesToARealTaskAreAddedQueuedTakenBackAndHeldByStop() async throws {
 @Test(.enabled(if: RealHelper.prepared != nil))
 func oneMoreRealTaskWaitsItsTurnAndGoesOnAfterRemyQuits() async throws {
     let trial = try await RealTrial(["--max-running", "1"]), sessions = trial.sessions
-    let one = try await trial.start(runsOn)
+    let before = trial.times("Run sleep 30"), one = try await trial.start(runsOn)
     try await sessions.until(seconds: 60) { $0.thread(one)?.status == .running }
+    // One that Codex never got would run after all.
+    try await trial.reached("Run sleep 30", before + 1)
     // Two sent at the same moment may wait in either order.
     let two = try await trial.start("Second.")
     try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 }
@@ -351,5 +359,540 @@ func aRealTasksPullRequestIsFollowedAndMergedOnlyAsHeSawIt() async throws {
     let after = await sessions.snapshot.thread(id)
     #expect(after?.pullRequest?.state == .merged && after?.watching == nil)
     #expect(try JSONDecoder().decode([String].self, from: await hub.call("merges")) == [seen.headCommit])
+    #expect(await sessions.close())
+}
+
+/// Remy closing right after it sent something: from then on nothing reaches it, and its helper loses its other end.
+private final class Closing: HelperChannel, @unchecked Sendable {
+    let lines: AsyncThrowingStream<Data, Error>
+    private let process: HelperProcess
+    private let lock = NSLock()
+    private var plan: (method: String, after: Duration?)?
+    private var cut = false
+    private var starts = 0
+    /// How often it was asked to start something.
+    var started: Int { lock.withLock { starts } }
+    private var ended: Task<Bool, Never>?
+
+    init(_ process: HelperProcess) {
+        self.process = process
+        let (lines, sink) = AsyncThrowingStream<Data, Error>.makeStream()
+        self.lines = lines
+        Task { [weak self] in
+            do {
+                for try await line in process.lines { if self?.isCut != true { sink.yield(line) } }
+            } catch {}
+            if self?.isCut != true { sink.finish() }
+        }
+    }
+
+    private var isCut: Bool { lock.withLock { cut } }
+    /// Closes with the next request of this kind: before the helper gets it, or this long after.
+    func close(at method: String, after: Duration?) { lock.withLock { plan = (method, after) } }
+
+    func send(_ line: Data) throws {
+        let text = String(decoding: line, as: UTF8.self)
+        let after: Duration?? = lock.withLock {
+            if text.contains("\"turn.start\"") { starts += 1 }
+            guard let plan, text.contains("\"\(plan.method)\"") else { return nil }
+            cut = true
+            return .some(plan.after)
+        }
+        guard let after else { return try process.send(line) }
+        if after != nil { try process.send(line) }
+        let ended = Task { [process] in
+            if let after { try? await Task.sleep(for: after) }
+            return await process.terminate()
+        }
+        lock.withLock { self.ended = ended }
+    }
+
+    /// True once the helper is gone.
+    func closed() async -> Bool {
+        while lock.withLock({ ended }) == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        return await lock.withLock { ended }!.value
+    }
+
+    func exited(within limit: Duration) async -> Bool { await process.exited(within: limit) }
+    func terminate() async -> Bool { await process.terminate() }
+}
+
+private final class Closings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [Closing] = []
+    var last: Closing { lock.withLock { all.last! } }
+    func add(_ process: HelperProcess) -> Closing {
+        let one = Closing(process)
+        lock.withLock { all.append(one) }
+        return one
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatHeSentToTheRealHelperRunsOnceHoweverRemyClosed() async throws {
+    let trial = try await RealTrial(), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    /// Remy closed, and is opened again.
+    func reopen() async throws {
+        #expect(await helpers.last.closed())
+        sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    }
+    func users(_ id: String) async throws -> [String] {
+        try await sessions.run(["type": "open", "threadId": id])
+        return await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) ?? []
+    }
+
+    var last = ""
+    for (i, after) in [nil, .zero, .milliseconds(15), .milliseconds(60), .milliseconds(200)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let comment: Comment = "\(after.map { "\($0) after" } ?? "before") it was sent", text = "Pear number \(i) please."
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.start", after: after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
+        try await reopen()
+        #expect(await sessions.snapshot.thread(id)?.steps.map(\.text) == [text], comment)
+        try await sessions.run(["type": "wake"])
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        // One the engine had begun with is over, as with any other end. None is lost, and none runs twice.
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted].contains($0.status) } == true }
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        #expect(trial.times(text) <= 1, comment)
+        #expect(helpers.last.started <= 1, comment)
+        if after == nil || after == .zero { #expect(await sessions.snapshot.thread(id)?.status == .completed, comment) }
+        #expect(try await users(id) == [text], comment)
+        last = id
+    }
+
+    // A message, never sent and already answered. What happens between is the helper's to keep (HARNESS.md).
+    let id = last
+    for (i, after) in [nil, .seconds(1)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let text = "Plum number \(i) please.", before = try await users(id)
+        helpers.last.close(at: "turn.message", after: after)
+        try await sessions.run(["type": "message", "threadId": id, "text": text, "delivery": "steer"])
+        try await reopen()
+        try await sessions.run(["type": "wake"])
+        try await trial.reached(text)
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted].contains($0.status) } == true }
+        #expect(trial.times(text) == 1)
+        #expect(try await users(id) == before + [text])
+    }
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatHeSentRunsOnceWhenHeQuitsRemyRightAfter() async throws {
+    let trial = try await RealTrial(), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    for (i, after) in [Duration.zero, .milliseconds(15), .milliseconds(60), .milliseconds(200)].enumerated() {
+        let comment: Comment = "\(after) after it was sent", text = "Fig number \(i) please."
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
+        try await Task.sleep(for: after)
+        #expect(await sessions.close(), comment)
+        sessions = try trial.real.sessions(trial.account, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted].contains($0.status) } == true }
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        #expect(trial.times(text) <= 1 && helpers.last.started <= 1, comment)
+        try await sessions.run(["type": "open", "threadId": id])
+        #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == [text], comment)
+    }
+    #expect(await sessions.close())
+}
+
+/// Keeps back the helper's answers to one kind of request.
+private final class Losing: HelperChannel, @unchecked Sendable {
+    let lines: AsyncThrowingStream<Data, Error>
+    private struct Line: Decodable { let id: Int?, method: String? }
+    private let process: HelperProcess, method: String
+    private let lock = NSLock()
+    private var asked: [Int] = [], lost: [Int] = []
+    var sent: [Int] { lock.withLock { asked } }
+    /// Those the helper did answer.
+    var answered: [Int] { lock.withLock { lost } }
+
+    init(_ process: HelperProcess, _ method: String) {
+        (self.process, self.method) = (process, method)
+        let (lines, sink) = AsyncThrowingStream<Data, Error>.makeStream()
+        self.lines = lines
+        Task { [self] in
+            do {
+                for try await line in process.lines where !keeps(line) { sink.yield(line) }
+            } catch {}
+            sink.finish()
+        }
+    }
+
+    private func keeps(_ line: Data) -> Bool {
+        guard let id = (try? JSONDecoder().decode(Line.self, from: line))?.id else { return false }
+        return lock.withLock {
+            guard asked.contains(id) else { return false }
+            lost.append(id)
+            return true
+        }
+    }
+
+    func send(_ line: Data) throws {
+        let request = try JSONDecoder().decode(Line.self, from: line)
+        if request.method == method, let id = request.id { lock.withLock { asked.append(id) } }
+        try process.send(line)
+    }
+
+    func exited(within limit: Duration) async -> Bool { await process.exited(within: limit) }
+    func terminate() async -> Bool { await process.terminate() }
+}
+
+private final class Losings: @unchecked Sendable {
+    private let lock = NSLock(), method: String
+    private var all: [Losing] = []
+    init(_ method: String) { self.method = method }
+    var sent: Int { lock.withLock { all }.map(\.sent.count).reduce(0, +) }
+    var last: Losing { lock.withLock { all.last! } }
+    func add(_ process: HelperProcess) -> Losing {
+        let one = Losing(process, method)
+        lock.withLock { all.append(one) }
+        return one
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aDeleteTheRealHelperDidIsDoneAndOneItRefusedNeverTakesWhatCameAfter() async throws {
+    enum Lost: CaseIterable { case time, helper }
+    let trial = try await RealTrial(), first = trial.sessions
+    try await first.run(["type": "saveSetup", "folderId": trial.folder, "test": "echo begun; sleep 3; echo new > generated.txt"])
+    var ids: [String] = []
+    for text in ["Quince one.", "Quince two."] {
+        let id = try await trial.start(text)
+        try await first.until(seconds: 60) { $0.thread(id)?.status == .completed }
+        ids.append(id)
+    }
+    #expect(await first.close())
+
+    for (lost, id) in zip(Lost.allCases, ids) {
+        let comment: Comment = "\(lost)", helpers = Losings("workspace.remove")
+        let sessions = try trial.real.sessions(trial.account, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        let path = try #require(await sessions.snapshot.thread(id)?.path), made = path + "/generated.txt"
+        func discard() async throws -> Result<Void, any Error> {
+            let before = helpers.sent, helper = helpers.last
+            let pressed = Task { _ = try await sessions.run(["type": "removeWorkspace", "threadId": id, "discard": true]) }
+            try await eventually { helper.answered.count == helper.sent.count && helpers.sent == before + 1 }
+            if before == 0 { try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.state == .passed } }
+            if lost == .time { await sessions.current?.expire(helper.answered.last!) } else { _ = await sessions.current?.ended() }
+            let result = await pressed.result
+            #expect(helpers.sent == before + 1, comment)
+            return result
+        }
+        // It said no because the tests ran, and they then made a file.
+        try await sessions.run(["type": "test", "threadId": id, "scope": "all"])
+        try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.output?.contains("begun") == true }
+        let refused = try await discard()
+        #expect(throws: CodeError.unconfirmed, comment) { try refused.get() }
+        #expect(FileManager.default.fileExists(atPath: made), comment)
+        #expect(await sessions.snapshot.thread(id)?.workspaceMissing == nil, comment)
+
+        // It did this one, and only its answer is lost.
+        _ = try await discard().get()
+        #expect(await sessions.snapshot.thread(id)?.workspaceMissing == true, comment)
+        #expect(!FileManager.default.fileExists(atPath: path), comment)
+        if id == ids.last { try await sessions.run(["type": "saveSetup", "folderId": trial.folder]) }
+        #expect(await sessions.close(), comment)
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aNewTaskAndTheMessageBehindItShowOnceEachWhenRemyIsKilled() async throws {
+    let trial = try await RealTrial(), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    for (i, after) in [nil, .zero, .milliseconds(10), .milliseconds(40)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let comment: Comment = "\(after.map { "\($0) after" } ?? "before") the message was sent"
+        let task = "Lime number \(i) please.", behind = "Mint number \(i) please.", known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.message", after: after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": task]).threads.first { !known.contains($0.id) }?.id)
+        let sending = Task { [sessions] in try await sessions.run(["type": "message", "threadId": id, "text": behind, "delivery": "queue"]) }
+        #expect(await helpers.last.closed())
+        sessions = try trial.real.sessions(trial.account, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        func shown() async -> [String] {
+            let thread = await sessions.snapshot.thread(id)
+            return (thread?.steps.filter { $0.kind == .user }.map(\.text) ?? []) + (thread?.queue?.map(\.text) ?? [])
+        }
+        let end = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < end {
+            let now = await shown()
+            #expect(now.count == Set(now).count, comment)
+            let active = await sessions.snapshot.thread(id)?.status.active == true
+            // A task that was cut off holds what waits behind it.
+            if !active, now == [task, behind] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await sessions.until(seconds: 60) { $0.thread(id).map { $0.status == .interrupted || ($0.status == .completed && $0.queue == nil) } == true }
+        try await sessions.run(["type": "open", "threadId": id])
+        #expect(await shown() == [task, behind], comment)
+        #expect(trial.times(task) <= 1 && trial.times(behind) <= 1, comment)
+        sending.cancel()
+    }
+    #expect(await sessions.close())
+}
+
+/// Remy is killed right after the helper got a new task and before Codex did. He stops it before a helper is there again.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatHeStopsBeforeTheRealHelperIsBackNeverReachesCodex() async throws {
+    let trial = try await RealTrial(["--max-running", "1"]), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, ["--max-running", "1"], through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    let cuts: [(after: Duration?, behind: Bool, forgets: Bool)] = [
+        (nil, false, false), (.milliseconds(40), false, false), (.milliseconds(170), false, false), (.milliseconds(300), false, false),
+        (.milliseconds(650), true, false), (.milliseconds(650), true, true),
+    ]
+    for (i, cut) in cuts.enumerated() {
+        let comment: Comment = "\(i)", text = "Damson number \(i) please."
+        if cut.behind {
+            let before = trial.times("Run sleep 30")
+            let blocker = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": runsOn]).threads.last?.id)
+            try await sessions.until(seconds: 60) { $0.thread(blocker)?.status == .running }
+            try await trial.reached("Run sleep 30", before + 1)
+        }
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.start", after: cut.after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
+        #expect(await helpers.last.closed())
+
+        sessions = try trial.real.sessions(trial.account, ["--max-running", "1"], through: helpers.add)
+        if cut.behind { try await sessions.run(["type": "stop", "threadId": id], turnId: "") } else { #expect(await sessions.stopAll(), comment) }
+        #expect(await sessions.snapshot.thread(id)?.status == .interrupted, comment)
+        if cut.forgets { try await sessions.run(["type": "forget", "threadId": id]) }
+        try await sessions.run(["type": "wake"])
+        try await Task.sleep(for: .seconds(3))
+        let new = await sessions.snapshot.threads.filter { !known.contains($0.id) }
+        #expect(new.map(\.id) == (cut.forgets ? [] : [id]) && new.allSatisfy { $0.status == .interrupted }, comment)
+        #expect(await sessions.snapshot.working.isEmpty, comment)
+        #expect(trial.times(text) == 0 && helpers.last.started == 0, comment)
+    }
+    // The next one runs as always.
+    let known = Set(await sessions.snapshot.threads.map(\.id))
+    let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": "Damson at last."]).threads.first { !known.contains($0.id) }?.id)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+    #expect(await sessions.close())
+}
+
+/// The folder he chose moves away and another project takes its place, before or after the helper got the task.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aTaskNeverStartsInAnotherProjectThatTookItsFolder() async throws {
+    func git(_ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["git", "-c", "user.name=Sam", "-c", "user.email=sam@example.com"] + arguments
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+    let trial = try await RealTrial()
+    #expect(await trial.sessions.close())
+    for (i, after) in [nil, .milliseconds(250)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let comment: Comment = "\(after.map { "\($0) after" } ?? "before") it was sent", text = "Medlar number \(i) please."
+        let place = trial.real.root + "/chosen-\(i)", helpers = Closings(), account = UUID()
+        try git("-C", trial.real.repo, "worktree", "add", "-q", "-b", "chosen-\(i)", place)
+        try "his".write(toFile: place + "/original.txt", atomically: true, encoding: .utf8)
+        var sessions = try trial.real.sessions(account, repo: place, through: helpers.add)
+        let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id), known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.start", after: after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": text, "includeUncommitted": true]).threads.first { !known.contains($0.id) }?.id)
+        #expect(await helpers.last.closed())
+        try git("-C", trial.real.repo, "worktree", "move", place, place + "-moved")
+        try git("clone", "-q", trial.real.repo, place)
+        try "another".write(toFile: place + "/replacement.txt", atomically: true, encoding: .utf8)
+
+        sessions = try trial.real.sessions(account, repo: place, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted, .failed].contains($0.status) } == true }
+        let task = try #require(await sessions.snapshot.thread(id))
+        if after == nil {
+            #expect(task.error == "This folder is another project now. Start this task again." && task.steps.map(\.text) == [text], comment)
+            #expect(trial.times(text) == 0, comment)
+        } else if let path = task.path {
+            #expect(!FileManager.default.fileExists(atPath: path + "/replacement.txt"), comment)
+            #expect(trial.times(text) <= 1, comment)
+        }
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        #expect(await sessions.snapshot.working.isEmpty, comment)
+        #expect(await sessions.close(), comment)
+    }
+}
+
+/// Nothing can be written once the start is saved, so the file still has it after he stopped the task and Remy closed.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aStopTheFileMissedIsNotConfirmedAndTheRealHelperStillRunsNothing() async throws {
+    let trial = try await RealTrial(["--max-running", "1"]), blocker = trial.times("Run sleep 30")
+    let first = trial.sessions, file = URL(fileURLWithPath: trial.real.root + "/\(trial.account.uuidString)/harness.json"), text = "Quillaja please."
+    let one = try await trial.start(runsOn)
+    try await first.until(seconds: 60) { $0.thread(one)?.status == .running }
+    try await trial.reached("Run sleep 30", blocker + 1)
+    let known = Set(await first.snapshot.threads.map(\.id))
+    // Until the disk fails, the folder isn't made yet and the file has the start.
+    let id = try await trial.start(text)
+    let saved = try Data(contentsOf: file)
+    #expect(String(decoding: saved, as: UTF8.self).contains("Quillaja"))
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.createDirectory(at: file.appending(path: "in the way"), withIntermediateDirectories: true)
+    try await first.until(seconds: 60) { $0.thread(id)?.path != nil || $0.thread(id)?.waitingFor != nil }
+    await #expect(throws: CodeError.unconfirmed) { try await first.run(["type": "stop", "threadId": id], turnId: await first.snapshot.thread(id)?.turnId) }
+    #expect(await first.stopAll() == false)
+    #expect(await first.close())
+    try FileManager.default.removeItem(at: file)
+    try saved.write(to: file)
+
+    let again = try trial.real.sessions(trial.account, ["--max-running", "1"])
+    try await again.run(["type": "wake"])
+    try await again.until(seconds: 60) { $0.thread(id).map { !$0.status.active } == true }
+    try await Task.sleep(for: .seconds(3))
+    #expect(await again.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id])
+    #expect(await again.snapshot.working.isEmpty)
+    #expect(trial.times(text) == 0)
+    #expect(await again.close())
+}
+
+/// The only place is taken, and a message waits behind a task that hasn't begun. He stops the task, and only that.
+@Test(.enabled(if: RealHelper.prepared != nil), arguments: [false, true])
+func whatWaitsBehindARealTaskHeStoppedBeforeItBeganStays(_ forgets: Bool) async throws {
+    enum Stops: CaseIterable { case afterClosing, atOnce, withItsFolder }
+    let trial = try await RealTrial(["--max-running", "1"])
+    var sessions = trial.sessions
+    func reopen() async throws {
+        #expect(await sessions.close())
+        sessions = try trial.real.sessions(trial.account, ["--max-running", "1"])
+    }
+    for (i, stops) in Stops.allCases.enumerated() {
+        let comment: Comment = "\(stops)", key = forgets ? "Rowan" : "Hazel", text = "\(key) number \(i) please.", behind = "\(key) answer \(i)."
+        let taken = trial.times("Run sleep 30")
+        func send(_ text: String) async throws -> String {
+            let known = Set(await sessions.snapshot.threads.map(\.id))
+            let state = try await sessions.run(["type": "send", "folderId": trial.folder, "text": text])
+            guard let new = state.threads.first(where: { !known.contains($0.id) }) else { throw CodeError.stale }
+            return new.id
+        }
+        let blocker = try await send(runsOn)
+        try await sessions.until(seconds: 60) { $0.thread(blocker)?.status == .running }
+        try await trial.reached("Run sleep 30", taken + 1)
+        let known = Set(await sessions.snapshot.threads.map(\.id)), id = try await send(text)
+        try await sessions.run(["type": "message", "threadId": id, "text": behind, "delivery": "queue"])
+        if stops == .withItsFolder { try await sessions.until(seconds: 60) { $0.thread(id)?.path != nil } }
+        if stops == .afterClosing { try await reopen() }
+        try await sessions.run(["type": "stop", "threadId": id], turnId: stops == .afterClosing ? "" : await sessions.snapshot.thread(id)?.turnId)
+        if stops != .afterClosing { try await sessions.run(["type": "stop", "threadId": blocker], turnId: await sessions.snapshot.thread(blocker)?.turnId) }
+
+        for round in 0..<3 {
+            if round > 0 { try await reopen() }
+            try await sessions.run(["type": "wake"])
+            try await Task.sleep(for: .seconds(1))
+            for _ in 0..<2 {
+                let task = await sessions.snapshot.thread(id)
+                #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+                #expect(task?.status == .interrupted && task?.queue?.map(\.text) == [behind], comment)
+                try await sessions.run(["type": "open", "threadId": id])
+                #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == [text], comment)
+            }
+            #expect(await sessions.snapshot.working.isEmpty, comment)
+        }
+        #expect(trial.times(text) == 0 && trial.times(behind) == 0, comment)
+        if forgets {
+            try await sessions.run(["type": "removeWorkspace", "threadId": id])
+            try await sessions.run(["type": "forget", "threadId": id])
+            for _ in 0..<2 {
+                #expect(await sessions.snapshot.thread(id) == nil, comment)
+                try await reopen()
+                try await sessions.run(["type": "wake"])
+                try await Task.sleep(for: .seconds(1))
+            }
+            #expect(await sessions.snapshot.threads.allSatisfy { known.contains($0.id) }, comment)
+            #expect(trial.times(behind) == 0, comment)
+        } else {
+            try await sessions.run(["type": "message", "threadId": id, "text": "Go on \(i).", "delivery": "steer"])
+            try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed && $0.thread(id)?.queue == nil }
+            #expect(trial.times(text) == 0 && trial.times("Go on \(i).") == 1 && trial.times(behind) == 1, comment)
+            try await reopen()
+            try await sessions.run(["type": "wake"])
+            try await sessions.run(["type": "open", "threadId": id])
+            #expect(await sessions.snapshot.thread(id)?.status == .completed, comment)
+            #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text).suffix(2) == ["Go on \(i).", behind], comment)
+        }
+    }
+    #expect(await sessions.close())
+}
+
+/// What waits behind a task that never began, when he stops everything, takes it back or forgets the task, each on a launch
+/// that hasn't asked the helper anything yet or over the ones after it.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatWaitsBehindARealTaskGoesWhenHeSaysSoAndHisWordsStay() async throws {
+    enum Ends: CaseIterable { case everythingCutOff, everythingStopped, takenBack, forgotten }
+    let trial = try await RealTrial(["--max-running", "1"])
+    var sessions = trial.sessions
+    func reopen(_ wake: Bool = true) async throws {
+        #expect(await sessions.close())
+        sessions = try trial.real.sessions(trial.account, ["--max-running", "1"])
+        guard wake else { return }
+        try await sessions.run(["type": "wake"])
+        try await Task.sleep(for: .seconds(1))
+    }
+    for (i, ends) in Ends.allCases.enumerated() {
+        let comment: Comment = "\(ends)", text = "Willow number \(i) please.", behind = "Willow answer \(i).", taken = trial.times("Run sleep 30")
+        func send(_ text: String) async throws -> String {
+            let known = Set(await sessions.snapshot.threads.map(\.id))
+            let state = try await sessions.run(["type": "send", "folderId": trial.folder, "text": text])
+            guard let new = state.threads.first(where: { !known.contains($0.id) }) else { throw CodeError.stale }
+            return new.id
+        }
+        func shows(_ id: String, _ words: [String]) async throws {
+            let task = await sessions.snapshot.thread(id)
+            #expect(task?.status == .interrupted && task?.queue == nil, comment)
+            try await sessions.run(["type": "open", "threadId": id])
+            #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == words, comment)
+        }
+        let blocker = try await send(runsOn)
+        try await sessions.until(seconds: 60) { $0.thread(blocker)?.status == .running }
+        try await trial.reached("Run sleep 30", taken + 1)
+        let id = try await send(text)
+        try await sessions.run(["type": "message", "threadId": id, "text": behind, "delivery": "queue"])
+        if ends == .everythingStopped || ends == .takenBack {
+            try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+            try await sessions.run(["type": "stop", "threadId": blocker], turnId: await sessions.snapshot.thread(blocker)?.turnId)
+        }
+        switch ends {
+        case .everythingCutOff, .everythingStopped:
+            try await reopen(false)
+            #expect(await sessions.stopAll(), comment)
+            #expect(await sessions.snapshot.thread(id)?.queue == nil, comment)
+        case .takenBack:
+            let waiting = try #require(await sessions.snapshot.thread(id)?.queue?.first)
+            try await sessions.run(["type": "unqueue", "threadId": id, "turnId": waiting.turnId])
+        case .forgotten:
+            try await reopen(false)
+            try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+            for command in ["removeWorkspace", "forget"] { try await sessions.run(["type": command, "threadId": id]) }
+            #expect(await sessions.snapshot.thread(id) == nil, comment)
+        }
+        if ends != .forgotten {
+            for _ in 0..<2 {
+                try await reopen()
+                try await shows(id, [text])
+            }
+            try await sessions.run(["type": "message", "threadId": id, "text": "Go on \(i).", "delivery": "steer"])
+            try await sessions.until(seconds: 60) { $0.thread(id)?.error == "This task can’t go on. Start a new one." }
+            try await reopen()
+            try await shows(id, [text])
+            for command in ["removeWorkspace", "forget"] { try await sessions.run(["type": command, "threadId": id]) }
+        }
+        for _ in 0..<2 {
+            try await reopen()
+            #expect(await sessions.snapshot.threads.allSatisfy { $0.id != id && $0.title != text && $0.title != behind }, comment)
+        }
+        #expect(trial.times(text) == 0 && trial.times(behind) == 0, comment)
+    }
     #expect(await sessions.close())
 }

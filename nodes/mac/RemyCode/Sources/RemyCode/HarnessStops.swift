@@ -2,7 +2,8 @@ import Foundation
 
 /// The latest Stop of a task. Its number only ever grows, so an earlier one's late answer is told from it.
 struct HarnessStop: Sendable {
-    enum State { case settled, asked, refused }
+    /// `unsaved`: the helper said yes, but the file would still have it sent again.
+    enum State { case settled, asked, refused, unsaved }
 
     var number = 0
     /// The work it was for, and the helper's turn for it: trying again names the same one.
@@ -25,6 +26,10 @@ private struct Pressed: Sendable {
     let everything: Bool
     let work: Int
     let waiting: Set<Int>
+    /// What he sent that the helper hadn't answered then, or was told to stop and didn't confirm.
+    let commands: Set<String>
+    /// One of these began the turn.
+    let begins: Bool
     /// Agents that ran then, by task.
     let agents: [String: Int]
     let before: HarnessStop
@@ -36,16 +41,36 @@ extension HarnessSessions {
     /// Stops what a task is doing, and the helper the agents that turn started. Messages waiting behind it are held until
     /// the person sends something or takes them back.
     func stop(_ id: String, turnId: String?) async throws {
-        let thread = try own(id)
+        let thread = try own(id), number = count()
         guard thread.status.active, thread.turnId == turnId ?? "" else { throw CodeError.stale }
-        guard let pressed = press(id, count(), everything: false) else { throw CodeError.stale }
-        guard await carryOut(pressed) else { throw CodeError.unconfirmed }
+        // On disk before anything is asked: should Remy or the helper end before this is done, none of it runs after all.
+        store.revoke { $0.ended == nil && $0.taskId == id }
+        if thread.restored {
+            if withdraw(id).contains(id) {
+                if await takenBack(id) { return }
+                throw CodeError.unconfirmed
+            }
+            // The helper knows what it does.
+            _ = try await engine()
+            guard try own(id).status.active else { return }
+        }
+        guard let pressed = press(id, number, everything: false) else { throw CodeError.stale }
+        let waited = lives[id]?.messages.first { $0.work == pressed.work && !$0.steer }
+        let over = await carryOut(pressed)
+        keepShown(id, waited)
+        guard over else { throw CodeError.unconfirmed }
     }
 
     /// Stops every task, what waits behind it, its agents and its tests: true once nothing is left at work,
     /// so what began after he pressed it makes it false.
     public func stopAll() async -> Bool {
         let number = count()
+        let back = withdraw()
+        // One he sent just now may not even show as a task yet.
+        store.revoke { $0.ended == nil }
+        // Before the first list only the helper knows what waits behind his tasks, and it would go on with it.
+        let known = listed || !snapshot.threads.contains { $0.readOnly != true }
+        if !known { _ = try? await engine() }
         if current != nil { await attaching?.value }
         let tasks = Set(snapshot.threads.filter(busy).map { root($0.id) })
         let pressed = tasks.compactMap { press($0, number, everything: true) }
@@ -57,8 +82,22 @@ extension HarnessSessions {
             for await one in group { all = one && all }
             return all
         }
+        let over = await revoke(Set(store.revoked.keys))
+        for id in back { _ = await takenBack(id) }
         publish()
-        return stopped && !snapshot.threads.contains(where: busy)
+        return stopped && over && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+    }
+
+    /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
+    private func takenBack(_ id: String) async -> Bool {
+        let over = await revoke(revoked(of: id))
+        if over, saved(id) { return true }
+        edit(id) {
+            if over { ($0.stop.state, $0.stop.work) = (.unsaved, $0.work) }
+            $0.finish(.stopUnconfirmed)
+        }
+        publish()
+        return false
     }
 
     /// Stops the test run a task has now. True once it is over.
@@ -84,7 +123,7 @@ extension HarnessSessions {
 
     /// A helper is gone, and everything it ran with it. A new one starts only after that.
     func endStops() {
-        for i in snapshot.threads.indices { snapshot.threads[i].stop.state = .settled }
+        for i in snapshot.threads.indices where snapshot.threads[i].stop.state != .unsaved { snapshot.threads[i].stop.state = .settled }
     }
 
     private func busy(_ thread: HarnessThread) -> Bool { thread.working || lives[thread.id]?.messages.isEmpty == false }
@@ -101,7 +140,9 @@ extension HarnessSessions {
         let waiting = Set((lives[id]?.messages ?? []).map(\.work).filter { $0 < number })
         let agents = snapshot.threads.filter { $0.status.active && $0.work < number && descends($0.id, from: id) }
         guard task.status.active || task.stop.state != .settled || !waiting.isEmpty || !agents.isEmpty else { return nil }
+        let commands = revoked(of: id)
         let pressed = Pressed(id: id, number: number, everything: everything, work: task.work, waiting: waiting,
+                              commands: commands, begins: commands.contains { command in store.start(command) != nil && lives[id]?.messages.contains { $0.id == command } != true },
                               agents: Dictionary(agents.map { ($0.id, $0.work) }, uniquingKeysWith: { $1 }), before: task.stop)
         snapshot.threads[i].stop = HarnessStop(number: number, work: task.work, turn: task.stop.work == task.work ? task.stop.turn : nil, state: .asked)
         if task.status.active {
@@ -128,24 +169,32 @@ extension HarnessSessions {
             snapshot.threads[i].stop = pressed.before
             snapshot.threads[i].stop.number = pressed.number
             if pressed.before.state == .asked { snapshot.threads[i].stop.state = .refused }
-            return true
+            return await revoke(pressed.commands) && saved(id)
         }
         let turn = lives[id]?.turn ?? snapshot.threads[i].stop.turn
             ?? lives[id]?.messages.first { !$0.steer && $0.work == pressed.work }?.turn
         snapshot.threads[i].stop.turn = turn
         func wanted() -> Bool { latest(pressed) != nil && remains(pressed) }
-        // A turn nobody has a name for ends only with its task.
-        let whole = pressed.everything || turn == nil
+        // A turn that neither an answer nor its command names ends only with its task.
+        let whole = pressed.everything || (turn == nil && !pressed.begins)
         var reply: CodeHelper.Stopped?
         do {
-            if !whole, let turn {
+            if pressed.before.state == .unsaved, pressed.before.work == pressed.work, pressed.waiting.isEmpty, pressed.agents.isEmpty {
+                // The helper said yes before.
+                reply = .init(stopped: true, unconfirmed: [])
+            } else if !whole, let turn {
                 reply = .init(stopped: try await act({ try await $0.halt(turn: turn) }, while: wanted), unconfirmed: [])
-            } else if let key = lives[id]?.thread {
+            } else if whole, let key = lives[id]?.thread {
                 reply = try await act({ try await $0.stop(thread: key) }, while: wanted)
+            } else if !pressed.commands.isEmpty {
+                reply = .init(stopped: true, unconfirmed: [])
             }
         } catch CodeError.stale {
-            return await look(pressed, whole: whole)
+            let over = await revoke(pressed.commands)
+            return await look(pressed, whole: whole) && over && saved(id)
         } catch {}
+        // What was still on its way goes with it.
+        if !(await revoke(pressed.commands)), let said = reply { reply = .init(stopped: false, unconfirmed: said.unconfirmed) }
         return answered(pressed, reply, whole: whole)
     }
 
@@ -167,17 +216,21 @@ extension HarnessSessions {
         let id = pressed.id, yes = reply?.stopped == true
         if yes {
             // These went with it, whatever came later.
-            lives[id]?.messages.removeAll { whole ? pressed.waiting.contains($0.work) : $0.work == pressed.work }
+            lives[id]?.messages.removeAll { pressed.commands.contains($0.id) || (whole ? pressed.waiting.contains($0.work) : $0.work == pressed.work) }
             showQueue(id)
         }
         guard let i = latest(pressed) else { return true }
         let task = snapshot.threads[i], covers = pressed.covers(task.work)
         let agents = snapshot.threads.filter { pressed.agents[$0.id] == $0.work }
         if yes {
-            snapshot.threads[i].stop.state = .settled
-            if covers, task.status.active { settle(id, .stopped) }
+            let saved = saved(id)
+            snapshot.threads[i].stop.state = saved ? .settled : .unsaved
+            if covers, !saved {
+                snapshot.threads[i].stop.work = task.work
+                snapshot.threads[i].finish(.stopUnconfirmed)
+            } else if covers, task.status.active { settle(id, .stopped) }
             for agent in agents where agent.status == .stopping || (whole && agent.status.active) { settle(agent.id, .stopped) }
-            return true
+            return saved
         }
         // The helper it was sent to is gone, and everything it ran with it.
         if reply == nil, task.stop.state == .settled, !(covers && task.status.active) { return true }
