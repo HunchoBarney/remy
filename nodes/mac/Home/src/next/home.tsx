@@ -8,6 +8,7 @@ import { ComingUp } from "@/components/coming-up"
 import { Fresh } from "@/components/stale"
 import { InlineError } from "@/components/inline-error"
 import { inboxItems } from "@/lib/inbox"
+import { useMailFallback } from "@/lib/mail-fallback"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -34,6 +35,7 @@ export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
   const state = useRemyState()
+  useMailFallback()
   const { confirms, turns } = state
   const { requests, waiting } = useNeeds()
   const decided = requests.length + waiting
@@ -51,7 +53,7 @@ export function HomeSide({ route }: { route: Route }) {
   return (
     <Side label="Home">
       <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
-      <SideItem icon={BellDot} label="Needs you" count={decided + inboxItems(state).needs} strong={decided + confirms.length > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
+      <SideItem icon={BellDot} label="Needs you" count={decided + inboxItems(state, true).needs} strong={decided + confirms.length > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
       <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
       <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
       <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
@@ -97,7 +99,7 @@ function NeedsPage({ route }: { route: Route }) {
   }, [reading, late])
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
     </div>
   )
 }
@@ -165,7 +167,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+      <div className="@container/view min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (

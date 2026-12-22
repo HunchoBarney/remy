@@ -20,6 +20,7 @@ import { LiveCalls } from "@/components/live-calls"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { inboxItems } from "@/lib/inbox"
+import { useMailFallback } from "@/lib/mail-fallback"
 import type { SettingsSection } from "@/views/settings"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
@@ -152,6 +153,7 @@ function useMotions(reduce: boolean) {
 function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (view: View) => void; openApps: () => void; native: boolean; collapsed: boolean }) {
   const client = useClient()
   const state = useRemyState()
+  useMailFallback()
   const { confirms, stale } = state
   const nav = useNav()
   const m = useMotions(Boolean(useReducedMotionConfig()))

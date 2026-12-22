@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { clock as timeOf, until } from "@/lib/format"
+import { atTime, clock as timeOf, leaveTime, until, whenOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { calendarAdd, focusGaps, href, todaySchedule } from "@/lib/calendar-adapt"
 import { pickCalendar } from "@/lib/card-apply"
@@ -74,10 +74,10 @@ export function CalendarRail() {
       <section aria-label="Next">
         <Heading>Next</Heading>
         {next ? (
-          <PressRow label={`${next.title} at ${timeOf(next.start)}`} detail={{ kind: "event", id: next.id }} className="flex-col gap-0.5">
+          <PressRow label={`${next.title} ${atTime(next.start, now)}`} detail={{ kind: "event", id: next.id }} className="flex-col gap-0.5">
             <p className="w-full truncate text-body font-medium">{next.title}</p>
-            <p className="w-full truncate text-small text-muted-foreground tabular">{next.start <= now ? "Now" : until(next.start, now).replace(/^./, (c) => c.toUpperCase())} · {timeOf(next.start)}{next.place && !next.link ? ` · ${next.place}` : ""}</p>
-            {next.leave_by && next.leave_by > now && <p className="mt-1 flex items-center gap-1.5 text-small text-blue"><Car className="size-3.5" />Leave by {timeOf(next.leave_by)}{next.travel && <span className="text-muted-foreground">· {next.travel}</span>}</p>}
+            <p className="w-full truncate text-small text-muted-foreground tabular">{next.start <= now ? "Now" : until(next.start, now).replace(/^./, (c) => c.toUpperCase())} · {whenOf(next.start, now)}{next.place && !next.link ? ` · ${next.place}` : ""}</p>
+            {next.leave_by && next.leave_by > now && <p className="mt-1 flex items-center gap-1.5 text-small text-blue"><Car className="size-3.5" />Leave by {leaveTime(next.leave_by, now)}{next.travel && <span className="text-muted-foreground">· {next.travel}</span>}</p>}
             {next.link && (
               <RowActions className="mt-1.5">
                 <Button size="xs" className="rounded-full px-2.5" onClick={() => client.send({ type: "open", target: href(next.link!) })}><Video /> Join</Button>

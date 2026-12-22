@@ -969,6 +969,7 @@ export class RemyClient {
     clearTimeout(this.connectTimer)
     this.contacts.clear()
     this.mail.clear()
+    this.mail.dispose()
     this.phone.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
@@ -981,7 +982,7 @@ export class RemyClient {
 
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
-    if (patch.connection || patch.features || patch.apps || patch.settings || patch.mail) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.apps || patch.settings || patch.mail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
       this.saveTimer = undefined

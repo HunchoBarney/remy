@@ -3,7 +3,9 @@ import { MAIL_CAPABILITY, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastWritten, newKey, replyPeople, replySubject, uploading, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailUpload, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
-import { important, unanswered } from "@/lib/mail-needs"
+import { clock } from "@/lib/clock"
+import { subscribeMailFallback } from "@/lib/mail-fallback"
+import { important, unansweredAt } from "@/lib/mail-needs"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
 import type { Inbound, MailRow as HomeRow } from "./types"
@@ -131,7 +133,8 @@ function verdicts(rows: HomeRow[] = []) {
   return new Map(rows.filter((row) => row.app === "gmail").map((row) => {
     const done = row.answered || row.dealt
     const reply: "yes" | "no" | undefined = done || row.reply_expected === false ? "no"
-      : row.needed || (row.reply_expected && row.matters) ? "yes" : row.reply_expected ? "no" : undefined
+      : row.needed || (row.reply_expected && row.matters) ? "yes"
+      : row.ask !== undefined ? "no" : row.reply_expected ? "no" : undefined
     return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
   }))
 }
@@ -142,7 +145,7 @@ const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], err
 const initial: MailState = { on: false, online: false, accounts: null, list: none, search: "", selected: new Set(), outbox: [], composers: {}, revision: 0 }
 
 const kinds: Record<Sorted, (row: MailRow) => boolean> = {
-  reply: unanswered,
+  reply: unansweredAt,
   matters: important,
   people: (row) => row.sort?.kind === "person",
   plans: (row) => ["travel", "event", "appointment", "invite"].includes(row.sort?.kind ?? ""),
@@ -185,7 +188,9 @@ export class MailDesk {
   private threads = new Map<string, OpenThread & { asked?: Promise<MailThread | undefined> }>()
   private files = new Map<string, Promise<Answer<"mail.file">>>()
   private connected: Set<string> | null = null
-  private homeMail: HomeRow[] | null = null
+  private homeMail: HomeRow[] | null | undefined = undefined
+  private homeLoaded = false
+  private homeReading = false
   private homeSays = verdicts()
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
@@ -204,9 +209,16 @@ export class MailDesk {
   /** What Remy made of a conversation, by its key, so coming back to it doesn't ask again. */
   readonly summaries = new Map<string, { at: number; help: Extract<MailHelp, { kind: "summary" }> }>()
   private send: (message: MailRequest | MailFileOut) => void
+  private stopFallback?: () => void
 
   constructor(send: (message: MailRequest | MailFileOut) => void) {
     this.send = send
+    this.stopFallback = subscribeMailFallback(() => { if (this.state.on) this.show() })
+  }
+
+  dispose() {
+    this.stopFallback?.()
+    this.stopFallback = undefined
   }
 
   subscribe = (listener: () => void) => {
@@ -222,7 +234,7 @@ export class MailDesk {
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"]; reading?: string[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
@@ -233,12 +245,18 @@ export class MailDesk {
       if (dropped) this.fail((entry) => entry.read, new MailError("Offline", "offline"))
       if (on && online) this.begin()
     }
+    const loadedBefore = this.homeLoaded
+    const readingBefore = this.homeReading
+    this.homeLoaded = home.loaded.feed
+    this.homeReading = home.reading?.includes("gmail") ?? false
+    let changed = loadedBefore !== this.homeLoaded || readingBefore !== this.homeReading
     if (home.mail !== undefined && home.mail !== this.homeMail) {
       this.homeMail = home.mail
       /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
       this.homeSays = new Map([...this.homeSays, ...verdicts(home.mail ?? [])])
-      if (on) this.show()
+      changed = true
     }
+    if (changed && on) this.show()
   }
 
   private follow(apps: RemyState["apps"]) {
@@ -336,7 +354,9 @@ export class MailDesk {
   clear() {
     this.held = true
     this.connected = null
-    this.homeMail = null
+    this.homeMail = undefined
+    this.homeLoaded = false
+    this.homeReading = false
     this.homeSays = verdicts()
     this.wipe()
     this.set({})
@@ -662,7 +682,7 @@ export class MailDesk {
       else if (enters(list.view, change, before) && (!list.account || list.account === before.account) && before.at >= cut) rows.set(key, this.project(this.known.get(key) ?? before))
     }
     const all = [...rows.values()].map((row) => this.asHomeSees(row))
-    return (sorted ? all.filter((row) => kinds[sorted](row) && (sorted !== "reply" || !this.wrote(row))) : all).sort(newestFirst)
+    return (sorted ? all.filter((row) => sorted === "reply" ? this.isReply(row) && !this.wrote(row) : kinds[sorted](row)) : all).sort(newestFirst)
   }
 
   private asHomeSees(row: MailRow): MailRow {
@@ -714,12 +734,22 @@ export class MailDesk {
   /** The inbox without what he has answered from here. */
   waiting() { return this.inbox().filter((row) => !this.wrote(row)) }
 
+  /** Whether Home has no judged Gmail rows to wait on, so unread mail shows without waiting. */
+  fallback() {
+    if (!this.homeLoaded || this.homeReading) return false
+    if (this.homeMail === undefined) return true
+    const rows = this.homeMail?.filter((row) => row.app === "gmail") ?? []
+    return !rows.length || rows.some((row) => row.reply_expected === undefined)
+  }
+
+  private isReply(row: MailRow) { return unansweredAt(row, clock(), this.fallback()) }
+
   /** How much of the inbox each part of Remy's sorting holds. */
   sorting() {
     const { revision } = this.state
     if (this.sorted?.revision !== revision) {
       const rows = this.inbox(), waiting = this.waiting()
-      const parts = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting : rows).filter(kinds[id]).length })).filter((entry) => entry.count)
+      const parts = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting.filter((row) => this.isReply(row)) : rows.filter(kinds[id])).length })).filter((entry) => entry.count)
       const was = this.sorted?.parts
       this.sorted = { revision, parts: was && JSON.stringify(was) === JSON.stringify(parts) ? was : parts }
     }
