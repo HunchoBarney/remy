@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from "react"
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import { BookUser, CalendarDays, GitPullRequest, Mail, MessageCircle, Pin, RotateCw, Search, X } from "lucide-react"
 import { PersonAvatar } from "@/components/person"
 import { Button } from "@/components/ui/button"
@@ -11,7 +11,7 @@ import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
 
-function ContactDetail({ person, pinned }: { person: Contact; pinned: boolean }) {
+function ContactDetail({ person, pinned, more }: { person: Contact; pinned: boolean; more?: ReactNode }) {
   const { contacts } = useClient()
   const { feed, apps } = useRemyState()
   const sources = new Map(apps.map(app => [app.slug, app.name]))
@@ -36,6 +36,8 @@ function ContactDetail({ person, pinned }: { person: Contact; pinned: boolean })
           <Pin className={pinned ? "fill-current" : undefined} />
         </Button>
       </div>
+      <div className={cn(more && "@[1000px]/contacts:grid @[1000px]/contacts:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] @[1000px]/contacts:gap-x-10")}>
+      <div>
       <dl className="mt-5 divide-y divide-border/60">
         {fields.map(([label, value]) => (
           <div key={`${label}:${value}`} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-3">
@@ -66,13 +68,16 @@ function ContactDetail({ person, pinned }: { person: Contact; pinned: boolean })
           </ul>
         </>
       )}
+      </div>
+      {more}
+      </div>
     </section>
   )
 }
 
 const pageSize = 80
 
-function Directory({ initialId }: { initialId?: string }) {
+function Directory({ initialId, more }: { initialId?: string; more?: (person: Contact) => ReactNode }) {
   const { people, contacts, pinned, status, work, mac } = useDirectory()
   const { connection, paused, errors, partial, loaded } = useRemyState()
   const [selected, select] = useState(initialId)
@@ -92,7 +97,7 @@ function Directory({ initialId }: { initialId?: string }) {
   const group = (p: Contact) => pinned.includes(p.id) ? "Pinned" : p.work.length ? "Recent" : "Mac Contacts"
   const input = (value: string) => { setQuery(value); setLimit(pageSize) }
   return (
-    <div className="mx-auto grid h-full min-h-0 max-w-[1100px] grid-rows-[minmax(0,45%)_minmax(0,1fr)] gap-4 px-4 pt-2 @[470px]/contacts:grid-cols-[minmax(178px,28%)_minmax(0,1fr)] @[470px]/contacts:grid-rows-1 @[680px]/contacts:gap-10 @[680px]/contacts:px-9">
+    <div className={"mx-auto grid h-full min-h-0 grid-rows-[minmax(0,45%)_minmax(0,1fr)] gap-4 px-4 pt-2 @[470px]/contacts:grid-rows-1 @[680px]/contacts:gap-10 @[680px]/contacts:px-9 " + (more ? "max-w-[1360px] @[470px]/contacts:grid-cols-[clamp(178px,24%,300px)_minmax(0,1fr)]" : "max-w-[1100px] @[470px]/contacts:grid-cols-[minmax(178px,28%)_minmax(0,1fr)]")}>
       <section aria-label="Contact directory" className="flex min-h-0 min-w-0 flex-col gap-2">
         <InputGroup className="h-10 shrink-0 rounded-xl bg-background/75">
           <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
@@ -130,13 +135,14 @@ function Directory({ initialId }: { initialId?: string }) {
           {!shown.length && (people.length > 0 || !note) && <p role="status" className="px-2 pt-4 text-muted-foreground">{query.trim() ? "No matching contacts" : "No contacts yet"}</p>}
         </div>
       </section>
-      {chosen && <ContactDetail key={chosen.id} person={chosen} pinned={pinned.includes(chosen.id)} />}
+      {chosen && <ContactDetail key={chosen.id} person={chosen} more={more?.(chosen)} pinned={pinned.includes(chosen.id)} />}
     </div>
   )
 }
 
-export function ContactsView() {
+/** `more` adds what else the app knows about the person he opened. */
+export function ContactsView({ more }: { more?: (person: Contact) => ReactNode }) {
   const { contacts } = useClient()
   const { focus } = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
-  return <div className="@container/contacts h-full"><Directory key={focus?.revision} initialId={focus?.id} /></div>
+  return <div className="@container/contacts h-full"><Directory key={focus?.revision} initialId={focus?.id} more={more} /></div>
 }
