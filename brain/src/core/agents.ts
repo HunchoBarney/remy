@@ -2,7 +2,7 @@ import type { AppAction } from "../apps.ts";
 import type { About, Agent, CoreChange, Effort, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import { nextRun } from "./schedule.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker, type Work } from "./work.ts";
+import { asksToRun, BRAIN_RUNNER, isActive, REMY_AGENT, speaker, START, type Work } from "./work.ts";
 
 /** Model calls one run may make before it stops and says how far it got. */
 export const MAX_TURNS = 80;
@@ -69,9 +69,6 @@ type CallState = "ready" | "started" | "asked" | "approved";
 interface Call extends ToolCall { state: CallState; request?: string; action?: AppAction }
 
 const developer = (content: string) => ({ role: "developer", content });
-const START = "start:";
-/** Ends the id of a question that his Run now put, not a schedule. */
-const NOW = ":now";
 const SCHEDULED = "It's time for your scheduled run. Do what your instructions say.";
 const RUN_NOW = "He pressed Run now. Do what your instructions say.";
 const WAITING = "Waiting for its turn";
@@ -90,23 +87,21 @@ function fire(work: Work, agent: Agent, text: string): void {
   work.startRun(id, { title: text === RUN_NOW ? "Run now" : agent.name, text });
 }
 
-/** The open questions whether a bot may run at all, which no run waits behind. */
-const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
-
 function askToRun(work: Work, agent: Agent, at: string): string {
   const { id } = work.ask({ id: `${START}${agent.id}:${at}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });
   work.store.setBody(id, work.reach(agent));
   return id;
 }
 
-/** His Run now: one run at a time, asked about first as a scheduled one is. Answers with its thread, or with the question. */
+/** His Run now: one run at a time, and his press is the yes an `ask_first` bot needs. Answers with its thread. */
 export function runNow(work: Work, name: string): string {
   const agent = work.agent(name);
   if (agent.kind !== "bot") throw new CoreError("refused", "Only bots can be run this way.");
   if (agent.paused) throw new CoreError("refused", `${agent.name} is paused. Resume it first.`);
   const thread = scheduleThread(work.store, name);
   if (work.activeRuns(thread).some((run) => !run.stopping)) return thread;
-  if (agent.ask_first && !agent.ask_always) return asksToRun(work.store, name)[0]?.id ?? askToRun(work, agent, `${work.store.now}${NOW}`);
+  // A scheduled question still waiting would start a second one.
+  for (const { id } of asksToRun(work.store, name)) work.withdraw(id);
   fire(work, agent, RUN_NOW);
   return thread;
 }
@@ -447,19 +442,17 @@ export class Agents {
     const { store } = this.hub;
     const agent = store.get("agent", request.agent ?? "");
     if (!agent || agent.paused) return;
-    const now = request.id.endsWith(NOW);
     this.hub.change((work) => {
       // A yes counts for the bot as he was shown it, so a changed one is asked about again.
-      if (store.body(request.id) !== work.reach(agent)) return void askToRun(work, agent, `${store.now}${now ? NOW : ""}`);
-      if (now && work.activeRuns(scheduleThread(store, agent.id)).some((run) => !run.stopping)) return;
-      this.scheduled(work, agent, now ? RUN_NOW : SCHEDULED);
+      if (store.body(request.id) !== work.reach(agent)) return void askToRun(work, agent, String(store.now));
+      this.scheduled(work, agent);
     });
   }
 
   /** With schedules off, what one set off before that and hasn't started never does. */
   private unschedule(): void {
     const { store } = this.hub;
-    const asks = store.all("request", { state: ["open"] }).filter((request) => request.id.startsWith(START) && !request.run && !request.id.endsWith(NOW));
+    const asks = store.all("request", { state: ["open"] }).filter((request) => request.id.startsWith(START) && !request.run);
     const runs = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && store.body(run.root) === SCHEDULED);
     if (asks.length || runs.length) this.hub.change((work) => {
       for (const { id } of asks) work.withdraw(id);
@@ -467,8 +460,8 @@ export class Agents {
     });
   }
 
-  private scheduled(work: Work, agent: Agent, text = SCHEDULED): void {
-    fire(work, agent, text);
+  private scheduled(work: Work, agent: Agent): void {
+    fire(work, agent, SCHEDULED);
   }
 
   // What a run keeps while it goes. All of it is dropped when the run ends: the thread's log has what matters.

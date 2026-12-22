@@ -27,6 +27,9 @@ const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To 
 const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
+export const START = "start:";
+/** The open questions whether a bot may run at all, which no run waits behind. */
+export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
 
 /** The most folders one project has. */
 export const MAX_FOLDERS = 50;
@@ -443,7 +446,7 @@ export class Work {
 
   /** Everything his yes before `run` is for, kept with the request. */
   private asksFor(run: Run, agent: Agent): string {
-    return JSON.stringify([this.store.body(run.id) || run.title, this.reach(agent)]);
+    return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
   }
 
   /** What a yes to starting `agent` counts for. */
@@ -706,6 +709,8 @@ export class Work {
     this.checkAgent(changed, name);
     if (changed.schedule) this.store.setFired(name, this.store.now);
     const now = this.store.set("agent", agent, changed);
+    // A question whether to run it was about the agent as it was.
+    if (now.paused || !now.ask_first || now.ask_always || this.reach(now) !== this.reach(agent)) for (const { id } of asksToRun(this.store, name)) this.withdraw(id);
     // What is going had his yes for the agent as it was.
     if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name && run.sent ? [run.id] : [])));
     return now;

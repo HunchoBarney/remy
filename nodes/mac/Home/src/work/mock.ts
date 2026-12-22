@@ -400,11 +400,6 @@ export class MockWork implements WorkSource {
         if (agent.paused) throw new Error(agent.name + " is paused. Resume it first.")
         const id = "thr_" + agent.id, there = this.work.threads.find((t) => t.id === id)
         if (live(there?.state)) return { id }
-        if (agent.asks === "scheduled") {
-          const ask = "start:" + agent.id
-          if (!this.work.requests.some((r) => r.id === ask)) this.set({ requests: [{ id: ask, agent: agent.id, kind: "access", title: "Run " + agent.name + " now?", yes: "Run", at: clock() }, ...this.work.requests] })
-          return { id: ask }
-        }
         const run = { at: clock(), state: "running" as const, step: "Run now", started_at: clock() }
         this.set({ threads: there ? this.work.threads.map((t) => (t.id === id ? { ...t, ...run } : t)) : [{ id, title: agent.name, agent: agent.id, project: agent.project, ...run }, ...this.work.threads] })
         return { id }
