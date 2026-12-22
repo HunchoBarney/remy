@@ -204,6 +204,66 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(answers, ["a"])
     }
 
+    /// A connected app's card, such as a Gmail send: the brain takes it down before the step runs, so one it sends again is still open.
+    func testATapLostInADropCanBeTriedAgainButNotOneOnItsWayOrUsed() {
+        let brain = BrainLink()
+        brain.handle(.object(["type": .string("ready")]))
+        var taps: [(request: String?, failed: () -> Void)] = []
+        let home = HomeLink(brain: brain, forward: { message, failed in taps.append((message["request"] as? String, failed)) })
+        let card: JSONValue = .object(["type": .string("confirm"), "id": .string("gmail"), "prompt": .string("Send it?"),
+                                       "expires_at": .number(Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000)])
+        func tap(_ yes: Bool = true) { home.window.onMessage?(["type": "confirm.answer", "id": "gmail", "yes": yes]) }
+        func drop() {
+            home.connected(false)
+            home.connected(true)
+        }
+        home.fromBrain(card)
+        tap()
+        tap()
+        home.fromBrain(card)
+        tap()
+        XCTAssertEqual(taps.count, 1, "on its way")
+
+        taps[0].failed()
+        tap()
+        XCTAssertEqual(taps.count, 2, "it never went out")
+        let late = taps.last?.failed
+
+        drop()
+        tap()
+        XCTAssertEqual(taps.count, 2, "only the brain knows whether that one arrived")
+        home.fromBrain(card)
+        late?()
+        tap()
+        XCTAssertEqual(taps.count, 3, "the brain still has the card open")
+        late?()
+        tap()
+        XCTAssertEqual(taps.count, 3, "an old tap's failure says nothing about the new one")
+
+        drop()
+        home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("gmail"), "outcome": .string("yes")]))
+        home.fromBrain(card)
+        taps.last?.failed()
+        tap()
+        XCTAssertEqual(taps.count, 3, "used")
+    }
+
+    func testStopRetiresACardWhoseAnswerWasLost() {
+        let brain = BrainLink()
+        brain.handle(.object(["type": .string("ready")]))
+        var taps: [() -> Void] = []
+        let home = HomeLink(brain: brain, forward: { message, failed in if message["type"] as? String == "confirm.answer" { taps.append(failed) } })
+        let card: JSONValue = .object(["type": .string("confirm"), "id": .string("gmail"), "prompt": .string("Send it?"),
+                                       "expires_at": .number(Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000)])
+        home.fromBrain(card)
+        home.window.onMessage?(["type": "confirm.answer", "id": "gmail", "yes": true])
+        home.window.onMessage?(["type": "stop"])
+        taps[0]()
+        home.fromBrain(card)
+        home.window.onMessage?(["type": "confirm.answer", "id": "gmail", "yes": true])
+        XCTAssertEqual(taps.count, 1)
+    }
+
     func testClosingDeviceSetupRetiresMintAndTVSearch() throws {
         let name = "AppBridgeTests-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

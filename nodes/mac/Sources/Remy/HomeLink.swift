@@ -82,6 +82,18 @@ final class HomeLink {
     private var question: (id: String, run: String, title: String)?
     private var confirmations: [String: [String: Any]] = [:]
     private var retiredConfirmations: [String: Int] = [:]
+    /// What he answered a card with: `waiting` while the answer is on its way. After a drop only the brain knows whether
+    /// it arrived, and it sends the card again if it's still open.
+    private struct Answer {
+        let card: [String: Any]
+        let yes: Bool
+        let request: String
+        let at = ContinuousClock.now
+        let attempt = UUID()
+        var waiting = true
+    }
+    private var answers: [String: Answer] = [:]
+    private static let alreadyAnswered = "Your answer to that was already sent. Check whether it went through before asking again."
     private var voiceState = "standby"
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
@@ -180,6 +192,7 @@ final class HomeLink {
         question = nil
         confirmations.removeAll()
         retiredConfirmations.removeAll()
+        answers.removeAll()
         place = nil
         window.forgetSavedHome()
         window.send(["type": "activity", "items": activity])
@@ -237,11 +250,13 @@ final class HomeLink {
     // MARK: from the Mac
 
     private func clearConfirmations(stopped: Bool) {
-        for (id, card) in confirmations {
+        for (id, card) in confirmations.merging(answers.filter { stopped || $0.value.waiting }.mapValues(\.card)) { $1 } {
             if stopped { retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue }
             window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
         }
         confirmations.removeAll()
+        if stopped { answers.removeAll() }
+        for id in answers.keys { answers[id]?.waiting = false }
     }
 
     func connected(_ up: Bool) {
@@ -412,10 +427,22 @@ final class HomeLink {
             retiredConfirmations = retiredConfirmations.filter { $0.value > now }
             guard let id = object["id"] as? String, retiredConfirmations[id] == nil, object["remote"] as? Bool != true,
                   let expires = object["expires_at"] as? NSNumber, expires.intValue > now else { return }
+            answers = answers.filter { ($0.value.card["expires_at"] as? NSNumber)?.intValue ?? 0 > now }
+            if let answer = answers[id] {
+                guard !answer.waiting else { return }
+                /// His yes already let this Mac's step go ahead, so a second one could only mislead.
+                if answer.yes, let question = object["question"] as? String, brain.chatTools?.consent.openTokens.contains(question) == false {
+                    retiredConfirmations[id] = expires.intValue
+                    return window.send(["type": "error", "id": id, "error": Self.alreadyAnswered])
+                }
+            }
             confirmations[id] = object
         case "confirm.cleared":
-            if let id = object["id"] as? String, let card = confirmations.removeValue(forKey: id) {
-                retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            if let id = object["id"] as? String {
+                let answered = answers.removeValue(forKey: id)?.card
+                if let card = confirmations.removeValue(forKey: id) ?? answered {
+                    retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+                }
             }
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
@@ -431,17 +458,34 @@ final class HomeLink {
         let id = message["id"] as? String ?? ""
         /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
         var answering: String?
+        /// Takes back a card whose answer is known not to have gone out. False when the card has moved on since.
+        var takeBack: (() -> Bool)?
         if brain.appOnly {
             guard held?() != true else { return }
             let allowed: Bool
             switch type {
             case "confirm.answer":
+                if answers[id]?.waiting == true {
+                    return window.send(["type": "error", "id": id, "error": Self.alreadyAnswered])
+                }
                 guard !paused, brain.connected, Self.wakeSetting(message["yes"]) != nil,
                       let card = confirmations.removeValue(forKey: id),
                       let expiry = card["expires_at"] as? NSNumber, expiry.intValue > now else {
                     return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
                 }
-                retiredConfirmations[id] = expiry.intValue
+                let yes = message["yes"] as? Bool == true, prior = answers[id]
+                /// A second tap soon after the first is the same yes: if the first did arrive, the step it started still finds it.
+                let same = prior.flatMap { $0.yes && yes && ContinuousClock.now - $0.at < LocalConsent.yesLifetime ? $0.request : nil }
+                let answer = Answer(card: card, yes: yes, request: same ?? "home-" + UUID().uuidString)
+                answers[id] = answer
+                takeBack = { [weak self] in
+                    guard let self, let current = answers[id], current.attempt == answer.attempt else { return false }
+                    answers[id] = prior
+                    guard current.waiting else { return false }
+                    confirmations[id] = card
+                    window.send(card)
+                    return true
+                }
                 answering = card["run"] as? String
                 allowed = true
             case "voice.start", "voice.stop":
@@ -492,7 +536,7 @@ final class HomeLink {
             if type == "confirm.answer" {
                 message["action"] = nil
                 message["signature"] = nil
-                let request = "home-" + UUID().uuidString
+                let request = answers[id]?.request ?? "home-" + UUID().uuidString
                 message["request"] = request
                 let yes = message["yes"] as? Bool == true
                 if brain.appOnly {
@@ -505,7 +549,7 @@ final class HomeLink {
             }
             return forward(message) { [weak self] in
                 if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
-                guard !Self.loads.contains(type) else { return }
+                guard !Self.loads.contains(type), takeBack?() != false else { return }
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
         }
