@@ -295,7 +295,7 @@ export class Work {
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
     const ended = !NEXT[state].length;
-    if (state === "done" && run.issue) reason ??= this.outcome(run);
+    if (state === "done" && run.issue) reason = this.outcome(run, reason);
     const moved = store.set("run", run, {
       state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), lost: undefined,
       ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
@@ -579,10 +579,10 @@ export class Work {
     if (issue?.state === "in_progress" && !underReview(issue) && !this.worker(name)) this.updateIssue(name, { state: "in_review" });
   }
 
-  /** One line of what came out of a run: the start of the last thing its agent said. */
-  private outcome(run: Run): string | undefined {
+  /** One line of what came out of a run: the start of its runner's summary, or else of the last thing its agent said. */
+  private outcome(run: Run, summary?: string): string | undefined {
     const said = this.store.events(run.thread, { run: run.id, limit: MAX_PAGE }).events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : []));
-    return firstLine(said.at(-1) ?? "", 160) || undefined;
+    return firstLine(summary ?? said.at(-1) ?? "", 160) || undefined;
   }
 
   /** An issue follows its pull requests: in review while one is open, and done once none is and one was merged. */

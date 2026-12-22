@@ -94,6 +94,17 @@ test("a run goes to the Mac with everything it needs, and its log, result and pu
   assert.equal(it.mac.started[1].workspace?.id, "w1");
 });
 
+test("a Mac's summary of work on an issue is kept as one line", () => {
+  const it = online();
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails" } }).made!;
+  const { thread, run } = start(it, "Fix the login", { issue });
+  it.mac.report(run, { type: "state", state: "done", reason: `Fixed the login.\n\n- Added a test. ${"More. ".repeat(60)}` });
+  it.run();
+  const { reason } = it.runs(thread)[0];
+  assert.ok(reason!.startsWith("Fixed the login. - Added a test.") && reason!.length <= 160 && !reason!.includes("\n"), reason);
+  assert.equal(it.object("issue", issue).state, "in_review");
+});
+
 test("only what fits runs at once, one at a time in a thread, and each waiting run says why", () => {
   const it = pair(new RunnerStandIn("Studio Mac", 2));
   assert.throws(() => start(it), /gone/);
