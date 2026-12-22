@@ -844,8 +844,9 @@ export class Feed {
     } catch { return undefined; }
   }
 
-  /** Whether the last read of a mailbox failed. */
+  /** Whether the last read of a mailbox failed, and no newer one is running. */
   mailFailed(app: MailProvider, key: string): boolean {
+    if (this.reading.has(feedKey(app, key))) return false;
     const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
     const read = row && JSON.parse(String(row.value)) as AppRead;
     return Boolean(read && !Array.isArray(read) && read.failed);

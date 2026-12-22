@@ -455,11 +455,13 @@ test("new mail that couldn't be read at first shows at the next look, in every w
   await look();
   assert.deepEqual([feeds().at(-1), other.at(-1)].map(titles), [["Contract question"], ["Contract question"]]);
   delete accounts[0].reads;
+  accounts[0].delay = 2 * WAIT;
   await look();
   for (const feed of [feeds().at(-1), other.at(-1)]) {
     assert.deepEqual(titles(feed), ["Contract question", "Quick question"]);
     assert.deepEqual(feed.mail.map((row: any) => row.title), ["Quick question", "Contract question"]);
   }
+  delete accounts[0].delay;
   const before = calls.length;
   await look();
   assert.equal(calls.length - before, 1, "once read, a look is one list of ids again");
@@ -468,7 +470,8 @@ test("new mail that couldn't be read at first shows at the next look, in every w
 test("opening Remy answers at once with the list it had, then with the mail that came in since", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
-  const { say, settle, feeds } = await digest(t, accounts);
+  const { say, settle, feeds, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   for (let n = 0; n < 2; n++) {
     t.mock.timers.tick(60_000);
     await say({ type: "feed.get", id: "earlier", mail: true });
@@ -513,6 +516,7 @@ test("every open window hears of new mail, whichever one looked", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
   const { say, settle, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   const heard: any[] = [];
   let link: unknown = { home: "owner", node: "other", conn: "other", kind: "mac", mailActions: true, fed: { at: Date.now(), contacts: false, mail: true } };
   inside.ctx.getWebSockets().push({ readyState: 1, serializeAttachment: (value: unknown) => { link = value; }, deserializeAttachment: () => link, send: (message: string) => { heard.push(JSON.parse(message)); }, close() {} });

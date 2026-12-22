@@ -190,8 +190,8 @@ export class RecentMails {
     return !reply || reply === "maybe" ? null : reply === "yes";
   }
 
-  /** Whether the last read of a mailbox failed. */
-  failed(source: MailSource): boolean { return this.saved(cacheKey(source))?.value.failed === true; }
+  /** Whether the last read of a mailbox failed, and no newer one is running. */
+  failed(source: MailSource): boolean { return !this.reading.has(cacheKey(source)) && this.saved(cacheKey(source))?.value.failed === true; }
 
   /** Has the next read of a mailbox start over, once any read running now is done. */
   async moved(source: MailSource): Promise<void> {
