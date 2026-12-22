@@ -108,6 +108,8 @@ function Join-Remy {
         if ($LASTEXITCODE -eq 0) { break }
     }
     Write-Host 'Added.'
+    # One that is still running from before would go on with the old sign-in for a while.
+    Stop-Runner
 }
 
 function Connect-Codex {

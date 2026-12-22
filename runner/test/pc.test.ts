@@ -75,6 +75,7 @@ test("a PC is set up step by step, and a second time asks for nothing", { skip }
   for (const file of ["src/main.ts", "sandbox/Dockerfile", "package.json", "pc/Check Remy.cmd"]) assert.ok(existsSync(join(folder, file)), file);
   const at = (what: string) => first.calls.findIndex((line) => line.includes(what));
   assert.ok(at("check.ts apart") < at("setup.ts join") && at("setup.ts join") < at("login --device-auth"), "safe first, then signed in");
+  assert.ok(at("setup.ts join") < at("stop runner"), "it starts with the sign-in it just got");
   assert.ok(at("stop runner") < at("login --device-auth"), "one Codex at a time has the sign-in");
   assert.ok(first.calls.some((line) => line.endsWith("join https://remy-brain.gokayakusa.workers.dev His PC GOOD-CODE-0001")), first.calls.join("\n"));
 
@@ -171,7 +172,7 @@ test("a step that fails stops there, and nothing is signed in on a PC that isn't
   await fails({ apart: 1 }, /could reach the gateway's key[\s\S]*nothing was signed in/, /join|login|up -d/);
   await fails({}, /Nothing was added/, /login|up -d/, "\n");
   await fails({ refuse: true }, /Codex isn't signed in[\s\S]*The rest is kept/, /up -d/);
-  await fails({ fail: "stop" }, /couldn't be stopped, so nothing more was changed/, /device-auth|up -d/);
+  await fails({ joined: true, fail: "stop" }, /couldn't be stopped, so nothing more was changed/, /device-auth|up -d/);
   await fails({ joined: true, codex: true, fail: "up" }, /containers couldn't start/, /check\.ts$/);
   await fails({ joined: true, codex: true, check: 1 }, /Remy can't be reached[\s\S]*something needs you/, /join/);
 });
