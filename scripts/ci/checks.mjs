@@ -44,7 +44,7 @@ export const checks = {
   },
   journeys: {
     // The real Brain, jarvis-keys and Home together, used as a person would, with stand-ins for everything outside.
-    inputs: ["e2e/", "scripts/ci/journeys.sh", "brain/", "!brain/test/", "jarvis-keys/", "!jarvis-keys/test/", ...home.inputs, "nodes/mac/Sources/Remy/BrainLink.swift", "nodes/mac/.gitignore"],
+    inputs: ["e2e/", "scripts/ci/journeys.sh", "brain/", "jarvis-keys/", ...home.inputs, "nodes/mac/Sources/Remy/BrainLink.swift", "nodes/mac/.gitignore"],
     cwd: "e2e", node: NODE, uses: ["brain", "jarvis-keys", "home"], cores: 4,
     needs: { command: "google-chrome", why: "Google Chrome" },
     steps: [["../scripts/ci/journeys.sh"]],
