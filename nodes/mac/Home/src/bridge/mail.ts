@@ -1090,7 +1090,8 @@ export class MailDesk {
     const id = "mail-send-" + out.key
     const to = out.to.length > 1 ? `${out.to[0]} +${out.to.length - 1}` : out.to[0]
     this.told.add(out.key)
-    if (out.state === "held") toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: () => { void this.takeBack(out.key) } } })
+    if (out.state === "held" && out.due === out.at) toast.dismiss(id)
+    else if (out.state === "held") toast("Sending", { id, description: to, duration: (out.due ?? Date.now()) - Date.now(), action: { label: "Undo", onClick: () => { void this.takeBack(out.key) } } })
     else if (out.state === "sent") toast("Sent", { id, description: to, duration: 2_500, action: undefined })
     else if (out.state !== "sending") toast.error(out.state === "failed" ? "Not sent" : "Gmail didn’t say it was sent", { id, description: out.error ?? out.subject, duration: 12_000, action: { label: "Open", onClick: () => { this.reopen(out.key) } } })
     if (out.state === "sent") this.sentFrom.delete(out.key)
@@ -1118,7 +1119,9 @@ export class MailDesk {
   async sendMail(compose: MailCompose, hold = SEND_HOLD_MS) {
     if (this.sends.has(compose.key)) return
     this.sends.add(compose.key)
-    const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at: Date.now(), due: Date.now() + hold, compose }
+    const lost = this.state.outbox.find((one) => one.key === compose.key)?.state === "unsure" ? "unsure" : "failed"
+    const at = Date.now()
+    const out: MailOut = { key: compose.key, account: compose.account, state: "held", to: [...compose.to, ...compose.cc ?? [], ...compose.bcc ?? []], subject: compose.subject, thread: compose.thread, at, due: at + hold, compose }
     this.hold(out)
     const saving = this.saves.get(compose.key)
     if (saving) {
@@ -1130,10 +1133,11 @@ export class MailDesk {
       const { items } = await this.ask({ type: "mail.send", compose, hold }, "mail.outbox")
       this.heard = true
       this.takeOutbox(items)
+      if (this.local.has(compose.key)) this.hold({ ...out, state: lost, due: undefined, error: "It wasn't sent" })
     } catch (error) {
       if (session !== this.session || (error as MailError).kind === "gone") return
-      if ((error as MailError).kind === "answer") return this.hold({ ...out, state: "failed", due: undefined, error: (error as MailError).message })
-      if (!this.state.online && (error as MailError).kind === "offline") return this.hold({ ...out, state: "failed", due: undefined, error: "Offline" })
+      if ((error as MailError).kind === "answer") return this.hold({ ...out, state: lost, due: undefined, error: (error as MailError).message })
+      if (!this.state.online && (error as MailError).kind === "offline") return this.hold({ ...out, state: lost, due: undefined, error: "Offline" })
       this.hold({ ...out, state: "sending", due: undefined })
       await this.settleSend(compose.key)
     }
@@ -1192,16 +1196,28 @@ export class MailDesk {
     if (compose) this.restore(compose, newKey())
   }
 
-  /** Opens a message that didn't go. One Gmail refused keeps its key; one that may have gone is his to send again, as a new one. */
+  private stuck(key: string) {
+    return this.state.outbox.find((out) => out.key === key && (out.state === "failed" || out.state === "unsure"))
+  }
+
+  /** Sends a message that didn't go once more, as it is and with its own key: the brain looks in Sent first for one that may have gone, so there's nothing to undo. */
+  sendAgain(key: string) {
+    const out = this.stuck(key)
+    if (!out) return
+    const compose = this.wordsOf(out)
+    if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
+    this.sends.delete(key)
+    void this.sendMail(compose, out.state === "unsure" ? 0 : undefined)
+  }
+
+  /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */
   reopen(key: string) {
-    const out = this.state.outbox.find((one) => one.key === key)
-    if (!out || (out.state !== "failed" && out.state !== "unsure")) return
+    const out = this.stuck(key)
+    if (!out) return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.reopen(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t open it", { description: error.message }) })
-    const failed = out.state === "failed"
-    if (failed) this.sends.delete(key)
     this.clearOut(key)
-    this.restore(compose, failed ? key : newKey())
+    this.restore(compose, newKey())
   }
 
   /** Takes a message that failed, or that he has dealt with, off the list. */

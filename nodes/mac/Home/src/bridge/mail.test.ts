@@ -436,8 +436,8 @@ describe("writing", () => {
     expect(t.count("mail.send")).toBe(2)
   })
 
-  it("opens a refused message with its own key, and one that may have gone with a new one", async () => {
-    for (const [state, same] of [["failed", true], ["unsure", false]] as const) {
+  it("opens a message that didn't go as a new one, since the brain never sends one again that he has dealt with", async () => {
+    for (const state of ["failed", "unsure"] as const) {
       const t = await reply()
       t.desk.composer(t.key, { text: "Yes" })
       t.desk.submit(t.key)
@@ -450,7 +450,8 @@ describe("writing", () => {
       t.desk.reopen(t.key)
       expect(t.desk.snapshot().outbox).toEqual([])
       expect(t.writer()?.text).toBe("Yes")
-      expect(t.writer()!.key === t.key).toBe(same)
+      expect(t.last("mail.outbox.clear").key).toBe(t.key)
+      expect(t.writer()!.key).not.toBe(t.key)
       t.desk.submit(t.writer()!.key)
       expect(t.count("mail.send")).toBe(2)
     }
@@ -628,7 +629,56 @@ it("reads his words again when the brain left them out, before opening a message
   expect(t.desk.snapshot().composers).toEqual({})
   t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose: { key: "old-message", account: "work", to: ["ana@example.com"], subject: "Plans", text: "All of it" } } })
   await flush()
-  expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ key: "old-message", text: "All of it" }])
+  expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ text: "All of it" }])
+})
+
+describe("sending again", () => {
+  const stuck = async (state: MailOut["state"], change: Partial<MailOut> = {}) => {
+    const t = setup(["work"])
+    void t.desk.loadOutbox()
+    const item: MailOut = { key: "k1", account: "work", state, to: ["ana@example.com"], subject: "Plans", at: NOW, compose: compose({ draft: "d1" }), ...change }
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [item] })
+    await flush()
+    return { ...t, item }
+  }
+
+  it("sends the same message with its own key, once however often he presses", async () => {
+    for (const [state, hold] of [["failed", 8_000], ["unsure", 0]] as const) {
+      const t = await stuck(state)
+      t.desk.sendAgain("k1")
+      t.desk.sendAgain("k1")
+      expect(t.count("mail.send")).toBe(1)
+      expect(t.last("mail.send")).toMatchObject({ compose: t.item.compose, hold })
+      expect(t.count("mail.outbox.clear")).toBe(0)
+      expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "held" }])
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.item, state: "sent", compose: undefined }] })
+      await flush()
+      t.desk.sendAgain("k1")
+      expect(t.count("mail.send")).toBe(1)
+    }
+  })
+
+  it("reads all of his words first when the brain left them out", async () => {
+    const t = await stuck("failed", { compose: undefined, more: true })
+    t.desk.sendAgain("k1")
+    expect(t.count("mail.send")).toBe(0)
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: compose({ text: "All of it" }) } })
+    await flush()
+    expect(t.last("mail.send").compose).toMatchObject({ key: "k1", text: "All of it" })
+  })
+
+  it("goes on saying it may have gone when trying again gets nowhere, and never says it's sending when the brain didn't take it", async () => {
+    const t = await stuck("unsure")
+    t.desk.sendAgain("k1")
+    t.say({ type: "error", id: t.last("mail.send").id, error: "Gmail didn't answer" })
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "unsure" }])
+    const other = await stuck("failed")
+    other.desk.sendAgain("k1")
+    other.say({ type: "mail.outbox", id: other.last("mail.send").id, items: [] })
+    await flush()
+    expect(other.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "failed" }])
+  })
 })
 
 it("reads everyone on a long message before replying to all of them", async () => {

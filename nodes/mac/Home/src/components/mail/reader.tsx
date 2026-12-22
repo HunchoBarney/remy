@@ -20,6 +20,7 @@ import { Act } from "./act"
 import { change, putAway, star, step, unread } from "./actions"
 import { openInGmail } from "./open-link"
 import { Message } from "./message"
+import { StuckActions, whyStuck } from "./stuck"
 import { useDesk, useMail } from "./use-mail"
 import { Writer } from "./writer"
 
@@ -122,15 +123,13 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
 
 /** A reply he's just sent, in its place in the conversation until Gmail has it. */
 function Going({ out }: { out: MailOut }) {
-  const desk = useDesk()
   const stuck = out.state === "failed" || out.state === "unsure"
   return (
     <div className="mx-3 my-1 rounded-2xl border border-dashed px-4 py-3">
       {out.compose && <p dir="auto" className="line-clamp-4 text-[14px] leading-[1.55] whitespace-pre-wrap text-muted-foreground">{out.compose.text}</p>}
-      <p role="status" className="mt-1.5 flex items-center gap-2 text-small">
-        <span className={cn("min-w-0 flex-1 truncate", stuck ? "text-coral" : "text-muted-foreground")}>{out.state === "failed" ? "Not sent" + (out.error ? " · " + out.error : "") : out.state === "unsure" ? "Gmail didn’t say it was sent" : "Sending"}</span>
-        {stuck && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.reopen(out.key)}>Open</Button>}
-        {stuck && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => desk.clearOut(out.key)}>Dismiss</Button>}
+      <p role="status" className="mt-1.5 flex flex-wrap items-center gap-x-2 text-small">
+        <span className={cn("min-w-0 flex-1 basis-40 truncate", stuck ? "text-coral" : "text-muted-foreground")}>{stuck ? whyStuck(out) : "Sending"}</span>
+        {stuck && <StuckActions out={out} />}
       </p>
     </div>
   )

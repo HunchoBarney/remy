@@ -184,6 +184,8 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
   let emit: (message: Inbound) => void = () => {}
   const outbox = new Map<string, { out: MailOut; timer?: ReturnType<typeof setTimeout> }>()
   const keys = scene === "none" ? [] : scene === "one" ? [WORK] : [WORK, HOME]
+  /** Keys he took back or dealt with: the brain never sends one of these again. */
+  const spent = new Set<string>()
   let connected = [...keys]
   let made = 0
   const later = (message: Inbound, ms: number) => setTimeout(() => emit(message), quick ? 0 : ms)
@@ -258,8 +260,10 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
   }
 
   function send(compose: MailCompose, hold: number, id: string) {
-    if (!outbox.has(compose.key)) {
-      const refused = compose.to.some((to) => to.startsWith("bounce")), unsure = compose.to.some((to) => to.startsWith("unsure"))
+    const before = outbox.get(compose.key)?.out.state
+    if (!spent.has(compose.key) && (!before || before === "failed" || before === "unsure")) {
+      const to = (name: string) => compose.to.some((one) => one.startsWith(name))
+      const refused = to("bounce") || (to("flaky") && !before), unsure = to("unsure") && !before
       const base: MailOut = { key: compose.key, account: compose.account, state: "held", to: compose.to, subject: compose.subject, thread: compose.thread, at: clock(), due: Date.now() + hold, compose }
       const entry: { out: MailOut; timer?: ReturnType<typeof setTimeout> } = { out: base }
       outbox.set(compose.key, entry)
@@ -362,12 +366,14 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
         if (entry?.out.state === "held") {
           clearTimeout(entry.timer)
           outbox.delete(message.key)
+          spent.add(message.key)
         }
         return later({ type: "mail.outbox", id, items: items() }, 90)
       }
       case "mail.outbox": return later({ type: "mail.outbox", id, items: items() }, 120)
       case "mail.outbox.clear":
         outbox.delete(message.key)
+        spent.add(message.key)
         return later({ type: "mail.outbox", id, items: items() }, 90)
       case "mail.draft.save": {
         const { compose } = message

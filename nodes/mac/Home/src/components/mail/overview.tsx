@@ -10,6 +10,7 @@ import { mailKey } from "@/lib/mail-rows"
 import { evidence, when, who } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
+import { StuckActions, whyStuck } from "./stuck"
 import { useDesk, useMail } from "./use-mail"
 
 const SHOWN = 5, FEW = 3
@@ -25,6 +26,20 @@ function Line({ name, title, text, side, warm, detail, onOpen, onPoint }: { name
         </span>
         {side && <span className={cn("shrink-0 text-[12px]/[16px] tabular", warm ? "text-coral" : "text-muted-foreground")}>{side}</span>}
       </button>
+    </li>
+  )
+}
+
+function Unsent({ out }: { out: MailOut }) {
+  return (
+    <li className="flex gap-3 px-3 py-1.5">
+      <PersonAvatar person={{ name: out.to[0] ?? "" }} />
+      <div className="min-w-0 flex-1">
+        <p dir="auto" className="truncate font-medium">{out.subject || "(No subject)"}</p>
+        <p className="truncate text-small text-muted-foreground">To {out.to.join(", ")}</p>
+        <p className="truncate text-small text-coral" title={whyStuck(out)}>{whyStuck(out)}</p>
+        <div className="-ml-2 pt-0.5"><StuckActions out={out} /></div>
+      </div>
     </li>
   )
 }
@@ -68,7 +83,6 @@ export function Overview() {
     const mark = evidence(row, now)
     return <Line key={mailKey(row)} name={face.name || face.email} title={row.subject || "(No subject)"} text={said(text, row.snippet)} side={mark && mark.waits === undefined ? mark.text : when(row.at, now)} warm={mark?.soon} onOpen={() => desk.go(row, draft)} onPoint={() => desk.prefetch(row)} />
   }
-  const unsent = (out: MailOut) => <Line key={out.key} name={out.to[0] ?? ""} title={out.subject || "(No subject)"} text={said("To " + out.to.join(", "), out.error)} side="Not sent" warm onOpen={() => { void desk.reopen(out.key) }} />
 
   const quiet = !stuck.length && !needs.all.length && !drafts.rows.length && !mail.confirms.length && !offers.length && !mail.others.length && !mail.owed.length
   if (quiet) return list.loading || list.error || list.errors.length ? null : <p className="pt-[22vh] text-center text-muted-foreground">Nothing needs you</p>
@@ -76,7 +90,7 @@ export function Overview() {
     <div className="mx-auto w-full max-w-[620px] space-y-5 px-3 pt-1 pb-8">
       {words && <p className="px-3 text-[17px] leading-[24px] font-medium text-pretty">{words}</p>}
       {mail.confirms.length > 0 && <div className="space-y-2 px-3">{mail.confirms.map((confirm) => <ConfirmCard key={confirm.id} confirm={confirm} />)}</div>}
-      <Part title="Needs you" limit={SHOWN + stuck.length}>{[...stuck.map(unsent), ...needs.all.map((row) => conversation(row))]}</Part>
+      <Part title="Needs you" limit={SHOWN + stuck.length}>{[...stuck.map((out) => <Unsent key={out.key} out={out} />), ...needs.all.map((row) => conversation(row))]}</Part>
       <Part title="Drafts" limit={FEW} onAll={drafts.more ? () => desk.open({ label: "DRAFT" }, mailbox) : undefined}>{drafts.rows.map((row) => conversation(row, true))}</Part>
       <Part title="From Remy" limit={FEW}>{offers.map(({ offer, row }) => {
         const from = offer.source?.find((one) => !one.from.you)?.from.name
