@@ -3908,7 +3908,7 @@ export class Home extends DurableObject<Env> {
         const github = this.gitHub(home);
         const live = () => attached(ws).node === node && attached(ws).home === home && this.gitHubMac(ws);
         if (!github || !node || !live() || (message.type !== "github.status" && !(await this.admitted(ws, true))) || !live()) throw new Refusal("Reconnect this Mac to use GitHub.");
-        if (message.type === "github.disconnect") {
+        if (message.type === "github.disconnect" && message.removed !== true) {
           await this.apps(home, false).then((apps) => apps?.disconnect("github", connectorRemoval("home.mac.github.disconnect")))
             .catch((error) => console.error(JSON.stringify({ event: "github_old_connection_kept", error: error instanceof ComposioError ? error.summary : "error" })));
         }

@@ -245,6 +245,16 @@ test("disconnecting ends the App and the old connection, and nothing comes back 
   }
 });
 
+test("his word that he removed Remy on GitHub never signs a working connection out", async () => {
+  const f = setup();
+  const mac = f.connect();
+  await f.say(mac, hello);
+  await signIn(f, mac);
+  assert.equal((await f.say(mac, { type: "github.disconnect", removed: true })).state, "connected");
+  assert.equal((await f.say(mac, { type: "github.status" })).state, "connected");
+  assert.equal(f.composio.deleted, 0);
+});
+
 test("a revocation GitHub didn't confirm is retried by the home's alarm", async () => {
   const f = setup();
   const mac = f.connect();

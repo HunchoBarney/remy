@@ -326,6 +326,9 @@ test("a revocation GitHub refuses isn't a sign-out: it stays owed, he's told, an
   }
 });
 
+/** He presses "I removed it on GitHub". */
+const removed = (github: GitHubApp) => github.answer({ type: "github.disconnect", id: "1", removed: true }, { node: "n", live: () => true });
+
 /** Signs him out after the access ran out, with the renewal that needs acted on at GitHub and its answer lost, then tries again. */
 async function lostWhileEnding() {
   const f = setup();
@@ -369,13 +372,27 @@ test("a sign-out Remy can't finish doesn't stop a new sign-in, and ending that o
 
 test("his word that he removed Remy on GitHub ends only what Remy can't check", async () => {
   const f = await lostWhileEnding();
-  const removed = (github = f.github) => github.answer({ type: "github.disconnect", id: "1", removed: true }, { node: "n", live: () => true });
-  assert.equal((await removed()).detail, DETAILS.signed_out);
+  assert.equal(f.github.status().unconfirmed, true);
+  assert.equal((await removed(f.github)).detail, DETAILS.signed_out);
   assert.equal(f.github.nextSweep(), undefined);
   const g = setup();
   await g.connect();
   g.hub.fault = failing(/\/grant$/, { status: 422 });
+  assert.equal((await g.github.disconnect()).unconfirmed, undefined, "Remy can still end it");
   assert.match(String((await removed(g.github)).detail), /hasn't confirmed/);
+  assert.notEqual(g.github.nextSweep(), undefined);
+});
+
+test("his word on a working connection changes nothing", async () => {
+  const f = await lostWhileEnding();
+  await f.signIn();
+  const { token } = await f.token();
+  assert.equal(f.github.status().unconfirmed, undefined);
+  const reply = await removed(f.github);
+  assert.deepEqual([reply.state, reply.unconfirmed], ["connected", undefined]);
+  assert.equal((await f.token()).token, token);
+  assert.equal((await f.github.asHim("GET", "/user")).status, 200);
+  assert.notEqual(f.github.nextSweep(), undefined, "what he wasn't shown is still owed");
 });
 
 test("a renewal that was out when he disconnected, and whose answer never came, isn't taken for a sign-out", async () => {
@@ -521,30 +538,110 @@ test("a Mac's token GitHub refuses to revoke is tried again", async () => {
   }
 });
 
-test("disconnecting after he deleted the app is done at once; with only its secret changed, it's owed until nothing can still work", async () => {
-  const f = setup();
-  await f.connect();
-  f.hub.app = undefined;
-  f.hub.revokeAll();
-  assert.equal((await f.github.disconnect()).detail, DETAILS.needs_app);
-  assert.equal(f.github.nextSweep(), undefined);
-
-  const g = setup();
-  await g.connect();
-  g.hub.app!.client_secret = "changed-by-him";
-  assert.equal((await g.token()).error, "needs_app");
-  const started = g.hub.now;
-  assert.match((await g.github.disconnect()).detail!, /hasn't confirmed/);
-  while (g.hub.now < started + 100 * 24 * HOUR) {
-    g.hub.now = g.github.nextSweep()!;
-    await g.make().sweep();
-    if (g.hub.now < started + 180 * 24 * HOUR) assert.match(g.make().status().detail!, /hasn't confirmed/);
+test("GitHub refusing the app's secret never ends a sign-out by itself, whether he changed it or deleted the app", async () => {
+  for (const [drop, noticed] of [["nothing", false], ["nothing", true], ["access", false], ["app", false]] as const) {
+    const f = setup();
+    await f.connect();
+    f.hub.app!.client_secret = "changed-by-him";
+    if (noticed) assert.equal((await f.token()).error, "needs_app");
+    if (drop === "access") f.hub.tokens.clear();
+    if (drop === "app") f.hub.revokeAll();
+    const started = f.hub.now;
+    assert.match((await f.github.disconnect()).detail!, /hasn't confirmed/, drop);
+    while (f.hub.now < started + 180 * 24 * HOUR) {
+      f.hub.now = Math.min(f.make().nextSweep()!, started + 180 * 24 * HOUR);
+      await f.make().sweep();
+      assert.match(f.make().status().detail!, /hasn't confirmed/, drop);
+    }
+    assert.equal(f.make().status().state, "needs_app", "he can still make a new one");
+    f.hub.now = f.make().nextSweep()!;
+    await f.make().sweep();
+    assert.equal(f.make().nextSweep(), undefined, "every token from it has run out");
   }
-  assert.ok(g.hub.now > started + 184 * 24 * HOUR);
-  assert.equal(g.make().nextSweep(), undefined);
 });
 
-// Installations
+/** A home whose requests wait at each gate before they reach GitHub, or before its answer comes back. */
+function gated(f: ReturnType<typeof setup>) {
+  const gate = () => { let open!: () => void; const opened = new Promise<void>((resolve) => { open = resolve; }); return { open, opened }; };
+  const sending = gate(), answering = gate();
+  const github = new GitHubApp({ sql: f.sql, base: BASE, key: KEY, changed: () => {}, now: () => f.hub.now, timeout: 5_000, fetch: async (url, init) => {
+    if (url.endsWith(RENEW)) await sending.opened;
+    const reply = await f.hub.fetch(url, init);
+    if (url.endsWith("/grant")) await answering.opened;
+    return reply;
+  } });
+  return { github, sending, answering };
+}
+const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+test("nothing he or GitHub says ends a sign-in GitHub may still be making", async () => {
+  for (const said of ["his word", "webhook", "an earlier sign-in ending"]) {
+    const f = setup();
+    const allowed = f.hub.allow(await f.authorize());
+    if (said === "an earlier sign-in ending") await f.connect();
+    const { github, sending, answering } = gated(f);
+    answering.open();
+    f.hub.fault = failing(RENEW, "lost");
+    const coming = github.callback(allowed, f.browser);
+    await soon();
+    if (said === "webhook") {
+      const body = JSON.stringify({ action: "revoked", sender: { id: OWNER_ID } });
+      await github.event({ event: "github_app_authorization", delivery: crypto.randomUUID(), signature: f.hub.signed(body) }, body);
+    } else if (said === "his word") await removed(github);
+    else await github.disconnect();
+    sending.open();
+    await coming;
+    assert.equal(f.hub.refreshes.size, 1, said);
+    assert.match(f.make().status().detail!, /hasn't confirmed a sign-in/, said);
+    assert.equal((await removed(f.github)).unconfirmed, undefined);
+    assert.match(f.make().status().detail!, /hasn't confirmed a sign-in/, "he hasn't been asked to remove it yet");
+    f.hub.now = f.github.nextSweep()!;
+    await f.github.sweep();
+    assert.match(f.statuses.at(-1)!.detail!, new RegExp(`Remove ${f.hub.app!.name} in`));
+    assert.equal(f.statuses.at(-1)!.unconfirmed, true);
+    assert.equal((await removed(f.github)).detail, DETAILS.signed_out);
+    assert.equal(f.github.nextSweep(), undefined);
+  }
+});
+
+test("a sign-in that came in after GitHub ended the last one is ended too", async () => {
+  const f = setup();
+  const allowed = f.hub.allow(await f.authorize());
+  await f.connect();
+  const { github, sending, answering } = gated(f);
+  const coming = github.callback(allowed, f.browser);
+  await soon();
+  const gone = github.disconnect();
+  await soon();
+  sending.open();
+  await soon();
+  assert.equal(f.hub.refreshes.size, 1);
+  answering.open();
+  await Promise.all([coming, gone]);
+  assert.equal(f.hub.refreshes.size, 0);
+  assert.equal(github.nextSweep(), undefined);
+});
+
+test("his word covers only the app he was asked to remove, and only once he was asked", async () => {
+  const f = await lostWhileEnding();
+  const first = f.hub.app!.name;
+  f.hub.app!.client_secret = "changed-by-him";
+  await f.signIn();
+  assert.equal(f.github.status().state, "needs_app");
+  await f.connect();
+  f.hub.now += 9 * HOUR;
+  f.hub.fault = failing(RENEW, "lost");
+  await f.github.disconnect();
+  f.hub.fault = () => undefined;
+  await removed(f.github);
+  f.hub.now = f.github.nextSweep()!;
+  await f.github.sweep();
+  const second = f.hub.app!.name;
+  assert.notEqual(second, first);
+  assert.match(f.github.status().detail!, new RegExp(`Remove ${first} in`));
+  assert.match(String((await removed(f.github)).detail), new RegExp(`Remove ${second} in`));
+  assert.equal((await removed(f.github)).detail, DETAILS.signed_out);
+});
 
 test("suspended, uninstalled and pending installs each have their own state", async () => {
   const f = setup();
