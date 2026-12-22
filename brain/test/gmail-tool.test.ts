@@ -127,6 +127,10 @@ test("after his yes exactly that email goes, once, and only while the agent may 
   const yes = asked[0].action.arguments;
   for (const grants of [[], [{ app: "gmail", key: work, access: "read" }], [{ app: "gmail", key: home, access: "write" }]] as MailGrant[][]) assert.match((await sendApproved(desk, grants, yes)).text, /isn't allowed any more/);
   for (const hidden of [{ bcc: ["eve@bad.example"] }, { forward: "h1" }, { files: [{ key: "k", name: "n", mime: "a/b", size: 1 }] }, { draft: "r-1" }]) assert.equal((await sendApproved(desk, "all", { ...yes, ...hidden })).ok, false);
+  const stopped = new AbortController();
+  const stopping = sendApproved(desk, "all", yes, stopped.signal);
+  stopped.abort();
+  assert.deepEqual(await stopping, { ok: false, text: "Not done: he stopped it before the email went." });
   assert.equal(mine.thread("w").length, 1);
   const twice = await Promise.all([sendApproved(desk, "all", yes), sendApproved(desk, "all", yes)]);
   assert.deepEqual([...twice, await sendApproved(desk, "all", yes)], Array(3).fill({ ok: true, text: "Sent to desk@acme.example." }));
