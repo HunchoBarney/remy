@@ -25,7 +25,7 @@ function Transcript({ thread, onlyRead }: { thread?: CodeThread; onlyRead: boole
     if (!log.current?.clientHeight) return
     if (following.current) latest()
     else setBelow(true)
-  }, [thread?.steps])
+  }, [thread?.steps, onlyRead])
   return (
     <div className="relative min-h-0 flex-1">
       <div ref={log} role="log" aria-label="Transcript" tabIndex={0}
