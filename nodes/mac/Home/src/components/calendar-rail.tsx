@@ -201,6 +201,14 @@ export function CalendarFilter() {
             ))}
           </div>
         ))}
+        {apps.some((a) => a.slug === "googlecalendar" && a.status === "connected") && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => client.connectApp("googlecalendar", true)} className="gap-2">
+              <SourceIcon source="googlecalendar" mac="Calendar" className="size-3.5" /> Add another Google Calendar
+            </DropdownMenuItem>
+          </>
+        )}
         {missing.length > 0 && (
           <>
             <DropdownMenuSeparator />

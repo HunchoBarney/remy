@@ -15,6 +15,8 @@ export interface TurnAction { tool?: string; app?: string; summary: string; devi
 /** A web page a fact came from. Mail facts send only url; the brain adds the site it names and when it read the page. */
 export interface Source { url: string; site?: string; checked_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; /** The same answer with its bold, links and headings, when `text` had to leave them out. */ markdown?: string; actions?: TurnAction[]; sources?: Source[]; /** The turn whose question went unanswered, when he can ask it again as it was. */ again?: string }
+/** A browser sign-in that added nothing: it failed, or `account` was already connected. */
+export type SignIn = { slug: string; result: "failed" | "repeat"; account?: string }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
 export interface ConnectionAccount { key: string; account?: string; status: AppStatus; stopped_at?: number; /** A removal was sent but its result is unknown; Remy isn't reading this account until it is settled. */ removal?: "unconfirmed" }
@@ -171,7 +173,7 @@ export type BrainIn =
   | { type: "reply.partial"; id: string; text: string }
   | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
-  | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[] }
+  | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[]; signin?: SignIn }
   | { type: "apps"; id?: string; apps?: undefined; removed: { slug: string; mailKey?: string } }
   | { type: "devices"; id?: string; devices: Device[] }
   | { type: "device.state"; states: DeviceState[] }
@@ -241,7 +243,7 @@ export type BrainOut =
   | { type: "devices.link"; id: string }
   | { type: "device.remove"; id: string; device: string }
   | { type: "device.control"; id: string; device_id: string; action: DeviceAction; level?: number }
-  | { type: "apps.connect"; id: string; slug: string }
+  | { type: "apps.connect"; id: string; slug: string; add?: true }
   | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }

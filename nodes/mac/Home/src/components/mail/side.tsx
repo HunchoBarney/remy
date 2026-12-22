@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
-import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, PenLine, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
+import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, PenLine, Plus, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -150,6 +150,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
       {open && (
         <>
           {[starred, ...bins].map(folder)}
+          <Place quiet active={false} label="Add another account" icon={<Plus aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => client.connectApp("gmail", true)} />
           {sorting.some(({ id }) => id !== "reply") && (
             <section aria-label="Sorted by Remy">
               <Heading><RemyMark size={13} blink={false} />Remy</Heading>
