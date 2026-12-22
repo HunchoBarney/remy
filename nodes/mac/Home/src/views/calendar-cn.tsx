@@ -15,6 +15,8 @@ import { MiniCalendar } from "@/components/mini-calendar"
 import { QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
+import { askDay, useAskedDay } from "@/lib/show-day"
+import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
@@ -68,8 +70,26 @@ function TodayPopover({ rail }: { rail: ReactNode }) {
   )
 }
 
+/** Opens the day something else asked Calendar for, such as a ⌘K search result, and says which hour the grid starts at. */
+function useAskedHour() {
+  const asked = useAskedDay()
+  const { showDay, viewSettings: { showWeekends }, toggleWeekends } = useCalendar()
+  const [opened, setOpened] = useState({ hour: 8, times: 0 })
+  useEffect(() => {
+    if (!asked) return
+    const at = new Date(asked.at)
+    // A Saturday or Sunday has no column while weekends are hidden, so they come back before the day is shown.
+    if (!showWeekends && isWeekend(at)) { toggleWeekends(); return }
+    askDay(null)
+    setOpened(({ times }) => ({ hour: asked.all_day ? 8 : Math.max(0, at.getHours() - 1), times: times + 1 }))
+    showDay(at)
+  }, [asked, showDay, showWeekends, toggleWeekends])
+  return opened
+}
+
 function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
   const { view, monthName, year } = useCalendar()
+  const opened = useAskedHour()
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="@container/header flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -87,7 +107,7 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
         {view === "month" && <MonthView />}
         {view === "agenda" && <AgendaView />}
         {view === "year" && <YearView />}
-        {(view === "day" || view === "week") && <TimeGrid view={view} scrollToHour={8} />}
+        {(view === "day" || view === "week") && <TimeGrid key={opened.times} view={view} scrollToHour={opened.hour} />}
       </div>
     </div>
   )

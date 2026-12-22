@@ -3,6 +3,7 @@ import { brainWeather } from "./mock-weather"
 import { dayScene, sampleWeather } from "./mock-day"
 import { mockMailOffers, mockMailUpdates } from "./mock-mail"
 import { mockOldMail, mockRecentMail } from "./mock-recent"
+import { active } from "./connections"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, MailRow, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, TaughtSender, Turn, Tv, TvPairState } from "./types"
 
@@ -34,6 +35,15 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 /** Fixture drive times by place, in minutes, standing in for the Mac's Apple Maps ETA. */
 const drives: Record<string, number> = { "450 Sutter St": 22, "Souvla": 12, "Mission Cliffs": 20, "Nopa": 18, "Zazie": 15, "CVS": 9, "Room 4B": 25 }
+
+/** Events on other days, which only a ⌘K search reaches. */
+const farEvents = (now: number, calendar: string): CalEvent[] => ([
+  [-210, "Dentist cleaning", "450 Sutter St"], [34, "Dentist follow-up", "450 Sutter St"], [-40, "Dinner with Jordan", "Nopa"], [12, "Dinner with Jordan", "Zazie"], [430, "Lease renewal dinner", "Souvla"],
+] as const).map(([days, title, place], n) => {
+  const today = new Date(now)
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, 18).getTime()
+  return { id: `googlecalendar:far-${n}`, calendar, title, place, start, end: start + HOUR }
+})
 
 /** 9:08 this morning, or yesterday's when the preview clock is earlier. */
 function stoppedAt(now: number) {
@@ -795,7 +805,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
+        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "feed.find", "calendar.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
         this.later(() => this.emit({ type: "settings", settings: d.settings }, 0), 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -1204,6 +1214,15 @@ export class MockBrain implements Bridge {
         const words = message.query.toLowerCase().split(/\s+/)
         const items = [...mockRecentMail(clock()), mockOldMail(clock())].filter((row) => words.every((word) => [row.title, row.from?.name, row.snippet].some((part) => part?.toLowerCase().includes(word))))
         return this.emit({ type: "feed.found", id: message.id, items }, 600)
+      }
+      case "calendar.find": {
+        const calendar = d.calendars.find((c) => c.source === "googlecalendar")
+        const [key] = active(d.apps.find((a) => a.slug === "googlecalendar"))
+        const words = message.query.toLowerCase().split(/\s+/)
+        const events = !calendar || key === undefined ? [] : [...d.events.filter((e) => e.calendar === calendar.id), ...farEvents(clock(), calendar.id)]
+          .filter((e) => words.every((word) => [e.title, e.place, ...(e.attendees ?? []).filter((p) => !p.you).map((p) => p.name)].join("\n").toLowerCase().includes(word)))
+          .map((e) => ({ ...e, calendar_name: calendar.name, color: calendar.color, connection_key: key }))
+        return this.emit({ type: "calendar.found", id: message.id, events }, 600)
       }
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
