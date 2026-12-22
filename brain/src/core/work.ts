@@ -27,6 +27,12 @@ const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To 
 const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
+/** Where the bot as it was when he said yes to `run` is kept, until the run ends. */
+const yesTo = (run: string) => `${run}:yes`;
+/** Kept there instead when what he said yes to isn't what would run. */
+const NO_LONGER = "changed";
+/** What to queue again once `run` has stopped: its text, what he added, and the commands that had that. */
+const nextOf = (run: string) => `${run}:next`;
 export const START = "start:";
 /** The open questions whether a bot may run at all, which no run waits behind. */
 export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
@@ -73,6 +79,7 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   begun?: string;
   /** What he chose on the device where he started it. */
   access?: Run["access"];
+  scheduled?: true;
   /** He already asked for this, so it waits while its agent is paused instead of being refused: the commands that never reached the run he said it to. */
   owed?: string[] }
 
@@ -199,7 +206,7 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, owed }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, owed }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = this.agent(agent ?? thread.agent);
@@ -213,12 +220,14 @@ export class Work {
     if (on && !owed) this.expectCoder(on, who.id);
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
-    const may = access ?? (thread.read_only || who.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
+    const may = access ?? (above?.access === "read" || !this.mayWrite(thread, who) ? "read" : "write");
     const started = store.add("run", {
       id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, repo, access: may, sent: begun ? true : undefined,
-      parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: on,
+      parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: on, scheduled: above ? above.scheduled : scheduled,
     });
     store.setBody(run, text);
+    // What an agent hands to itself is part of the run he said yes to.
+    if (above?.agent === who.id) store.setBody(yesTo(run), store.body(yesTo(above.id)));
     for (const command of owed ?? []) store.keep(`took:${command}`, "run", run);
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
@@ -277,6 +286,10 @@ export class Work {
     return here.sort((a, b) => rank(b) - rank(a))[0]?.folder;
   }
 
+  private mayWrite(thread: Thread, { read_only, tools }: Agent): boolean {
+    return !thread.read_only && !read_only && (tools === "all" || tools.includes("code"));
+  }
+
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
@@ -293,18 +306,55 @@ export class Work {
     const no = issue && this.noCoder(issue.id, run.agent);
     if (no) return void this.moveRun(run.id, "failed", { reason: no });
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
-    this.order(store.set("run", run, { sent: true, reason: undefined }), {
+    const access = this.mayWrite(thread, agent) ? run.access : "read";
+    this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
-      model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
+      model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
       ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
     });
   }
 
+  /** The start of `run` when nothing says yet that its device got it. */
+  unanswered(run: Run): Extract<RunnerCommand, { op: "start" }> | undefined {
+    if (run.runner === BRAIN_RUNNER || run.state !== "queued") return undefined;
+    return this.store.ordersFor(run.id).find((command) => command.op === "start");
+  }
+
+  /** Whether `start` is no longer what `run` would be sent now. */
+  outdated(run: Run, start: Extract<RunnerCommand, { op: "start" }>): boolean {
+    const agent = this.store.need("agent", run.agent);
+    return start.agent.instructions !== agent.instructions || (start.access === "write" && !this.mayWrite(this.store.need("thread", run.thread), agent));
+  }
+
+  /** Stops a run whose start wasn't answered. Once its device says it has stopped, the same work is queued as a new run, so whether it may start is decided anew. If it did all of it before that, that's it. */
+  again(run: Run): void {
+    const added = this.store.ordersFor(run.id).flatMap((command) => (command.op === "message" ? [command] : []));
+    this.stopRuns([run.id]);
+    this.store.setBody(nextOf(run.id), JSON.stringify([this.store.body(run.id), added.map(({ command, text }) => [command, text])]));
+  }
+
+  private queueAgain(run: Run, next: string, yes: string): void {
+    const { store } = this;
+    const [text, added] = JSON.parse(next) as [string, [string, string][]];
+    const made = this.startRun(run.thread, { agent: run.agent, title: run.title, text, parent: store.get("run", run.parent ?? "")?.id, issue: run.issue, runner: run.runner, scheduled: run.scheduled, owed: added.map(([command]) => command) });
+    // It keeps its place before what he sent after it.
+    store.set("run", made, { repo: run.repo, created_at: run.created_at });
+    store.setBody(yesTo(made.id), yes);
+    for (const [, text] of added) this.add(made, text);
+  }
+
+  /** Gives a run nothing has started more to do. A yes to each run was for the work without it. */
+  private add(run: Run, text: string): void {
+    this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    const agent = this.store.need("agent", run.agent), yes = this.store.body(yesTo(run.id));
+    if (yes && (agent.ask_always || yes !== this.reach(agent))) this.store.setBody(yesTo(run.id), NO_LONGER);
+  }
+
   /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string): string | undefined {
     if (run.issue) this.expectCoder(run.issue, run.agent);
-    if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
     else if (!run.sent && run.runner) {
       const command = crypto.randomUUID();
@@ -332,6 +382,8 @@ export class Work {
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
     const ended = !NEXT[state].length;
+    const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name));
+    if (next) reason = "Remy checks this again before it runs, so it was queued again.";
     if (state === "done" && run.issue) reason = this.outcome(run, reason);
     const moved = store.set("run", run, {
       state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), lost: undefined,
@@ -340,9 +392,12 @@ export class Work {
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
     if (ended) {
       this.closeRequests(name);
+      store.setBody(yesTo(name), "");
+      store.setBody(nextOf(name), "");
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command] : []));
       store.dropOrders(name);
-      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
+      if (next) this.queueAgain(run, next, yes);
+      else if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
@@ -363,6 +418,7 @@ export class Work {
       seen.add(name);
       queue.push(...this.store.all("run", { parent: name }).map((run) => run.id));
       const run = this.store.need("run", name);
+      this.store.setBody(nextOf(name), "");
       if (run.state === "queued" && !run.sent) this.moveRun(name, "stopped", { reason: "Stopped before it started." });
       else if (isActive(run)) {
         this.closeRequests(name);
@@ -421,13 +477,19 @@ export class Work {
     return this.store.all("request", { thread: run.thread }).filter((request) => request.id.startsWith(startOf(run))).sort((a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1)).at(-1);
   }
 
-  /** Whether `run` may start, still waits for the yes its agent needs before each run, or has to ask for it. A yes counts for exactly what he was shown. What an agent hands to itself is part of the run he said yes to. */
+  /** He asked for `run`, which is his yes for `agent` as it is now, unless it asks before each run. */
+  agreed(run: Run, agent: Agent): void {
+    this.store.setBody(yesTo(run.id), agent.ask_always ? NO_LONGER : this.reach(agent));
+  }
+
+  /** Whether `run` may start, still waits for the yes its agent needs, or has to ask for it. A yes counts for exactly what he was shown. */
   start(run: Run): "yes" | "waits" | "ask" {
     const agent = this.store.need("agent", run.agent);
-    if (!agent.ask_always || (run.parent && this.store.get("run", run.parent)?.agent === agent.id)) return "yes";
+    const yes = this.store.body(yesTo(run.id));
+    const needed = agent.ask_always || (agent.ask_first && (yes || (run.scheduled && !run.parent)));
+    if (!needed || yes === this.reach(agent)) return "yes";
     const asked = this.startRequest(run);
-    if (!asked || this.store.body(asked.id) !== this.asksFor(run, agent)) return "ask";
-    return asked.state === "approved" ? "yes" : "waits";
+    return asked?.state === "open" && this.store.body(asked.id) === this.asksFor(run, agent) ? "waits" : "ask";
   }
 
   askToStart(run: Run): void {
@@ -503,7 +565,11 @@ export class Work {
     const settled = store.set("request", request, { state, ...answer, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
-    if (run?.state === "queued" && request.id.startsWith(startOf(run)) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
+    if (run?.state === "queued" && request.id.startsWith(startOf(run))) {
+      const agent = store.need("agent", run.agent);
+      if (state === "approved") store.setBody(yesTo(run.id), store.body(request.id) === this.asksFor(run, agent) ? this.reach(agent) : NO_LONGER);
+      else this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
+    }
     if (run?.state === "needs_you" && !run.stopping && !store.all("request", { state: ["open"], thread: run.thread }).some((other) => other.run === run.id)) {
       this.moveRun(run.id, "running");
     }
@@ -717,8 +783,12 @@ export class Work {
     const now = this.store.set("agent", agent, changed);
     // A question whether to run it was about the agent as it was.
     if (now.paused || !now.ask_first || now.ask_always || this.reach(now) !== this.reach(agent)) for (const { id } of asksToRun(this.store, name)) this.withdraw(id);
-    // What is going had his yes for the agent as it was.
-    if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name && run.sent ? [run.id] : [])));
+    // What is going had his yes for the agent as it was. What may not have started yet asks for a new one.
+    if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) {
+      const sent = this.activeRuns().filter((run) => run.agent === name && run.sent && !run.stopping);
+      this.stopRuns(sent.flatMap((run) => (this.unanswered(run) ? [] : [run.id])));
+      for (const run of sent) if (this.unanswered(run)) this.again(run);
+    }
     return now;
   }
 

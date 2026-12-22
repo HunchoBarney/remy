@@ -113,6 +113,8 @@ export interface Run extends Row {
   root: string;
   depth: number;
   issue?: string;
+  /** A schedule started it, or the run it helps. */
+  scheduled?: true;
   /** Why it is queued, or how it ended, in one plain sentence. */
   reason?: string;
   /** `write` edits, commits and pushes its own branch. Never more than its parent's. */

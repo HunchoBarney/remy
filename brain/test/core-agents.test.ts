@@ -281,7 +281,7 @@ test("what he asked for goes before what a schedule started", async (t) => {
   const it = lab(t, async () => {
     await new Promise<void>((resolve) => release.push(resolve));
     return Response.json({ id: "r", object: "response", status: "completed", output: [say("Done.")], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: { "x-remy-places": "1", "x-remy-per-minute": "1000" } });
-  });
+  }, { BOT_SCHEDULES: "on" });
   await it.open();
   const start = async (text: string) => (await it.change({ op: "thread.create", text })).made;
   const first = await start("First");
