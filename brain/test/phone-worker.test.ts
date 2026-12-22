@@ -152,6 +152,39 @@ test("Stop in Chat stops the call too: while Remy is still answering, and long a
   assert.deepEqual(stopped, ["c1", "c2", "c3", "c4", "c5"]);
 });
 
+test("words about calls in Chat never stop other work, nor the answer whose call is going", async (t) => {
+  const { lab, last, say, use } = await import("./agent-lab.ts");
+  const it = lab(t, (ask) => ask.input.at(-1)!.type === "function_call_output" || /bikes|Call Dana/.test(last(ask.input)) ? new Promise(() => {})
+    : /^Call Main/.test(last(ask.input)) ? use("call_for_him", { who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "https://hardware.test", purpose: "ask", find_out: "", may_share: "" }) : say("Okay."));
+  const ws = await it.open();
+  let going = 0;
+  (it.home as any).phoneLine = () => ({
+    propose: async () => { going++; return { call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
+    message: async () => ({}),
+    stopCalls: async ({ who, mine, request }: { who?: string; mine?: boolean; request?: string }) => { if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
+  });
+  let n = 0;
+  const ask = (text: string, id = `a${++n}`) => { void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" })); return id; };
+  it.home.allow = async () => true;
+  const answered = async (text: string) => { const id = ask(text); await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === id && message.state === "done"), text); };
+  ask("Call Main Street Hardware and ask for a charger", "call");
+  await it.until(() => going === 1, "the call");
+  ask("Call Dana about lunch", "dana");
+  await it.until(() => it.home.runs.size === 2, "the next one");
+  await answered("Don't call Dana");
+  await it.until(() => it.home.runs.size === 1);
+  assert.deepEqual([going, [...it.home.runs.keys()]], [1, ["call"]], "a call Remy hasn't placed yet is stopped with its request");
+  ask("Research bikes and write about conference calls", "bikes");
+  await it.until(() => it.home.runs.size === 2, "both");
+  for (const text of ["Stop everything?", "Cancel all calls?", "Cancel all calls. Actually, continue as planned.", "Stop calling me Bob.", "Cancel the call to Main Street Hardware?", "Stop calling Bob", "Stop calling me", "No, don't call Dana"]) {
+    await answered(text);
+    assert.deepEqual([going, [...it.home.runs.keys()].sort()], [1, ["bikes", "call"]], text);
+  }
+  await answered("Hang up");
+  assert.equal(going, 0);
+  for (const run of ["bikes", "call"]) await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop", run }));
+});
+
 test("only a device that may approve things, and only finished words, can have Remy place a call", async (t) => {
   const { lab, say } = await import("./agent-lab.ts");
   const it = lab(t, () => say("ok"));

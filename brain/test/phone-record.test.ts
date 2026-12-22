@@ -281,6 +281,21 @@ const WORDS = "Call Main Street Hardware and see if they have a charger";
 /** Lets go of whatever waits for it. */
 const gate = () => { let go = () => {}; return { until: new Promise<void>((resolve) => { go = resolve; }), go: () => go() }; };
 
+test("a store call he asks for out loud in a thread waits for his tap, and the same words typed don't", async (t) => {
+  const { it, line, dials } = phone(t, callThem);
+  dials("landline");
+  const ws = await it.open(["core.v1", "app-only.voice.v1", "phone.v1"]);
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "core.watch", id: "w", logs: [], talk: null }));
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "mac-said-1", text: WORDS, via: "voice", final: true }));
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  const [heard] = line.store.waiting();
+  assert.deepEqual([heard.state, it.object("run", heard.run!).thread], ["asking", "thr_said_mac-said-1"]);
+  await line.stopCalls();
+  await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => line.store.waiting().length === 1, "the typed one");
+  assert.equal(line.store.waiting()[0].state, "starting");
+});
+
 test("the same words written by him later don't let a run Chat started dial", async (t) => {
   const held = gate();
   const { it, line, dials } = phone(t, async (ask) => { await held.until; return callThem(ask); });

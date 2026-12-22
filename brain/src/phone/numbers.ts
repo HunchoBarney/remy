@@ -89,3 +89,8 @@ export function decentHour(number: string, at: number, timeZone: string): boolea
 
 /** The words of a name, to tell whether two name the same place. */
 export const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]s\b/g, "").replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+/** Whether every word he used for a call is in the name it has. */
+export const namesCall = (name: string, said: string): boolean => {
+  const asked = wordsOf(said.replace(/^(?:the|that|this)\s+/i, ""));
+  return asked.length > 0 && asked.every((word) => wordsOf(name).includes(word));
+};

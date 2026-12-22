@@ -1,4 +1,5 @@
 import { withoutDevice } from "./devices.ts";
+import { namesCall } from "./phone/numbers.ts";
 import type { CallStop } from "./phone/store.ts";
 import { OWNER_AGENTS, type Plan, PLANS } from "./plans.ts";
 import type { Where } from "./tools/apps.ts";
@@ -200,13 +201,26 @@ export const stopsEverything = (text: string) => {
   const rest = stop && (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
   return Boolean(rest) && EVERY_WORD.test(rest!) && EVERY.test(rest!);
 };
-const HANG_UP = /^hang\s+up(?:\s+(?:the|that|this)\s+(?:phone|(?:phone\s+)?call)|\s+(?:on|with)\s+(.+))?$/i;
-const END_CALL = /^(?:stop|cancel|end|kill|abort|drop)\s+((?:(?:the|that|this|your|all)\s+)*(?:phone\s+)?calls?)(?:\s+to\s+(.+))?$/i;
-const NO_CALL = /^(?:(?:stop|quit)\s+calling|(?:don['’]?t|do\s+not|no\s+need\s+to)\s+(?:call|phone|ring|dial)(?=\s))(?:\s+(.+?)(?:\s+(?:today|again|any\s?more))?)?$/i;
+const HANG_UP = /^hang\s+up(?:\s+(?:the|that|this)\s+(?:phone|(?:phone\s+)?call)|\s+(?:on|with)\s+(.+?))?(?:\s+(?:right\s+)?now)?$/i;
+const END_CALL = /^(?:stop|cancel|end|kill|abort|drop)\s+((?:(?:the|that|this|your|all)\s+)*(?:phone\s+)?calls?)(?:\s+to\s+(.+?))?(?:\s+(?:right\s+)?now)?$/i;
+/** "Don't call me now" and "don't call them today" say when, so they aren't these. */
+const NO_CALL = /^(?:(?:stop|quit)\s+calling|(?:don['’]?t|do\s+not|no\s+need\s+to)\s+(?:call|phone|ring|dial)(?=\s))(?:\s+(.+?)(?:\s+(?:again|any\s?more))?)?$/i;
 const ANYONE = /^(?:them|him|her|(?:the|that|this)\s+(?:store|shop|place|restaurant|business))$/i;
 const BEFORE = /^(?:ok(?:ay)?|hey|remy|please|wait|actually|just|never\s?mind)(?:\s+|$)/i;
-const AFTER = /(?:^|\s+)(?:right\s+now|now|please|thanks|thank\s+you|remy)$/i;
+const AFTER = /(?:^|\s+)(?:please|thanks|thank\s+you|remy)$/i;
 const bare = (text: string, courtesy: RegExp): string => { const less = text.replace(courtesy, ""); return less === text ? text : bare(less, courtesy); };
+const CALLS = /\b(?:hang\s+up|(?:phone\s+)?calls?|calling|phone|phoning|ring|ringing|dial|dialing)\b/i;
+const NOT_CALLING = /\b(?:stop|quit|cancel|end|kill|abort|halt|drop|not|no\s+need|never\s?mind)\b|n['’]?t\b/i;
+/** Whether a message is about stopping calls or asks about stopping, whatever it means. */
+export const speaksOfCalls = (text: string) => (CALLS.test(text) && (NOT_CALLING.test(text) || /\bhang\s+up\b/i.test(text))) || (text.includes("?") && STOP.test(text.trim()));
+const ASKS_CALL = /^(?:(?:ok(?:ay)?|hey|remy|please|now|then|(?:can|could|will|would)\s+you)[\s,]+)*(?:call|phone|ring|dial)\s+(.+)/i;
+/** Whether `request`, still being worked on, asks for a call that `stop` covers. */
+export const asksForCalls = (request: string, { who, mine, later }: CallStop) => {
+  const whom = ASKS_CALL.exec(request)?.[1];
+  if (!whom) return false;
+  if (/^me\b/i.test(whom)) return mine === true || later === true;
+  return !mine && (who === undefined || namesCall(whom, who));
+};
 /**
  * Which calls a message tells Remy to stop, when that is all it says: "hang up", "stop the call to the store", "stop
  * everything" or, with nothing else going, `alone`, just "stop". A question, a quote, a condition or a change of mind

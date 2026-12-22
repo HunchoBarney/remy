@@ -27,6 +27,8 @@ export interface Listener {
   stopping?(run: Run): void;
   /** He wrote something more to a run that is going. */
   added?(run: Run): void;
+  /** Anything changed. */
+  changed?(): void;
 }
 
 const as = <K extends CoreKind>(kind: K, objects: CoreObjects[K][]) => objects.map((object) => ({ kind, object }) as unknown as CoreChange);
@@ -82,6 +84,7 @@ export class Core {
   }
 
   private tell({ changes, events }: Changed): void {
+    if (changes.length) for (const listener of this.listeners) listener.changed?.();
     if (changes.some(({ kind }) => kind === "request")) for (const listener of this.listeners) listener.waiting?.();
     for (const { run: id, body } of events) {
       const run = id && body.type === "message" && body.from === "me" ? this.store.get("run", id) : undefined;

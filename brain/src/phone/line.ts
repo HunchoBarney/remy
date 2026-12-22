@@ -1,4 +1,4 @@
-import { clockMinute, decentHour, dialable, quietAt, shown, usNumber, wordsOf } from "./numbers.ts";
+import { clockMinute, decentHour, dialable, namesCall, quietAt, shown, usNumber } from "./numbers.ts";
 import { checkPin, Gate, hashPin, PIN, TRIES_PER_CALL, weakPin } from "./gate.ts";
 import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
 import { OPEN, type Call, type CallStop, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
@@ -808,8 +808,7 @@ export class Line {
   async stopCalls({ request, undialed, later, who, mine }: { request?: string; undialed?: boolean } & CallStop = {}): Promise<Stopped[]> {
     const only = request ? this.store.made(`call:${request}`) : [], him = request ? this.store.made(`him:${request}`) : [];
     if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", this.now());
-    const name = wordsOf(who?.replace(/^(?:the|that|this)\s+/i, "") ?? "");
-    const his = (one: { who: string }) => !mine && (who === undefined || (name.length > 0 && name.every((word) => wordsOf(one.who).includes(word))));
+    const his = (one: { who: string }) => !mine && (who === undefined || namesCall(one.who, who));
     const looked = [...this.looking].filter((one) => !one.stopped && his(one) && (!request || within(request, one.request)));
     for (const one of looked) one.stopped = true;
     const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : his(row) && (!request || only.includes(row.id)));
