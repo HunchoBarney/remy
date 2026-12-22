@@ -423,3 +423,81 @@ test("however the link drops and either side restarts, every run ends once with 
     assert.equal(new Set(it.mac.started.map((command) => command.run)).size, it.mac.started.length, "nothing starts twice");
   }
 });
+
+test("a folder joins the project with its repository the first time the Mac lists it, and stays where he puts it", () => {
+  const it = pair();
+  const project = it.change({ op: "project.create", project: { name: "Remy app", repos: [{ repo: "hunchobarney/Remy" }] } }).made!;
+  it.connect();
+  it.run();
+  assert.deepEqual(it.object("project", project).folders, [{ runner: MAC, folder: "f1", name: "remy", repo: "HunchoBarney/remy" }]);
+  it.change({ op: "project.update", project, set: { folders: [] } });
+  it.restart();
+  it.connect();
+  it.run();
+  assert.deepEqual([it.object("project", project).folders, it.core.store.all("project").length], [[], 1], "taken out, it isn't put back");
+
+  const folders = [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }, { folder: "f2", name: "notes" }, { folder: "f3", name: "site", repo: "me/site" }];
+  const hello = () => it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 2, folders, runs: [] });
+  hello();
+  hello();
+  const made = it.core.store.all("project").filter(({ id }) => id !== project).sort((a, b) => (a.name < b.name ? -1 : 1));
+  assert.deepEqual(made.map(({ name, repos, folders }) => [name, repos, folders.map(({ folder }) => folder)]), [["notes", [], ["f2"]], ["site", [{ repo: "me/site" }], ["f3"]]]);
+  it.change({ op: "project.update", project, set: { folders: [{ runner: MAC, folder: "f3", name: "site" }] } });
+  assert.deepEqual([it.object("project", made[1].id).folders, it.object("project", project).folders.length], [[], 1], "a folder is in one project");
+});
+
+test("a folder is known by its id, not its name, and work starts in one the Mac still has", () => {
+  const it = pair();
+  const taken = it.change({ op: "project.create", project: { name: "Taken out", folders: [{ runner: MAC, folder: "old", name: "old" }] } }).made!;
+  it.change({ op: "project.update", project: taken, set: { folders: [] } });
+  it.connect();
+  it.run();
+  const hello = (...folders: object[]) => { it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 9, folders, runs: [] }); it.run(); };
+  const project = (folder: string) => it.core.store.all("project").find(({ folders }) => folders.some((one) => one.folder === folder));
+  const start = (project: string) => { it.change({ op: "thread.create", runner: MAC, project, text: "Go" }); it.run(); return it.mac.started.at(-1)!.folder; };
+  hello({ folder: "old", name: "old" }, { folder: "a", name: "api" }, { folder: "b", name: "api" }, { folder: "s1", name: "site", repo: "me/site" });
+  assert.equal(project("old"), undefined, "he took it out before the Mac listed it");
+  assert.notEqual(project("a")!.id, project("b")!.id);
+  assert.equal(start(project("b")!.id), "b");
+  hello({ folder: "s2", name: "site", repo: "me/site" });
+  assert.equal(project("s1")!.id, project("s2")!.id);
+  assert.equal(start(project("s2")!.id), "s2");
+  hello({ folder: "x".repeat(500), name: "y".repeat(500) });
+  it.change({ op: "project.update", project: taken, set: { folders: project("x".repeat(500))!.folders } });
+  hello(...Array.from({ length: 60 }, (_, n) => ({ folder: `m${n}`, name: "many", repo: "me/many" })));
+  const many = project("m0")!;
+  assert.equal(many.folders.length, 50);
+  it.change({ op: "project.update", project: many.id, set: { folders: many.folders.slice(1) } });
+});
+
+test("a run that waits for him gives its place on the Mac to the next", () => {
+  const it = pair(new RunnerStandIn("Studio Mac", 1));
+  it.connect();
+  it.run();
+  const start = (text: string) => it.change({ op: "thread.create", runner: MAC, text }).made!;
+  const [first, second] = [start("One"), start("Two")];
+  it.run();
+  const state = (thread: string) => it.runs(thread)[0].state;
+  assert.deepEqual([state(first), state(second)], ["running", "queued"]);
+  it.mac.report(it.runs(first)[0].id, { type: "request", key: "push", kind: "approval", title: "Push to main?" });
+  it.run();
+  assert.deepEqual([state(first), state(second)], ["needs_you", "running"]);
+  const third = start("Three");
+  it.change({ op: "request.answer", request: `${it.runs(first)[0].id}:push`, yes: true });
+  it.run();
+  assert.deepEqual([state(first), state(second), state(third)], ["running", "running", "queued"]);
+});
+
+test("a computer that is removed takes its folders out of his projects, and one that is only away doesn't", () => {
+  const it = online();
+  const folders = Array.from({ length: 50 }, (_, n) => ({ folder: `f${n}`, name: "remy", repo: "HunchoBarney/remy" }));
+  it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 2, folders, runs: [] });
+  const project = () => it.core.store.all("project").find(({ repos }) => repos.length)!;
+  it.drop();
+  assert.equal(project().folders.length, 50);
+  it.core.runners.removed(MAC);
+  assert.deepEqual(project().folders, []);
+  it.connect();
+  it.run();
+  assert.deepEqual(project().folders.map(({ folder }) => folder), ["f1"]);
+});

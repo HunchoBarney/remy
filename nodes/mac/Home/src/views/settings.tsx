@@ -12,7 +12,7 @@ import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser, type PersonalApp } from "@/components/app-browser"
-import { AppConnections } from "@/components/connection-notice"
+import { AppConnections, taughtIn } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
 import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
@@ -62,6 +62,9 @@ const sections: { id: SettingsSection; label: string; group: number; blurb: stri
   { id: "general", label: "General", group: 2, blurb: "Appearance, startup and the small things." },
   { id: "about", label: "About and Help", group: 3, blurb: "Version, updates and getting help." },
 ]
+
+/** Sections with enough groups to fill two columns in a wide window. */
+const halves = new Set<SettingsSection>(["account", "voice", "privacy", "general", "about"])
 
 const notes = import.meta.glob("../../../release-notes/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>
 
@@ -274,7 +277,8 @@ function Permissions() {
 
 function Apps({ personal }: { personal?: PersonalApp }) {
   const client = useClient()
-  const { apps, mutes, connection } = useRemyState()
+  const { apps, mutes, taught, connection } = useRemyState()
+  const lessons = taughtIn(taught, apps)
   const [adding, setAdding] = useState(false)
   return (
     <>
@@ -292,6 +296,16 @@ function Apps({ personal }: { personal?: PersonalApp }) {
             <Row key={m.app + m.id} label={m.name} hint={m.id}>
               <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === m.app)?.logo ?? "https://logos.composio.dev/api/" + m.app} name={m.app} className="size-6" /></span>
               <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: m.app, sender: m.id }, "settings")}>Unmute</Button>
+            </Row>
+          ))}
+        </Group>
+      )}
+      {lessons.length > 0 && (
+        <Group title="What you taught Remy about mail">
+          {lessons.map(({ mailbox, ...t }) => (
+            <Row key={t.box + t.id} label={mailbox ? `${t.name} in ${mailbox}` : t.name} hint={t.needs ? "New mail goes to Needs you" : "Stays out of Needs you unless it seems to ask you something"}>
+              <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === t.app)?.logo ?? "https://logos.composio.dev/api/" + t.app} name={t.app} className="size-6" /></span>
+              <Button size="xs" variant="ghost" aria-label={`Forget ${t.name}${mailbox ? ` in ${mailbox}` : ""}`} className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: t.app, sender: t.id, taught: t.box }, "settings")}>Forget</Button>
             </Row>
           ))}
         </Group>
@@ -541,7 +555,7 @@ function About() {
   )
 }
 
-export function SettingsView({ go, section, personal, apps }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp; /** Shown above the app list: every account once, and which bots may use it. */ apps?: ReactNode }) {
+export function SettingsView({ go, section, personal, apps, glance }: { go?: (view: View) => void; section?: SettingsSection; personal?: PersonalApp; /** Shown above the app list: every account once, and which bots may use it. */ apps?: ReactNode; /** Shown on Account: how the home stands. With it, Settings uses a wide window. */ glance?: (pick: (section: SettingsSection) => void) => ReactNode }) {
   const client = useClient()
   const { settings, errors, features, appOnly } = useRemyState()
   const [selected, setCurrent] = useState<SettingsSection>(section ?? "account")
@@ -569,7 +583,7 @@ export function SettingsView({ go, section, personal, apps }: { go?: (view: View
   const meta = visible.find((s) => s.id === selected) ?? visible[0]
   const current = meta.id
   return (
-    <div ref={root} className="@container mx-auto w-full max-w-[800px] px-8 pt-2 pb-10">
+    <div ref={root} className={cn("@container mx-auto w-full px-8 pt-2 pb-10", glance ? "max-w-[1180px]" : "max-w-[800px]")}>
       <div className="flex gap-10 @max-[620px]:flex-col @max-[620px]:gap-5">
         <nav aria-label="Settings sections" className="sticky top-2 z-10 w-[148px] shrink-0 self-start pt-1 @max-[620px]:static @max-[620px]:w-full @max-[620px]:pt-0">
           <ul className="flex flex-col @max-[620px]:flex-row @max-[620px]:flex-wrap @max-[620px]:gap-1">
@@ -586,18 +600,18 @@ export function SettingsView({ go, section, personal, apps }: { go?: (view: View
             ))}
           </ul>
         </nav>
-        <div className="min-w-0 max-w-[580px] flex-1">
+        <div className={cn("min-w-0 flex-1", glance ? "max-w-[720px] @[940px]:max-w-none" : "max-w-[580px]")}>
           <header className="mb-5 px-1">
             <h1 className="text-[20px] leading-[26px] font-semibold tracking-[-0.015em]">{meta.label}</h1>
             <p className="mt-0.5 text-[12.5px] text-muted-foreground">{meta.blurb}</p>
           </header>
           <InlineError message={errors.settings} onDismiss={() => client.clearError("settings")} />
           {errors.settings && <div className="h-4" />}
-          {current === "apps" ? <>{apps && <div className="mb-6">{apps}</div>}<Apps personal={personal} /></> : !settings ? (
+          {current === "apps" ? <div className={cn(apps && "@[940px]:grid @[940px]:grid-cols-2 @[940px]:items-start @[940px]:gap-6")}>{apps && <div className="mb-6 @[940px]:mt-8">{apps}</div>}<div className="min-w-0"><Apps personal={personal} /></div></div> : !settings ? (
             <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24 rounded-[16px]" />)}</div>
           ) : (
-            <>
-              {current === "account" && <Account />}
+            <div className={cn(glance && (halves.has(current) ? "@[940px]:columns-2 @[940px]:gap-6 [&>*]:break-inside-avoid" : "max-w-[720px]"))}>
+              {current === "account" && <><Account />{glance?.(pick)}</>}
               {current === "plan" && <Plan />}
               {current === "voice" && <Voice />}
               {current === "phone" && <PhoneSettings />}
@@ -606,7 +620,7 @@ export function SettingsView({ go, section, personal, apps }: { go?: (view: View
               {current === "privacy" && <Privacy go={go} />}
               {current === "general" && <General />}
               {current === "about" && <About />}
-            </>
+            </div>
           )}
         </div>
       </div>

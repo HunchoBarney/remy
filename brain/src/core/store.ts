@@ -32,6 +32,10 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_agent_calls (run TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run, id))",
 ], [
   "CREATE INDEX core_objects_source ON core_objects (json_extract(data, '$.source.id'), json_extract(data, '$.source.app')) WHERE json_extract(data, '$.source.id') IS NOT NULL",
+], [
+  "CREATE TABLE core_old_bots (bot TEXT PRIMARY KEY, agent TEXT NOT NULL, name TEXT NOT NULL, visit TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_folders (runner TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (runner, folder)) WITHOUT ROWID",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -272,6 +276,17 @@ export class CoreStore {
   setFired(agent: string, at: number): void {
     void this.open;
     this.setMeta(`fired:${agent}`, at);
+  }
+
+  /** Whether `runner` lists `folder` for the first time. */
+  firstSeen(runner: string, folder: string): boolean {
+    void this.open;
+    return this.sql.exec("INSERT INTO core_folders (runner, folder) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING 1", runner, folder).toArray().length > 0;
+  }
+
+  forgetFolders(runner: string): void {
+    void this.open;
+    this.sql.exec("DELETE FROM core_folders WHERE runner = ?", runner);
   }
 
   /** The answer a press already got. */
