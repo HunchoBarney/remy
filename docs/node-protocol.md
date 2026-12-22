@@ -47,6 +47,7 @@ A device that is signed in to a home adds another device to it. The device being
 | brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply.partial {id, text}`, `reply {id, text, state, ms, quiet?, marks?}`, `ended {id}`, `run.stopped {id}` |
 
 - `image` is a base64 PNG with no `data:` prefix.
+- `github.*` messages, offered to the owner's Mac while the Remy GitHub App is on, are in [github-app.md](github-app.md).
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
