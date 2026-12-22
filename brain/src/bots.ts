@@ -74,8 +74,8 @@ export class Bots {
   private jobs = new Map<string, Job>();
   private wiped = false;
 
-  /** `ended` hears of each run that finished, failed, or was cut short by something other than him. */
-  constructor(private sql: Sql, private ended: (bot: Bot | undefined, run: BotRun, cut?: string) => void = () => {}) {
+  /** `moved`: whether the core runs these bots' schedules now. They stay here for when it's switched off. `ended` hears of each run that finished, failed, or was cut short by something other than him. */
+  constructor(private sql: Sql, private moved: () => boolean = () => false, private ended: (bot: Bot | undefined, run: BotRun, cut?: string) => void = () => {}) {
     sql.exec("CREATE TABLE IF NOT EXISTS bot_work (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
     const row = sql.exec("SELECT data FROM bot_work WHERE id=1").toArray()[0];
     this.state = row ? JSON.parse(String(row.data)) : {
@@ -126,6 +126,7 @@ export class Bots {
    * time is due all day, but only on a visit to Bots; `scheduled` asks for the timed ones the alarm may start.
    */
   due(now: number, zone: string, scheduled = false): Bot[] {
+    if (this.moved()) return [];
     const today = localDay(now, zone);
     return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
       && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now
@@ -137,6 +138,7 @@ export class Bots {
    * tomorrow's. A bot whose run waits for approval has none until someone approves or stops it.
    */
   nextDue(now: number, zone: string): number | undefined {
+    if (this.moved()) return undefined;
     const today = localDay(now, zone);
     let next: number | undefined;
     for (const bot of this.state.bots) {
@@ -147,6 +149,17 @@ export class Bots {
     }
     return next;
   }
+
+  /** The core ran what `bot` had to do on `day`, so it isn't due here again that day. Answers with the last day it ran. */
+  ran(bot: string, day: string): string {
+    const last = this.state.visits[bot];
+    if (last === undefined || last < day) this.state.visits[bot] = day;
+    this.save();
+    return this.state.visits[bot];
+  }
+
+  /** The day each daily bot last started by itself. */
+  get visits(): Readonly<Record<string, string>> { return this.state.visits; }
 
   wipe() {
     this.wiped = true;
