@@ -33,7 +33,8 @@ export function useContactReads(wanted: boolean) {
 
 export function ContactSearch({ query, heading = "Contacts", openContacts, fallback }: { query: string; heading?: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
   const { people } = useDirectory()
-  useContactReads(query.trim() !== "")
+  const { features } = useRemyState()
+  useContactReads(features.includes("core.v1") && query.trim() !== "")
   const matches = useMemo(() => query.trim() ? findContacts(people, query) : [], [people, query])
   if (!query.trim()) return null
   if (!openContacts || !matches.length) return fallback ?? null

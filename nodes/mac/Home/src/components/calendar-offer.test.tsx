@@ -16,7 +16,7 @@ delete (Element.prototype as Partial<Element>).animate
 const gmail = { slug: "gmail", name: "Gmail", status: "connected" }
 const roots: (() => void)[] = []
 
-function open(node: ReactNode, apps: object[]) {
+function open(node: ReactNode, apps: object[], types = ["core.v1"]) {
   const sent: Outbound[] = []
   let receive: (m: Inbound) => void = () => {}
   const client = new RemyClient({ subscribe(l) { receive = l; return () => {} }, send: m => sent.push(m) })
@@ -25,6 +25,7 @@ function open(node: ReactNode, apps: object[]) {
   client.start()
   push({ type: "connection", state: "online" })
   push({ type: "settings", settings: { account_key: "home-one" } })
+  push({ type: "features", types })
   act(() => root.render(<RemyProvider client={client}><TooltipProvider>{node}</TooltipProvider></RemyProvider>))
   push({ type: "apps", id: sent.filter(m => m.type === "apps.list").at(-1)!.id, apps })
   const close = () => { act(() => root.unmount()); client.dispose(); document.body.replaceChildren() }
@@ -46,6 +47,10 @@ it("offers the calendar on Home after Gmail alone, until he dismisses it, and no
   expect(home.button("Connect Google Calendar")).toBeUndefined()
   roots.pop()!()
   expect(open(<CalendarOffer home />, [gmail]).button("Connect Google Calendar")).toBeUndefined()
+})
+
+it("offers nothing in today's app", () => {
+  expect(open(<CalendarOffer home />, [gmail], []).button("Connect Google Calendar")).toBeUndefined()
 })
 
 it("offers it on Calendar only while there's no calendar at all", () => {

@@ -41,7 +41,7 @@ function Tile({ app, onConnect, onAdd, disabled }: { app: CatalogApp; onConnect:
 
 export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; onOpenChange: (open: boolean) => void; personal?: PersonalApp }) {
   const client = useClient()
-  const { catalog, connection, errors, apps: inventory, connectingApps, loaded } = useRemyState()
+  const { catalog, connection, errors, apps: inventory, connectingApps, loaded, features } = useRemyState()
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState("")
   const more = useRef<HTMLDivElement>(null)
@@ -95,7 +95,7 @@ export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; on
               const phase = connectingApps[a.slug]?.phase
               return <div key={a.slug}>
                 <Tile app={{ ...a, status: phase && phase !== "reading" && !connectingApps[a.slug]?.add ? undefined : status }} disabled={connection !== "online" || phase === "opening" || phase === "browser"} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}
-                  onAdd={a.slug === "gmail" || a.slug === "googlecalendar" ? () => client.connectApp(a.slug, true) : undefined} />
+                  onAdd={features.includes("core.v1") && (a.slug === "gmail" || a.slug === "googlecalendar") ? () => client.connectApp(a.slug, true) : undefined} />
                 <InlineError message={errors[`connect-${a.slug}`]} onDismiss={() => client.clearError(`connect-${a.slug}`)} />
               </div>
             })}

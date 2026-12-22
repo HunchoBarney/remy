@@ -8,7 +8,7 @@ import type { MailAccount, MailChange, MailLabel, MailRow } from "@/lib/mail"
 import { showMailFolders, useMailFolders } from "@/lib/mail-folders"
 import { FOLDERS, labelColor, leaf, mailboxColor, SORTED } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { change, dragging, moveTo, toInbox } from "./actions"
 import { useDesk, useMail } from "./use-mail"
 
@@ -96,6 +96,7 @@ let more = false
 export function MailSide({ kept }: { kept?: boolean }) {
   const desk = useDesk()
   const client = useClient()
+  const another = useRemyState().features.includes("core.v1")
   const shows = useMailFolders()
   const on = useMail((state) => state.on)
   const accounts = useMail((state) => state.accounts)
@@ -150,7 +151,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
       {open && (
         <>
           {[starred, ...bins].map(folder)}
-          <Place quiet active={false} label="Add another account" icon={<Plus aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => client.connectApp("gmail", true)} />
+          {another && <Place quiet active={false} label="Add another account" icon={<Plus aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} onOpen={() => client.connectApp("gmail", true)} />}
           {sorting.some(({ id }) => id !== "reply") && (
             <section aria-label="Sorted by Remy">
               <Heading><RemyMark size={13} blink={false} />Remy</Heading>

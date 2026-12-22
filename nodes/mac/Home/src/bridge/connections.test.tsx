@@ -146,6 +146,7 @@ describe("from sign-in to first read", () => {
     [{ slug: "gmail", result: "failed" }, "Couldn’t sign in to Gmail. Nothing changed."],
   ])("adds another account while the first stays Connected, and says when nothing was added: $result", (signin, said) => {
     const { client, push, list, last } = harness(<AppBrowser open onOpenChange={() => {}} />)
+    push({ type: "features", types: ["core.v1"] })
     list([{ ...gmail, accounts: [personal] }])
     act(() => client.browse("", ""))
     push({ type: "apps.catalog", id: last("apps.catalog").id, apps: [{ ...gmail, status: undefined, auth: "managed" }], total: 1 })
@@ -159,6 +160,18 @@ describe("from sign-in to first read", () => {
     expect(client.state.connectingApps.gmail).toBeUndefined()
     expect(add().disabled).toBe(false)
     expect(toast.getToasts()).toContainEqual(expect.objectContaining({ title: said }))
+  })
+
+  it("offers no other account in today's app, and says nothing when a sign-in there fails", () => {
+    const { client, push, list, last } = harness(<AppBrowser open onOpenChange={() => {}} />)
+    const said = toast.getToasts().length
+    list([{ ...gmail, accounts: [personal] }])
+    act(() => client.browse("", ""))
+    push({ type: "apps.catalog", id: last("apps.catalog").id, apps: [{ ...gmail, status: undefined, auth: "managed" }], total: 1 })
+    expect(document.body.textContent).toContain("Connected")
+    expect([...document.querySelectorAll("button")].map(button => button.textContent)).not.toContain("Add another account")
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal] }], signin: { slug: "gmail", result: "failed" } })
+    expect(toast.getToasts()).toHaveLength(said)
   })
 
   it.each([gmail, calendar])("refreshes $slug without scan.connect and ignores the old page", app => {

@@ -8,10 +8,10 @@ const NOTICE = "calendar-offer"
 /** Connects Google Calendar where it's missing. On the Calendar screen it stays while there's no calendar at all, the Mac's included; on Home it follows Gmail, until he dismisses it. */
 export function CalendarOffer({ home }: { home?: boolean }) {
   const client = useClient()
-  const { apps, loaded, stale, connection, connectingApps, errors, calendar, calendarGrid, hiddenNotices } = useRemyState()
+  const { apps, loaded, stale, connection, connectingApps, errors, calendar, calendarGrid, hiddenNotices, features } = useRemyState()
   const read = calendarGrid ?? calendar
   const calendars = read?.loading && !read.calendars.length ? undefined : read?.calendars
-  if (connection !== "online" || !loaded.apps || stale.apps !== undefined || apps.some((a) => a.slug === "googlecalendar" || a.slug === "outlook")) return null
+  if (!features.includes("core.v1") || connection !== "online" || !loaded.apps || stale.apps !== undefined || apps.some((a) => a.slug === "googlecalendar" || a.slug === "outlook")) return null
   if (home
     ? hiddenNotices.includes(NOTICE) || !apps.some((a) => a.slug === "gmail" && a.status === "connected")
     : !calendars || calendars.some((c) => c.source !== "remy")) return null

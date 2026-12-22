@@ -625,6 +625,7 @@ export class RemyClient {
   }
 
   private signInEnded({ slug, result, account }: SignIn) {
+    if (!this.state.features.includes("core.v1")) return
     this.attempt(slug)
     toast(result === "repeat" ? `${account} is already connected. Nothing changed.` : `Couldn’t sign in to ${slug === "gmail" ? "Gmail" : "Google Calendar"}. Nothing changed.`)
   }

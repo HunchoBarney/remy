@@ -62,6 +62,7 @@ it("finds someone only met in his calendar from ⌘K, without People having been
   client.start()
   const push = (message: Inbound) => act(() => receive(message))
   push({ type: "connection", state: "online" })
+  push({ type: "features", types: ["core.v1"] })
   push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "googlecalendar", name: "Google Calendar", status: "connected" }] })
   const el = document.body.appendChild(document.createElement("div"))
   const root = createRoot(el)
