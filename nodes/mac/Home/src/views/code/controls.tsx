@@ -1,6 +1,6 @@
 import { useState } from "react"
-import { Check, ChevronDown, CircleAlert, Folder, FolderOpen, FolderPlus, PanelLeft, RefreshCw, Shield, SquarePen, Terminal, Trash2 } from "lucide-react"
-import type { CodeFolder, CodeSnapshot, CodeThread, EngineState, Permission } from "@/bridge/code"
+import { Check, ChevronDown, CircleAlert, Eye, Folder, FolderOpen, FolderPlus, PanelLeft, RefreshCw, Shield, SquarePen, Terminal, Trash2 } from "lucide-react"
+import { onlyRead, type CodeFolder, type CodeSnapshot, type CodeThread, type EngineState, type Permission } from "@/bridge/code"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -23,11 +23,12 @@ const permissions: Record<Permission, [string, string]> = {
   auto: ["Full auto", "Unavailable · isolation not verified"],
 }
 
-export function Status({ status, compact }: { status: CodeThread["status"]; compact?: boolean }) {
+export function Status({ status, compact, onlyRead }: { status: CodeThread["status"]; compact?: boolean; onlyRead?: boolean }) {
   const error = status === "failed" || status === "interrupted"
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-small text-muted-foreground" title={statuses[status]}>
       {error ? <CircleAlert className="size-3.5 text-destructive" /> :
+        onlyRead ? <Eye className="size-3.5" /> :
         <StatusDot color={status === "waiting" ? "yellow" : status === "completed" ? "green" : "indigo"} />}
       <span className={compact ? "sr-only" : undefined}>{statuses[status]}</span>
     </span>
@@ -59,7 +60,7 @@ export function Projects({ state, folder, thread, select, choose, choosing }: {
               aria-current={thread?.id === t.id ? "page" : undefined} title={t.title} aria-label={`${t.title}, ${statuses[t.status]}`}
               className={cn("my-0.5 h-10 w-full justify-start gap-2 px-2 text-small font-normal",
                 thread?.id === t.id && "nav-pill bg-accent font-medium")}>
-              <Status compact status={t.status} />
+              <Status compact status={t.status} onlyRead={onlyRead(t, state)} />
               <span className="truncate">{t.title}</span>
             </Button>
           ))}
@@ -146,7 +147,8 @@ export function Permissions({ folder, modes, disabled, change }: {
             disabled={disabled || mode === "auto" || !modes.includes(mode)}
             onClick={() => { setOpen(false); if (folder.mode !== mode) change(mode) }}>
             <span>{permissions[mode][0]}
-              <span className="mt-0.5 block font-normal text-muted-foreground">{permissions[mode][1]}</span>
+              <span className="mt-0.5 block font-normal text-muted-foreground">
+                {mode === "edit" && !modes.includes(mode) ? "Not available yet. For now Codex can read your project and answer." : permissions[mode][1]}</span>
             </span>
             {folder.mode === mode && <Check />}
           </Button>

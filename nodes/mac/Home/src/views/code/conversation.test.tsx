@@ -100,3 +100,12 @@ it("doesn't redraw this task when another one streams", async () => {
   await act(async () => v.change({ steps: messages(0, 3) }))
   expect(drawn).toHaveBeenCalled()
 })
+
+it("says at the end of a read-only task that it couldn't change anything", async () => {
+  mount({ mode: "ask", status: "running" })
+  expect(v.text()).not.toContain("could only read")
+  act(() => v.change({ status: "completed" }))
+  expect(v.text()).toContain("Codex could only read in this task, so it changed no files.")
+  act(() => v.change({ mode: "edit" }))
+  expect(v.text()).not.toContain("could only read")
+})

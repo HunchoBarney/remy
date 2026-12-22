@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, FileDiff, Folder, FolderPlus, GitBranch, Paperclip, RefreshCw, ShieldQuestion, Square, SquarePen, SquareTerminal, Terminal, X } from "lucide-react"
-import type { CodeClient, CodeCommand, CodeThread } from "@/bridge/code"
+import { onlyRead, type CodeClient, type CodeCommand, type CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Engine, Forget, Permissions, Projects, Status } from "./controls"
 import "./workspace.css"
@@ -11,7 +11,7 @@ type Draft = { text: string; selection: string; attached: boolean }
 const empty: Draft = { text: "", selection: "", attached: false }
 const active = (t: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(t.status)
 
-function Transcript({ thread }: { thread?: CodeThread }) {
+function Transcript({ thread, onlyRead }: { thread?: CodeThread; onlyRead: boolean }) {
   const log = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const [below, setBelow] = useState(false)
@@ -56,6 +56,7 @@ function Transcript({ thread }: { thread?: CodeThread }) {
             </div>
           )
         })}
+        {onlyRead && <p className="my-3 text-small text-muted-foreground">Codex could only read this project, so it changed no files. Code can’t make changes yet.</p>}
         {thread?.error && <p role="alert" className="wrap-anywhere text-destructive">{thread.error}</p>}
       </div>
       {below && <Button variant="pill" className="absolute right-2 bottom-1" onClick={latest}><ArrowDown /> Latest</Button>}
@@ -268,7 +269,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               <span className="flex min-w-0 max-w-full items-center gap-1.5" title={thread?.branch || folder.branch}>
                 <GitBranch className="size-4 shrink-0" /><span className="truncate">{thread?.branch || folder.branch || "No branch"}</span>
               </span>
-              {thread && <span role="status"><Status status={thread.status} /></span>}
+              {thread && <span role="status"><Status status={thread.status} onlyRead={onlyRead(thread, state)} /></span>}
               {thread && !running && <Forget key={thread.id} title={thread.title} disabled={sending || state.offline === true}
                 forget={() => void run({ type: "forget", threadId: thread.id })} />}
               {client.openInClaude && thread && !running &&
@@ -281,7 +282,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
                 </span>}
             </div>
           )}
-          <Transcript key={key} thread={thread} />
+          <Transcript key={key} thread={thread} onlyRead={!!thread && onlyRead(thread, state)} />
           {state.offline && (state.revision < 0 && client.connected?.() === false
             ? <p role="status">Code isn’t connected on this Mac.</p>
             : <div className="flex items-center gap-2" role="status">Offline

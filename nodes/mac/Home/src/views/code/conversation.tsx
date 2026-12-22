@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { ArrowDown, ChevronRight, CircleAlert, CircleStop, Clock3, RefreshCw, Terminal } from "lucide-react"
+import { ArrowDown, ChevronRight, CircleAlert, CircleStop, Clock3, Eye, RefreshCw, Terminal } from "lucide-react"
 import type { CodeClient, CodeStep, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -16,6 +16,7 @@ export function TaskStatus({ state, compact }: { state: TaskState; compact?: boo
       {tone === "failed" ? <CircleAlert className="size-3.5 shrink-0 text-destructive" /> :
         tone === "stopped" ? <CircleStop className="size-3.5 shrink-0" /> :
         tone === "queued" ? <Clock3 className="size-3.5 shrink-0" /> :
+        tone === "read" ? <Eye className="size-3.5 shrink-0" /> :
         <StatusDot color={tone === "needsYou" ? "yellow" : tone === "done" ? "green" : "indigo"} />}
       <span className={compact ? "sr-only" : "truncate"}>{label}{why && ` · ${why}`}</span>
     </span>
@@ -207,6 +208,8 @@ export function Conversation({ client, threadId, openThread }: {
         {!!thread.setup?.length && (active || thread.setup.some(s => s.status === "failed")) && <Preparing setup={thread.setup} />}
         {openThread && <Children client={client} threadId={threadId} openThread={openThread} />}
         {thread.status === "running" && <TextShimmer className="text-small">Working…</TextShimmer>}
+        {taskState(thread).tone === "read" && <p className="my-3 text-small text-muted-foreground">
+          Codex could only read in this task, so it changed no files.{!thread.parentId && " To have it make changes, start a new task and choose Edit & run local checks."}</p>}
         {thread.error && <p role="alert" className="wrap-anywhere text-destructive">{thread.error}</p>}
         {error && <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-destructive">
           <span className="wrap-anywhere">{error}</span>

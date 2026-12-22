@@ -106,6 +106,9 @@ export type CodeSnapshot = {
   github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string }
   open?: { threadId?: string; draft?: string; nonce: number }
 }
+/** Whether a task finished in a sandbox that let Codex read and nothing more, so it can't have changed a file. */
+export const onlyRead = (thread: CodeThread, state: Pick<CodeSnapshot, "harness" | "modes">) =>
+  thread.status === "completed" && !thread.diff && (state.harness ? thread.mode === "ask" : state.modes.length > 0 && !state.modes.includes("edit"))
 export type CodeCommand =
   | { type: "chooseFolder" }
   | { type: "mode"; folderId: string; mode: Permission }
