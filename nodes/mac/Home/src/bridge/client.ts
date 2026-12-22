@@ -3,6 +3,7 @@ import { clock } from "@/lib/clock"
 import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { MailLoader } from "./mail-loader"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { SourceCheck, TaughtSender } from "./types"
@@ -236,6 +237,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
+  readonly mail = new MailLoader((message) => this.bridge.send(message))
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   state: RemyState = initial
   private listeners = new Set<() => void>()
@@ -422,6 +424,7 @@ export class RemyClient {
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear()
+    this.mail.clear()
     this.phone.clear()
     this.mailboxes.clear()
     this.lost.clear()
@@ -908,6 +911,7 @@ export class RemyClient {
     this.cancelSignIns()
     clearTimeout(this.connectTimer)
     this.contacts.clear()
+    this.mail.clear()
     this.phone.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
@@ -920,6 +924,7 @@ export class RemyClient {
 
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
+    if (patch.connection || patch.features || patch.apps || patch.settings) this.mail.sync(this.state)
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
       this.saveTimer = undefined
@@ -1491,6 +1496,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if (this.mail.receive(message)) return
     if (this.phone.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     if (message.type === "feed" && message.checks?.some(check => check.status === "ok" && this.lost.has(check.key ?? "")) && ![...this.pending.values()].includes("load-apps")) this.loadApps()
@@ -1542,7 +1548,11 @@ export class RemyClient {
       this.forgetSaved()
     }
     if (message.type === "apps" && !listed(message)) {
-      if (message.removed) this.retireMail(this.state.apps, undefined, message.removed)
+      const removed = message.removed
+      if (removed) {
+        this.retireMail(this.state.apps, undefined, removed)
+        this.mail.removed(removed.slug, [...this.mailboxes].find(([, box]) => box.slug === removed.slug && box.mailKey === removed.mailKey)?.[0])
+      }
       return
     }
     if (message.type === "apps" && !this.verifyRemoval(message)) return
