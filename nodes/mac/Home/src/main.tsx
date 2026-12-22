@@ -7,30 +7,34 @@ import { Toaster } from "@/components/ui/sonner"
 import { RemyClient } from "@/bridge/client"
 import { codeClient } from "@/bridge/code"
 import { isNative, nativeBridge } from "@/bridge/native"
+import type { Bridge } from "@/bridge/types"
 import { RemyProvider } from "@/state"
-import { Shell } from "@/shell"
+import { ChosenShell } from "@/next/chosen"
 import { useClientFor } from "@/lib/use-client-for"
 import "./index.css"
 
-function NativeApp() {
-  const client = useClientFor(() => new RemyClient(nativeBridge()), [])
+/** Made once, outside React: the Mac's messages reach only the last one made. */
+const bridge = isNative() ? nativeBridge() : null
+
+function NativeApp({ bridge }: { bridge: Bridge }) {
+  const client = useClientFor(() => new RemyClient(bridge), [])
   useLayoutEffect(() => codeClient.bindHome(client), [client])
   return (
     <RemyProvider client={client}>
       <MotionConfig reducedMotion="user">
-        <div className="h-dvh"><Shell native /></div>
+        <div className="h-dvh"><ChosenShell bridge={bridge} native /></div>
       </MotionConfig>
     </RemyProvider>
   )
 }
 
-const PreviewApp = isNative() ? null : lazy(() => import("./preview-app"))
+const PreviewApp = bridge ? null : lazy(() => import("./preview-app"))
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider attribute="class" defaultTheme={isNative() ? "system" : "light"} enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={500}>
-        {PreviewApp ? <Suspense><PreviewApp /></Suspense> : <NativeApp />}
+        {PreviewApp ? <Suspense><PreviewApp /></Suspense> : <NativeApp bridge={bridge!} />}
         <Toaster position="bottom-center" closeButton={false} />
       </TooltipProvider>
     </ThemeProvider>

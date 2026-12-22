@@ -209,6 +209,52 @@ test("a model call that fails is tried again, and a limit ends the run in plain 
   assert.deepEqual([it.object("thread", over).state, it.list("run", { thread: over })[0].reason], ["failed", "You've reached today's limit. It resets at midnight UTC."]);
 });
 
+test("work past the model's limits waits and says so, also to a window that opens later, and all of it finishes", async (t) => {
+  let running = 0, most = 0;
+  const release: (() => void)[] = [];
+  const it = lab(t, async () => {
+    if (running >= 2) return Response.json({ error: { code: "too_many_in_flight", message: "no" } }, { status: 429, headers: { "retry-after": "5", "x-remy-places": "2", "x-remy-per-minute": "1000" } });
+    most = Math.max(most, ++running);
+    await new Promise<void>((resolve) => release.push(resolve));
+    running--;
+    return say("Done.");
+  });
+  const window = await it.open();
+  const threads = await Promise.all(Array.from({ length: 5 }, async (_, i) => (await it.change({ op: "thread.create", text: `Job ${i}` })).made));
+  const waiting = (ws: typeof window) => new Set(ws.sent.filter((message) => message.type === "core.live" && message.step === "Waiting for its turn").map((message) => message.log));
+  await it.until(() => waiting(window).size === 3, "three to say they wait");
+  const later = await it.open();
+  await it.home.webSocketMessage(later, JSON.stringify({ type: "core.get", id: "open", query: { op: "open" } }));
+  assert.deepEqual(waiting(later), waiting(window));
+  assert.equal(it.asks.length, 5, "a call that waits isn't sent again and again");
+  for (let i = 0; i < 5; i++) { await it.until(() => release.length > i, "the next call"); release[i](); }
+  for (const thread of threads) await it.ended(thread);
+  assert.deepEqual([threads.map((thread) => it.object("thread", thread).state), most, it.asks.length], [threads.map(() => "done"), 2, 8]);
+});
+
+test("what he asked for goes before what a schedule started", async (t) => {
+  const release: (() => void)[] = [];
+  const it = lab(t, async () => {
+    await new Promise<void>((resolve) => release.push(resolve));
+    return Response.json({ id: "r", object: "response", status: "completed", output: [say("Done.")], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: { "x-remy-places": "1", "x-remy-per-minute": "1000" } });
+  });
+  await it.open();
+  const start = async (text: string) => (await it.change({ op: "thread.create", text })).made;
+  const first = await start("First");
+  await it.until(() => release.length === 1);
+  release[0]();
+  await it.ended(first);
+  const second = await start("Second");
+  await it.until(() => release.length === 2);
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Diary", instructions: "Write my diary", tools: [], schedule: { minute: (new Date().getUTCHours() * 60 + 720) % 1440, time_zone: "UTC" } } })).made;
+  it.home.core().change((work: any) => it.home.core().agents.scheduled(work, it.object("agent", bot)));
+  const third = await start("Third");
+  await it.until(() => [...it.home.lines.values()][0].waiting.length === 2, "both to wait");
+  for (let i = 1; i < 4; i++) { await it.until(() => release.length > i, "the next call"); release[i](); }
+  for (const thread of [second, third, `thr_${bot}`]) await it.ended(thread);
+  assert.deepEqual(it.asks.slice(1).map((ask) => /Second|Third|scheduled/.exec(ask.all)?.[0]), ["Second", "Third", "scheduled"]);
+});
+
 test("a follow-up sees the conversation, and what he adds to a run that is going reaches it", async (t) => {
   let release: (() => void) | undefined;
   const it = lab(t, async (ask) => {

@@ -218,6 +218,31 @@ it("shows checks and open comments, and turns on fixing", async () => {
   expect(v.text()).toContain("Settled")
 })
 
+it("reads the comments again when the pull request changes or another takes its place, and not otherwise", async () => {
+  mount("PullRequest", { changes: pushed, watching: { autoFix: false }, comments: [], pullRequest: pr({ updatedAt: "2026-12-21T10:00:00Z" }) })
+  const reads = () => v.send.mock.calls.filter(([command]) => command.type === "comments").length
+  expect(reads()).toBe(1)
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z" }) }))
+  expect(reads()).toBe(2)
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z", url: "https://github.com/example/store/pull/129" }) }))
+  expect(reads()).toBe(3)
+  await act(async () => v.change({ comments: [], pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z", url: "https://github.com/example/store/pull/129" }) }))
+  expect(reads()).toBe(3)
+})
+
+it("reads the comments once more when a reply arrives while they are being read", async () => {
+  mount("PullRequest", { changes: pushed, watching: { autoFix: false }, comments: [], pullRequest: pr({ updatedAt: "2026-12-21T10:00:00Z" }) })
+  const reads = () => v.send.mock.calls.filter(([command]) => command.type === "comments").length
+  const slow = held()
+  v.on("comments", () => slow.promise)
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z" }) }))
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:06:00Z" }) }))
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:07:00Z" }) }))
+  expect(reads()).toBe(2)
+  await act(async () => slow.resolve())
+  expect(reads()).toBe(3)
+})
+
 it("merges after one confirm that names the pull request and its commit", async () => {
   mount("NextStepBar", { changes: pushed, pullRequest: pr() })
   await v.click("Merge")
