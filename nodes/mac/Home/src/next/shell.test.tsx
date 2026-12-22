@@ -149,6 +149,21 @@ it("drops a chat from the panel once it is a bot's", async () => {
   expect(panel.textContent).not.toContain(first.title)
 }, 30_000)
 
+it("brings back the words of a new chat when the panel is opened again", async () => {
+  const { el, pass, press, button, route } = await open()
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  const beside = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await act(async () => { button("New chat", el.querySelector('aside[aria-label="Remy"]')!).click() })
+  await type(beside(), "am I free on Friday?")
+  await press("j")
+  await pass(500)
+  await press("j")
+  await pass(500)
+  expect(beside().value).toBe("am I free on Friday?")
+}, 30_000)
+
 it("keeps his words when sending fails", async () => {
   const { el, source, route, errors, pass } = await open()
   source.failing = true

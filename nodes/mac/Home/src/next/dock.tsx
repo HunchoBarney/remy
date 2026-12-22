@@ -57,7 +57,7 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
   const key = about ? about.kind + ":" + about.id : "area:" + place.area
   // The chat it opened on stays, so another one getting a message doesn't swap it under him. Null is a new one.
   const latest = latestChat(work)?.id
-  const [chat, setChat] = useState<string | null | undefined>(latest)
+  const [chat, setChat] = useState<string | null | undefined>(() => (typed(client, "dock:" + key) ? null : latest))
   // Words he typed before there was one to show stay in front of him.
   if (chat === undefined && latest) setChat(typed(client, "dock:" + key) ? null : latest)
   const thread = chat ?? undefined
