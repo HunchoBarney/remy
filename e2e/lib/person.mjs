@@ -17,6 +17,7 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
     return page
   }
   let page = attach(await context.newPage())
+  rig.onQuit(() => page.close())
   await page.goto(rig.url)
   let count = 0
   /** With the shared core on, Home opens as the new app, once it hears so from the Brain. */

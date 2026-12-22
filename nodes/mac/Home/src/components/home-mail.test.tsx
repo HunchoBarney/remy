@@ -29,6 +29,13 @@ it("puts what matters first and says what the rest is, with nothing left out", (
   expect(text).toContain("4 promotions")
 })
 
+it("lists older mail that matters above newer mail that doesn't, and says when the inbox holds more", () => {
+  const mail = [...Array.from({ length: 10 }, (_, i) => row(String(i + 1), "Shop", "promotion", { unread: true })), row("20", "Mom")]
+  expect(show({ mail }).names[0]).toBe("20")
+  expect(show({ mail }).text).toContain("10 unread")
+  expect(show({ mail, mailMore: true }).text).toContain("10+ unread")
+})
+
 it("doesn't repeat what Needs you already shows", () => {
   const need: FeedItem = { id: "1", app: "gmail", kind: "reply", title: "About 1", at: 999, reply_expected: true }
   expect(show({ feed: [need], mail: [row("1", "Mom"), row("2", "Dana")] }).names).toEqual(["2"])
