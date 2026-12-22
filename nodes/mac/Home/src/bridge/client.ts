@@ -475,6 +475,12 @@ export class RemyClient {
     }, CONNECT_MS)
   }
 
+  /** Try again while Remy's servers are out of reach: the Mac connects now and starts its waits over. */
+  reconnect() {
+    this.set({ retryAt: Date.now() })
+    this.send({ type: "reconnect" })
+  }
+
   /** Asks for a fresh code to add a device with; the answer replaces the last one. */
   linkDevice() {
     if (this.state.connection !== "online" || !this.state.features.includes("devices.link")) return
@@ -662,7 +668,11 @@ export class RemyClient {
     const hidden = before.hiddenNotices.filter(k => !/^[a-f0-9]{64}$/.test(k) || stopped.has(k))
     if (hidden.length !== before.hiddenNotices.length) this.keepHidden(hidden)
     this.clearError("load-apps")
-    this.set({ apps, loaded: { ...this.state.loaded, apps: true } })
+    const swapped = (slug: string) => {
+      const [was, now] = [before.apps, apps].map(list => active(list.find(a => a.slug === slug)).join())
+      return was !== "" && was !== now
+    }
+    this.set({ apps, checks: this.state.checks.filter(c => c.key || c.status !== "ok" || !swapped(c.slug)), loaded: { ...this.state.loaded, apps: true } })
     if (!refresh || this.state.connection !== "online") return
     this.refreshFeed(true)
     this.refreshSuggestions()
@@ -1606,7 +1616,8 @@ export class RemyClient {
         const first = target === "load-history"
         const page = message.turns.filter((turn) => !this.deletedTurns.has(turn.id))
         const known = new Set(page.map((turn) => turn.id))
-        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || this.historyUpdates?.has(turn.id)))
+        const oldest = message.more && page.length ? Math.min(...page.map((turn) => turn.at)) : -Infinity
+        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || (this.historyUpdates?.has(turn.id) && turn.at >= oldest)))
         if (first) this.historyUpdates = undefined
         const turns = first || rest.some((turn) => turn.conversation.startsWith("mac-local-")) ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
@@ -1614,10 +1625,15 @@ export class RemyClient {
       case "turn": {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
-        const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
+        const known = s.turns.some((turn) => turn.id === message.turn.id)
+        // An answer missed while offline can be older than what's here. A turn kept only on this Mac has the Mac's own clock.
+        const kept = (turn: Turn) => turn.conversation === "mac" || turn.conversation.startsWith("mac-local-")
+        const newer = kept(message.turn) ? -1 : s.turns.findIndex((turn) => !kept(turn) && turn.at > message.turn.at)
+        if (!known && s.moreHistory && newer >= 0 && !s.turns.slice(0, newer).some((turn) => !kept(turn))) return
+        const place = newer < 0 ? s.turns.length : newer
         const said = message.turn.markdown ?? message.turn.text
         const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
-        return this.set({ turns: [...rest, message.turn], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
+        return this.set({ turns: known ? s.turns.map((turn) => turn.id === message.turn.id ? message.turn : turn) : [...s.turns.slice(0, place), message.turn, ...s.turns.slice(place)], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false
@@ -1905,7 +1921,7 @@ export class RemyClient {
         const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
           : message.updates_for === this.updateInventory || !message.updates
         const allowed = current && !message.updates_discarded && !this.updatesBlocked && s.connection === "online"
-        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed)
+        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed || message.accepted)
         const updates = allowed && !receiptOnly ? list(message.updates, []) : s.updates
         if (!message.items && message.updates) {
           if (!allowed) return
@@ -1928,7 +1944,7 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
-        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
+        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => item.id !== message.accepted && this.contacts.mailVisible(item.id)))
         const mail = message.mail ? message.mail.filter(row => this.contacts.mailVisible(row.id)) : s.mail
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {

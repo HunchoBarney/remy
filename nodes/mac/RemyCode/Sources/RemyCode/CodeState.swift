@@ -44,6 +44,10 @@ public struct CodeThread: Encodable, Sendable {
         public enum Kind: String, Encodable, Sendable { case user, assistant, tool, notice }
         public let kind: Kind
         public internal(set) var text: String
+        /// The helper's message this text belongs to. The page doesn't need it.
+        var item: String?
+
+        private enum CodingKeys: CodingKey { case kind, text }
     }
 
     public struct Approval: Encodable, Sendable {
@@ -94,7 +98,8 @@ public struct CodeThread: Encodable, Sendable {
         switch event {
         case .thread:
             if status == .starting { status = .running }
-        case .delta(let text): append(.assistant, text, continuing: true)
+        case .delta(let text, let item): say(text, item: item)
+        case .correction(let item, let text): correct(item, text)
         case .step(let text): append(.tool, text)
         case .output(let text): append(.tool, text, continuing: true)
         case .approval(let request):
@@ -120,15 +125,37 @@ public struct CodeThread: Encodable, Sendable {
         }
     }
 
+    /// Adds to the message this text belongs to, even when something came after it.
+    private mutating func say(_ text: String, item: String?) {
+        guard let item else { return append(.assistant, text, continuing: true) }
+        if let i = steps.lastIndex(where: { $0.item == item }) {
+            steps[i].text.append(text)
+            shorten(i)
+        } else {
+            append(.assistant, text)
+            steps[steps.count - 1].item = item
+        }
+    }
+
+    private mutating func correct(_ item: String, _ text: String) {
+        guard let i = steps.lastIndex(where: { $0.item == item }) else { return }
+        guard !text.isEmpty else { return _ = steps.remove(at: i) }
+        steps[i].text = text
+        shorten(i)
+    }
+
+    private mutating func shorten(_ i: Int) {
+        guard steps[i].text.utf8.count > 32_768 else { return }
+        steps[i].text = "…" + String(decoding: steps[i].text.utf8.suffix(24_576), as: UTF8.self)
+    }
+
     mutating func append(_ kind: Step.Kind, _ text: String, continuing: Bool = false) {
         if continuing, steps.last?.kind == kind {
             steps[steps.count - 1].text.append(text)
         } else {
             steps.append(.init(kind: kind, text: text))
         }
-        if let last = steps.last, last.text.utf8.count > 32_768 {
-            steps[steps.count - 1].text = "…" + String(decoding: last.text.utf8.suffix(24_576), as: UTF8.self)
-        }
+        shorten(steps.count - 1)
         if steps.count > 100 { steps.removeFirst() }
     }
 }

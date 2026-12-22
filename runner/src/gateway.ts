@@ -12,8 +12,8 @@ export interface Grant { repo: string; branch: string; access: "read" | "write";
 export interface GatewayOptions {
   /** What the runner shows to use Git here. The runs in its sandbox don't have it. */
   key: string;
-  /** Asks the broker, which knows what the Brain started. Undefined for a run it doesn't know. */
-  grant: (runId: string) => Promise<Grant | undefined>;
+  /** Asks the Brain, which knows what it started, or says why not. `refused` when GitHub turned the last token down. */
+  grant: (runId: string, refused: boolean) => Promise<Grant | string>;
   /** Where the repositories are: `https://github.com`. */
   git: string;
   /** Hosts a sandbox may open a connection to. `*.` in front covers every name below it. */
@@ -49,6 +49,8 @@ export class Gateway {
   readonly server: Server;
   private readonly options: GatewayOptions;
   private readonly grants = new Map<string, Grant>();
+  /** Runs whose token GitHub turned down where the request could not be sent again. */
+  private readonly turnedDown = new Set<string>();
 
   constructor(options: GatewayOptions) {
     this.options = options;
@@ -90,9 +92,11 @@ export class Gateway {
     if (service !== "git-upload-pack" && service !== "git-receive-pack") return refuse(response, 403, "Not a Git request.");
     const writes = service === "git-receive-pack";
     const grant = await this.grant(runId, writes);
-    if (!grant || grant.repo.toLowerCase() !== repo.toLowerCase() || (writes && grant.access !== "write")) {
-      this.note({ event: "refused", run: runId, repo, service });
-      return refuse(response, 403, "This run has no access to that.");
+    const no = typeof grant === "string" ? grant
+      : grant.repo.toLowerCase() !== repo.toLowerCase() || (writes && grant.access !== "write") ? "This run has no access to that." : undefined;
+    if (typeof grant === "string" || no) {
+      this.note({ event: "refused", run: runId, repo, service, why: no });
+      return refuse(response, 403, no!);
     }
     let head: Buffer | undefined;
     if (action === "git-receive-pack") {
@@ -105,15 +109,22 @@ export class Gateway {
       head = read.head;
     }
     const target = new URL(`${this.options.git}/${grant.repo}.git/${action}${action === "info/refs" ? `?service=${service}` : ""}`);
-    await forward(request, response, target, `Basic ${Buffer.from(`x-access-token:${grant.token}`).toString("base64")}`, head);
+    const basic = ({ token }: Grant) => `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+    // GitHub can end a token early. The first request of every fetch and push finds out, and has no body to send again.
+    await forward(request, response, target, basic(grant), head, async () => {
+      if (action !== "info/refs") this.turnedDown.add(runId);
+      const next = action === "info/refs" ? await this.grant(runId, writes, true) : "";
+      return typeof next === "string" ? undefined : basic(next);
+    });
   }
 
-  /** The run's grant. A push always asks again, so a run the Brain has ended can't write. */
-  private async grant(runId: string, writes: boolean): Promise<Grant | undefined> {
+  /** The run's grant, or why it has none. A push always asks again, so a run the Brain has ended can't write. */
+  private async grant(runId: string, writes: boolean, refused = this.turnedDown.has(runId)): Promise<Grant | string> {
     const known = this.grants.get(runId);
-    if (!writes && known && known.expiresAt - Date.now() > REFRESH_MS) return known;
-    const grant = await this.options.grant(runId);
-    if (grant) this.grants.set(runId, grant);
+    if (!writes && !refused && known && known.expiresAt - Date.now() > REFRESH_MS) return known;
+    const grant = await this.options.grant(runId, refused);
+    this.turnedDown.delete(runId);
+    if (typeof grant !== "string") this.grants.set(runId, grant);
     else this.grants.delete(runId);
     return grant;
   }
@@ -162,12 +173,16 @@ function refuse(response: ServerResponse, status: number, why: string): void {
 
 const PASSED = ["accept", "accept-encoding", "content-type", "content-encoding", "git-protocol", "user-agent", "openai-beta"];
 
-/** Sends the request on with our credential in place of any it came with. Redirects are not followed. */
-async function forward(request: IncomingMessage, response: ServerResponse, url: URL, authorization: string, head?: Buffer): Promise<void> {
+/** Sends the request on with our credential in place of any it came with. Redirects are not followed. `renew` may give another credential for one that was turned down. */
+async function forward(request: IncomingMessage, response: ServerResponse, url: URL, authorization: string, head?: Buffer, renew?: () => Promise<string | undefined>): Promise<void> {
   const headers = Object.fromEntries(PASSED.flatMap((name) => (request.headers[name] === undefined ? [] : [[name, request.headers[name]]])));
   await new Promise<void>((resolve, reject) => {
     const upstream = (url.protocol === "http:" ? httpRequest : httpsRequest)(url, { method: request.method, headers: { ...headers, authorization } }, (answer) => {
       const status = answer.statusCode ?? 502;
+      if (status === 401 && renew) {
+        answer.resume();
+        return void renew().then((next) => (next ? forward(request, response, url, next, head, async () => undefined) : refuse(response, 403, "GitHub turned Remy's access down."))).then(resolve, reject);
+      }
       if (status >= 300 && status < 400) {
         answer.resume();
         refuse(response, 502, "The host moved.");
@@ -182,6 +197,7 @@ async function forward(request: IncomingMessage, response: ServerResponse, url: 
     upstream.setTimeout(10 * 60_000, () => upstream.destroy(new Error("No answer for ten minutes.")));
     upstream.on("error", reject);
     response.on("close", () => { if (!response.writableFinished) upstream.destroy(); });
+    if (request.method === "GET") return void upstream.end();
     if (head) upstream.write(head);
     request.pipe(upstream);
   });

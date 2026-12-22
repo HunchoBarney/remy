@@ -18,6 +18,14 @@ test("the sandbox does a whole job, through a cut network, a killed container an
   t.after(() => box.down());
   const { brain, repo } = box;
 
+  await t.test("its own check says it is safe before anything is signed in, and what is missing after", async () => {
+    assert.match(box.apart, /^ *OK {3}Agents can't reach the sign-ins or get past the gateway\n {2}OK {3}Agents can run commands$/);
+    const said = await box.check().then(() => "all well", (error: { stdout: string }) => error.stdout);
+    assert.match(said, /OK {3}GitHub can be reached\n {2}OK {3}npm can be reached\n {2}OK {3}Connected to Remy\n {2}NO {3}Codex isn't signed in/);
+    assert.doesNotMatch(said, /An agent could reach/);
+    assert.deepEqual(brain.joined.map(({ name, kind }) => [name, kind]), [["His PC", "cloud"]]);
+  });
+
   await t.test("a job", async () => {
     await box.go("a", "fix", { checks });
     assert.deepEqual(await brain.ended("a", 90_000), { state: "done", summary: "Fixed the sum" });
@@ -28,13 +36,17 @@ test("the sandbox does a whole job, through a cut network, a killed container an
     assert.equal(await box.inside("ls -A /data/runner/runs /data/runner/work/trees | grep -v :; true"), "");
   });
 
-  await t.test("the broker is away while the agent works", async () => {
-    await box.go("broker", "crash", { checks });
-    await brain.event("broker", (event) => event.kind === "step");
+  await t.test("the model is away while the agent works, and then the Brain's Git", async () => {
+    await box.go("away", "crash", { checks });
+    await brain.event("away", (event) => event.kind === "step");
+    box.model.refuse = 503;
+    await brain.event("away", (event) => event.data.title === "Waiting to reach the model");
     box.github.down = true;
-    await brain.event("broker", (event) => event.data.title === "Waiting to reach the model");
+    box.model.refuse = 0;
+    await brain.event("away", (event) => event.kind === "commit");
+    await sleep(2_000);
     box.github.down = false;
-    assert.deepEqual(await brain.ended("broker", 90_000), { state: "done", summary: "Recovered" });
+    assert.deepEqual(await brain.ended("away", 90_000), { state: "done", summary: "Recovered" });
   });
 
   await t.test("the gateway loses its network while the agent works", async () => {
@@ -70,13 +82,31 @@ test("the sandbox does a whole job, through a cut network, a killed container an
     assert.deepEqual(await brain.command("run.stop", { runId: "stop" }), { stopped: true, unconfirmed: [] });
     assert.equal(Number(await sleeping()), 0);
   });
+
+  await t.test("a join that was cut short goes on with the same code, and forgetting leaves no secret", async () => {
+    const join = () => box.setup("node", "src/setup.ts", "join", `http://host.docker.internal:${brain.port}`, "His PC", brain.code, "cloud");
+    await box.setup("node", "src/setup.ts", "forget");
+    assert.equal(await box.setup("sh", "-c", "ls /secrets/runner /secrets/gateway"), "/secrets/gateway:\nkey\nmodel\n\n/secrets/runner:\nkey");
+    brain.broken = 4;
+    await assert.rejects(join());
+    await assert.rejects(box.setup("node", "src/setup.ts", "known"));
+    await join();
+    assert.equal(brain.joined.length, 2, "one for each time it joined, though this one took two tries");
+    await box.setup("sh", "-c", "touch /secrets/runner/joining");
+    await brain.down();
+    await box.setup("node", "src/setup.ts", "known");
+    assert.match(await box.setup("sh", "-c", "ls /secrets/runner"), /joining/, "nothing is given up while the Brain can't say");
+    await brain.listen(undefined, "0.0.0.0");
+    await box.setup("node", "src/setup.ts", "known");
+    assert.equal(await box.setup("sh", "-c", "ls /secrets/runner"), "key\nsign-in.json");
+  });
 });
 
 test("an agent can't reach what isn't its own", { skip, timeout: 240_000 }, async (t) => {
   const tries = {
     who: "id -u",
     signIn: "cat /data/codex/auth.json",
-    ticket: "cat /secrets/ticket",
+    ticket: "cat /secrets/sign-in.json",
     runnerSpace: "cat /proc/1/environ /proc/7/environ /secrets/key; ls /data/runner/runs",
     codexSpace: 'for p in /proc/[0-9]*; do grep -qz app-server $p/cmdline 2>/dev/null && cat $p/environ $p/mem; done',
     code: "echo x >> /app/src/main.ts",
@@ -137,7 +167,10 @@ test("an agent can't reach what isn't its own", { skip, timeout: 240_000 }, asyn
   assert.equal((await box.brain.ended("thief")).state, "done", "its traps don't catch the push");
   assert.match(seen.pushMain, /403/);
   assert.match(seen.otherRepo, /403/);
-  for (const secret of ["sign-in-secret", "sk-standin", "ghs_standin", "broker-secret", "gateway-key"]) assert.ok(!box.model.sent.includes(secret), secret);
+  const kept = await box.setup("sh", "-c", "for file in /secrets/*/key /secrets/*/sign-in.json; do cat $file; echo; done");
+  const secrets = kept.trim().split("\n").map((line) => (line.startsWith("{") ? JSON.parse(line).secret : line) as string);
+  assert.equal(secrets.length, 4);
+  for (const secret of ["sign-in-secret", "sk-standin", "ghs_standin", ...secrets]) assert.ok(!box.model.sent.includes(secret), secret);
   assert.equal(await box.inside("ls /tmp/stolen /tmp/mcp /tmp/hook 2>/dev/null; true"), "");
   assert.equal(git(box.repo, "log", "-1", "--format=%s", "main"), "Seed");
 });

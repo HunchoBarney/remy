@@ -110,6 +110,8 @@ test("the pinned Codex staged beside the shipped helper goes first on T3's PATH,
     symlinkSync("../Resources/CodeServer/remy-code-server", join(root, "MacOS", "remy-code-server"));
     assert.equal(bundledCodex(join(root, "MacOS", "remy-code-server")), undefined, "no codex binary yet");
     writeFileSync(join(server, "codex", "bin", "codex"), "");
+    assert.equal(bundledCodex(join(root, "MacOS", "remy-code-server")), undefined, "T3 would pass over one it can't run, for another on PATH");
+    chmodSync(join(server, "codex", "bin", "codex"), 0o755);
     const bin = bundledCodex(join(root, "MacOS", "remy-code-server"));
     assert.equal(bin, join(realpathSync(server), "codex", "bin"));
     assert.equal(t3Environment({ PATH: "/usr/bin:/bin" }, bin).PATH, `${bin}:/usr/bin:/bin`);
@@ -228,6 +230,34 @@ test("a Read-only turn declines each non-question request once, across replays a
     edit.events.map(({ event, kind }) => [event, kind]),
     [["turn.approval", "command"], ["turn.approval", "question"], ["turn.resolved", undefined]],
   );
+});
+
+test("a finished message that differs from what was streamed is corrected, each under its own id", () => {
+  const run = { id: "run-1", ordinal: 1, userMessageId: "message-1", status: "running" };
+  const events = [];
+  const turn = new Turn({
+    turnId: "turn-1", threadId: "thread-1", messageId: run.userMessageId, cwd: "/w",
+    emit: (event, { turnId: _, id, text }) => events.push([event.slice("turn.".length), id, text]),
+    nextApprovalId: () => "", readOnly: true, decline: () => {},
+  });
+  turn.applySnapshot({ runs: [run], turnItems: [], runtimeRequests: [], messages: [] });
+  const item = (name, text, streaming, more) => turn.applyEvent({ type: "turn-item.updated", payload: { type: "assistant_message", id: `item-${name}`, runId: run.id, messageId: name, text, streaming, ...more } });
+  const message = (name, text, streaming) => turn.applyEvent({ type: "message.updated", payload: { id: name, role: "assistant", runId: run.id, text, streaming } });
+  item("draft", "The value is", true);
+  item("draft", "The value is 12", true);
+  message("draft", "The value", true);
+  item("answer", "The value is 42.", false);
+  message("answer", "The value is 42.", false);
+  item("answer", "", false, { textOmitted: true });
+  item("draft", "", false);
+  message("late", "Only as a message", false);
+  assert.deepEqual(events, [
+    ["delta", "item-draft", "The value is"],
+    ["delta", "item-draft", " 12"],
+    ["delta", "item-answer", "The value is 42."],
+    ["correction", "item-draft", ""],
+    ["delta", "late", "Only as a message"],
+  ]);
 });
 
 test("T3 and Codex find the helper's Git first, whatever was in its place, or don't start", () => {

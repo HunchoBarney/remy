@@ -34,7 +34,7 @@ async function withGateway(t: TestContext, change: Partial<GatewayOptions> = {})
   t.after(() => { github.close(); gateway.server.closeAllConnections(); gateway.server.close(); });
   const url = (runId: string, name = "owner/app") => `http://127.0.0.1:${port}/git/${runId}/${name}.git`;
   const start = () => all.start({ remoteEnv: SHOWS, remote: (job) => url(job.runId, job.repo) });
-  /** Starts a run as the Brain does, which is also when the broker learns of it. */
+  /** Starts a run as the Brain does, which is also when its Git is allowed. */
   const go = async (job: ReturnType<typeof spec>) => {
     github.runs.set(job.runId, { repo: job.repo, branch: job.branch, access: job.access });
     return all.brain.command("run.start", job);
@@ -68,7 +68,42 @@ test("a token that ran out is replaced before it is used", async (t) => {
   assert.deepEqual(github.refused, []);
 });
 
-test("a push waits for a broker that is away, and stops waiting when told", async (t) => {
+test("a token GitHub ended early is replaced, once", async (t) => {
+  const { root, github, log, url } = await withGateway(t);
+  github.runs.set("w", { repo: "owner/app", branch: "remy/w", access: "write" });
+  const copy = join(root, "copy");
+  await over(root, "clone", "--quiet", url("w"), copy);
+  github.forget();
+  await over(copy, "fetch", "--quiet", url("w"), "main");
+  assert.equal(github.minted, 2);
+  github.lifeMs = -1;
+  github.forget();
+  await assert.rejects(over(copy, "fetch", "--quiet", url("w"), "main"), /GitHub turned Remy's access down/);
+  // Why there is no Git is for him to read.
+  await assert.rejects(over(copy, "fetch", "--quiet", url("nobody"), "main"), /Remy isn't running that/);
+  assert.ok(log.some((entry) => entry.why === "Remy isn't running that."));
+});
+
+test("a token that ends halfway through a fetch isn't used again", async (t) => {
+  const asked: boolean[] = [];
+  let away = false;
+  const github = await new GitHub("/nowhere").listen();
+  t.after(() => github.close());
+  const { url, github: hub } = await withGateway(t, { git: `http://127.0.0.1:${github.port}`, grant: async (run, refused) => { asked.push(refused); if (away) throw new Error("The Brain is away."); return hub.grant(run); } });
+  hub.runs.set("w", { repo: "owner/app", branch: "remy/w", access: "read" });
+  const ask = (path: string, body?: string) => fetch(`${url("w")}/${path}`, { method: body ? "POST" : "GET", body, headers: { authorization: `Bearer ${KEY}` } }).then(({ status }) => status);
+  assert.equal(await ask("git-upload-pack", "0000"), 403);
+  away = true;
+  assert.equal(await ask("info/refs?service=git-upload-pack"), 502);
+  assert.equal(asked.shift(), false);
+  assert.ok(asked.length && asked.every((refused) => refused), "a Brain that is away doesn't bring the old token back");
+  away = false;
+  asked.length = 0;
+  await ask("info/refs?service=git-upload-pack");
+  assert.equal(asked[0], true);
+});
+
+test("a push waits for a Brain that is away, and stops waiting when told", async (t) => {
   const { repo, brain, github, start, go } = await withGateway(t);
   start();
   for (const id of ["a", "b"]) {

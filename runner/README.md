@@ -1,6 +1,6 @@
 # Remy runner
 
-A runner is where a run executes. This one takes runs from the Brain, does each in its own Git clone and process group, and reports them. It is a prototype: nothing in Remy starts it, connects to it or ships it.
+A runner is where a run executes. This one takes runs from the Brain, does each in its own Git clone and process group, and reports them. It is a prototype: nothing in Remy starts it or ships it yet.
 
 It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) edits files in a folder, and the runner does the rest.
 
@@ -30,10 +30,6 @@ With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in do
 A project's `setup` and `checks` come with each run. When he deletes a thread, `close` clears its clone, unless something in it was never pushed.
 
 A run with a `workspace` goes on in that clone, as that user, and that Codex conversation, including edits nobody committed.
-
-What the core doesn't have yet, and what happens until it does:
-
-- The Brain takes runners only from a signed-in Mac or Windows device. A cloud runner or a Linux computer needs a way in, and its own `kind`.
 
 ### The runner's own messages
 
@@ -74,27 +70,51 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 `sandbox/` holds one image and a compose file for a cloud machine, or for a computer of his with Docker. One sandbox serves one person and runs many agents.
 
 ```sh
-docker build -t remy-runner -f sandbox/Dockerfile --build-context codex=<unpacked Codex package> .
+docker build -t remy-runner -f sandbox/Dockerfile .
 ```
+
+It downloads the Codex release Remy pins. `--build-context codex=<folder>` uses an unpacked package instead.
 
 There are two containers, and the runner's has no network except to the other:
 
 | | Runner (`src/main.ts`) | Gateway (`src/gateway.ts`) |
 | --- | --- | --- |
-| Holds | The work, the Codex sign-in, a ticket for the Brain | A secret for the token broker |
+| Holds | The work, the Codex sign-in, a sign-in for the Brain | A sign-in of its own, good only for asking about Git |
 | Users | root starts work and ends it; Codex, Git's network commands and every run have one each | its own, with no capabilities |
 | Reaches | The gateway | The hosts on its list, never a private address |
 
 - **Runs are kept apart.** Each has its own user, home and temporary folder, so it can't read another's files, see its environment or end its processes. A repository's bare copy is readable only by the runs on that repository, and none of them can change it.
-- **Git.** Only the runner can use the gateway's Git, with a key no run can read. A run's remote is `http://gateway:8080/git/<run>/<owner>/<repo>.git`. The gateway asks the broker what that run may do and adds a token that ends soon. A push asks again and may only touch the run's own branch, so a run the Brain ended can't write. The sandbox never holds a Git credential.
+- **Git.** Only the runner can use the gateway's Git, with a key no run can read. A run's remote is `http://gateway:8080/git/<run>/<owner>/<repo>.git`. The gateway asks the Brain what that run may do (`POST /v1/runner/git`) and adds a token that ends soon. A push asks again and may only touch the run's own branch, so a run the Brain ended can't write. The sandbox never holds a Git credential.
 - **Model.** With an API account the gateway adds the key. A ChatGPT sign-in is Codex's own and lives in the sandbox, readable by Codex and root only.
-- **The broker** isn't built. It belongs in the Brain, which knows each run, and would mint GitHub App tokens for one repository. `test/github.ts` stands in for it.
+- **Joining.** `src/setup.ts` trades a code from Remy for the two sign-ins, in a third container that no run ever sees. They are in Docker volumes, because a folder shared from Windows is open to every user in a container.
+- **Checking.** `src/check.ts` tries, as a run would, to reach what a run mustn't. It runs before anything is signed in, and again with the rest at the end: the network, Remy and Codex.
 
 Runs in one sandbox still share its network address, its list of processes and its memory. One can connect to a port another opens, and see the command lines of its processes but not their environment.
 
 On a host with its own egress control, such as Cloudflare Containers, the gateway's work moves into the Worker.
 
 Measured on 4 vCPU with a stand-in model that takes 1.5 s a step, 10 steps and one test run each: ready in about 1 s, first command after about 2 s, and 16 agents at once peaked at 259 MB of memory and finished in 18.6 s, against 16.9 s for one. Real builds and tests cost far more than the agents do.
+
+## Setting up a Windows PC
+
+`pc/` is a setup he can run by himself, from a zip:
+
+```sh
+git archive --format=zip --prefix="Remy for this PC/" -o remy-pc.zip HEAD:runner src sandbox pc package.json
+```
+
+He needs Docker Desktop, a code from Remy, and his ChatGPT sign-in. "Set up this PC.cmd" then goes through six steps:
+
+1. **Docker.** Starts it if it isn't running, and says what to do if it is missing, old or set to Windows containers.
+2. **The container.** Copies the runner to `%LOCALAPPDATA%\Remy\Runner` and builds it there. It may use three quarters of Docker's memory, and all but two of its processors.
+3. **Is it safe here?** Tries what a run mustn't be able to do. On a PC that fails this, nothing is signed in.
+4. **Remy.** Asks for the code.
+5. **Codex.** Signs in with OpenAI's own device code, so the sign-in goes straight to Codex and stays in its container.
+6. **Start and check.**
+
+Run again, it repairs or updates and asks only for what is missing. "Check Remy.cmd" says what works. "Remove Remy from this PC.cmd" stops it and deletes the sign-ins, but keeps the working copies.
+
+It has run on Linux with real Docker, and on Windows with a stand-in for Docker. It hasn't run on Docker Desktop for Windows yet.
 
 ## Limits
 
@@ -115,3 +135,5 @@ The tests use a real WebSocket, real Git repositories and real processes, with a
 With `REMY_IMAGE` set to the built image, `test/sandbox.test.ts` runs a whole job in the real sandbox, cuts its network, kills its container, stops it, and has an agent try to reach what isn't its own.
 
 `test/core.test.ts` runs the runner against the Brain's real core (`brain/src/core`) with SQLite in memory. It is skipped where that folder isn't there; `REMY_BRAIN` can name another copy of `brain/`.
+
+`test/pc.test.ts` runs the PC's setup in PowerShell with a stand-in for Docker, and with `REMY_IMAGE` set on real Docker too.

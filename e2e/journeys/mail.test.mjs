@@ -43,14 +43,20 @@ test("people in Slack are shown by name, never by id", async () => {
 
 test("an invite accepted in the Inbox is accepted in the calendar", async () => {
   await me.go("Inbox")
-  await me.click("Accept")
-  await me.click("Allow")
+  const row = me.page.locator("[data-item]").filter({ hasText: "All hands" })
+  await row.waitFor()
+  assert.match(await row.innerText(), /[A-Z][a-z]{2} \d{1,2}, 12:30.*1:00.PM/)
+  await row.hover()
+  await row.getByRole("button", { name: "Accept" }).click()
+  await row.waitFor({ state: "detached", timeout: 2_000 })
+  await me.sees("Accepted “All hands”")
+  assert.equal(await me.page.getByRole("button", { name: "Allow" }).count(), 0)
   const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
   for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
   assert.ok(mine().includes("All hands"))
 })
 
-test("an accepted invite leaves the Inbox", { todo: "It keeps offering Accept until Remy is opened again" }, async () => {
+test("an accepted invite leaves the Inbox", async () => {
   await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
@@ -74,7 +80,7 @@ test("an email answered through Chat leaves the Inbox", async () => {
   await row.waitFor({ state: "detached", timeout: 15_000 })
 })
 
-test("Activity says what Remy did without internal ids", { todo: "A sent reply is listed with its raw thread id" }, async () => {
+test("Activity says what Remy did without internal ids", async () => {
   await me.go("Activity")
   await me.sees(/We are in, book it/)
   assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)

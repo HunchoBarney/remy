@@ -115,6 +115,10 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **At once:** 16 runs. One that waits for him or its helpers gives up its place.
 - **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
 
+## Phone calls
+
+A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the call's id, with one run on the Brain (`brain/src/phone/record.ts`). A call that needs his yes, and anything the other side asks him, are requests. What the other side said arrives as `other` messages when the call ends, with a `call` result. The phone line stays in charge of the call: an answer or a stop anywhere in the app is passed to it, and the run ends when the call has. What he writes in the thread during a call is taken up by Remy after it.
+
 ## Work that starts other work
 
 The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, checked at each call. Chat gets them, as Remy, when its window lists `core.v1` and may approve.
