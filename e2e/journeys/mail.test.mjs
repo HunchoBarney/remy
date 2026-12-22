@@ -41,6 +41,19 @@ test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
 })
 
+test("an invite accepted in the Inbox is accepted in the calendar", async () => {
+  await me.go("Inbox")
+  await me.click("Accept")
+  await me.click("Allow")
+  const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
+  for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
+  assert.ok(mine().includes("All hands"))
+})
+
+test("an accepted invite leaves the Inbox", { todo: "It keeps offering Accept until Remy is opened again" }, async () => {
+  await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
+})
+
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
   await me.page.getByRole("button", { name: /^Search/ }).first().click()
   try {

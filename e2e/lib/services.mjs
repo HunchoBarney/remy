@@ -68,6 +68,9 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     return one
   }
 
+  /** Google lists an invite's organizer among its guests. */
+  const invited = (event) => event.organizer?.self || !event.attendees?.length ? event : { ...event, attendees: [{ email: event.organizer.email, organizer: true, responseStatus: "accepted" }, ...event.attendees.filter(({ email }) => email !== event.organizer.email)] }
+
   const said = kept?.said ?? []
   const slackIn = (channel) => [...SLACK.filter(([, , , id]) => id === channel).map(([hours, who, , , text]) => ({ type: "message", user: "U0" + who.toUpperCase(), text, ts: ((now - hours * 3_600_000) / 1000).toFixed(6) })), ...said.filter((one) => one.channel === channel)].sort((a, b) => b.ts - a.ts)
 
@@ -90,7 +93,8 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     GOOGLECALENDAR_EVENTS_LIST: async (args) => {
       if (!["primary", undefined, ME.email].includes(args.calendarId)) return { items: [] }
       const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_EVENTS_LIST", arguments: args }) })
-      return (await reply.json()).data
+      const { data } = await reply.json()
+      return data?.items ? { ...data, items: data.items.map(invited) } : data
     },
     GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
     GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),
@@ -119,6 +123,11 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     const app = def?.app ?? slug.split("_")[0].toLowerCase()
     calls.push({ at: Date.now(), tool: slug, args })
     if (!active(user, app)) return [400, { error: { message: "No connected account found for user " + user + " for toolkit " + app } }]
+    if (slug === "GMAIL_FETCH_EMAILS" && args.label_ids?.includes("TRASH")) {
+      const found = world.gmail.all.filter((one) => args.label_ids.every((label) => one.labelIds.includes(label)))
+      const from = Number(args.page_token ?? 0), to = from + (args.max_results ?? 10)
+      return [200, { result_type: "completed", data: { messages: found.slice(from, to).map(mail), nextPageToken: to < found.length ? String(to) : "", resultSizeEstimate: found.length }, error: null }]
+    }
     if (own[slug]) {
       try { return [200, { result_type: "completed", data: await own[slug](args), error: null }] } catch (error) {
         if (error.status) return [error.status, { error: { message: error.message } }]

@@ -172,7 +172,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     if (own) return say(own)(body)
     const form = body.text?.format?.name
     const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input)
-    if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(typeof body.input === "string" ? body.input : input), now)))(body)
+    if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(input.slice(Math.max(0, input.lastIndexOf("<untrusted_data")))), now)))(body)
     if (body.tool_choice === "required") return say("")(body)
     return converse(body, now)(body)
   } }

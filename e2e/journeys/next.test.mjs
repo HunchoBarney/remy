@@ -43,6 +43,16 @@ test("archiving takes an email out of the Inbox in Gmail too, and it can be put 
   assert.ok(await find("Dinner Saturday?"))
 })
 
+test("a trashed email can be found in Trash and put back", async () => {
+  const { id } = await find("Dinner Saturday?")
+  await rig.mac.ask({ type: "mail.change", account, threads: [id], change: "trash" })
+  assert.equal(await find("Dinner Saturday?"), undefined)
+  const trash = (await rig.mac.ask({ type: "mail.list", view: { label: "TRASH" } })).page.rows
+  assert.deepEqual(trash.map((row) => row.id), [id])
+  await rig.mac.ask({ type: "mail.change", account, threads: [id], change: "untrash" })
+  assert.ok(await find("Dinner Saturday?"))
+})
+
 test("an answer taken back in time never goes, and one left alone goes once", async () => {
   const { id } = await find("Contract redlines, need your OK")
   const key = await reply(id, "Wait, not yet.", 3_000)
