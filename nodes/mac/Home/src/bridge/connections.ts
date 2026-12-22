@@ -12,6 +12,18 @@ export function active(app?: ConnectedApp) {
   return app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? [app.account ?? ""]
 }
 
+/** The Google Calendar accounts still signed in, or null while the inventory can't say: unread, or naming no account and not read again yet. */
+export function calendarKeys({ apps, loaded, removing, stale }: { apps: ConnectedApp[]; loaded: { apps?: boolean }; removing: string[]; stale: { apps?: number } }) {
+  const google = apps.find(app => app.slug === "googlecalendar")
+  const keys = active(google).filter(key => !removing.includes(key))
+  return loaded.apps && (keys.length || removing.length || google?.accounts?.length || stale.apps === undefined) ? keys : null
+}
+
+/** Whether an account is still one of `keys`; what names no account needs any. Unknown keys rule nothing out. */
+export function among(keys: string[] | null, account?: string) {
+  return !keys || (account ? keys.includes(account) : keys.length > 0)
+}
+
 export function added(app: ConnectedApp, before?: ConnectedApp) {
   const previous = new Set(active(before))
   return active(app).find(key => !previous.has(key))
@@ -111,6 +123,7 @@ export function withoutRemoved(message: Inbound, keys: Set<string>, noGmail = fa
     case "scan": return keep(message) ? message : undefined
     case "feed.detail": return keep(message.item) ? message : undefined
     case "feed.found": return { ...message, items: message.items.filter(keep) }
+    case "calendar.found": return { ...message, events: message.events.filter(keep) }
     case "suggestions": return { ...message, suggestions: message.suggestions?.filter(keep).map(s => cleanBrief(s, keys)) }
     case "feed": return { ...message, items: message.items?.filter(keep), ...(message.mail ? { mail: message.mail.filter(keep) } : {}), checks: message.checks?.filter(c => !c.key || !keys.has(c.key)) }
     case "calendar": {
