@@ -67,6 +67,12 @@ describe("connection scan", () => {
     expect(client.state.scan).toBeNull()
   })
 
+  it("says nothing needs him only when no mail is waiting, and offers no retry for a full read", () => {
+    expect(scanCopy(frame({ state: "done", read: 7 }), true)).toEqual({ title: "Looked through your last 14 days of email", detail: "Read 7 emails. Remy keeps watching for new ones." })
+    expect(scanCopy(frame({ state: "partial", read: 2000 })).detail).toBe("Read 2000 emails, as many as Remy reads at once.")
+    expect(scanCopy(frame({ state: "partial", read: 131, retry: true })).detail).toBe("Stopped after 131 emails.")
+  })
+
   it("says honestly what came of the scan, and leaves found offers to speak for themselves", () => {
     const now = 1_000 + 60_000
     expect(scanShown(null, now)).toBe(false)
