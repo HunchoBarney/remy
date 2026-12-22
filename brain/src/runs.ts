@@ -1,5 +1,4 @@
 import { withoutDevice } from "./devices.ts";
-import { namesCall } from "./phone/numbers.ts";
 import type { CallStop } from "./phone/store.ts";
 import { OWNER_AGENTS, type Plan, PLANS } from "./plans.ts";
 import type { Where } from "./tools/apps.ts";
@@ -213,14 +212,6 @@ const CALLS = /\b(?:hang\s+up|(?:phone\s+)?calls?|calling|phone|phoning|ring|rin
 const NOT_CALLING = /\b(?:stop|quit|cancel|end|kill|abort|halt|drop|not|no\s+need|never\s?mind)\b|n['’]?t\b/i;
 /** Whether a message is about stopping calls or asks about stopping, whatever it means. */
 export const speaksOfCalls = (text: string) => (CALLS.test(text) && (NOT_CALLING.test(text) || /\bhang\s+up\b/i.test(text))) || (text.includes("?") && STOP.test(text.trim()));
-const ASKS_CALL = /^(?:(?:ok(?:ay)?|hey|remy|please|now|then|(?:can|could|will|would)\s+you)[\s,]+)*(?:call|phone|ring|dial)\s+(.+)/i;
-/** Whether `request`, still being worked on, asks for a call that `stop` covers. */
-export const asksForCalls = (request: string, { who, mine, later }: CallStop) => {
-  const whom = ASKS_CALL.exec(request)?.[1];
-  if (!whom) return false;
-  if (/^me\b/i.test(whom)) return mine === true || later === true;
-  return !mine && (who === undefined || namesCall(whom, who));
-};
 /**
  * Which calls a message tells Remy to stop, when that is all it says: "hang up", "stop the call to the store", "stop
  * everything" or, with nothing else going, `alone`, just "stop". A question, a quote, a condition or a change of mind

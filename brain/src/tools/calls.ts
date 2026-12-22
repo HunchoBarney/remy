@@ -1,8 +1,8 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
-import { shown, wordsOf } from "../phone/numbers.ts";
+import { namesCall, shown, wordsOf } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
-import type { Call, Stopped } from "../phone/store.ts";
+import type { Call, CallStop, Stopped } from "../phone/store.ts";
 
 /** What the home's phone line does for a run. Each answers with what happened or why not, in a sentence. */
 export interface Calls {
@@ -65,6 +65,16 @@ export function asksToBeCalled(request: string): boolean {
   const said = own(request);
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
+
+const ASKS_CALL = /^(?:(?:ok(?:ay)?|hey|remy|please|now|then|(?:can|could|will|would)\s+you)[\s,]+)*(?:call|phone|ring|dial)\s+(.+)/i;
+/** Whether `request`, still being worked on, asks for a call that `stop` covers. */
+export const leadsToCall = (request: string, { who, mine, later }: CallStop) => {
+  const whom = ASKS_CALL.exec(request)?.[1];
+  if (!whom) return false;
+  if (/^me\b/i.test(whom)) return mine === true || later === true;
+  return !mine && (who === undefined || namesCall(whom, who));
+};
+
 const field = (description: string) => ({ type: "string" as const, description });
 
 export function callTools(calls: Calls, turn: Turn): Tool[] {
