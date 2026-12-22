@@ -26,6 +26,7 @@ const REACH = ["ask_always", "instructions", "tools", "connections", "read_only"
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
 
+const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -564,7 +565,28 @@ export class Work {
     store.remove("agent", name);
   }
 
+  /** A folder `runner` lists for the first time joins the project with its repository, or gets a project of its own. */
+  placeFolder(runner: string, { folder, name, repo }: { folder: string; name: string; repo?: string }): void {
+    const projects = this.store.all("project");
+    if (projects.some(({ folders }) => folders.some((known) => known.runner === runner && known.folder === folder))) return;
+    const at = repo && REPO.test(repo) ? repo : undefined;
+    const place = { runner, folder, name, ...(at ? { repo: at } : {}) };
+    const same = (one: string, other: string) => one.toLowerCase() === other.toLowerCase();
+    const found = projects.filter(({ repos, name: called }) => at ? repos.some(({ repo }) => same(repo, at)) : !repos.length && same(called, name)).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)))[0];
+    if (found) this.store.set("project", found, { folders: [...found.folders, place] });
+    else this.createProject({ name: name.slice(0, 80), repos: at ? [{ repo: at }] : [], folders: [place] });
+  }
+
+  /** A folder is in one project: putting it in another takes it out of the one before. */
+  private moveFolders(to: string | undefined, folders: Project["folders"]): void {
+    for (const project of folders.length ? this.store.all("project") : []) {
+      const left = project.folders.filter((known) => !folders.some(({ runner, folder }) => runner === known.runner && folder === known.folder));
+      if (project.id !== to && left.length < project.folders.length) this.store.set("project", project, { folders: left });
+    }
+  }
+
   createProject({ name, prefix, repos = [], folders = [] }: ProjectDraft): Project {
+    this.moveFolders(undefined, folders);
     return this.store.add("project", { id: id("prj"), name, prefix: this.prefix(prefix ?? name, prefix !== undefined), repos, folders });
   }
 
@@ -574,6 +596,7 @@ export class Work {
     if ("name" in changed && !changed.name) delete changed.name;
     if (changed.prefix && changed.prefix !== project.prefix) changed.prefix = this.prefix(changed.prefix, true);
     else delete changed.prefix;
+    this.moveFolders(name, changed.folders ?? []);
     return this.store.set("project", project, changed);
   }
 

@@ -423,3 +423,43 @@ test("however the link drops and either side restarts, every run ends once with 
     assert.equal(new Set(it.mac.started.map((command) => command.run)).size, it.mac.started.length, "nothing starts twice");
   }
 });
+
+test("a folder joins the project with its repository the first time the Mac lists it, and stays where he puts it", () => {
+  const it = pair();
+  const project = it.change({ op: "project.create", project: { name: "Remy app", repos: [{ repo: "hunchobarney/Remy" }] } }).made!;
+  it.connect();
+  it.run();
+  assert.deepEqual(it.object("project", project).folders, [{ runner: MAC, folder: "f1", name: "remy", repo: "HunchoBarney/remy" }]);
+  it.change({ op: "project.update", project, set: { folders: [] } });
+  it.restart();
+  it.connect();
+  it.run();
+  assert.deepEqual([it.object("project", project).folders, it.core.store.all("project").length], [[], 1], "taken out, it isn't put back");
+
+  const folders = [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }, { folder: "f2", name: "notes" }, { folder: "f3", name: "site", repo: "me/site" }];
+  const hello = () => it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 2, folders, runs: [] });
+  hello();
+  hello();
+  const made = it.core.store.all("project").filter(({ id }) => id !== project).sort((a, b) => (a.name < b.name ? -1 : 1));
+  assert.deepEqual(made.map(({ name, repos, folders }) => [name, repos, folders.map(({ folder }) => folder)]), [["notes", [], ["f2"]], ["site", [{ repo: "me/site" }], ["f3"]]]);
+  it.change({ op: "project.update", project, set: { folders: [{ runner: MAC, folder: "f3", name: "site" }] } });
+  assert.deepEqual([it.object("project", made[1].id).folders, it.object("project", project).folders.length], [[], 1], "a folder is in one project");
+});
+
+test("a run that waits for him gives its place on the Mac to the next", () => {
+  const it = pair(new RunnerStandIn("Studio Mac", 1));
+  it.connect();
+  it.run();
+  const start = (text: string) => it.change({ op: "thread.create", runner: MAC, text }).made!;
+  const [first, second] = [start("One"), start("Two")];
+  it.run();
+  const state = (thread: string) => it.runs(thread)[0].state;
+  assert.deepEqual([state(first), state(second)], ["running", "queued"]);
+  it.mac.report(it.runs(first)[0].id, { type: "request", key: "push", kind: "approval", title: "Push to main?" });
+  it.run();
+  assert.deepEqual([state(first), state(second)], ["needs_you", "running"]);
+  const third = start("Three");
+  it.change({ op: "request.answer", request: `${it.runs(first)[0].id}:push`, yes: true });
+  it.run();
+  assert.deepEqual([state(first), state(second), state(third)], ["running", "running", "queued"]);
+});
