@@ -367,6 +367,16 @@ describe("a task that never ran is undone only when its folder holds nothing els
     "an ignored file": (path) => write(path, { ".env": "SECRET=1\n" }),
     "an edit": (path) => write(path, { "src/a.txt": "mine\n" }),
     "an edit to a copied change": (path) => write(path, { "draft.txt": "mine\n" }),
+    "a staged draft alone": (path) => {
+      write(path, { "src/b.txt": "staged only\n" });
+      git(path, "add", "src/b.txt");
+      rmSync(join(path, "src/b.txt"));
+    },
+    "a staged draft under the copied text": (path) => {
+      write(path, { "src/a.txt": "staged only\n" });
+      git(path, "add", "src/a.txt");
+      write(path, { "src/a.txt": "his draft\n" });
+    },
     "a commit": (path) => git(path, "commit", "-q", "--allow-empty", "-m", "mine"),
     "another branch": (path) => git(path, "switch", "-qc", "mine"),
   };

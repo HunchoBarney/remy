@@ -125,6 +125,8 @@ export class T3Server {
     const { file, args } = command(options.serverEntry);
     const codex = bundledCodex(process.execPath);
     if (codex) await warmCodex(codex);
+    // Without its own Codex the shipped helper starts nothing: T3 would run any other one it finds.
+    else if (options.serverEntry === undefined) throw new Error("the bundled Codex is missing");
     const child = spawn(
       file,
       [
