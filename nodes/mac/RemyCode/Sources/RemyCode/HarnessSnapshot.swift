@@ -50,7 +50,7 @@ struct HarnessTests: Sendable, Equatable, Encodable {
     var why: String?
 }
 
-struct HarnessQueued: Sendable, Equatable, Encodable { let turnId, text: String }
+struct HarnessQueued: Sendable, Equatable, Codable { let turnId, text: String }
 struct HarnessFixing: Sendable, Equatable, Encodable { let turnId, reason: String }
 struct HarnessTerminal: Sendable, Equatable, Encodable { let id: String; var running: Bool }
 
@@ -89,6 +89,9 @@ struct HarnessThread: Sendable {
     var workspaceMissing: Bool?
     var kept: HarnessKept?
     var busy: String?
+    /// The number of what it does now, or did last.
+    var work = 0
+    var stop = HarnessStop()
     /// How many steps stay in memory. Reading older ones makes room for them.
     var room = 400
 
@@ -103,6 +106,30 @@ struct HarnessThread: Sendable {
             steps.removeFirst(room / 4)
             more = true
         }
+    }
+
+    /// What a command printed, under the command: the page shows the first line and folds the rest.
+    /// The answer may have gone on while the command ran.
+    mutating func append(output: String, id: String? = nil) {
+        let command = id.map { $0.hasSuffix(":output") ? String($0.dropLast(7)) : $0 }
+        guard let i = command.flatMap({ command in steps.lastIndex { $0.id == command || $0.item == command } })
+                ?? steps.lastIndex(where: { $0.kind == .tool }) else { return append(.tool, output, id: id) }
+        steps[i].text.append("\n" + output)
+        shorten(i)
+    }
+
+    mutating func append(step: String, item: String?) {
+        append(.tool, step)
+        steps[steps.count - 1].item = item
+    }
+
+    /// Keeps the end of a long text, and the command it belongs to.
+    private mutating func shorten(_ i: Int) {
+        let text = steps[i].text
+        guard text.utf8.count > Self.stepLimit else { return }
+        let title = steps[i].kind == .tool ? text.prefix { $0 != "\n" } : ""
+        steps[i].text = (title.isEmpty || title.utf8.count > 1024 ? "" : title + "\n")
+            + "…" + String(decoding: text.utf8.suffix(Self.stepLimit * 3 / 4), as: UTF8.self)
     }
 
     /// Adds to the message this text belongs to, even when something came after it.
@@ -130,15 +157,12 @@ struct HarnessThread: Sendable {
         steps.lastIndex { $0.kind == .assistant && ($0.item == item || $0.id == item) }
     }
 
-    private mutating func shorten(_ i: Int) {
-        guard steps[i].text.utf8.count > Self.stepLimit else { return }
-        steps[i].text = "…" + String(decoding: steps[i].text.utf8.suffix(Self.stepLimit * 3 / 4), as: UTF8.self)
-    }
-
     /// The helper's items as steps, command output joined to its command as it streams live.
     static func steps(_ items: [HarnessItem]) -> [HarnessStep] {
         var thread = HarnessThread(id: "", folderId: "", title: "", status: .completed, room: .max)
-        for item in items { thread.append(item.kind.page, item.text, id: item.id, continuing: item.kind == .output) }
+        for item in items {
+            if item.kind == .output { thread.append(output: item.text, id: item.id) } else { thread.append(item.kind.page, item.text, id: item.id) }
+        }
         return thread.steps
     }
 
@@ -175,8 +199,14 @@ struct HarnessThread: Sendable {
     }
 }
 
+extension HarnessThread {
+    /// Codex or a test run is at work, or may still be.
+    var working: Bool { status.active || tests?.state == .running || stop.state != .settled }
+}
+
 public struct HarnessSnapshot: CodePayload {
-    public var working: [String] { threads.filter(\.status.active).map(\.title) }
+    /// The titles of the tasks that are at work now.
+    public var working: [String] { threads.filter(\.working).map(\.title) }
 
     public internal(set) var revision = 0
     var folders: [HarnessFolder] = []

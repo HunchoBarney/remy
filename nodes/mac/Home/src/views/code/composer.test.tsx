@@ -112,6 +112,19 @@ it("says what is queued is held after a stop, and sends what he writes ahead of 
   expect(v.text()).toContain("Next")
 })
 
+it("sends what he writes once the task shows as stopped, even before Stop is answered", async () => {
+  mount(running)
+  const answer = held()
+  v.on("stop", () => answer.promise)
+  await v.click("Stop")
+  await act(async () => v.push({ threads: [{ ...task, status: "interrupted" }] }))
+  await v.type("Message", "Do the header first")
+  await v.key("Message", { key: "Enter" })
+  expect(v.asked().map(({ type }) => type)).toEqual(["stop", "message"])
+  expect(v.field("Message").value).toBe("")
+  await act(async () => answer.resolve())
+})
+
 it("lets him answer an agent a task started, but not write to it or stop it", async () => {
   mount({ parentId: "main", status: "waiting", approval })
   expect(v.field("Message")).toBeNull()

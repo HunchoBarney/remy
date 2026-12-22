@@ -34,7 +34,8 @@ public enum HarnessCommand: Decodable, Sendable {
     case openPullRequest(threadId: String, title: String, body: String, draft: Bool?)
     case pullRequest(threadId: String), comments(threadId: String)
     case watch(threadId: String, autoFix: Bool)
-    case merge(threadId: String, method: String?, expectedHead: String)
+    /// The pull request as he saw it when he said yes.
+    case merge(threadId: String, number: Int, url: String, base: String, expectedHead: String, method: String?)
     case removeWorkspace(threadId: String, discard: Bool), restoreWorkspace(threadId: String)
     /// Both commands as the form shows them: one that is empty or left out is cleared.
     case saveSetup(folderId: String, install: String?, test: String?)
@@ -42,6 +43,8 @@ public enum HarnessCommand: Decodable, Sendable {
     case removeFolder(folderId: String)
     case openRepository(folderId: String, path: String)
     case connectGitHub
+    /// He says he removed Remy in GitHub's settings, as the warning on his screen asked.
+    case gitHubRemoved(unconfirmedId: String)
     case terminalOpen(threadId: String, cols: Int, rows: Int, terminalId: String?)
     case terminalWrite(terminalId: String, data: String)
     case terminalResize(terminalId: String, cols: Int, rows: Int)
@@ -49,7 +52,7 @@ public enum HarnessCommand: Decodable, Sendable {
 
     private enum Fields: CodingKey {
         case type, threadId, folderId, turnId, approvalId, terminalId, text, delivery, answers, path, offset, scope, message, paths
-        case title, body, draft, autoFix, method, expectedHead, discard, install, test, query, cols, rows, data
+        case title, body, draft, autoFix, method, number, url, base, expectedHead, unconfirmedId, discard, install, test, query, cols, rows, data
     }
 
     public init(from decoder: Decoder) throws {
@@ -111,7 +114,8 @@ public enum HarnessCommand: Decodable, Sendable {
         case "merge":
             let method = try optional(.method, 32)
             guard method.map(["squash", "merge", "rebase"].contains) ?? true else { throw CodeError.invalid }
-            self = .merge(threadId: try thread(), method: method, expectedHead: try text(.expectedHead, 128))
+            self = .merge(threadId: try thread(), number: try fields.decode(Int.self, forKey: .number), url: try text(.url, 2048),
+                          base: try text(.base, 512), expectedHead: try text(.expectedHead, 128), method: method)
         case "removeWorkspace": self = .removeWorkspace(threadId: try thread(), discard: try flag(.discard) ?? false)
         case "restoreWorkspace": self = .restoreWorkspace(threadId: try thread())
         case "saveSetup":
@@ -123,6 +127,7 @@ public enum HarnessCommand: Decodable, Sendable {
         case "removeFolder": self = .removeFolder(folderId: try folder())
         case "openRepository": self = .openRepository(folderId: try folder(), path: try text(.path, 4096))
         case "connectGitHub": self = .connectGitHub
+        case "gitHubRemoved": self = .gitHubRemoved(unconfirmedId: try text(.unconfirmedId, 256))
         case "terminalOpen":
             self = .terminalOpen(threadId: try thread(), cols: try size(.cols), rows: try size(.rows), terminalId: try optional(.terminalId, 256))
         case "terminalWrite":

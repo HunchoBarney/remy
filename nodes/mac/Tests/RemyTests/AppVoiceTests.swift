@@ -440,6 +440,19 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertTrue(rig.engine.said.isEmpty)
     }
 
+    func testASpokenRequestIsNamedAsTheBrainWillKnowIt() {
+        for receipts in [false, true] {
+            let rig = Rig()
+            rig.connect(receipts: receipts)
+            var spoken: [(id: String, request: String)] = []
+            rig.brain.onSpoken = { spoken.append(($0, $1)) }
+            rig.brain.request(id: "Typed", text: "hello")
+            rig.brain.request(id: "Said", text: "hello", speech: clear)
+            XCTAssertEqual(spoken.map(\.id), ["Said"])
+            XCTAssertEqual(spoken.first?.request, (rig.sent.frames.last?["id"] as? String)?.lowercased())
+        }
+    }
+
     func testACrashedPageClosesTheMicrophone() {
         let home = HomeLink(brain: BrainLink())
         var closed = 0
