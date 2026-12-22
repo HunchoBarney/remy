@@ -485,11 +485,14 @@ export const SOURCES: Record<string, {
       if (!Array.isArray(inbox?.messages) && inbox?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
       const recent = list(sent?.messages);
       const people = inbox?.nextPageToken || inbox?.next_page_token
-        ? await run("GMAIL_FETCH_EMAILS", { query: `${GMAIL_UNREAD} category:primary`, max_results: 30, include_payload: false, verbose: false }).catch((error) => {
+        ? await run("GMAIL_FETCH_EMAILS", { query: `${GMAIL_UNREAD} category:primary`, max_results: GMAIL_REPLY_MAX, include_payload: true, verbose: true }).catch((error) => {
           console.error(JSON.stringify({ event: "feed_people_failed", app: "gmail", ...feedFailure(error) }));
           return undefined;
         }) as { messages?: unknown } | null | undefined : null;
-      const unread = [...new Map([...list(inbox?.messages), ...list(people?.messages)].map((message) => [String(message.messageId), message])).values()];
+      const first = new Set(list(inbox?.messages).map(({ messageId }) => String(messageId)));
+      const further = list(people?.messages).filter(({ messageId, payload }) => !first.has(String(messageId)) && Array.isArray(payload?.headers) && gmailHeaders(payload.headers).has("from"))
+        .map(({ messageText: _whole, ...message }) => message);
+      const unread = [...list(inbox?.messages), ...further];
       const { verified, incomplete: unsure } = await gmailReplies(run, now, cache, { messages: unread }, recent);
       const incomplete = unsure || people === undefined;
       const replied = new Set(verified.map((item) => item.ref?.thread));
@@ -916,7 +919,7 @@ export class Feed {
         : googleKey ? read.flatMap((item) => item.ref?.event && item.ref.calendar === "primary"
           ? [{ ...item, id: googleEventId(`googlecalendar:${googleKey}:`, item.ref.event) }] : []) : read;
       const mail = !Array.isArray(found) && found.mail && account ? found.mail.map((item) => ({
-        ...item, ...(app === "outlook" ? { account: account.account } : {}), id: prefix + item.id.slice(app.length + 1),
+        ...item, account: account.account, id: prefix + item.id.slice(app.length + 1),
         ...(account.multi ? { multi: true as const, url: undefined } : {}),
       })) : undefined;
       const result = Array.isArray(found) ? items : { ...found, items, ...(mail ? { mail } : {}),
@@ -961,14 +964,12 @@ export class Feed {
     return sources.flatMap(({ key, account, app = "gmail", allowed }) => {
       if (allowed?.() === false) return [];
       const expanded = this.cachedMailScan(key, app);
-      if (app === "gmail" && expanded?.value.mail?.some((one) => !one.account)) {
-        for (const one of expanded.value.mail) one.account = account;
-        this.keepCache(app, mailScanKey(key), expanded.at, expanded.value);
+      const cached = app !== "gmail" ? expanded : legacy ? this.cachedMail(feedKey(app, key)) : this.scannedMail(key);
+      if (app === "gmail" && cached?.value.mail?.some((one) => !one.account)) {
+        for (const one of cached.value.mail) one.account = account;
+        this.keepCache(app, cached.name, cached.at, cached.value);
       }
-      const row = app === "gmail" && (legacy || !expanded)
-        ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0] : undefined;
-      const cached = row ? JSON.parse(String(row.value)) as AppRead : legacy && app === "gmail" ? undefined : expanded?.value;
-      return cached && !Array.isArray(cached) ? (cached.mail ?? [])
+      return cached ? (cached.value.mail ?? [])
         .filter((item) => (!legacy || (item.at >= this.now() - GMAIL_HEADER_AGE && item.at > (expanded?.value.mailSent?.[item.thread] ?? 0)
           && (app === "gmail" || (item.canReply && item.labels?.includes("UNREAD")) || mailHint(item.subject))))
           && !muted.has(`${app}:${item.from.id ?? ""}`) && !this.hidden(item.id))
@@ -989,10 +990,19 @@ export class Feed {
     return items.filter(({ id, at }) => at > (since.get(id.split(":", 2).join(":")) ?? Infinity));
   }
 
-  private cachedMailScan(key: string, app: MailProvider = "gmail"): { at: number; value: Exclude<AppRead, Kept[]> } | undefined {
-    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", app === "gmail" ? mailScanKey(key) : feedKey(app, key)).toArray()[0];
+  private cachedMailScan(key: string, app: MailProvider = "gmail") {
+    return this.cachedMail(app === "gmail" ? mailScanKey(key) : feedKey(app, key));
+  }
+
+  /** What Home knows of a Gmail mailbox's mail: its scan, or the feed's own read until there is one. */
+  private scannedMail(key: string) {
+    return this.cachedMailScan(key) ?? this.cachedMail(feedKey("gmail", key));
+  }
+
+  private cachedMail(name: string): { name: string; at: number; value: Exclude<AppRead, Kept[]> } | undefined {
+    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", name).toArray()[0];
     const value = row && JSON.parse(String(row.value)) as AppRead;
-    return value && !Array.isArray(value) ? { at: Number(row.at), value } : undefined;
+    return value && !Array.isArray(value) ? { name, at: Number(row.at), value } : undefined;
   }
 
   mailAnswered(id: string): boolean {
@@ -1114,7 +1124,7 @@ export class Feed {
     const [app, key] = id.split(":");
     const found = recentItem(this.sql, id);
     if (found || app !== "gmail") return found;
-    const mail = this.cachedMailScan(key)?.value.mail?.find((one) => one.id === id && one.account);
+    const mail = this.scannedMail(key)?.value.mail?.find((one) => one.id === id && one.account);
     const shown = mail && { mail_kind: scannedTriage(mail).kind, ...(personLike(mail) ? { can_reply: true as const } : {}) };
     return mail && { ...shown, id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(mail.body ?? mail.text) || undefined, at: mail.at, ...(mail.multi ? {} : { url: `https://mail.google.com/mail/u/0/#inbox/${mail.thread}` }),
       ref: { message: id.split(":")[2], thread: mail.thread }, gmailAccount: mail.account, ...(mail.multi ? { gmailMulti: true as const } : {}) };

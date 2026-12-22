@@ -220,9 +220,10 @@ test("his own last word is waited on unless it plainly answers or thanks them", 
 
 test("a short reply that may still ask for something is waited on, with or without a question mark", () => {
   const waited = ["What is the final price for the revised contract", "Final price for the revised contract", "Yes, send the contract over", "Thanks, what is the final price", "Sure, once I have the invoice",
-    "I still don't have the invoice", "None of that works for me", "Tell me whether Friday works", "I need the signed copy", "Yes one more thing about the price", "The invoice never came"];
+    "I still don't have the invoice", "None of that works for me", "Tell me whether Friday works", "I need the signed copy", "Yes one more thing about the price", "The invoice never came",
+    "Yes, confirm the delivery date by Friday.", "Confirm Friday works", "Thanks, confirm Friday", "Sure, order the blue ones", "Done, over to you", "Approved, go ahead and book it"];
   assert.deepEqual(waited.filter((text) => mailSettled(text, true)), []);
-  const settled = ["Friday at noon works.", "Yes, Friday at noon works.", "Yes.", "Sure, Tuesday then", "Approved!", "Thank you! I'll try it this weekend.", "Sounds good"];
+  const settled = ["Friday at noon works.", "Yes, Friday at noon works.", "Yes.", "Sure, Tuesday then", "Agreed, Tuesday at 3:30 pm.", "That works for me", "Approved!", "Thank you! I'll try it this weekend.", "Sounds good"];
   assert.deepEqual(settled.filter((text) => !mailSettled(text, true)), []);
   assert.equal(mailSettled("Friday at noon works.", false), false, "it answers nobody");
 });
@@ -350,6 +351,66 @@ test("a question behind a page of newsletters that he answers in Gmail is marked
   source.run = (tool: string, args: any, ...rest: unknown[]) => String(args.query).startsWith("in:sent") ? Promise.reject(new Error("no")) : run(tool, args, ...rest);
   const again = await inside.recentMail.get([source], 1000, false, "UTC", () => inside.feed.newMail([source]));
   assert.deepEqual(row(again.rows), [true, false]);
+});
+
+test("a question he answered stays answered once it moves onto the newest page, even if his sent mail can't be read then", async (t) => {
+  const box = behind(70, { ...ask(), at: Date.now() - 4 * DAY });
+  const { list, inside } = await scanned(t, [{ app: "gmail", id: "ca_mail", mail: box }]);
+  box.push({ ...mail("sent", "me@example.test", "Re: Contract question", "Friday is fine.", 0, ["SENT"]), thread: "ask", to: "priya@studio.test" });
+  await list();
+  box.splice(0, 40);
+  const [source] = (await inside.cloudReads("owner", false)).gmail;
+  await inside.recentMail.moved(source);
+  const run = source.run;
+  source.run = (tool: string, args: any, ...rest: unknown[]) => String(args.query).startsWith("in:sent") ? Promise.reject(new Error("no")) : run(tool, args, ...rest);
+  const { rows } = await inside.recentMail.get([source], 1000, false, "UTC", () => []);
+  const found = rows.find(({ title }: any) => title === "Contract question");
+  assert.deepEqual([found?.answered, found?.matters], [true, false]);
+});
+
+test("when he last wrote in a conversation is kept for 30 days and no longer, whether or not his mail can be read again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { inside } = await window(t, []);
+  const message = (id: string, days: number) => ({ id, conversationId: "thread-" + id, subject: "Hello", from: { emailAddress: { address: "me@example.test" } }, toRecipients: [], sentDateTime: new Date(Date.now() - days * DAY).toISOString(), bodyPreview: "Hello" });
+  let down = false;
+  const page = [message("old", 31), message("new", 29)];
+  const source = { app: "outlook", account: "link", key: "c".repeat(64), multi: false, run: async (_tool: string, args: any) => { if (down) throw new Error("no"); return { value: args.folder === "sentitems" ? page : [] }; } };
+  const kept = async () => { await inside.recentMail.moved(source); await inside.recentMail.get([source], 1000, false, "UTC", () => []); await Promise.all(inside.recentMail.running());
+    return Object.keys(JSON.parse(inside.ctx.storage.sql.exec("SELECT value FROM feed_cache WHERE key LIKE 'outlook:%:recent:%'").toArray()[0].value).sent); };
+  assert.deepEqual(await kept(), ["thread-new"]);
+  down = true;
+  t.mock.timers.tick(2 * DAY);
+  assert.deepEqual(await kept(), []);
+});
+
+test("a question the first read found behind newer promotions opens before any scan has finished", async (t) => {
+  const promotions = Array.from({ length: 60 }, (_, n) => newsletter(n, n * HOUR / 2));
+  const { inside, feeds, say, settle, sent } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [...promotions, { ...ask(), at: Date.now() - 2 * DAY, labels: ["INBOX"] },
+    mail("sent", "me@example.test", "Hello", "Nice to meet you.", 6 * DAY, ["SENT"])] }]);
+  const { sql } = inside.ctx.storage;
+  assert.equal(sql.exec("SELECT 1 FROM feed_cache WHERE key LIKE 'gmail:home-scan:%'").toArray().length, 0);
+  const row = feeds().at(-1).mail.find((one: any) => one.title === "Contract question");
+  assert.deepEqual([row?.matters, row?.can_reply], [true, true]);
+  await say({ type: "feed.detail", id: "open", item: row.id });
+  await settle();
+  assert.match(JSON.stringify(sent.find(({ id }: any) => id === "open")), /confirm the start date/);
+});
+
+test("people behind a full page of newer automated mail are found with one more search and no call per email, and a mailing list among them isn't", async (t) => {
+  const read = async (updates: number) => {
+    const { inside, calls } = await window(t, [{ app: "gmail", id: "ca_mail", mail: [
+      ...Array.from({ length: updates }, (_, n) => mail("update" + n, `City ${n} <noreply@city${n}.test>`, `Notice ${n}`, "Your account was updated.", (n + 1) * 60_000, ["INBOX", "UNREAD", "CATEGORY_UPDATES"])),
+      ...Array.from({ length: 20 }, (_, n) => ({ ...mail("person" + n, `Priya ${n} <priya${n}@studio.test>`, `Question ${n}`, "Can you confirm the date?", (40 + n) * HOUR),
+        ...(n === 3 ? { headers: [{ name: "List-Unsubscribe", value: "<mailto:leave@studio.test>" }] } : {}) }))] }]);
+    const { run, gmail } = await inside.cloudReads("owner", false);
+    const { items } = await inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
+    t.mock.restoreAll();
+    return { titles: items.map(({ title }: any) => title), searches: calls.filter(({ arguments: args }) => /category:primary$/.test((args as any).query)).length, single: calls.filter(({ tool }) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length };
+  };
+  const behindPage = await read(30);
+  assert.deepEqual([behindPage.searches, behindPage.single, behindPage.titles.length, behindPage.titles.includes("Question 3")], [1, 0, 19, false]);
+  const onPage = await read(10);
+  assert.deepEqual([onPage.searches, onPage.single, onPage.titles.length], [0, 20, 19]);
 });
 
 test("someone he writes to whose question Gmail filed under Promotions is still listed and can be answered, and a stranger's isn't", async (t) => {

@@ -63,8 +63,10 @@ export function mailThreadCloser(value: string): boolean {
 }
 
 /** A question without its mark, a request, or anything else that may still be owed something. */
-const OPEN = /\?|\b(?:what|when|where|which|who|whom|whose|why|how|whether|if|can|could|would|will you|do you|did you|does|please|tell|send|share|need|want|check|ask|let me know|lmk|get back|call me|text me|waiting|wait|still|until|unless|once|after|before|not|never|no|none|nothing|yet|hope|think|maybe|wonder\w*|curious|remind)\b|n['’]t\b/i;
-const ANSWER = /^(?:(?:yes|yep|yeah|yup|sure|of course|absolutely|definitely|agreed|confirmed|approved|done)(?=\s*(?:[.,!;:–—-]|$))|[^.!?\n]{1,60}\b(?:works|suits me|is fine|is perfect)(?: for me| with me)?[.!]*$)/i;
+const OPEN = /\?|\b(?:what|when|where|which|who|whom|whose|why|how|whether|if|can|could|would|will you|do you|did you|does|please|tell|send|share|need|want|check|ask|let me know|lmk|get back|call me|text me|waiting|wait|still|until|unless|once|after|before|not|never|no|none|nothing|yet|hope|think|maybe|wonder\w*|curious|remind|confirm|advise|arrange|provide|give|bring|make sure)\b|n['’]t\b/i;
+const WHEN = String.raw`(?:(?:on|at|in|the|this|next|and|or|then|mon|tues?|wed|thu(?:rs)?|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|to(?:day|night|morrow)|week(?:end)?|morning|(?:after)?noon|evening|midday|lunch(?:time)?|first|second|\d{1,2}(?::\d\d)?(?:\s?[ap]\.?m\.?|st|nd|rd|th)?)(?![a-z\d])[\s,]*)+`;
+/** A yes, a day or time, or that one of them suits him, and nothing after it: "Yes, confirm the date" still asks for something. */
+const ANSWER = new RegExp(String.raw`^(?:(?:yes|yep|yeah|yup|sure|of course|absolutely|definitely|agreed|confirmed|approved|done)(?=[\s.,!;:–—-]|$)[\s.,!;:–—-]*)?(?:(?:${WHEN}|(?:that|this|it|either|both)(?: (?:day|time|date|one|plan))?\s+)(?:(?:works|suits me|is (?:fine|perfect|good|great))(?: (?:for|with) me)?)?)?[.!\s]*$`, "i");
 /** An answer shorter than this is whole in Gmail's preview, so a question can't be cut off it. */
 const WHOLE_ANSWER = 80;
 

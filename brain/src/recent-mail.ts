@@ -26,9 +26,9 @@ const VERSION = ":recent:v2";
 const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + VERSION;
 
 type Row = RecentMail & Pick<Kept, "ref" | "gmailAccount" | "gmailMulti" | "outlookAccount" | "outlookMulti"> & { first: Triage; text?: string; cut?: true; known?: true; labels?: string[] };
-interface Saved { rows: Row[]; /** There is older mail the page left out. */ more?: true; /** When he last wrote in each conversation, whether or not it is listed. */ sent?: Record<string, number>; good_at?: number; failed?: true }
+interface Saved { rows: Row[]; /** There is older mail the page left out. */ more?: true; /** When he last wrote in each conversation, whether or not it is listed. */ sent?: Sent; good_at?: number; failed?: true }
 type NewRow = Omit<Row, "app" | "mail_kind" | "matters">;
-interface Page { rows: NewRow[]; more: boolean; sent: Record<string, number> }
+interface Page { rows: NewRow[]; more: boolean; sent: Sent }
 
 /** The first words worth reading: no markup, links, preheader padding or greeting. */
 export function gist(value: unknown, max = 160): string {
@@ -45,8 +45,16 @@ export function gist(value: unknown, max = 160): string {
 
 interface Read { id: string; thread: string; from?: FeedItem["from"]; to: string[]; subject: string; text: string; cut?: true; at: number; sent: boolean; unread: boolean; url?: string; labels?: string[]; headers?: Map<string, string> }
 
-/** The newest message of each conversation that came to him, newest first, and whether he has answered it. */
-function conversations(messages: Read[], now: number): Pick<Page, "rows" | "sent"> {
+type Sent = Record<string, number>;
+/** The later time for each conversation, for 30 days after it. */
+const recentSent = (now: number, ...times: (Sent | undefined)[]): Sent => {
+  const sent: Sent = {};
+  for (const [thread, at] of times.flatMap((one) => Object.entries(one ?? {}))) if (at > now - SENT_MS) sent[thread] = Math.max(at, sent[thread] ?? 0);
+  return sent;
+};
+
+/** The newest message of each conversation that came to him, newest first, and whether he has answered it, here or in `wrote` before. */
+function conversations(messages: Read[], now: number, wrote: Sent = {}): Pick<Page, "rows" | "sent"> {
   const known = new Set(messages.flatMap(({ sent, to }) => sent ? to : []));
   const threads = new Map<string, { last: Read; sentAt: number }>();
   for (const message of messages) {
@@ -57,9 +65,9 @@ function conversations(messages: Read[], now: number): Pick<Page, "rows" | "sent
       else threads.set(message.thread, { last: message, sentAt: message.at });
     } else if (!thread || thread.last.sent || message.at > thread.last.at) threads.set(message.thread, { last: message, sentAt: thread?.sentAt ?? 0 });
   }
-  const sent = Object.fromEntries([...threads].flatMap(([thread, { sentAt }]) => sentAt ? [[thread, sentAt]] : []));
+  const sent = recentSent(now, wrote, Object.fromEntries([...threads].map(([thread, { sentAt }]) => [thread, sentAt])));
   const rows = [...threads.values()].filter(({ last }) => !last.sent && last.from).sort((a, b) => b.last.at - a.last.at).slice(0, ROWS).map(({ last, sentAt }): NewRow => {
-    const answered = sentAt >= last.at;
+    const answered = Math.max(sentAt, sent[last.thread] ?? 0) >= last.at;
     const written = known.has(last.from?.id ?? "");
     const mail = { from: last.from!, subject: last.subject, text: last.text, labels: last.labels, headers: last.headers, known: written, at: last.at, answered };
     const first = triage(mail);
@@ -82,7 +90,7 @@ const sender = (value: unknown): FeedItem["from"] => {
   return found && { name: found.name, ...(handle ? { handle, id: handle.toLowerCase() } : {}) };
 };
 
-async function readGmail(source: MailSource, now: number): Promise<Page> {
+async function readGmail(source: MailSource, now: number, wrote?: Sent): Promise<Page> {
   const page = async (query: string) => {
     const data = await source.run("GMAIL_FETCH_EMAILS", { query, max_results: ROWS, include_payload: false, verbose: false }) as Record<string, any> | null;
     if (!Array.isArray(data?.messages) && data?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
@@ -96,10 +104,10 @@ async function readGmail(source: MailSource, now: number): Promise<Page> {
       text: String(message.messageText || message.preview?.body || ""), ...(message.messageText ? {} : { cut: true as const }), at: time(message.messageTimestamp, 0), sent: labels.has("SENT") && !labels.has("INBOX"), unread: labels.has("UNREAD"),
       url: "https://mail.google.com/mail/u/0/#inbox/" + message.threadId, labels: [...labels], headers: gmailHeaders(message) };
   });
-  return { ...conversations(messages, now), more: inbox.more };
+  return { ...conversations(messages, now, wrote), more: inbox.more };
 }
 
-async function readOutlook(source: MailSource, now: number): Promise<Page> {
+async function readOutlook(source: MailSource, now: number, wrote?: Sent): Promise<Page> {
   const page = async (folder: string, field: string) => {
     const raw = await source.run("OUTLOOK_LIST_MESSAGES", { user_id: "me", folder, top: ROWS, orderby: [field + " desc"],
       select: ["id", "conversationId", "subject", "from", "toRecipients", field, "bodyPreview", "isRead", "isDraft", "webLink"] }) as Record<string, any> | null;
@@ -119,7 +127,7 @@ async function readOutlook(source: MailSource, now: number): Promise<Page> {
       text: String(message.bodyPreview ?? ""), at: time(sent ? message.sentDateTime : message.receivedDateTime, 0), sent, unread: message.isRead === false, url };
   };
   const [inbox, sent] = await Promise.all([page("inbox", "receivedDateTime"), page("sentitems", "sentDateTime").catch(() => [])]);
-  return { ...conversations([...inbox.map(read(false)), ...sent.map(read(true))], now), more: inbox.length >= ROWS };
+  return { ...conversations([...inbox.map(read(false)), ...sent.map(read(true))], now, wrote), more: inbox.length >= ROWS };
 }
 
 /** What an email the two-week scan kept asks of him, the same in the list and when it is opened. */
@@ -149,15 +157,13 @@ export class RecentMails {
     try {
       const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
       const value = row && JSON.parse(String(row.value)) as Saved;
-      return value && Array.isArray(value.rows) ? { at: Number(row.at), value } : undefined;
+      return value && Array.isArray(value.rows) ? { at: Number(row.at), value: { ...value, sent: recentSent(this.now(), value.sent) } } : undefined;
     } catch { return undefined; }
   }
 
   private read(source: MailSource, key: string, last?: Saved): Promise<void> {
     const app = source.app ?? "gmail";
-    const reading: Promise<void> = (app === "outlook" ? readOutlook : readGmail)(source, this.now()).then(async ({ rows, more, sent }): Promise<Saved> => {
-      const since = this.now() - SENT_MS;
-      for (const [thread, at] of Object.entries(last?.sent ?? {})) if (at > since) sent[thread] = Math.max(at, sent[thread] ?? 0);
+    const reading: Promise<void> = (app === "outlook" ? readOutlook : readGmail)(source, this.now(), last?.sent).then(async ({ rows, more, sent }): Promise<Saved> => {
       const connection_key = await connectionKey(app, source.account);
       return { good_at: this.now(), ...(more ? { more: true as const } : {}), sent, rows: rows.map((row) => ({ ...row, mail_kind: row.first.kind, matters: row.first.matters, app, id: app + ":" + source.key + ":" + row.id, connection_key,
         ...(app === "outlook" ? { outlookAccount: source.account, ...(source.multi ? { outlookMulti: true as const } : {}) }
