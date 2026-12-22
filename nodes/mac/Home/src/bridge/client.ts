@@ -668,7 +668,11 @@ export class RemyClient {
     const hidden = before.hiddenNotices.filter(k => !/^[a-f0-9]{64}$/.test(k) || stopped.has(k))
     if (hidden.length !== before.hiddenNotices.length) this.keepHidden(hidden)
     this.clearError("load-apps")
-    this.set({ apps, loaded: { ...this.state.loaded, apps: true } })
+    const swapped = (slug: string) => {
+      const [was, now] = [before.apps, apps].map(list => active(list.find(a => a.slug === slug)).join())
+      return was !== "" && was !== now
+    }
+    this.set({ apps, checks: this.state.checks.filter(c => c.key || c.status !== "ok" || !swapped(c.slug)), loaded: { ...this.state.loaded, apps: true } })
     if (!refresh || this.state.connection !== "online") return
     this.refreshFeed(true)
     this.refreshSuggestions()
