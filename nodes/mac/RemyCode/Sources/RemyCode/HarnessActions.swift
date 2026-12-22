@@ -144,7 +144,7 @@ extension HarnessSessions {
         case .removeWorkspace(let id, let discard):
             edit(id) { $0.kept = nil }
             let done = try await acting(id, "removeWorkspace") { sessions, thread in
-                try await sessions.takeAway(id, thread, { try await $0.removeWorkspace(thread: thread, discard: discard) },
+                try await sessions.takeAway(thread, { try await $0.removeWorkspace(thread: thread, discard: discard) },
                                             done: .init(removed: true, branchDeleted: false, kept: nil)) { $0?.workspaceMissing != false }
             }
             edit(id) {
@@ -247,15 +247,15 @@ extension HarnessSessions {
     }
 
     /// Sends a request that deletes something, and never a second time: it could take what was made since. When its
-    /// answer is lost, the helper's own record of the task, or that there is none, says whether it was done.
-    private func takeAway<T: Sendable>(_ id: String, _ thread: String, _ ask: @Sendable (CodeHelper) async throws -> T,
+    /// answer is lost, the helper's own record of the task, or that there is none, says whether it was done. All tasks
+    /// are asked for: the folder may belong to another project by now than the task does.
+    private func takeAway<T: Sendable>(_ thread: String, _ ask: @Sendable (CodeHelper) async throws -> T,
                                        done: T, if gone: (HarnessRecord?) -> Bool) async throws -> T {
-        let project = try store.folder(task(id).folderId)?.projectId
         let helper = try await engine()
         do { return try await ask(helper) } catch let error as HelperError {
             guard error.code == "unavailable", !(await helper.isOpen) else { throw error }
         } catch is HelperFailure {}
-        guard let all = try? await act({ try await $0.threads(project: project) }) else { throw CodeError.unconfirmed }
+        guard let all = try? await act({ try await $0.threads() }) else { throw CodeError.unconfirmed }
         let record = all.threads.first { $0.threadId == thread }
         guard record != nil || !all.more, gone(record) else { throw CodeError.unconfirmed }
         return done
@@ -553,7 +553,7 @@ extension HarnessSessions {
     private func forget(_ id: String) async throws {
         guard !(try task(id).working) else { throw CodeError.stale }
         let thread = try helperId(id)
-        guard try await takeAway(id, thread, { try await $0.forget(threadId: thread) }, done: true, if: { $0 == nil }) else { throw CodeError.unavailable }
+        guard try await takeAway(thread, { try await $0.forget(threadId: thread) }, done: true, if: { $0 == nil }) else { throw CodeError.unavailable }
         try drop(id)
         publish()
     }

@@ -29,7 +29,7 @@ One rule settles every Stop (`HarnessStops`). Each turn, waiting message, agent'
 
 A request whose answer never came, because the helper took too long or ended, is sent once more (`act`). With a command id that is safe. A Stop has none, and neither has watching a pull request. These look again before every send, once there is a helper to send to. When something new began, or he chose again, nothing is sent; for a Stop, the helper's `thread.list` then says what is left of what he pressed it for.
 
-What deletes something is never sent twice (`takeAway`): removing a task's folder, with or without `discard`, and forgetting a task. When its answer is lost, `thread.list` says whether the folder or the task is gone. If so it is done. If not, or if nobody can say, he is told that it isn't confirmed and the task stays as it is.
+What deletes something is never sent twice (`takeAway`): removing a task's folder, with or without `discard`, and forgetting a task. When its answer is lost, `thread.list` for all projects says whether the folder or the task is gone. If so it is done. If not, or if nobody can say, he is told that it isn't confirmed and the task stays as it is.
 
 Only a yes from the helper, or the helper's own end, confirms a Stop: a turn can end while agents it started still work. Until then the task counts as at work in the menu bar and for Stop everything, and after a no it shows "Stop not confirmed." unless something newer runs. `stopAll` is true only when nothing at all is left at work.
 
