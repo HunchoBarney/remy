@@ -254,7 +254,8 @@ function scheduled(env: Record<string, unknown> = {}, link: Record<string, unkno
     return sent.find((m) => m.id === id);
   };
   const alarm = async () => { await home.alarm(); await settle(); };
-  return { send, alarm, alarms, calls, sent };
+  const stopEverything = async () => { await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop" })); await settle(); };
+  return { send, alarm, alarms, calls, sent, stopEverything };
 }
 
 test("a daily bot runs at its local time from the alarm, with Home closed, billed as a normal run", async (t) => {
@@ -320,6 +321,18 @@ test("a scheduled run left waiting for approval doesn't wake the alarm every min
   const { history } = await send();
   assert.deepEqual(history.map((r: { state: string }) => r.state), ["waiting", "stopped"]);
   assert.equal(calls.length, 0);
+});
+
+test("Stop everything on a scheduled run left waiting still wakes for the bot's next turn", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: at("2026-12-21T09:00:00") });
+  const { send, alarm, alarms, stopEverything } = scheduled();
+  await send({ op: "save", bot: { ...draft, name: "Asks", tasks: "ask", trigger: "daily", time: 8 * 60 }, consent: true });
+  await alarm();
+  const armed = alarms.length;
+  await stopEverything();
+  assert.equal((await send()).history[0].state, "stopped");
+  assert.equal(alarms.length, armed + 1);
+  assert.equal(alarms.at(-1), at("2026-12-22T08:00:00"));
 });
 
 test("a failed plan lookup skips this alarm's bots but still schedules the next alarm", async (t) => {

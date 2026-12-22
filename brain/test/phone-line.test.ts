@@ -693,10 +693,95 @@ test("a call dials by itself only after a window shows it, and otherwise waits f
   assert.deepEqual([call.state, call.starts_at], ["asking", undefined]);
   await pass(20_000);
   assert.equal(world.placed.length, 0);
-  const said = await world.line.propose({ ...ERRAND, heard: true });
-  assert.equal(said.state, "starting", "on a call with Remy he hears it instead");
-  await pass(14_100);
-  assert.equal(world.placed.length, 1);
+  const slow = world.line.propose(ERRAND);
+  await until(() => world.line.store.waiting().some((row) => row.state === "starting"));
+  const [{ id }] = world.line.store.waiting(), after = new Line(world.deps);
+  mock.timers.setTime(Date.now() + 12_000);
+  const late = await after.message({ type: "phone.call.shown", id: "w", call: id }) as any;
+  assert.equal(late.call.state, "asking", "a window that comes too late, after a restart");
+  await pass(9_000);
+  await slow;
+  assert.equal(world.placed.length, 0);
+});
+
+test("a call he asks for on the phone dials only after Remy has told him who and why", async (t) => {
+  const asking = async () => {
+    const world = setup(t);
+    world.state.window = false;
+    await ready(world.line, { calls_for_you: true });
+    const { phone, live, home } = await talking(world);
+    delegate(live, "Call Main Street Hardware about the charger");
+    await pass(500);
+    await until(() => home.of("request").length);
+    const call = await world.line.propose({ ...ERRAND, request: home.of("request")[0].id, spoken: true });
+    assert.deepEqual([call.state, call.starts_at], ["starting", undefined]);
+    const shown = await world.line.message({ type: "phone.call.shown", id: "w", call: call.id }) as any;
+    assert.equal(shown.call.starts_at, undefined, "a window can't stand in for telling him");
+    assert.ok(spoken(live).some((text) => /about to call .* at 4 1 5, 7 3 6, 2 1 5 0, to ask if you have/.test(text)));
+    return { world, phone, live, state: () => world.line.store.get(call.id)!.state, says: (text: string) => live.say({ type: "session.output_transcript.delta", delta: text, start_ms: 0, end_ms: 500 }) };
+  };
+  const told = await asking();
+  told.says("Let me check the main point. Okay, calling Main Street Hardware ");
+  await pass(1_500);
+  assert.equal(told.world.line.store.waiting()[0].starts_at, undefined, "who, but not why");
+  told.says("to ask about the DeWalt charger. Say stop if you don't want that. ");
+  await pass(1_500);
+  assert.equal(told.world.line.store.waiting()[0].starts_at, undefined, "written, but not heard yet");
+  await pass(10_000);
+  assert.ok(told.world.line.store.waiting()[0].starts_at);
+  await pass(8_100);
+  assert.deepEqual([told.state(), told.world.placed.length], ["dialing", 1]);
+  const cut = await asking();
+  cut.phone.end();
+  assert.equal(cut.state(), "asking", "the sound went before Remy said it");
+  const half = await asking();
+  half.says("Calling Main Street Hardware about the DeWalt charger in stock. ");
+  await pass(1_500);
+  half.phone.end();
+  await pass(20_000);
+  assert.deepEqual([half.state(), half.world.placed.length], ["asking", 0], "the sound went before he heard all of it");
+  const gone = await asking();
+  assert.equal((await gone.world.line.propose({ ...ERRAND, number: "(415) 736-2151", request: "a call that is over", spoken: true })).state, "asking");
+  const vague = await asking();
+  vague.says("On it. ");
+  await pass(21_000);
+  assert.deepEqual([vague.state(), vague.world.placed.length], ["asking", 0]);
+  assert.match(spoken(vague.live).at(-1), /waits for his tap/);
+});
+
+test("a stop reaches a call whose number is still being looked up", async (t) => {
+  let look: ((type: string) => void) | undefined;
+  const world = setup(t);
+  await ready(world.line, { calls_for_you: true });
+  world.deps.twilio.lineType = () => new Promise((resolve) => { look = resolve; });
+  const proposing = assert.rejects(world.line.propose({ ...ERRAND, request: "r1" }), /stopped it/);
+  assert.deepEqual(await world.line.stopCalls({ request: "other" }), []);
+  assert.deepEqual(await world.line.stopCalls(), [{ who: ERRAND.who, dialed: false }]);
+  look!("landline");
+  await proposing;
+  await pass(20_000);
+  assert.equal(world.placed.length, 0);
+});
+
+test("one request sets one call to him, its stop drops it, and a deleted call isn't made again", async (t) => {
+  const world = setup(t);
+  await ready(world.line);
+  world.line.ringAt(Date.now() + 60_000, "Take the bread out", "him:r1");
+  assert.throws(() => world.line.ringAt(Date.now() + 60_000, "Take the bread out", "him:r1"), /already set one/);
+  world.line.ringAt(Date.now() + 90_000, "Leave now", "him:r2");
+  assert.equal((await world.line.stopCalls({ request: "r1" })).length, 1);
+  assert.equal(world.line.store.nextRing(), MORNING + 90_000);
+  await assert.rejects(world.line.callHim("Hi", true, "him:r1"), /was stopped/);
+  mock.timers.setTime(MORNING + 90_000);
+  await world.line.tick();
+  assert.deepEqual((await world.line.stopCalls({ request: "r2" })).map(({ dialed }) => dialed), [true], "his phone is ringing");
+  assert.deepEqual(world.ended, [placedSid(1)]);
+  await ended(world.line, placedSid(1), world.line.store.open()[0].id, "0", "canceled");
+  const { call } = await world.line.message({ type: "phone.ring", id: "ring-1" }) as any;
+  await ended(world.line, placedSid(2), call.id);
+  await world.line.message({ type: "phone.call.delete", id: "d", call: call.id });
+  assert.equal((await world.line.message({ type: "phone.ring", id: "ring-1" })).error, "gone");
+  assert.equal(world.placed.length, 2);
 });
 
 test("one request makes one call, however often it is sent, and none once it was stopped", async (t) => {
@@ -738,6 +823,9 @@ test("limits hold at the moment of dialing: the day's calls, and a yes that come
   const old = await fresh.line.propose({ ...ERRAND, asked: false });
   mock.timers.setTime(Date.now() + 11 * 60_000);
   assert.equal((await fresh.line.message({ type: "phone.call.answer", id: "a", call: old.id, yes: true, action: old.action })).error, "gone");
+  const counting = await fresh.line.propose(ERRAND), after = new Line(fresh.deps);
+  mock.timers.setTime(Date.now() + 2 * 60 * 60_000);
+  assert.equal((await after.message({ type: "phone.call.answer", id: "a", call: counting.id, yes: true, action: counting.action })).error, "gone");
   assert.equal(fresh.placed.length, 0);
 });
 
@@ -754,6 +842,9 @@ test("the day's minutes are shared by calls at the same time, and deleting a cal
     await pass(10_000);
   }
   assert.ok(phone.closed !== undefined && store.closed !== undefined, "both ended");
+  const again = new Line(world.deps);
+  await again.tick();
+  assert.deepEqual(new Set(world.ended.slice(-2)), new Set([sidOf(1), placedSid(1)]), "a restart doesn't lose the limit");
   void live;
   assert.ok((world.line.phone() as any).used_minutes <= 6);
   const [his] = world.line.store.open().filter((row) => row.kind === "you");
@@ -773,9 +864,21 @@ test("a no that is only understood after they hung up still counts, and so does 
   await until(() => decide);
   const over = ended(world.line, sid, id, "9");
   await pass(100);
+  await assert.rejects(world.line.propose(ERRAND), /still writing up its last call/);
   decide!({ do: "finish", outcome: "declined", summary: "They said no.", follow_ups: [] });
   await over;
   assert.deepEqual([world.line.store.blocked(STORE), world.line.store.lines(id), world.line.store.get(id)!.outcome], [true, [], "declined"]);
+  const deleted = setup(t, { next: () => new Promise((resolve) => { decide = resolve; }) });
+  const third = await calling(deleted);
+  delegate(third.live, "No. Don't call here again");
+  await pass(500);
+  const ending = ended(deleted.line, third.sid, third.id, "9");
+  await pass(100);
+  assert.equal((await deleted.line.message({ type: "phone.call.delete", id: "d", call: third.id })).type, "phone");
+  assert.equal((deleted.line.phone() as any).calls.length, 0);
+  decide!({ do: "finish", outcome: "declined", summary: "They said no.", follow_ups: [] });
+  await ending;
+  assert.deepEqual([deleted.line.store.blocked(STORE), deleted.line.store.get(third.id), deleted.records.some(({ lines }) => lines)], [true, undefined, false], "deleting it doesn't lose the no");
   const other = setup(t, { report: async () => ({ summary: "They asked not to be called.", follow_ups: [], declined: true }) });
   const second = await calling(other);
   delegate(second.live, "Take us off your list");
@@ -799,6 +902,80 @@ test("wiping leaves nothing that can dial or come back, even with Twilio slow an
   hung!();
   await wiping;
   assert.deepEqual([(world.line.phone() as any).pin_set, (world.line.phone() as any).owner_number], [false, undefined]);
+});
+
+test("when no model can say how a call ended, Remy holds the number, tries again, and takes a plain no for a no", async (t) => {
+  let down = true, reads = 0;
+  const report = async () => { reads += 1; if (down) throw new Error("down"); return { summary: "They have two.", follow_ups: [] }; };
+  const next = async () => { throw new Error("down"); };
+  const no = setup(t, { report, next });
+  const first = await calling(no);
+  delegate(first.live, "Please don't call me again");
+  await pass(500);
+  await ended(no.line, first.sid, first.id, "9");
+  assert.deepEqual([no.line.store.blocked(STORE), no.line.store.lines(first.id)], [true, []]);
+  const unclear = setup(t, { report, next });
+  const second = await calling(unclear);
+  delegate(second.live, "Hm, let me look");
+  await pass(500);
+  await ended(unclear.line, second.sid, second.id, "9");
+  await assert.rejects(unclear.line.propose(ERRAND), /still writing up/);
+  down = false;
+  await new Line(unclear.deps).tick();
+  await until(() => unclear.line.store.get(second.id)!.summary);
+  assert.deepEqual([unclear.line.store.get(second.id)!.summary, unclear.line.store.blocked(STORE)], ["They have two.", false]);
+  down = true;
+  reads = 0;
+  const never = setup(t, { report, next });
+  const third = await calling(never);
+  delegate(third.live, "Hm, let me look");
+  await pass(500);
+  await ended(never.line, third.sid, third.id, "9");
+  for (let i = 0; i < 6; i++) { await never.line.tick(); await pass(100); }
+  assert.equal(reads, 5);
+  assert.match(never.line.store.get(third.id)!.summary!, /dropped before Remy got an answer/);
+});
+
+test("a call Twilio only confirms after a wipe is hung up, however long that takes", async (t) => {
+  let place: ((sid: string) => void) | undefined, down = true;
+  const world = setup(t);
+  await ready(world.line);
+  world.deps.twilio.place = () => new Promise((resolve) => { place = resolve; });
+  const { end } = world.deps.twilio;
+  world.deps.twilio.end = async (sid) => { if (down) throw new TwilioError(503); return end(sid); };
+  const calling = world.line.callHim("Hi", true).catch(() => {});
+  await until(() => place);
+  await world.line.wipe();
+  place!(placedSid(7));
+  await calling;
+  down = false;
+  await new Line(world.deps).tick();
+  assert.deepEqual(world.ended, [placedSid(7)]);
+});
+
+test("a wipe takes back a question still being looked at, and keeps trying to hang up", async (t) => {
+  let how: ((way: "app") => void) | undefined, down = true;
+  const world = setup(t);
+  world.deps.home.consent = () => new Promise((resolve) => { how = resolve; });
+  const { end } = world.deps.twilio;
+  world.deps.twilio.end = async (sid) => { if (down) throw new TwilioError(503); return end(sid); };
+  await ready(world.line);
+  const { live, home } = await talking(world);
+  delegate(live, "Delete the old invoices");
+  await pass(500);
+  await until(() => home.of("request").length);
+  home.say({ type: "confirm", id: "k1", prompt: "Delete 3 emails?", kind: "delete", expires_at: Date.now() + 60_000 });
+  home.say({ type: "reply", id: home.of("request")[0].id, state: "confirm", text: "Delete 3 emails?" });
+  await until(() => how);
+  const wiping = world.line.wipe();
+  how!("app");
+  await pass(10_000);
+  await wiping;
+  assert.deepEqual([(world.line.phone() as any).requests, world.ended], [[], []]);
+  down = false;
+  await new Line(world.deps).tick();
+  await world.line.tick();
+  assert.deepEqual(world.ended, [sidOf(1)], "once, after a restart");
 });
 
 test("stopping a call for him doesn't make Remy ring him about it", async (t) => {

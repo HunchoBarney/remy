@@ -85,7 +85,8 @@ export async function check({ base, token, number, send = fetch }) {
   if (reply.status === 404) return { problems: ["The deployed Brain doesn't have the phone's storage or isn't switched on. Deploy it from this folder, then run this again."] };
   if (reply.status === 403) return { problems: ["The deployed Brain has a different Auth Token. Run this script again and paste the current one."] };
   if (!reply.ok) return { problems: [`The Brain answered ${reply.status}. Look at its logs.`] };
-  const found = await reply.json();
+  const found = await reply.json().catch(() => undefined);
+  if (!found) return { problems: ["The Brain's answer couldn't be read. Look at its logs."] };
   return { found, problems: [
     ...(number && found.number !== number ? [`The Brain has ${shown(found.number)}, not ${shown(number)}. Run this script again.`] : []),
     ...(found.voice === "ready" ? [] : [/refused with 404/.test(found.voice) ? "jarvis-keys doesn't have the phone's storage or isn't switched on. Deploy it from this folder, then run this script again."
@@ -120,7 +121,7 @@ export async function turnOff(put = secret) {
 }
 
 /** Everything the setup does, in an order that switches the phone on only once the rest is in place. */
-export async function setUp({ ask, say, base, send = fetch, put = secret, list = names }) {
+export async function setUp({ ask, say, base, send = fetch, put = secret, list = names, wait }) {
   const sid = await ask("Account SID (starts with AC): ", (text) => /^AC[0-9a-f]{32}$/.test(text) || "That isn't an Account SID. It's AC and 32 characters.");
   const token = await ask("Auth Token (hidden): ", (text) => /^[0-9a-f]{32}$/.test(text) || "That isn't an Auth Token. It's 32 characters.", true);
   const account = twilio({ sid, token, send });
@@ -145,12 +146,15 @@ export async function setUp({ ask, say, base, send = fetch, put = secret, list =
   try {
     await account.connect(id, base);
     await put("../jarvis-keys", "PHONE_LIVE", "on");
-    await put(".", "PHONE", "on");
+    // A new value each time, so nothing that was waiting to dial from before is dialed now.
+    await put(".", "PHONE", `on-${Date.now().toString(36)}`);
   } catch (error) {
     const off = await turnOff(put).then(() => true, () => false);
     throw new Error(`${error.message} ${off ? "The phone is off." : "Remy couldn't switch the phone off either: run this script with `off`."} Run this again when that's fixed.`);
   }
-  return finish({ base, token, number, send, say });
+  const result = await finish({ base, token, number, send, say, wait }).catch((error) => ({ problems: [error.message] }));
+  if (result.problems.length) say(await turnOff(put).then(() => "The phone is off. Run this again when that's fixed.", () => "Remy couldn't switch the phone off: run this script with `off`."));
+  return result;
 }
 
 async function finish({ base, token, number, send, say, tries = 6, wait = 5_000 }) {

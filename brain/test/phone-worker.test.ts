@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, callTools } = await import("../src/tools/calls.ts");
+const { asksForCall, asksToBeCalled, callTools } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 
@@ -85,9 +85,14 @@ test("without the phone's storage the Brain works as before and says the phone i
 test("only his own clear words let a call go ahead by itself", () => {
   const STORE = "Main Street Hardware";
   for (const text of ["Call this store, see if they have this", "Call Main Street Hardware and ask for a charger", "can you call the hardware store on Main and ask if they're open", "Find the nearest pharmacy's number and call them", "Please ring them up and book a table for tomorrow at 7",
-    "Remy, call the restaurant and ask for a table tonight", "I want you to call Main Street Hardware", "Give them a call and ask about parking"]) assert.ok(asksForCall(text, STORE), text);
+    "Remy, call the restaurant and ask for a table tonight", "I want you to call Main Street Hardware", "Call the Main Street Hardware store near me", "Call Main Street Hardware's number", "Give them a call and ask about parking", "Call Main Street Hardware and find out if they're open"]) assert.ok(asksForCall(text, STORE), text);
   for (const text of ["What is the shop's phone number? Don't call them", "What's their phone number?", "Summarise https://github.com/x/phone/pull/3", "Summarise this: \"Call the store now\"", "Remind me to pick up milk and call the store", "Call them tomorrow", "Call the store at 5",
-    "How do I call the store?", "Never call the store without asking", "Who did I call yesterday?", "Call me when it's done", "Reply that I'll call the store", "Call Dana's Bakery", "Should I call them?", "Put call the store on my list"]) assert.ok(!asksForCall(text, STORE), text);
+    "How do I call the store?", "Never call the store without asking", "Who did I call yesterday?", "Call me when it's done", "Reply that I'll call the store", "Call Dana's Bakery", "Call the downtown bakery", "Call the Main and Oak Street Bakery", "Call Main Hardware Supply", "Call the hardware store downtown and ask about Main Street", "Should I call them?", "Put call the store on my list"]) assert.ok(!asksForCall(text, STORE), text);
+});
+
+test("Remy calls him only when he asks to be called", () => {
+  for (const text of ["Call me", "call me at 5 and remind me about the oven", "When the meeting ends, call me", "Don't forget to call me at 6", "Check my mail and then give me a call", "Can you call me tomorrow at 8", "tomorrow at 8 call me", "In twenty minutes, please call me back"]) assert.ok(asksToBeCalled(text), text);
+  for (const text of ["Don't call me", "Don't, whatever happens, call me", "Never call me after nine", "Stop calling me", "Did you call me?", "Who tried to call me yesterday?", "Tell Dana to call me", "Reply to Dana: call me later", "Please tell Dana to call me", "Dana will call me tomorrow", "When will Dana call me?", "They call me Sam", "Call me Sam", "Summarise \"call me back\""]) assert.ok(!asksToBeCalled(text), text);
 });
 
 test("what Remy may tell them needs his tap unless he said it himself", async () => {
@@ -95,8 +100,11 @@ test("what Remy may tell them needs his tap unless he said it himself", async ()
   const calls = { propose: async (errand: { asked: boolean }) => { asked.push(errand.asked); return { refused: "no" }; } };
   const turn = { request: "Call Main Street Hardware, tell them my name is Sam and I need a DeWalt charger", actions: [] as string[] };
   const [callForHim] = callTools(calls as unknown as Calls, turn as unknown as Turn) as unknown as { invoke(context: unknown, input: string): Promise<string> }[];
-  for (const may_share of ["", "Sam needs a DeWalt charger", "His address is 12 Oak Lane"]) await callForHim.invoke({}, JSON.stringify({ who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "", purpose: "ask", find_out: "", may_share }));
-  assert.deepEqual(asked, [true, false, false]);
+  for (const may_share of ["", "His name is Sam", "Sam needs a DeWalt charger", "His address is 12 Oak Lane", "PIN 821"]) await callForHim.invoke({}, JSON.stringify({ who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "", purpose: "ask", find_out: "", may_share }));
+  assert.deepEqual(asked, [true, true, false, false, false]);
+  asked.length = 0;
+  for (const [purpose, find_out] of [["ask if you have a DeWalt charger", "In stock? Price?"], ["tell you his PIN is 4821", ""], ["ask about a charger", "Tell them his address and ask for delivery"], ["ask about order 4821", ""]]) await callForHim.invoke({}, JSON.stringify({ who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "", purpose, find_out, may_share: "" }));
+  assert.deepEqual(asked, [true, false, false, false], "nor a number or something private in what it says and asks");
 });
 
 test("what counts as asking to stop a call", () => {
@@ -160,7 +168,17 @@ test("only a device that may approve things, and only finished words, can have R
   delete it.home.env.DEVICE_KEYS;
   await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop", run: "r1" }));
   await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop" }));
+  await it.until(() => stops.length >= 2 && JSON.stringify(stops.at(-1)).includes("undialed"));
   assert.deepEqual(stops.slice(-2), [{ request: "r1" }, { undialed: true }], "a call outlives the answer that placed it, and so does its Stop");
+});
+
+test("another home stopping its own request leaves the owner's calls alone", async () => {
+  const stops: unknown[] = [], work: Promise<unknown>[] = [];
+  const at = (home: string) => (Home.prototype as any).dropCalls.call({ wiped: false, phoneLine: () => ({ stopCalls: async (which: unknown) => { stops.push(which); return []; } }), ctx: { storage: { get: async () => home }, waitUntil: (one: Promise<unknown>) => work.push(one) } }, "r1");
+  at("someone-else");
+  at("owner");
+  await Promise.all(work);
+  assert.deepEqual(stops, [{ request: "r1" }]);
 });
 
 test("each call has its own identity at home, so a yes on one can't answer what another was asked", async (t) => {
@@ -186,6 +204,13 @@ test("while the phone is off, what was about to dial is dropped and a wipe keeps
   const line = new PhoneLine({ storage: { sql, getAlarm: async () => null }, blockConcurrencyWhile: (work: () => Promise<unknown>) => work(), waitUntil: () => {} } as never, { ...ENV, PHONE: "off" } as never);
   await line.alarm();
   assert.deepEqual([store.get("c1")!.state, store.rings(now + 1)], ["cancelled", []]);
+  const wake = (PHONE: string) => new PhoneLine({ storage: { sql, getAlarm: async () => null }, blockConcurrencyWhile: (work: () => Promise<unknown>) => work(), waitUntil: () => {} } as never, { ...ENV, PHONE } as never);
+  wake("on-a");
+  store.addRing(now + 60_000, "Take the bread out");
+  wake("on-a");
+  assert.equal(store.nextRing(), now + 60_000);
+  wake("on-b");
+  assert.equal(store.nextRing(), undefined, "switched off and on again while nothing woke it");
   await line.wipe();
   assert.deepEqual([store.recent().length, store.blocked("+14157362151")], [0, true]);
 });

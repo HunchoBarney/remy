@@ -32,7 +32,7 @@ function brain(t: TestContext, env: Record<string, unknown> = { MAIL_VIEW: "on" 
     },
     getWebSockets: () => sockets, waitUntil: (promise: Promise<unknown>) => { work.push(promise); },
   };
-  const wake = () => new Home(ctx as never, { COMPOSIO_API_KEY: "key", DIRECTORY: directory, ...env } as never);
+  const wake = (changed: Record<string, unknown> = {}) => new Home(ctx as never, { COMPOSIO_API_KEY: "key", DIRECTORY: directory, ...env, ...changed } as never);
   let instance = wake();
   let attachment: unknown = { home: "owner", node: "mac", conn: "c1", kind: "mac" };
   const sent: any[] = [];
@@ -47,7 +47,7 @@ function brain(t: TestContext, env: Record<string, unknown> = { MAIL_VIEW: "on" 
     while (work.length) await work.shift();
     return sent.slice(from);
   };
-  return { composio, mine, say, stored, ws, sql, sent, alarms, settle: async () => { while (work.length) await work.shift(); }, sleep: () => { instance = wake(); }, inside: () => instance as any };
+  return { composio, mine, say, stored, ws, sql, sent, alarms, settle: async () => { while (work.length) await work.shift(); }, sleep: (changed?: Record<string, unknown>) => { instance = wake(changed); }, inside: () => instance as any };
 }
 
 test("with MAIL_VIEW unset the brain neither offers Mail nor reads any", async (t) => {
@@ -120,6 +120,60 @@ test("a message he sent still goes out, once, when the brain is restarted before
   await inside().alarm();
   await settle();
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+test("switching Mail off after he pressed Send doesn't stop the message, which goes out on time and once", async (t) => {
+  const { composio, say, sleep, inside, alarms, settle } = brain(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 21) });
+  const [held] = (await say({ type: "mail.send", id: "1", compose: letter })).filter((answer) => answer.id === "1");
+  const { due } = held.items[0];
+  alarms.length = 0;
+  sleep({ MAIL_VIEW: "off" });
+  await inside().alarm();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+  assert.ok(alarms.includes(due), "it still wakes for the message");
+  t.mock.timers.setTime(due + 1);
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+  sleep();
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+  assert.equal((await say({ type: "mail.outbox", id: "2" })).at(-1).items[0].state, "sent");
+});
+
+test("a message that couldn't go within a few minutes never goes by itself, and he can send it again", async (t) => {
+  const { composio, say, sleep, inside, settle } = brain(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 21) });
+  const [held] = (await say({ type: "mail.send", id: "1", compose: letter })).filter((answer) => answer.id === "1");
+  t.mock.timers.setTime(held.items[0].due + 4 * 60_000);
+  sleep({ MAIL_VIEW: "off" });
+  await inside().alarm();
+  await settle();
+  sleep();
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
+  const [late] = (await say({ type: "mail.outbox", id: "2" })).at(-1).items;
+  assert.deepEqual([late.state, late.error, late.compose.text], ["failed", "It wasn't sent in time", "Noon?"]);
+  await say({ type: "mail.send", id: "3", compose: letter, hold: 0 });
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 1);
+});
+
+test("removing Gmail with Mail switched off deletes what was waiting to go from it", async (t) => {
+  const { composio, say, sleep, inside, settle, sql } = brain(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 21) });
+  await say({ type: "mail.send", id: "1", compose: letter });
+  sleep({ MAIL_VIEW: "off" });
+  await inside().connectionRemoved("gmail", "ca_work");
+  assert.doesNotMatch(JSON.stringify(sql.exec("SELECT * FROM mail_outbox").toArray()), /Noon|priya/);
+  t.mock.timers.setTime(Date.now() + 60_000);
+  await inside().alarm();
+  await settle();
+  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 0);
 });
 
 test("sending, changing and drafting need a device that proved its key; reading and seeing the outbox don't", async (t) => {

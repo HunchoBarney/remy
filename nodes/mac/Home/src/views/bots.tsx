@@ -8,7 +8,8 @@ import { ConfirmCard } from "@/components/cards"
 import type { Bot, BotRun } from "@/bridge/types"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
-import { BotAccessSummary, BotEditor, routine } from "./bot-editor"
+import { BotAccessSummary } from "./bot-access"
+import { BotEditor, routine } from "./bot-editor"
 import { active, botAvatar, requestedBot, useBotWork } from "./bots-home"
 
 type OpenCode = { openCode: () => void }
@@ -79,8 +80,9 @@ function RunRow({ bot, run, disabled }: { bot: Bot; run: BotRun; disabled: boole
     <p className="font-medium whitespace-pre-wrap">{run.state === "waiting" && (run.request === bot.instructions ? "Instructions and request · " : "Request · ")}{run.request}</p>
     {run.result && <p className="leading-relaxed whitespace-pre-wrap select-text">{run.result}</p>}
     {run.state === "waiting" && <BotAccessSummary bot={bot} />}
+    {run.elsewhere && <p className="text-small text-muted-foreground">Asked on your other Mac. Allow it there, or decline it here.</p>}
     {active(run) && <div className="flex gap-2">
-      {run.state === "waiting" && <Button size="sm" disabled={disabled || paused || stopping} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>}
+      {run.state === "waiting" && !run.elsewhere && <Button size="sm" disabled={disabled || paused || stopping} onClick={() => client.bots({ op: "approve", run: run.id })}>Allow once</Button>}
       <Button size="sm" variant="ghost" disabled={connection !== "online" || stopping} onClick={() => client.bots({ op: "stop", run: run.id })}>{run.state === "waiting" ? "Decline" : <><Square className="fill-current" /> Stop</>}</Button>
     </div>}
     {active(run) && errors[`bot-stop-${run.id}`] && <p role="alert">{errors[`bot-stop-${run.id}`]}</p>}
@@ -235,7 +237,7 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
       {notice && <div role="alert" className="mb-2 flex items-center gap-3 text-small text-destructive">{notice}<Button size="xs" variant="ghost" disabled={!online} onClick={() => { client.clearError("bots-change"); void client.bots() }}>Refresh</Button></div>}
       {id === "remy" ? <><div className="min-h-0 flex-1 overflow-y-auto"><RemyWork openChat={openChat} /></div><Composer /></> :
         id === "code" && CodeWork && openCode ? <div className="min-h-0 flex-1 overflow-y-auto"><Suspense><CodeWork openCode={openCode} /></Suspense><Button variant="pill" size="sm" onClick={openCode}>Open Code</Button></div> :
-        !online && !bots ? <p>{connection !== "online" ? "Offline" : !features.includes("bots.v1") ? "Bots unavailable on this connection" : "Connecting…"}</p> :
+        !online && !bots ? <p>{connection === "offline" || paused ? "Offline" : connection !== "online" ? "Connecting…" : !features.includes("bots.v1") ? "Bots unavailable on this connection" : "Connecting…"}</p> :
         !bots ? <p role="status">{notice ? "Couldn’t load bots" : "Loading bots…"}</p> :
         id === "followups" ? <div className="min-h-0 flex-1 overflow-y-auto"><Followups disabled={disabled || paused} /></div> :
         bot && <Specialist key={recent ?? bot.id} recent={recent} bot={bot} disabled={disabled} edit={() => edit(bot)} draft={drafts[id]} update={update} />}

@@ -3,7 +3,7 @@ import { usNumber } from "./numbers.ts";
 
 /** What the phone needs from the Worker's settings. All of it is unset, and the phone off, until he sets it up. */
 export interface PhoneEnv {
-  /** "on" serves Remy's phone number. Without it, or without the rest below, every phone address is a 404. */
+  /** "on" serves Remy's phone number. The setup script adds when it was switched on ("on-…"), which drops what was waiting to dial before. Without it, or without the rest below, every phone address is a 404. */
   PHONE?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
@@ -20,7 +20,7 @@ export interface PhoneSetup { account: TwilioAccount; base: string; secret: stri
 export function phoneSetup(env: PhoneEnv): PhoneSetup | undefined {
   const { TWILIO_ACCOUNT_SID: sid, TWILIO_AUTH_TOKEN: authToken, TWILIO_KEY_SID: key, TWILIO_KEY_SECRET: keySecret, PHONE_SECRET: secret, BRAIN_URL: base } = env;
   const number = usNumber(env.TWILIO_NUMBER);
-  if (env.PHONE !== "on" || !sid || !ACCOUNT_SID.test(sid) || !authToken || !number || !secret || secret.length < 32 || !base) return undefined;
+  if (!/^on(?:-\w+)?$/.test(env.PHONE ?? "") || !sid || !ACCOUNT_SID.test(sid) || !authToken || !number || !secret || secret.length < 32 || !base) return undefined;
   return {
     account: { sid, authToken, number, api: "https://api.twilio.com", ...(key && keySecret && KEY_SID.test(key) ? { key: { sid: key, secret: keySecret } } : {}) },
     base: base.replace(/\/+$/, ""), secret,

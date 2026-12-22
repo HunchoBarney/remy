@@ -189,7 +189,9 @@ describe("phone socket admission", () => {
   it("has no storage in the Worker's own settings, so a deploy can be rolled back until the phone is switched on", () => {
     const own = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8").split("[env.")[0];
     expect([...own.matchAll(/^class_name = "(\w+)"/gm)].map(([, name]) => name)).toEqual(["LedgerObject", "LiveMeter"]);
-    expect([...own.matchAll(/^\[\[migrations\]\]\ntag = "([\w-]+)"/gm)].map(([, tag]) => tag)).toEqual(["v1", "v2"]);
+    expect([...own.matchAll(/^\[\[migrations\]\]\n((?:.+\n)*)/gm)].map(([, body]) => body)).toEqual([
+      'tag = "v1"\nnew_sqlite_classes = ["LedgerObject"]\n', 'tag = "v2"\nnew_sqlite_classes = ["LiveMeter"]\n',
+    ]);
   });
 
   it("answers 404 without that storage, even when switched on", async () => {
