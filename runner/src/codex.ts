@@ -160,7 +160,7 @@ export class Codex implements Engine {
   /** Turns until the work is done: another when the model was out of reach for longer than Codex waits, or for a message that came too late for the last. */
   private async converse(server: AppServer, threadId: string, run: EngineRun): Promise<string> {
     const talk: Talk = { reached: Date.now(), waiting: false, saying: [], unsaid: [], shown: 0 };
-    const asked = [run.spec.prompt, ...run.said].join("\n\n");
+    const asked = [...(run.context ? [run.context] : []), run.spec.prompt, ...run.said].join("\n\n");
     let text = !run.again ? asked
       : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${asked}`;
     for (let wait = 1_000; ;) {

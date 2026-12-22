@@ -414,9 +414,11 @@ export class Runner {
         }
         journal.update({ from });
       }
+      const earlier = this.earlier(spec);
       const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
         spec, cwd, env, as, signal,
-        session: journal.saved.session ?? this.earlier(spec),
+        session: journal.saved.session ?? earlier?.session,
+        ...(spec.context !== earlier?.spec.context && { context: spec.context }),
         again: journal.saved.session !== undefined,
         said: live.said,
         saveSession: (session) => journal.update({ session }),
@@ -450,9 +452,9 @@ export class Runner {
     }
   }
 
-  /** The conversation of the last run in this one's workspace. */
-  private earlier(spec: RunSpec): string | undefined {
-    return this.sharing(spec).findLast((run) => run.id !== spec.runId && run.saved.session && run.saved.spec.engine === spec.engine)?.saved.session;
+  /** The last run before this one in its workspace whose conversation it goes on in. */
+  private earlier(spec: RunSpec): Journal["saved"] | undefined {
+    return this.sharing(spec).findLast((run) => run.id !== spec.runId && run.saved.session && run.saved.spec.engine === spec.engine)?.saved;
   }
 
   private async deliver(live: Live, from: string, summary: string): Promise<void> {
