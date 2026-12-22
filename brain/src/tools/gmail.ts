@@ -23,6 +23,8 @@ export interface GmailOptions {
   /** Without it there is no sending. */
   ask?: (ask: MailAsk) => never;
   signal?: AbortSignal;
+  /** How many drafts it has left, shared by every call of one piece of work. */
+  drafts?: { count: number };
 }
 
 /** The action a yes to an agent's email runs, through sendApproved. */
@@ -31,8 +33,8 @@ export const MAIL_SEND = "REMY_MAIL_SEND";
 const allows = (grants: "all" | MailGrant[], key: string, access: "read" | "write") =>
   grants === "all" || grants.some((grant) => grant.app === "gmail" && (grant.key === undefined || grant.key === key) && (access === "read" || grant.access === "write"));
 
-/** Sends exactly the email he said yes to, if this agent may still write from that mailbox. Asked again with the same one, it doesn't send again. */
-export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], given: Record<string, unknown>): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
+/** Sends exactly the email he said yes to, if this agent may still write from that mailbox. Asked again with the same one, it doesn't send again. Once it's in the outbox, stopping comes too late. */
+export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], given: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
   let mail: MailCompose;
   try {
     mail = composeOf(given);
@@ -41,6 +43,7 @@ export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], 
   } catch (error) {
     return { ok: false, text: `Failed: ${mailFailure(error)}` };
   }
+  if (signal?.aborted) return { ok: false, text: "Not done: he stopped it before the email went." };
   const out = await desk.outbox.sendNow(mail);
   if (out?.state === "sent") return { ok: true, text: `Sent to ${out.to.join(", ")}.` };
   if (out?.state !== "failed") return { ok: false, unsure: true, text: "Gmail didn't say whether it sent." };
@@ -61,14 +64,13 @@ const words = (message: MailMessage) => mailWritten(message.text?.trim() ? messa
  * draft or ask him to send. Nothing here sends by itself, or changes or deletes his mail. A conversation he handed over
  * can be read without its mailbox being allowed, and nothing else in that mailbox can. Undefined with neither.
  */
-export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given = [], readOnly = false, ask, signal }: GmailOptions = {}): Tool | undefined {
+export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given = [], readOnly = false, ask, signal, drafts = { count: 0 } }: GmailOptions = {}): Tool | undefined {
   const mine = grants === "all" ? grants : grants.filter((grant) => grant.app === "gmail");
   if (mine !== "all" && !mine.length && !given.length) return;
   const may = (key: string, access: "read" | "write") => !(readOnly && access === "write") && allows(mine, key, access);
   const searching = mine === "all" || mine.length > 0;
   const drafting = !readOnly && (mine === "all" || mine.some((grant) => grant.access === "write"));
   const sending = drafting && ask !== undefined;
-  let drafted = 0;
 
   /** Names a mailbox in an id, the same way for as long as it stays connected. */
   const tag = (key: string) => key.slice(0, 8);
@@ -144,9 +146,9 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
 
   const full = () => new Refusal(`That's ${DRAFTS_MAX} drafts already. Stop and tell him.`);
   const draft = async (args: Written) => {
-    if (drafted >= DRAFTS_MAX) throw full();
+    if (drafts.count >= DRAFTS_MAX) throw full();
     const { box, mail } = await written(args, true);
-    if (drafted++ >= DRAFTS_MAX) throw full();
+    if (drafts.count++ >= DRAFTS_MAX) throw full();
     await saveDraft(box.write, mail);
     return `Saved in Gmail's Drafts, to ${mail.to.join(", ")}. It hasn't been sent; only he can send it.`;
   };
