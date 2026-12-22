@@ -9,6 +9,8 @@ import { cantCode, emptyWork, withRepo, type About as Open, type Answer, type Co
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
+/** The brain that offers it takes what is on his screen along with words for a thread. */
+const ON_SCREEN = "core.on_screen"
 const RUNNERS = "runners"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
@@ -83,6 +85,8 @@ export class CoreSource implements WorkSource {
   private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
   private seen: Seen
   private to?: string | About | null
+  /** What he has open beside the thread `to` names. */
+  private beside?: About
   /** What the brain last took of `to`. It keeps that through a drop. */
   private told?: string
 
@@ -242,7 +246,7 @@ export class CoreSource implements WorkSource {
       }
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
-        await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
+        await this.change({ op: "thread.send", thread: command.thread, text: command.text, on_screen: this.client.state.features.includes(ON_SCREEN) && command.about?.kind !== "area" ? command.about as About | undefined : undefined }, command.key); return {}
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
         const left = await this.stopped(unconfirmed)
@@ -493,7 +497,7 @@ export class CoreSource implements WorkSource {
   private async begin() {
     const turn = ++this.starting
     this.early = []
-    if (this.to !== undefined && this.told !== JSON.stringify(this.to)) void this.watch()
+    if (this.to !== undefined && this.told !== this.aim()) void this.watch()
     const had = new Set(this.copy.all("runner").map(({ id }) => id))
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
@@ -528,18 +532,21 @@ export class CoreSource implements WorkSource {
     return cursor
   }
 
+  private aim() { return JSON.stringify([this.to, this.beside]) }
+
   private async watch() {
-    const talk = this.to
-    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk }).then(() => { this.told = JSON.stringify(talk) }, () => undefined)
+    const talk = this.to, on_screen = this.beside, aimed = this.aim()
+    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk, on_screen }).then(() => { this.told = aimed }, () => undefined)
   }
 
-  talk = (to: string | Open | null) => {
+  talk = (to: string | Open | null, onScreen?: Open) => {
     const next = to && typeof to === "object" && to.kind === "area" ? null : to as string | About | null
     this.to = next
+    this.beside = typeof next === "string" && onScreen?.kind !== "area" ? onScreen as About | undefined : undefined
     if (this.ready) return void this.watch()
     // The Mac sends it ahead of what he says before the brain is back, so by then the brain may have been told any of them.
     this.told = undefined
-    this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next } as unknown as Outbound)
+    this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next, on_screen: this.beside } as unknown as Outbound)
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */

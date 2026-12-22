@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowUp, CircleDot, Cloud, Folder, GitBranch, Monitor, Square, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
+import type { RemyClient } from "@/bridge/client"
 import { useClient } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Command, type Thread, type Work } from "@/work/model"
@@ -11,10 +12,43 @@ import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
 type Sent = Extract<Command, { type: "thread.start" | "thread.say" }>
-/** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. */
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent }
-/** Unsent words by where they were typed, so moving around never loses them. Another home starts with none. */
-const drafts = homeCache(() => new Map<string, Kept>())
+/** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. `pressed` is one made while the app was still opening. */
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent; pressed?: true }
+const EMPTY: Kept = { text: "" }
+/** Unsent words by where they were typed, so moving around never loses them and two boxes for one chat hold the same ones. Another home starts with none. */
+const drafts = homeCache(() => {
+  const all = new Map<string, Kept>()
+  const listeners = new Set<() => void>()
+  return {
+    get: (place: string) => all.get(place) ?? EMPTY,
+    set: (place: string, kept: Kept) => {
+      if (kept.text || kept.agent || kept.project !== undefined || kept.issue || kept.runner) all.set(place, kept)
+      else all.delete(place)
+      listeners.forEach((l) => l())
+    },
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+})
+/** Whether words wait in the box at `place`. */
+export const typed = (client: RemyClient, place: string) => Boolean(drafts(client).get(place).text)
+/** Takes the words typed at one place to another's box, after any already there. A press the brain didn't answer stays where he made it. */
+export function carry(client: RemyClient, from: string, to: string) {
+  const all = drafts(client), here = all.get(from), there = all.get(to)
+  if (!here.text || here.sent) return
+  all.set(to, { ...there, text: [there.text, here.text].filter(Boolean).join("\n"), sent: undefined, pressed: undefined })
+  all.set(from, { ...here, text: "", pressed: undefined })
+}
+
+/** The boxes on screen, by place. */
+const boxes = new Map<string, HTMLTextAreaElement>()
+let wanted: string | undefined
+const atEnd = (box: HTMLTextAreaElement) => { box.focus(); box.setSelectionRange(box.value.length, box.value.length) }
+/** Puts the cursor in the box at `place`, now or as soon as it is on screen. */
+export function focusAsk(place: string) {
+  const box = boxes.get(place)
+  wanted = box ? undefined : place
+  if (box) atEnd(box)
+}
 
 const codeWords = /\b(fix|bug|refactor|implement|build|code|branch|pull request|pr|tests?|repo|merge|ship|component|endpoint|crash)\b/i
 /** The project these words are probably about: one he names, or his main one when it reads like code. */
@@ -36,12 +70,19 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const run = useRun()
   const store = useStore()
   const kept = drafts(useClient())
-  const [draft, setDraft] = useState<Kept>(() => kept.get(place) ?? { text: "" })
+  const draft = useSyncExternalStore(kept.subscribe, () => kept.get(place), () => kept.get(place))
+  const setDraft = (next: Kept | ((now: Kept) => Kept)) => kept.set(place, typeof next === "function" ? next(kept.get(place)) : next)
   const [sending, setSending] = useState(false)
   const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
   const [at, setAt] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (draft.text || draft.agent || draft.project !== undefined || draft.issue || draft.runner) kept.set(place, draft); else kept.delete(place) }, [kept, place, draft])
+  useEffect(() => {
+    const box = area.current
+    if (!box) return
+    boxes.set(place, box)
+    if (wanted === place) { wanted = undefined; atEnd(box) }
+    return () => { if (boxes.get(place) === box) boxes.delete(place) }
+  }, [place])
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
@@ -62,7 +103,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   // One he picked that is gone since is his to replace.
   const coder = picked ? work.coders.find((c) => c.id === picked.id) : codes ? coderFor(work.coders, project, agent) : undefined
   const cannot = !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
-  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, ...patch }))
+  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, pressed: undefined, ...patch }))
   /** Picking what is already there leaves the press as it was. */
   const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
@@ -82,9 +123,12 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
 
   const send = async () => {
     const words = text.trim()
-    if (!words || sending || !agent && !thread || codes && !coder || cannot) return
+    if (!words || sending) return
+    // The app is still opening: this goes once it is ready, unless he changes it first.
+    if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
+    if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID()
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, about, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
     setSending(true)
     setDraft({ text: "" })
     const answer = await run(command)
@@ -92,10 +136,17 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     if (!answer) {
       // One held back here says nothing about an earlier press of it that got no answer.
       const failure = store.failure(command)
-      return setDraft((now) => (now.text ? now : { ...draft, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }))
+      return setDraft((now) => (now.text ? now : { ...draft, pressed: undefined, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }))
     }
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
+
+  useEffect(() => {
+    // Read again, so it goes once even when this runs twice.
+    if (work.loading || !kept.get(place).pressed) return
+    setDraft((d) => ({ ...d, pressed: undefined }))
+    void send()
+  }, [work.loading, draft.pressed])
 
   const gone = thread ? agentOf(work, work.threads.find((t) => t.id === thread)?.agent) : undefined
   if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>

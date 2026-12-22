@@ -92,7 +92,7 @@ const changes = z.discriminatedUnion("op", [
     base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
   z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
   z.strictObject({ op: z.literal("thread.delete"), thread: id }),
-  z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional() }),
+  z.strictObject({ op: z.literal("thread.send"), thread: id, text: words, queue: on.optional(), on_screen: about.optional() }),
   z.strictObject({ op: z.literal("issue.create"), issue }),
   z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
@@ -135,7 +135,7 @@ const query = z.discriminatedUnion("op", [
 export const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("core.get"), id, query }),
   z.object({ type: z.literal("core.change"), id, key: z.string().min(8).max(80), command: command as unknown as z.ZodType<CoreCommand> }),
-  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8), talk }),
+  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8), talk, on_screen: about.optional() }),
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
@@ -160,8 +160,9 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
       work.say(command.thread, command.text, "me", going, undefined, from === "me");
-      if (going) work.steer(going, command.text);
-      else work.startRun(command.thread, { text: command.text });
+      const carries = going && work.steer(going, command.text);
+      const run = going ?? work.startRun(command.thread, { text: command.text });
+      if (command.on_screen) work.saw(run.id, command.on_screen, carries);
       return { made: command.thread };
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };

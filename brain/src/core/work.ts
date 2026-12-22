@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  About, Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -152,6 +152,24 @@ export class Work {
     return this.store.set("thread", thread, changed);
   }
 
+  /** What he had on screen as he said something to `run`. `command` is what carries those words to a run already going. */
+  saw(run: string, about: About, command?: string): void {
+    this.store.setBody(`${run}:saw`, JSON.stringify([...this.seen(run), { about, command }]));
+  }
+
+  seen(run: string): { about: About; command?: string }[] {
+    return JSON.parse(this.store.body(`${run}:saw`) || "[]");
+  }
+
+  /** The email conversations he handed to whoever does `run`: its thread's own, those linked to its issue, then any he had open as he wrote to it. */
+  handed(run: Run): { account: string; thread: string }[] {
+    const about = this.store.get("thread", run.thread)?.about;
+    const links = (run.issue ? this.store.get("issue", run.issue)?.links : undefined) ?? [];
+    const mail = (one?: About) => (one?.kind === "mail" && one.account ? [{ account: one.account, thread: one.id }] : []);
+    const all = [...mail(about), ...links.flatMap((link) => (link.kind === "mail" ? [{ account: link.account, thread: link.thread }] : [])), ...this.seen(run.id).flatMap((one) => mail(one.about))];
+    return all.filter((one, at) => all.findIndex((other) => other.account === one.account && other.thread === one.thread) === at);
+  }
+
   deleteThread(name: string): void {
     const { store } = this;
     const { active, workspace } = store.need("thread", name);
@@ -160,6 +178,7 @@ export class Work {
     if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
       if (kind !== "result") store.setBody(id, "");
+      if (kind === "run") store.setBody(`${id}:saw`, "");
       store.remove(kind, id);
     }
     store.dropLog(name);
@@ -342,7 +361,12 @@ export class Work {
       this.closeRequests(name);
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command] : []));
       store.dropOrders(name);
-      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
+      if (late.length && state !== "stopped") {
+        const owed = late.map(({ command }) => command);
+        const next = this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed });
+        const open = this.seen(name).filter(({ command }) => command && owed.includes(command)).at(-1);
+        if (open) this.saw(next.id, open.about);
+      }
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);

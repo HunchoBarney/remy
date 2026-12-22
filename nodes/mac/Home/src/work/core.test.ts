@@ -729,6 +729,29 @@ it("shows nothing of one home in the next", async () => {
   expect(JSON.stringify([h.read(), h.source.entries(id)])).not.toContain("Private plan")
 })
 
+it("says what he has open beside a conversation, only to a brain that takes it", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Plan my trip")
+  const about = { kind: "mail" as const, id: "m1", label: "Lease", account: "a" }
+  const reply = async (text: string, on: object) => {
+    await h.store.run({ type: "thread.say", thread: id, text, about: on as never })
+    return h.mac.sent.flatMap((m) => (m.type === "core.change" && m.command.op === "thread.send" ? [m.command] : [])).at(-1)!
+  }
+  expect((await reply("and this?", about)).on_screen).toBeUndefined()
+  await h.connect([CORE, "core.on_screen"])
+  expect((await reply("and this one?", about)).on_screen).toEqual(about)
+  expect((await reply("what's left?", { kind: "area", id: "calendar", label: "Calendar" })).on_screen).toBeUndefined()
+  h.source.talk(id, about)
+  await settle()
+  const watch = () => h.mac.sent.filter((m) => m.type === "core.watch").at(-1)!
+  expect(watch()).toMatchObject({ talk: id, on_screen: about })
+  h.source.talk(id)
+  await settle()
+  expect(watch().on_screen).toBeUndefined()
+  expect(h.error).not.toHaveBeenCalled()
+})
+
 it("tells the brain where his words go, and nothing until a window says so", async () => {
   const h = await open()
   await h.connect()

@@ -8,7 +8,8 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { toast } from "sonner"
-import { Route } from "./route"
+import { latestChat } from "./dock"
+import { Route, threadPlace } from "./route"
 import { NextShell } from "./shell"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -63,6 +64,54 @@ it("starts coding from Home and keeps it going while he is somewhere else", asyn
   await press("3")
   expect(route.read()).toEqual(place)
 })
+
+it("goes on with his latest chat from Ask Remy, and adds no second box where one is in front of him", async () => {
+  const { el, source, route, pass, button, press } = await open()
+  const latest = latestChat(source.read())!
+  const panel = () => el.querySelector<HTMLElement>('aside[aria-label="Remy"]')
+  const reply = () => el.querySelector<HTMLTextAreaElement>('main [data-shell="home"] textarea[aria-label="Reply"]')!
+  await type(el.querySelector<HTMLTextAreaElement>("main textarea")!, "move it to Friday")
+  await act(async () => button(/Ask Remy$/).click())
+  await pass(500)
+  expect(route.read()).toEqual(threadPlace(latest))
+  expect(panel()).toBeNull()
+  expect(reply().value).toBe("move it to Friday")
+  expect(document.activeElement).toBe(reply())
+
+  await act(async () => reply().blur())
+  await press("j")
+  expect(panel()).toBeNull()
+  expect(document.activeElement).toBe(reply())
+
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  const beside = () => panel()!.querySelector<HTMLTextAreaElement>("textarea")!
+  expect(beside().value).toBe("move it to Friday")
+  await type(beside(), "move it to Monday")
+  await act(async () => route.go(threadPlace(latest)))
+  expect(panel()).toBeNull()
+  expect(reply().value).toBe("move it to Monday")
+
+  await act(async () => route.go({ area: "calendar" }))
+  expect(beside().value).toBe("move it to Monday")
+  await act(async () => button("New chat", panel()!).click())
+  expect(beside().value).toBe("")
+  expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
+}, 30_000)
+
+it("leaves words typed in the panel in front of him when his chats arrive after them", async () => {
+  const { el, source, pass, press, route } = await open()
+  const all = source.read().threads
+  await act(async () => { route.go({ area: "calendar" }); source["set"]({ threads: [] }) })
+  await press("j")
+  await pass(500)
+  const beside = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await type(beside(), "am I free on Friday?")
+  await act(async () => source["set"]({ threads: all }))
+  expect(beside().value).toBe("am I free on Friday?")
+  expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
+}, 30_000)
 
 it("keeps his words when sending fails", async () => {
   const { el, source, route, errors, pass } = await open()

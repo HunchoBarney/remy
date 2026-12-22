@@ -28,7 +28,7 @@ import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import { isActive } from "./core/work.ts";
-import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
+import type { About, Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { GATED, type RunnerGate, type RunnerGrant, type RunnerRefusal, type RunnerHome } from "./runner-gate.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
 import { CallRecord, callThread, type RecordLine } from "./phone/record.ts";
@@ -76,7 +76,7 @@ import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
 import { asksForResult, calledAs, callTools, leadsToCall } from "./tools/calls.ts";
-import { answersMail, gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
+import { answersMail, gmailTool, MAIL_SEND, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
@@ -390,7 +390,7 @@ interface Attachment { appVoice?: boolean }
 /** `did`: it asked for the record of what was done, so it hears of changes to it. */
 interface Attachment { did?: boolean }
 /** `talk`: where what he says goes while the window works with threads (src/core/said.ts). */
-interface Attachment { talk?: { to?: Talk } }
+interface Attachment { talk?: { to?: Talk; on_screen?: About } }
 /** `appTools`: the Mac tools an app-only Mac offered Chat, already cut to the allowed ones (src/app-tools.ts). */
 interface Attachment { appTools?: string[] }
 
@@ -3976,7 +3976,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "calendar.find"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "calendar.find", "core.on_screen"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -4595,7 +4595,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           failed: (...failure) => this.did(rows.notPlanned(...failure), by),
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
-        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
+        const mail = desk && gmailTool(desk, agent.connections, { given: this.core().work.handed(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
           drafted: ({ account, to, subject }) => this.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, from: [account], key: undefined }) });
         return [
           askHimTool(ask),
@@ -4724,8 +4724,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const said = id.toLowerCase(), key = `${node}:${said}`;
     const known = this.hearing.get(key);
     if (known) return Object.assign(known, { conn });
-    const to = (talk ?? this.ctx.storage.kv.get<{ to?: Talk }>(`talk:${node}`))?.to;
-    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread), this.hasPhone(ws));
+    const { to, on_screen } = talk ?? this.ctx.storage.kv.get<NonNullable<Attachment["talk"]>>(`talk:${node}`) ?? {};
+    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread), this.hasPhone(ws), on_screen);
     if (!taken) return undefined;
     // What he says next goes there too, until the window says otherwise.
     if (taken.first && taken.thread !== to) this.talksTo(ws, { to: taken.thread });
@@ -4742,7 +4742,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Where an install's window says his words go, also for what he says before it is back after a reconnect. */
-  private talksTo(ws: WebSocket, talk: { to?: Talk }): void {
+  private talksTo(ws: WebSocket, talk: NonNullable<Attachment["talk"]>): void {
     const { node, appVoice } = attached(ws);
     ws.serializeAttachment({ ...attached(ws), talk });
     if (node && appVoice && !this.wiped) this.ctx.storage.kv.put(`talk:${node}`, talk);
@@ -4785,16 +4785,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** Whether this window works with threads and may say what he spoke, so an answer from a thread can reach it. */
   private speaks(ws: WebSocket): boolean {
     return attached(ws).appVoice === true && this.usesCore(ws);
-  }
-
-  /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */
-  private handedMail(run: CoreRun): MailGiven[] {
-    const { store } = this.core();
-    const about = store.get("thread", run.thread)?.about;
-    const links = (run.issue ? store.get("issue", run.issue)?.links : undefined) ?? [];
-    const given = [...(about?.kind === "mail" && about.account ? [{ account: about.account, thread: about.id }] : []),
-      ...links.flatMap((link) => link.kind === "mail" ? [{ account: link.account, thread: link.thread }] : [])];
-    return given.filter((one, at) => given.findIndex((other) => other.account === one.account && other.thread === one.thread) === at);
   }
 
   /** An agent's change in one of his apps, done or not, for What Remy did. */

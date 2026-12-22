@@ -11,7 +11,7 @@ export interface WorkSource {
   /** The thread is on screen: load it and keep it current until the returned call. */
   open(thread: string): () => void
   /** Where what he says out loud goes: the conversation in front of him, a new one about what he has open, or null for a new one. */
-  talk?(to: string | About | null): void
+  talk?(to: string | About | null, onScreen?: About): void
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string): Promise<Workspace>

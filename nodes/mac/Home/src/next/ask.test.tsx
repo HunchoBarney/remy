@@ -51,6 +51,29 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   return { el, run, now, button, press, choose, type, enter }
 }
 
+it("sends an Enter pressed while the app was opening, once, when it is ready", async () => {
+  const { agents } = source.read()
+  const { el, run, now, type, enter } = await open({}, { loading: true, agents: [] })
+  await type("What's on today?")
+  await enter()
+  await enter()
+  expect(run).not.toHaveBeenCalled()
+  expect(el.querySelector("textarea")!.value).toBe("What's on today?")
+  await now({ loading: false, agents })
+  await now({ loading: false, agents })
+  expect(run.mock.calls.map(([command]) => command)).toEqual([expect.objectContaining({ type: "thread.start", text: "What's on today?" })])
+})
+
+it("doesn't send words he changed after pressing Enter too early", async () => {
+  const { agents } = source.read()
+  const { run, now, type, enter } = await open({}, { loading: true, agents: [] })
+  await type("What's on today?")
+  await enter()
+  await type("What's on tomorrow?")
+  await now({ loading: false, agents })
+  expect(run).not.toHaveBeenCalled()
+})
+
 it("shows the computer a coding task will run on, and runs it on the one he picks", async () => {
   const { run, button, press, choose, type } = await open({ project: "site" })
   expect(button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")

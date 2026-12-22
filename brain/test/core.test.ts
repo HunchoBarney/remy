@@ -316,6 +316,18 @@ test("a message goes to the run in progress, or starts one", () => {
   assert.equal(core.store.list("run", { thread }).objects.length, 2);
 });
 
+test("words that reach a run too late take what he had on screen to the next one", () => {
+  const { core, change, object } = harness();
+  const thread = change({ op: "thread.create", text: "Plan my week" }).made!;
+  const first = object("thread", thread);
+  const [run] = core.store.all("run", { thread: first.id });
+  core.change((work) => work.moveRun(run.id, "running"));
+  change({ op: "thread.send", thread, text: "Move this to Friday", on_screen: { kind: "event", id: "ev_1", label: "Dentist" } });
+  core.change((work) => work.moveRun(run.id, "done"));
+  const next = core.store.all("run", { thread }).find((one) => one.id !== run.id)!;
+  assert.deepEqual(core.change((work) => work.seen(next.id)).value, [{ about: { kind: "event", id: "ev_1", label: "Dentist" } }]);
+});
+
 test("issues become ready when the last thing blocking them closes, and can't wait for each other", () => {
   const { change, refused, object, get } = harness();
   const project = change({ op: "project.create", project: { name: "Remy app", repos: [{ repo: "HunchoBarney/remy" }] } }).made!;

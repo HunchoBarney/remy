@@ -126,6 +126,66 @@ test("in the new app he answers an email in the Mail area, finds an old one with
   } finally { await me.close() }
 })
 
+test("Home's box and Ask Remy are one conversation, and Enter pressed while Remy is still opening goes once", async () => {
+  const me = await person(rig)
+  const panel = me.page.getByRole("complementary", { name: "Remy" })
+  const askRemy = () => me.page.getByRole("button", { name: "Ask Remy" }).click()
+  const reply = () => me.page.getByRole("main").getByRole("textbox", { name: "Reply" })
+  const changes = (from, text) => rig.mac.pageFrames.slice(from).filter(({ to, message }) => to === "mac" && message.type === "core.change" && message.command.text === text).map(({ message }) => message.command)
+  const until = async (found) => { for (const end = Date.now() + 10_000; !found(); await settle(100)) assert.ok(Date.now() < end, "never happened") }
+  const send = rig.mac.send
+  try {
+    await me.sees("Design review", 20_000)
+    await me.ask("What's on my calendar tomorrow?")
+
+    await me.go("Home")
+    await me.page.getByRole("main").getByRole("textbox").first().fill("And the day after?")
+    await askRemy()
+    await reply().waitFor()
+    assert.equal(await reply().inputValue(), "And the day after?")
+    assert.equal(await panel.count(), 0)
+    await me.shot("one-conversation-from-home")
+    let from = rig.mac.pageFrames.length
+    await reply().press("Enter")
+    await until(() => changes(from, "And the day after?").length)
+    const chat = changes(from, "And the day after?")[0]
+    assert.equal(chat.op, "thread.send")
+
+    await me.go("Mail")
+    await me.page.getByRole("region", { name: "Conversations" }).getByRole("button", { name: /Dinner Saturday\?/ }).first().click()
+    await me.page.getByRole("button", { name: "Reply", exact: true }).first().waitFor()
+    await askRemy()
+    await panel.getByText("What's on my calendar tomorrow?", { exact: true }).waitFor()
+    from = rig.mac.pageFrames.length
+    const model = rig.model.requests.length
+    await panel.getByRole("textbox", { name: "Reply" }).fill("Who needs to know by tonight?")
+    await me.page.keyboard.press("Enter")
+    await until(() => changes(from, "Who needs to know by tonight?").length)
+    const beside = changes(from, "Who needs to know by tonight?")[0]
+    assert.deepEqual([beside.op, beside.thread, beside.on_screen?.kind], ["thread.send", chat.thread, "mail"])
+    await until(() => rig.model.requests.slice(model).some(({ body }) => JSON.stringify(body).includes("He had this open as he wrote")))
+    await me.shot("one-conversation-beside-mail")
+
+    // The Brain's record arrives late, as it does just after launch.
+    const late = []
+    rig.mac.send = (message) => message.type === "core" ? late.push(message) : send.call(rig.mac, message)
+    await me.reopen()
+    const box = me.page.getByRole("main").getByRole("textbox").first()
+    await box.fill("Is anything due this week?")
+    from = rig.mac.pageFrames.length
+    await box.press("Enter")
+    await box.press("Enter")
+    await settle(500)
+    assert.equal(changes(from, "Is anything due this week?").length, 0)
+    rig.mac.send = send
+    for (const message of late) send.call(rig.mac, message)
+    await until(() => changes(from, "Is anything due this week?").length)
+    await settle(1_000)
+    assert.equal(changes(from, "Is anything due this week?").length, 1)
+    assert.deepEqual(me.errors, [])
+  } finally { rig.mac.send = send; await me.close() }
+})
+
 test("an email Remy asks to send says who it goes to and what it answers, and goes once with the words he left on the card", async () => {
   const me = await person(rig)
   const sent = () => rig.services.outbox.filter(({ to }) => /jordan\.lee@gmail\.com/.test(to))

@@ -282,6 +282,8 @@ export class Agents {
           this.dropCall(run.id, call.id);
           items.push(developer(`He wrote instead of answering "${store.get("request", call.request!)?.title}", so it was not done. Ask again only if he still wants it.`));
         }
+        const open = work.seen(run.id).find(({ command }) => command === order.command);
+        if (open) items.push(developer(this.looking(open.about, run, "He had this open as he wrote what comes next, so \"this\" there means it")));
         items.push({ role: "user", content: order.text });
       }
       for (const child of helpers) items.push(developer(this.helped(child)));
@@ -300,6 +302,7 @@ export class Agents {
 
   /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
   private opening({ run, text }: Job): unknown[] {
+    const seen = this.hub.work.seen(run.id).filter(({ command }) => !command).at(-1);
     const { store } = this.hub;
     const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
     const own = said.map((body) => body.text === text).lastIndexOf(true);
@@ -310,7 +313,8 @@ export class Agents {
     const project = issue?.project ?? store.need("thread", run.thread).project;
     const { about: open } = store.need("thread", run.thread);
     const about = [
-      open ? this.looking(open) : "",
+      open ? this.looking(open, run) : "",
+      seen ? this.looking(seen.about, run, "He had this open as he wrote what comes next, so \"this\" there means it") : "",
       issue ? this.hub.work.brief(issue) : "",
       project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
@@ -319,13 +323,14 @@ export class Agents {
   }
 
   /** What "this" means: the item he had open. Its words are other people's. */
-  private looking({ kind, id, label, account }: About): string {
+  private looking({ kind, id, label, account }: About, run: Run, lead = "He has this open, so \"this\" means it"): string {
     const { store } = this.hub;
     const thread = kind === "thread" ? store.get("thread", id) : undefined;
     const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${short(body.text)}`] : [])).join("\n") : "";
-    const how = kind === "mail" ? `an email conversation. Read it with ${account ? "the gmail tool, as given:1. Without that tool, use " : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
+    const given = kind === "mail" && account ? this.hub.work.handed(run).findIndex((one) => one.account === account && one.thread === id) + 1 : 0;
+    const how = kind === "mail" ? `an email conversation. Read it with ${given ? `the gmail tool, as given:${given}. Without that tool, use ` : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
       : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
-    return `He has this open, so "this" means it: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
+    return `${lead}: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
   }
 
   private async carryOut(job: Job, call: Call, signal: AbortSignal): Promise<void> {
