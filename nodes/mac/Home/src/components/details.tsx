@@ -486,15 +486,17 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
 
 function EventDetail({ id, container, go, open }: { id: string; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { calendar, agenda, features, stale } = useRemyState()
-  const full = calendar?.events.find((e) => e.id === id) ?? client.contacts.meeting(id)
+  const { calendar, agenda, features, stale, foundEvents } = useRemyState()
+  const searched = foundEvents.find((e) => e.id === id)
+  const full = calendar?.events.find((e) => e.id === id) ?? client.contacts.meeting(id) ?? searched
   const brief = agenda.find((a) => a.id === id)
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
   if (!e) return null
   const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
+    ?? (e === searched ? { name: searched.calendar_name, color: searched.color } : undefined)
   const virtual = Boolean(e.link)
   const attendees = e.attendees ?? []
-  const pending = attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
+  const pending = e !== searched && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   return (
     <DetailCard

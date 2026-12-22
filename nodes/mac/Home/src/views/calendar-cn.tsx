@@ -15,6 +15,7 @@ import { MiniCalendar } from "@/components/mini-calendar"
 import { QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
+import { askDay, useAskedDay } from "@/lib/show-day"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
@@ -93,6 +94,18 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
   )
 }
 
+/** Opens the day something else asked Calendar for, such as a ⌘K search result. */
+function AskedDay() {
+  const at = useAskedDay()
+  const { showDay } = useCalendar()
+  useEffect(() => {
+    if (at === null) return
+    askDay(null)
+    showDay(new Date(at))
+  }, [at, showDay])
+  return null
+}
+
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
   const { settings } = useRemyState()
@@ -135,6 +148,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
       >
         <HomeEventDetails.Provider value={{ requestDelete }}>
           <CalendarShortcuts enabled viewOnly />
+          <AskedDay />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
             <Body filter={filter} rail={rail} />
