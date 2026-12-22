@@ -135,8 +135,9 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const drafting = replyExpected && writing[draftTarget]
   const offline = connection !== "online"
   useEffect(() => {
-    if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
-  }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread), offline])
+    // The Mac drops a read it can't pass on, and one left waiting would block the next
+    if (open && canLoadDetail && !unavailable && connection === "online") client.loadFeedDetail(item.id)
+  }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread), connection])
   const act = async (action: "done" | "snooze" | "mute", extra: { until?: number } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)

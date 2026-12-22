@@ -3,7 +3,7 @@ import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
+import { CalendarProvider, createDefaultEvent, useCalendar } from "@/components/calendar-provider"
 import { CalendarShortcuts } from "@/components/calendar"
 import { HomeEventDetails } from "@/components/event-detail-parts"
 import { CalendarNavigation, CalendarPeriodLabel, CalendarViewSwitcher } from "@/components/calendar-header"
@@ -152,6 +152,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         calendars={infos}
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
+        // It keeps the calendar it was drawn for, whatever is writable when he saves it
+        createEvent={(range) => ({ ...createDefaultEvent(range), ...(calendars.length > 0 && { calendarId: fallback }) })}
         holdDraft={held}
         heldDraft={client.heldEvent}
         onVisibleRangeChange={setRange}

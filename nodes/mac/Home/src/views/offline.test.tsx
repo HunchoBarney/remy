@@ -78,6 +78,24 @@ it("forgets an unsaved event on sign out", () => {
   expect(client.heldEvent.current).toBeNull()
 })
 
+it("keeps both lines when a second is sent before the first is refused", async () => {
+  let line!: ReturnType<typeof useLine>
+  function Probe() { line = useLine(); return null }
+  mount(<Probe />)
+  const write = (text: string) => act(() => line[1](text))
+  const answers: ((value: unknown) => void)[] = []
+  const send = () => { act(() => { void line[2](() => new Promise(done => { answers.push(done) })) }) }
+  write("First")
+  send()
+  write("Second")
+  send()
+  await act(async () => answers[0](undefined))
+  await act(async () => answers[1](undefined))
+  expect(line[0]).toBe("First")
+  send()
+  expect(line[0]).toBe("Second")
+})
+
 it("says Find needs a connection instead of looking", () => {
   const { client, push, sent } = home()
   const { el } = mount(<RemyProvider client={client}><CalendarRail /></RemyProvider>)
@@ -141,10 +159,58 @@ it("keeps a new event a draft offline, and saves it only when he presses again",
   expect(api.calendar.eventDraft).toMatchObject({ id, title: "Dentist" })
   expect(api.draft.isOpen).toBe(true)
 
+  // Neither closing its details nor clicking another meeting is a press on it
   act(() => api.draft.closePopover(id))
+  act(() => api.calendar.selectEvent(id))
+  act(() => api.calendar.selectEvent("review"))
+  expect(onEventCreate).not.toHaveBeenCalled()
+
+  act(() => api.calendar.selectEvent(id))
+  expect(api.draft.isHeld).toBe(true)
+  act(() => api.draft.updateEvent(api.calendar.eventDraft!))
   expect(onEventCreate).toHaveBeenCalledOnce()
   expect(onEventCreate.mock.calls[0][0]).toMatchObject({ id, title: "Dentist" })
   expect(api.calendar.eventDraft).toBeNull()
+})
+
+it("doesn't send words typed offline when he clicks away after the connection is back", () => {
+  const { api, onEventCreate, view, at } = calendar()
+  act(() => api.calendar.startEventDraft({ start: new Date(day(16, 14)), end: new Date(day(16, 15)) }))
+  act(() => api.calendar.updateEventDraft({ ...api.calendar.eventDraft!, title: "Dentist" }))
+  view.render(at(false))
+  act(() => api.calendar.selectEvent("review"))
+  expect(onEventCreate).not.toHaveBeenCalled()
+  expect(api.calendar.eventDraft?.title).toBe("Dentist")
+})
+
+it("shows a moved event once, at its new time", () => {
+  const { push, week } = home()
+  week(13, [review])
+  const moved = { ...review, start: day(22, 10), end: day(22, 11) }
+  week(20, [moved])
+  push({ type: "connection", state: "offline" })
+  expect(week(13).events).toEqual([])
+  expect(week(20).events).toEqual([moved])
+})
+
+it("still shows the days he had when the connection drops with only the Mac's half back", () => {
+  const { client, sent, push, week } = home()
+  week(13, [review])
+  act(() => client.refreshCalendar())
+  push({ ...sent.filter(m => m.type === "calendar.get").at(-1)!, type: "calendar", part: "mac", calendars: [], events: [], incomplete: [] } as Inbound)
+  push({ type: "connection", state: "offline" })
+  expect(client.state.calendarGrid?.events).toEqual([review])
+})
+
+it("shows what the Mac saves to its own calendar offline", () => {
+  const { client, push, week } = home()
+  week(13, [review])
+  push({ type: "connection", state: "offline" })
+  const own = { id: "walk", calendar: "mac:personal", title: "Walk", start: day(16, 9), end: day(16, 10) }
+  push({ type: "calendar", part: "mac", from: day(13), to: day(20), calendars: [], events: [own] })
+  expect(client.state.calendarGrid?.events).toEqual(expect.arrayContaining([review, own]))
+  week(20)
+  expect(week(13).events).toEqual(expect.arrayContaining([review, own]))
 })
 
 it("has the unsaved event still there when the calendar is opened again", () => {

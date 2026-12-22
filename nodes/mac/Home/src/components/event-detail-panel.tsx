@@ -26,7 +26,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useCalendarConfig } from "./calendar-provider";
+import { useCalendarConfig, useCalendarEventDraft } from "./calendar-provider";
 import { EventDetailAvailability } from "./event-detail-availability";
 import { EventDetailCalendar } from "./event-detail-calendar";
 import { EventDetailConferencing } from "./event-detail-conferencing";
@@ -285,6 +285,11 @@ export function EventDetailPanel<
 }: EventDetailPanelProps<TEvent>) {
   const isHome = React.useContext(HomeEventDetails);
   const held = isHome?.held(event);
+  const { isHeld } = useCalendarEventDraft();
+  const unsaved = Boolean(onTitlePreview) && isHeld;
+  /** This event was open while it couldn't be saved, so what the field shows may never have arrived */
+  const missed = React.useRef<string | null>(null);
+  if (held) missed.current = event.id;
   // Offline a change to a stored event would be lost, so none is taken
   const onEventChange = held && !onTitlePreview ? undefined : change;
   const kind = event.kind ?? "event";
@@ -348,7 +353,9 @@ export function EventDetailPanel<
       if (text && !trimmed) return null;
       if (!onTitlePreview) {
         // Enter also sends a title typed as the connection went, which never arrived
-        if (trimmed !== text || (isHome && isEnter && trimmed !== event.title)) onEventChange?.({ ...event, title: trimmed });
+        const resend = isEnter && missed.current === event.id && trimmed !== event.title;
+        if (resend) missed.current = null;
+        if (trimmed !== text || resend) onEventChange?.({ ...event, title: trimmed });
         return trimmed;
       }
       // A draft: leaving a title that was changed saves it, and so does
@@ -602,11 +609,13 @@ export function EventDetailPanel<
             EVENT_DETAIL_INPUT_CLASS,
           )}
         />
-        {held && (
+        {(held || unsaved) && (
           <p role="status" className="px-[7px] text-small text-muted-foreground">
-            {onTitlePreview
-              ? "Offline. This isn’t saved yet."
-              : "Offline. Changes need a connection."}
+            {!held
+              ? "Not saved yet. Press Enter on the title to save it."
+              : onTitlePreview
+                ? "Offline. This isn’t saved yet."
+                : "Offline. Changes need a connection."}
           </p>
         )}
       </div>

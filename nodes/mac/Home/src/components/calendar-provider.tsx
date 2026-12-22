@@ -336,6 +336,8 @@ interface CalendarEventDraftValue {
   closePopover: (eventId: string) => void;
   /** Its details are showing: a held draft stays on the calendar without them */
   isOpen: boolean;
+  /** Its words are waiting for him to save it */
+  isHeld: boolean;
 }
 
 /**
@@ -532,6 +534,7 @@ const NO_EVENT_DRAFT: CalendarEventDraftValue = {
   updateEventDraft: () => {},
   closePopover: () => {},
   isOpen: false,
+  isHeld: false,
 };
 
 const CalendarEventDraftContext =
@@ -567,7 +570,7 @@ const CalendarNoticeContext =
   React.createContext<CalendarNoticeValue>(NO_NOTICE);
 
 /** Default `createEvent`: an untitled event covering the range */
-function createDefaultEvent(range: NewEventRange): CalendarEvent {
+export function createDefaultEvent(range: NewEventRange): CalendarEvent {
   return {
     id: crypto.randomUUID(),
     title: DEFAULT_NEW_EVENT_TITLE,
@@ -1446,14 +1449,14 @@ function CalendarStateProvider({
     const draft = draftStateRef.current;
     if (!draft) return false;
     // A held one saves only from its own details, never as a side effect
-    if (draft.held && selectedEventId !== draft.event.id) return true;
+    if (draft.held) return true;
     if (isEventDraftEdited(draft.event, draft.base)) {
       saveEventDraft({ ...draft.event, title: draft.event.title.trim() });
       return true;
     }
     closeEventDraft();
     return false;
-  }, [selectedEventId, saveEventDraft, closeEventDraft]);
+  }, [saveEventDraft, closeEventDraft]);
 
   const selectedEventIds = React.useMemo(() => {
     if (groupSelection) return groupSelection;
@@ -2040,11 +2043,13 @@ function CalendarStateProvider({
         displayTimeZone,
         current.event,
       );
-      const next = { ...current, event: draft };
+      // Words typed while it can't be saved hold it, so nothing sends them later
+      const held = holdDraft?.(draft) ? isEventDraftEdited(draft, current.base) : current.held;
+      const next = { ...current, event: draft, held };
       draftStateRef.current = next;
       setDraftState(next);
     },
-    [displayTimeZone],
+    [displayTimeZone, holdDraft],
   );
 
   const drawEventDraft = React.useCallback(
@@ -3397,8 +3402,10 @@ function CalendarStateProvider({
       updateEventDraft,
       closePopover: closeEventPopover,
       isOpen: createdEvent !== null && createdEvent.id === selectedEventId,
+      isHeld: Boolean(activeDraftState?.held),
     }),
     [
+      activeDraftState?.held,
       selectedEventId,
       createdEvent,
       activeDraft,

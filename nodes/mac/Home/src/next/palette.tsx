@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
@@ -20,17 +20,20 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   const run = useRun()
   const client = useClient()
   const { resolvedTheme, setTheme } = useTheme()
-  const { facts, turns, learning, appOnly, paused, settings, connection } = useRemyState()
+  const { facts, turns, learning, appOnly, paused, settings } = useRemyState()
   const { notes } = useNotebook()
   const [query, setQuery] = useState("")
   useEffect(() => { if (!open) setQuery("") }, [open])
   const q = query.trim().toLowerCase()
   const has = (...text: (string | undefined)[]) => Boolean(q) && text.join(" ").toLowerCase().includes(q)
   const then = (fn: () => void) => { onOpenChange(false); fn() }
-  /** Offline it stays open, so the words are still there to send again. */
+  const asking = useRef(false)
+  /** It closes once the thread has started, so the words are still there if it didn't. */
   const ask = async () => {
-    if (connection === "online") onOpenChange(false)
+    if (asking.current) return
+    asking.current = true
     const a = await run({ type: "thread.start", text: query.trim(), agent: "remy" })
+    asking.current = false
     if (a?.id) then(() => route.go({ area: "home", page: "chat", id: a.id! }))
   }
   const { shown } = arrange(layoutChoice.read())

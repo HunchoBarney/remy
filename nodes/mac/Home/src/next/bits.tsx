@@ -24,15 +24,20 @@ export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agen
 
 /** A line he types and sends. It empties at once, and gets the words back if they didn't go. */
 export function useLine(place = "") {
-  const [lines, setLines] = useState<Record<string, string>>({})
-  const write = (text: string) => setLines((all) => ({ ...all, [place]: text }))
+  /** By place: the field's words, then any that didn't go while he had started others. */
+  const [lines, setLines] = useState<Record<string, string[]>>({})
+  const line = lines[place]?.[0] ?? ""
+  const write = (text: string) => setLines((all) => ({ ...all, [place]: [text, ...(all[place]?.slice(1) ?? [])] }))
   const send = async (go: (line: string) => Promise<unknown>) => {
-    const typed = lines[place] ?? ""
-    if (!typed.trim()) return
-    write("")
-    if (!(await go(typed.trim()))) setLines((all) => (all[place] ? all : { ...all, [place]: typed }))
+    if (!line.trim()) return
+    setLines((all) => ({ ...all, [place]: all[place].slice(1) }))
+    if (await go(line.trim())) return
+    setLines((all) => {
+      const [now, ...kept] = all[place] ?? []
+      return { ...all, [place]: now ? [now, line, ...kept] : [line, ...kept] }
+    })
   }
-  return [lines[place] ?? "", write, send] as const
+  return [line, write, send] as const
 }
 
 export const stateWords: Record<RunState, string> = { queued: "Queued", running: "Working", needs_you: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped" }
