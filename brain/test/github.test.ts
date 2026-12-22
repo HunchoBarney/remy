@@ -431,6 +431,29 @@ test("an access token GitHub dropped early doesn't mean the sign-in is over", as
   assert.equal(g.hub.refreshes.size, 0, "Remy ends it rather than forgetting it");
 });
 
+test("signing in again over an old sign-in keeps what the old one still owes", async () => {
+  for (const lost of [true, false]) {
+    const f = setup();
+    const second = lost ? undefined : f.hub.allow(await f.authorize());
+    await f.connect();
+    if (lost) {
+      f.hub.now += 8 * HOUR - 20 * MINUTE;
+      f.hub.fault = failing(RENEW, "lost");
+      await assert.rejects(f.github.asHim("GET", "/user"));
+      f.hub.fault = () => undefined;
+      await assert.rejects(f.github.asHim("GET", "/user"));
+    }
+    const [old] = f.hub.refreshes.keys();
+    if (second) await f.github.callback(second, f.browser);
+    else await f.signIn();
+    assert.equal(f.github.status().state, "connected");
+    assert.equal(f.hub.refreshes.size, 2);
+    for (const [refresh, { access }] of f.hub.refreshes) if (refresh !== old) { f.hub.refreshes.delete(refresh); f.hub.tokens.delete(access); }
+    assert.match((await f.github.disconnect()).detail!, /hasn't confirmed/, "the new one being over says nothing about the old one");
+    assert.ok(f.hub.refreshes.has(old));
+  }
+});
+
 test("making a new app keeps what the old one still owes", async () => {
   for (const key of [KEY, "z".repeat(40)]) {
     const f = setup();
