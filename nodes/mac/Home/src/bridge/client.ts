@@ -16,6 +16,8 @@ const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
 const FEED_CHECK_PREFIX = "feed-check-"
 const MAIL_APPS = new Set(["gmail", "outlook"])
+/** Messages that carry mail, which a mailbox that was lost can no longer show. */
+const LOST_MAIL = new Set<Inbound["type"]>(["feed", "feed.detail", "suggestion", "suggestions"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -231,6 +233,8 @@ export class RemyClient {
   private retiredRuns = new Set<string>()
   private removals = new Map<string, Removal>()
   private removed = new Set<string>()
+  /** Mailboxes whose sign-in ended or that left the list of apps, by connection key; their mail isn't shown until they are back. */
+  private lost = new Set<string>()
   /** Each mailbox's opaque scope by its connection key, from feed rows, so a removal receipt can retire just that mailbox. */
   private mailboxes = new Map<string, { slug: string; mailKey: string }>()
   private inventoryScope = crypto.getRandomValues(new Uint32Array(4)).join("-")
@@ -403,6 +407,7 @@ export class RemyClient {
     this.resetConnections()
     this.contacts.clear()
     this.mailboxes.clear()
+    this.lost.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
     this.set({ bots: undefined, waitingOn: undefined })
@@ -649,6 +654,11 @@ export class RemyClient {
   private inventory({ apps }: AppList) {
     const before = this.state
     apps = retainedApps(apps, this.removed)
+    this.noteMailboxes([...before.feed, ...before.mail ?? []])
+    const accounts = apps.filter(app => MAIL_APPS.has(app.slug)).flatMap(app => app.accounts ?? [])
+    const connected = new Set(accounts.filter(account => account.status === "connected").map(account => account.key))
+    const unlisted = [...this.mailboxes].filter(([, { slug }]) => apps.some(app => app.slug === slug && app.accounts)).map(([key]) => key)
+    this.lost = new Set([...accounts.map(account => account.key), ...unlisted].filter(key => !connected.has(key)))
     this.retireMail(before.apps, apps)
     let refresh = false
     for (const app of apps) {
@@ -891,21 +901,23 @@ export class RemyClient {
     if (unlinked) this.cancelReads("load-apps")
     this.contacts.inventory(previous, next, removed)
     const visible = (id: string) => this.contacts.mailVisible(id)
+    const shown = (item: { id: string; connection_key?: string }) => visible(item.id) && !this.lost.has(item.connection_key ?? "")
     for (const [id, item] of this.feedDetailPreviews) {
-      if (visible(item.id)) continue
+      if (shown(item)) continue
       this.pending.delete(id)
       this.feedDetailPreviews.delete(id)
     }
-    const feed = s.feed.filter(item => visible(item.id))
-    const suggestions = s.suggestions.filter(item => visible(item.id))
+    const feed = s.feed.filter(shown)
+    const mail = s.mail && s.mail.filter(shown)
+    const suggestions = s.suggestions.filter(shown)
     this.set({
       ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
-      feed, mail: s.mail && s.mail.filter(item => visible(item.id)), suggestions,
+      feed, mail, suggestions,
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
-      unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
+      unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id, { item }]) => visible(id) && shown(item))),
     })
-    if (removed || feed.length !== s.feed.length || suggestions.length !== s.suggestions.length) {
+    if (removed || mail?.length !== s.mail?.length || feed.length !== s.feed.length || suggestions.length !== s.suggestions.length) {
       clearSnapshot()
       this.save()
     }
@@ -1411,7 +1423,9 @@ export class RemyClient {
 
   private receive(message: Inbound) {
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
-    const filtered = withoutRemoved(message, this.removed, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
+    if (message.type === "feed" && message.checks?.some(check => check.status === "ok" && this.lost.has(check.key ?? "")) && ![...this.pending.values()].includes("load-apps")) this.loadApps()
+    const gone = this.lost.size && LOST_MAIL.has(message.type) ? new Set([...this.removed, ...this.lost]) : this.removed
+    const filtered = withoutRemoved(message, gone, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
     message = filtered
     if (message.type === "tv.found" || message.type === "tv.pairing") {

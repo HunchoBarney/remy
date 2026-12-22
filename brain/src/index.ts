@@ -679,6 +679,7 @@ const BOT_RETRY_MS = 60 * 1000;
 const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
+const GMAIL_GONE = "That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.";
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", outlook: "Outlook", slack: "Slack" };
 const ACCOUNT_SESSION = "composioAccountSession:";
 const SCAN_PROGRESS_CAPABILITY = "scan.progress";
@@ -4258,8 +4259,10 @@ export class Home extends DurableObject<Env> {
       }
       case "feed.detail": {
         const current = this.feed.current();
-        const item = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
-        if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
+        if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
+        const item = this.scopedMail(found);
         const outlook = item.app === "outlook";
         let stillLinked: (() => boolean) | undefined;
         let run: Execute;
@@ -4283,10 +4286,16 @@ export class Home extends DurableObject<Env> {
               try { this.feed.retireGmail(key); }
               catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
               console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
-              throw new Refusal("That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.");
+              throw new Refusal(GMAIL_GONE);
             }
+            const mailbox = item.id.split(":")[1];
+            stillLinked = () => !this.gmailInventory || this.gmailInventory.keys.has(mailbox);
           }
-          run = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
+          run = async (tool, args) => {
+            const found = await apps.execute(tool, args, undefined, item.gmailAccount);
+            if (stillLinked?.() === false) throw new Refusal(GMAIL_GONE);
+            return found;
+          };
         }
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         const detail = await this.feed.detail(item, run, timeZone).catch((error) => {
@@ -4294,7 +4303,7 @@ export class Home extends DurableObject<Env> {
           throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
         });
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+        if (stillLinked?.() === false) throw new Refusal(outlook ? "That Outlook mailbox or link isn't connected. Refresh Inbox." : GMAIL_GONE);
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
@@ -5099,8 +5108,11 @@ export class Home extends DurableObject<Env> {
     const previous = this.gmailInventory?.keys;
     const revision = previous && keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys;
     if (generation === this.updateGeneration && !this.gmailUnlinks && read > (this.gmailInventory?.read ?? 0)) {
-      for (const old of this.gmailInventory?.keys ?? []) if (!keys.has(old)) this.feed.invalidateGmail(old);
+      const gone = [...this.gmailInventory?.keys ?? []].filter((old) => !keys.has(old));
+      const lost = this.mailNews.lost("gmail", gmail) || gone.length > 0;
+      for (const old of gone) this.feed.invalidateGmail(old);
       this.gmailInventory = { read, keys: revision };
+      if (lost) this.ctx.waitUntil(this.mailboxLost(home));
     }
     const gmailCurrent = () => !this.gmailUnlinks && generation === this.updateGeneration && this.gmailInventory?.keys === revision;
     for (const source of gmail) source.allowed = () => gmailCurrent() && !this.wiped && current(`gmail:${source.key}:`);
@@ -5760,7 +5772,7 @@ export class Home extends DurableObject<Env> {
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
   private answerable(id: string): Kept | undefined {
     const listed = this.feed.item(id, true) ?? this.feed.listed(id);
-    return listed && "mail_kind" in listed && !(listed as { can_reply?: true }).can_reply ? undefined : listed;
+    return !listed || ("mail_kind" in listed && !(listed as { can_reply?: true }).can_reply) ? undefined : this.scopedMail(listed);
   }
 
   private readonly lateFeeds = new WeakSet<WebSocket>();
@@ -5790,9 +5802,8 @@ export class Home extends DurableObject<Env> {
    * `sent`: Remy just changed Gmail itself, so there is nothing to look for.
    */
   private async lookForMail(home: string | undefined, sent = false): Promise<void> {
-    const known = this.mailNews.known();
     const { gmail, outlook = [] } = await this.cloudReads(home, false);
-    if (this.mailNews.lost(known, [...gmail, ...outlook])) await this.pushApps(home).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+    if (this.mailNews.lost("outlook", outlook)) await this.mailboxLost(home);
     const moved = async (source: MailSource) => {
       await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.mailMoved("gmail", source.key) : undefined]);
     };
@@ -5800,10 +5811,26 @@ export class Home extends DurableObject<Env> {
     const at = sent ? Date.now() : await this.mailNews.look([...gmail, ...outlook], moved);
     await Promise.all(this.ctx.getWebSockets().map(async (ws) => {
       const { home: theirs, fed } = attached(ws);
-      if (theirs !== home || !fed || fed.at > at) return;
-      const feed = await this.pushFeed(ws, at);
-      if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, at) ?? {});
+      if (theirs === home && fed && fed.at <= at) await this.replaceFeed(ws, at);
     }));
+  }
+
+  /** Sends a window its whole feed again, and once more as each app still being read lands. */
+  private async replaceFeed(ws: WebSocket, since: number): Promise<void> {
+    const feed = await this.pushFeed(ws, since);
+    if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, since) ?? {});
+  }
+
+  /** A mailbox's sign-in ended or it was removed: every window hears which, and gets a list without its mail. */
+  private async mailboxLost(home: string | undefined): Promise<void> {
+    await this.pushApps(home).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+    await Promise.all(this.ctx.getWebSockets().filter((ws) => attached(ws).home === home).map((ws) => this.replaceFeed(ws, Date.now())
+      .catch((error) => console.warn(JSON.stringify({ event: "feed_replace_failed", ...feedFailure(error) })))));
+  }
+
+  /** `item` without links into Gmail when more than one mailbox is connected now, since those open whichever account the browser has first. */
+  private scopedMail<T extends Kept>(item: T): T {
+    return item.app === "gmail" && (this.gmailInventory?.keys.size ?? 0) > 1 ? { ...item, gmailMulti: true, url: undefined } : item;
   }
 
   /** Has the judge read the emails the rules couldn't settle, and sends the window its feed again once it has. */

@@ -494,6 +494,43 @@ describe("verified removal", () => {
     expect(client.state.suggestions.map(f => f.id)).toEqual(["Personal"])
   })
 
+  it.each([["whose sign-in ended", [personal, { ...work, status: "needs_auth" }]], ["that left the list", [personal]]])("drops the mail and any email still opening of a mailbox %s, keeps it out, and shows it once it is back", (_, accounts) => {
+    const { client, sent, push, list, last } = harness()
+    list([both])
+    const items = [work, personal].map(({ key, account }) => ({ id: `gmail:${key}:1`, app: "gmail", kind: "reply", connection_key: key, title: account, at: Date.now() }))
+    const mail = items.map(item => ({ ...item, id: item.id + "m", mail_kind: "person", matters: true }))
+    const titles = () => [client.state.feed, client.state.mail ?? [], client.state.suggestions].map(rows => rows.map(row => row.title))
+    push({ type: "feed", items, mail })
+    push({ type: "suggestions", suggestions: items.map(item => ({ ...item, kind: "offer" })) })
+    client.setReplyDraft(items[0].id, "Not sent")
+    client.loadFeedDetail(mail[0].id)
+    const detail = last("feed.detail")
+    push({ type: "apps", apps: [{ ...gmail, accounts }] })
+    expect(titles()).toEqual([["Personal"], ["Personal"], ["Personal"]])
+    push({ type: "feed.detail", id: detail.id, item: { ...mail[0], thread: [] } })
+    push({ type: "feed", items, mail })
+    push({ type: "suggestions", suggestions: items.map(item => ({ ...item, kind: "offer" })) })
+    expect(titles()).toEqual([["Personal"], ["Personal"], ["Personal"]])
+    expect(harness().client.state.mail?.map(row => row.title)).toEqual(["Personal"])
+    expect(client.state.replyEdits[items[0].id]).toBe("Not sent")
+    const asked = sent.filter(m => m.type === "apps.list").length
+    push({ type: "feed", items, mail, checks: [{ slug: "gmail", key: work.key, status: "ok", checked_at: Date.now() }] })
+    expect(sent.filter(m => m.type === "apps.list").length).toBe(asked + 1)
+    list([both])
+    push({ type: "feed", items, mail })
+    expect(titles().slice(0, 2)).toEqual([["Work", "Personal"], ["Work", "Personal"]])
+  })
+
+  it("doesn't bring back a lost mailbox's mail from the saved Home when only the Mail list had any", () => {
+    const { push, list } = harness()
+    list([both])
+    const mail = [work, personal].map(({ key, account }) => ({ id: `gmail:${key}:1`, app: "gmail", kind: "reply", connection_key: key, title: account, at: Date.now(), mail_kind: "person", matters: true }))
+    push({ type: "feed", items: [], mail })
+    act(() => { vi.advanceTimersByTime(5_000) })
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal, { ...work, status: "needs_auth" }] }] })
+    expect(harness().client.state.mail?.map(row => row.title)).toEqual(["Personal"])
+  })
+
   it("sends one scoped request only for a current account, never falling back to slug removal", () => {
     const { client, sent, push, list, last } = harness()
     list([gmail])

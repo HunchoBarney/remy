@@ -2,11 +2,11 @@ import { ComposioError, connectionKey } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
-import { ASK, gmailMailKind, type MailKind, personLike } from "./mail-kind.ts";
+import { gmailMailKind, type MailKind, mailKind, personLike } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
-import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
+import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailSettled, ownMail } from "./mail-source.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
-import { recentItem } from "./recent-mail.ts";
+import { gist, recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
 
@@ -330,7 +330,7 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
     if (!verdict.home) continue;
     const id = `gmail:${message.messageId}`;
     threads.set(message.threadId, {
-      id, thread: message.threadId, from, at, labels: [...labels], kind: verdict.kind, canReply: verdict.person && (scan
+      id, thread: message.threadId, from, at, labels: [...labels], ...(known.has(from.id) ? { known: true as const } : {}), kind: verdict.kind, canReply: verdict.person && (scan
         ? (at > scan.cutoff || scan.olderRepliesVerified) && !gmailMachine(from) && !bulkHeaders(gmailHeaders(message)) : canReply.has(id)),
       subject: line(message.subject, 200) ?? "(no subject)", text: line(own(message.messageText || message.preview?.body), 900) ?? "",
       ...(message.messageText ? { body: mailBody(message.messageText) } : {}),
@@ -339,10 +339,7 @@ function incomingMail(unread: Record<string, any>[], recent: Record<string, any>
   return [...threads.values()].sort((a, b) => b.at - a.at);
 }
 
-/** An answer shorter than this is whole in Gmail's preview, so a question of his can't be cut off it. */
-const WHOLE_ANSWER = 80;
-
-/** His Gmail threads whose latest message is his, a day to two weeks old, newest first: who owes him a reply. A short answer that asks nothing back is owed none. */
+/** His Gmail threads whose latest message is his, a day to two weeks old, newest first: who owes him a reply. One that plainly answers or thanks them is owed none. */
 function unanswered(messages: Record<string, any>[], now: number): Kept[] {
   const last = new Map<string, Record<string, any>>();
   for (const message of messages) {
@@ -354,8 +351,8 @@ function unanswered(messages: Record<string, any>[], now: number): Kept[] {
     const at = time(message.messageTimestamp, 0);
     const to = recipient(message.to);
     const text = String(message.preview?.body ?? message.messageText ?? "").trim();
-    if (text.length < WHOLE_ANSWER && !ASK.test(text) && messages.some((other) => String(other.threadId) === String(message.threadId) && !labelled(other, "SENT") && time(other.messageTimestamp, 0) < at)) return [];
-    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || gmailMachine(to) || mailThreadCloser(text)
+    const answering = messages.some((other) => String(other.threadId) === String(message.threadId) && !labelled(other, "SENT") && time(other.messageTimestamp, 0) < at);
+    if (!labelled(message, "SENT") || !to || now - at < DAY || now - at > 14 * DAY || gmailMachine(to) || mailSettled(message.messageText ? own(message.messageText) : text, answering)
       || to.handle.toLowerCase() === person(message.sender)?.handle?.toLowerCase()) return [];
     return [{
       id: `gmail:${message.messageId}`, app: "gmail", kind: "waiting", from: sender(to), title: line(message.subject, 200) ?? "(no subject)",
@@ -364,6 +361,9 @@ function unanswered(messages: Record<string, any>[], now: number): Kept[] {
     }];
   }).sort((a, b) => b.at - a.at).slice(0, WAITING_MAX);
 }
+
+/** What a scanned email is; scans kept from before kinds were saved are sorted again. */
+export const scannedKind = (mail: IncomingMail): MailKind => mail.kind ?? mailKind(mail).kind;
 
 /** A message's own words, without the quoted conversation under them. */
 export const own = ownMail;
@@ -825,7 +825,7 @@ export class Feed {
     const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
     const read = SOURCES[item.app]?.detail;
     if (!read) return base;
-    const key = `${item.id}:detail:${item.at}`;
+    const key = `${item.id}:detail:${item.at}${gmailMulti ? ":multi" : ""}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
     if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
     const found = await read(run, item, (name, find) => this.remembered(item.app, name, find, () => current(item.id)));
@@ -951,6 +951,10 @@ export class Feed {
     return sources.flatMap(({ key, account, app = "gmail", allowed }) => {
       if (allowed?.() === false) return [];
       const expanded = this.cachedMailScan(key, app);
+      if (app === "gmail" && expanded?.value.mail?.some((one) => !one.account)) {
+        for (const one of expanded.value.mail) one.account = account;
+        this.keepCache(app, mailScanKey(key), expanded.at, expanded.value);
+      }
       const row = app === "gmail" && (legacy || !expanded)
         ? this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0] : undefined;
       const cached = row ? JSON.parse(String(row.value)) as AppRead : legacy && app === "gmail" ? undefined : expanded?.value;
@@ -1101,8 +1105,8 @@ export class Feed {
     const found = recentItem(this.sql, id);
     if (found || app !== "gmail") return found;
     const mail = this.cachedMailScan(key)?.value.mail?.find((one) => one.id === id && one.account);
-    const person = mail && personLike(mail) ? { can_reply: true as const } : {};
-    return mail && { ...person, ...{ mail_kind: "person" }, id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: mail.text, at: mail.at, ...(mail.multi ? {} : { url: `https://mail.google.com/mail/u/0/#inbox/${mail.thread}` }),
+    const shown = mail && { mail_kind: scannedKind(mail), ...(personLike(mail) ? { can_reply: true as const } : {}) };
+    return mail && { ...shown, id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(mail.body ?? mail.text) || undefined, at: mail.at, ...(mail.multi ? {} : { url: `https://mail.google.com/mail/u/0/#inbox/${mail.thread}` }),
       ref: { message: id.split(":")[2], thread: mail.thread }, gmailAccount: mail.account, ...(mail.multi ? { gmailMulti: true as const } : {}) };
   }
 

@@ -1,5 +1,5 @@
 import type { FeedItem, Kept } from "./feed.ts";
-import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
+import { feedFailure, line, person as parsePerson, scannedKind, time } from "./feed.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
@@ -20,14 +20,15 @@ const SHOWN = 80;
 const FRESH_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const WHOLE_MS = 15_000;
+const SENT_MS = 30 * 86_400_000;
 const ID = /^[\w+/=-]{1,512}$/;
 const VERSION = ":recent:v2";
 const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + VERSION;
 
 type Row = RecentMail & Pick<Kept, "ref" | "gmailAccount" | "gmailMulti" | "outlookAccount" | "outlookMulti"> & { first: Triage; text?: string; cut?: true; known?: true; labels?: string[] };
-interface Saved { rows: Row[]; /** There is older mail the page left out. */ more?: true; good_at?: number; failed?: true }
+interface Saved { rows: Row[]; /** There is older mail the page left out. */ more?: true; /** When he last wrote in each conversation, whether or not it is listed. */ sent?: Record<string, number>; good_at?: number; failed?: true }
 type NewRow = Omit<Row, "app" | "mail_kind" | "matters">;
-interface Page { rows: NewRow[]; more: boolean }
+interface Page { rows: NewRow[]; more: boolean; sent: Record<string, number> }
 
 /** The first words worth reading: no markup, links, preheader padding or greeting. */
 export function gist(value: unknown, max = 160): string {
@@ -45,7 +46,7 @@ export function gist(value: unknown, max = 160): string {
 interface Read { id: string; thread: string; from?: FeedItem["from"]; to: string[]; subject: string; text: string; cut?: true; at: number; sent: boolean; unread: boolean; url?: string; labels?: string[]; headers?: Map<string, string> }
 
 /** The newest message of each conversation that came to him, newest first, and whether he has answered it. */
-function conversations(messages: Read[], now: number): NewRow[] {
+function conversations(messages: Read[], now: number): Pick<Page, "rows" | "sent"> {
   const known = new Set(messages.flatMap(({ sent, to }) => sent ? to : []));
   const threads = new Map<string, { last: Read; sentAt: number }>();
   for (const message of messages) {
@@ -56,7 +57,8 @@ function conversations(messages: Read[], now: number): NewRow[] {
       else threads.set(message.thread, { last: message, sentAt: message.at });
     } else if (!thread || thread.last.sent || message.at > thread.last.at) threads.set(message.thread, { last: message, sentAt: thread?.sentAt ?? 0 });
   }
-  return [...threads.values()].filter(({ last }) => !last.sent && last.from).sort((a, b) => b.last.at - a.last.at).slice(0, ROWS).map(({ last, sentAt }) => {
+  const sent = Object.fromEntries([...threads].flatMap(([thread, { sentAt }]) => sentAt ? [[thread, sentAt]] : []));
+  const rows = [...threads.values()].filter(({ last }) => !last.sent && last.from).sort((a, b) => b.last.at - a.last.at).slice(0, ROWS).map(({ last, sentAt }): NewRow => {
     const answered = sentAt >= last.at;
     const written = known.has(last.from?.id ?? "");
     const mail = { from: last.from!, subject: last.subject, text: last.text, labels: last.labels, headers: last.headers, known: written, at: last.at, answered };
@@ -65,6 +67,7 @@ function conversations(messages: Read[], now: number): NewRow[] {
       ...(last.url ? { url: last.url } : {}), first, ...(first.sure ? {} : { text: mailBody(last.text).slice(0, 1200), ...(last.cut ? { cut: true as const } : {}), ...(written ? { known: true as const } : {}), ...(last.labels ? { labels: last.labels } : {}) }),
       ...(personLike(mail) ? { can_reply: true as const } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
   });
+  return { rows, sent };
 }
 
 /** 5 PM on the day a message prints, where he is. */
@@ -93,7 +96,7 @@ async function readGmail(source: MailSource, now: number): Promise<Page> {
       text: String(message.messageText || message.preview?.body || ""), ...(message.messageText ? {} : { cut: true as const }), at: time(message.messageTimestamp, 0), sent: labels.has("SENT") && !labels.has("INBOX"), unread: labels.has("UNREAD"),
       url: "https://mail.google.com/mail/u/0/#inbox/" + message.threadId, labels: [...labels], headers: gmailHeaders(message) };
   });
-  return { rows: conversations(messages, now), more: inbox.more };
+  return { ...conversations(messages, now), more: inbox.more };
 }
 
 async function readOutlook(source: MailSource, now: number): Promise<Page> {
@@ -116,7 +119,7 @@ async function readOutlook(source: MailSource, now: number): Promise<Page> {
       text: String(message.bodyPreview ?? ""), at: time(sent ? message.sentDateTime : message.receivedDateTime, 0), sent, unread: message.isRead === false, url };
   };
   const [inbox, sent] = await Promise.all([page("inbox", "receivedDateTime"), page("sentitems", "sentDateTime").catch(() => [])]);
-  return { rows: conversations([...inbox.map(read(false)), ...sent.map(read(true))], now), more: inbox.length >= ROWS };
+  return { ...conversations([...inbox.map(read(false)), ...sent.map(read(true))], now), more: inbox.length >= ROWS };
 }
 
 /** The kept row behind an id, with what opening it needs. */
@@ -148,9 +151,11 @@ export class RecentMails {
 
   private read(source: MailSource, key: string, last?: Saved): Promise<void> {
     const app = source.app ?? "gmail";
-    const reading: Promise<void> = (app === "outlook" ? readOutlook : readGmail)(source, this.now()).then(async ({ rows, more }): Promise<Saved> => {
+    const reading: Promise<void> = (app === "outlook" ? readOutlook : readGmail)(source, this.now()).then(async ({ rows, more, sent }): Promise<Saved> => {
+      const since = this.now() - SENT_MS;
+      for (const [thread, at] of Object.entries(last?.sent ?? {})) if (at > since) sent[thread] = Math.max(at, sent[thread] ?? 0);
       const connection_key = await connectionKey(app, source.account);
-      return { good_at: this.now(), ...(more ? { more: true as const } : {}), rows: rows.map((row) => ({ ...row, mail_kind: row.first.kind, matters: row.first.matters, app, id: app + ":" + source.key + ":" + row.id, connection_key,
+      return { good_at: this.now(), ...(more ? { more: true as const } : {}), sent, rows: rows.map((row) => ({ ...row, mail_kind: row.first.kind, matters: row.first.matters, app, id: app + ":" + source.key + ":" + row.id, connection_key,
         ...(app === "outlook" ? { outlookAccount: source.account, ...(source.multi ? { outlookMulti: true as const } : {}) }
           : { gmailAccount: source.account, ...(source.multi ? { gmailMulti: true as const } : {}) }),
         ...(source.multi ? { url: undefined } : {}) })) };
@@ -177,10 +182,11 @@ export class RecentMails {
     const connection_key = await connectionKey(app, source.account);
     return found.flatMap((mail): Row[] => {
       const text = mail.body ?? mail.text;
-      const first = triage({ from: mail.from, subject: mail.subject, text, labels: mail.labels, at: mail.at });
-      if (!first.matters) return [];
-      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: first.kind, matters: true, first, ...(personLike(mail) ? { can_reply: true as const } : {}),
-        ...(first.sure ? {} : { text: text.slice(0, 1200), ...(mail.labels ? { labels: mail.labels } : {}) }), ...(mail.labels?.includes("UNREAD") ? { unread: true as const } : {}),
+      const answered = (value?.sent?.[mail.thread] ?? 0) >= mail.at;
+      const first = triage({ from: mail.from, subject: mail.subject, text, labels: mail.labels, known: mail.known, at: mail.at, answered });
+      if (!first.matters && !answered) return [];
+      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: scannedKind(mail), matters: first.matters, first, ...(answered ? { answered: true as const } : {}), ...(personLike(mail) ? { can_reply: true as const } : {}),
+        ...(first.sure ? {} : { text: text.slice(0, 1200), ...(app === "gmail" && !mail.body ? { cut: true as const } : {}), ...(mail.known ? { known: true as const } : {}), ...(mail.labels ? { labels: mail.labels } : {}) }), ...(mail.labels?.includes("UNREAD") ? { unread: true as const } : {}),
         ...(source.multi ? {} : { url: mail.url ?? (app === "gmail" ? "https://mail.google.com/mail/u/0/#inbox/" + mail.thread : undefined) }) }];
     });
   }
@@ -250,10 +256,10 @@ export class RecentMails {
         const judged = first.sure ? undefined : this.judged(row.id);
         if (!first.sure && !judged) open.push({ id: row.id, mail: { from: row.from!, subject: row.title, text: text ?? "", labels, known, at: row.at }, ...(cut ? { cut } : {}) });
         const { matters, reply, act, why, due } = settle(first, judged);
-        rows.push({ ...row, matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
+        rows.push({ ...row, ...(source.multi ? { url: undefined } : {}), matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
       }
     }
-    const shown = rows.sort((a, b) => Number(b.matters) - Number(a.matters) || b.at - a.at).slice(0, SHOWN).sort((a, b) => b.at - a.at);
+    const shown = rows.sort((a, b) => Number(b.matters) - Number(a.matters) || Number(b.can_reply ?? false) - Number(a.can_reply ?? false) || b.at - a.at).slice(0, SHOWN).sort((a, b) => b.at - a.at);
     return { rows: shown, more: more || shown.length < rows.length, open: open.sort((a, b) => b.mail.at - a.mail.at), reading: [...reading], failed: [...failed] };
   }
 }

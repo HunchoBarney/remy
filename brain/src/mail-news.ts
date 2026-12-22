@@ -1,5 +1,5 @@
 import { feedFailure } from "./feed.ts";
-import type { MailSource } from "./mail-source.ts";
+import type { MailProvider, MailSource } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
 
 /** How often an open Home asks, less the time an answer takes. */
@@ -47,15 +47,10 @@ export class MailNews {
     this.sql.exec("DELETE FROM feed_cache WHERE key = ?", cacheKey(source));
   }
 
-  /** The mailboxes it has looked at. */
-  known(): string[] {
-    return this.sql.exec("SELECT key FROM feed_cache WHERE key LIKE '%:newest:v1'").toArray().map(({ key }) => String(key));
-  }
-
-  /** Whether any of `known` is no longer one of `sources`, such as when its sign-in ended; it is told once. */
-  lost(known: readonly string[], sources: readonly MailSource[]): boolean {
+  /** Whether any mailbox of `app` it has looked at is no longer one of `sources`, such as when its sign-in ended; it is told once. */
+  lost(app: MailProvider, sources: readonly MailSource[]): boolean {
     const kept = new Set(sources.map(cacheKey));
-    const gone = known.filter((key) => !kept.has(key));
+    const gone = this.sql.exec("SELECT key FROM feed_cache WHERE key LIKE ?", app + ":%:newest:v1").toArray().map(({ key }) => String(key)).filter((key) => !kept.has(key));
     for (const key of gone) this.sql.exec("DELETE FROM feed_cache WHERE key = ?", key);
     return gone.length > 0;
   }
