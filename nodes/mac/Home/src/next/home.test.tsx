@@ -1,0 +1,147 @@
+// @vitest-environment happy-dom
+import { act, useState } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { writeSnapshot } from "@/bridge/snapshot"
+import type { ConnectedApp, Inbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { HomeArea, HomeSide } from "./home"
+import { Route } from "./route"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => value }))
+delete (Element.prototype as Partial<Element>).animate
+let root: Root | undefined
+const source = new MockWork("live")
+const close = () => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear() }
+afterEach(close)
+
+let push: (...messages: object[]) => Promise<void>
+let send = vi.fn()
+async function open(page: string | undefined, work: MockWork, ...messages: object[]) {
+  let receive: (message: Inbound) => void = () => {}
+  push = (...messages) => act(async () => { for (const message of messages) receive(message as Inbound) })
+  send = vi.fn()
+  const client = new RemyClient({ send, subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  function Page() {
+    const [route] = useState(() => new Route({ area: "home", page }))
+    return <><HomeSide route={route} /><main><HomeArea route={route} container={null} /></main></>
+  }
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(work)}><Page /></WorkProvider></RemyProvider></TooltipProvider>))
+  await push({ type: "connection", state: "online" }, ...messages)
+  return el
+}
+
+const gmail = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }
+const mail = (n: number, more = {}) => ({ id: "f" + n, app: "gmail", kind: "reply", from: { name: "Person " + n }, title: "Question " + n, at: Date.now() - n, ...more })
+
+it("counts what waits on him the same in the sidebar, on Home and on the Needs you page, and shows Remy's draft on both", async () => {
+  const feed = { type: "feed", items: [mail(1, { draft: "Yes, Tuesday works." }), mail(2, { kind: "promised", reply_expected: false }), mail(3, { kind: "waiting" }), mail(4, { app: "github", kind: "review", bundle: "github" })] }
+  const requests = source.read().requests.length
+  expect(requests).toBeGreaterThan(0)
+  for (const page of [undefined, "needs"]) {
+    const el = await open(page, source, gmail, feed)
+    const main = el.querySelector("main")!
+    const counted = [...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!
+    expect(counted.textContent).toBe("Needs you" + (requests + 2))
+    if (!page) expect(main.textContent).toContain(requests + 2 + " total")
+    else {
+      expect(main.querySelector('[aria-label="Direction"]')?.textContent).toBe(`For you ${requests + 2}Waiting on others 1`)
+      const cards = [...main.querySelectorAll("article")]
+      expect(cards).toHaveLength(requests)
+      expect(cards.at(-1)!.compareDocumentPosition(main.querySelector("[data-item]")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      expect(main.querySelectorAll("[data-item]")).toHaveLength(2)
+    }
+    const row = main.querySelector('[data-item="f1"]')!
+    expect(row.textContent).toContain("↳ Draft Yes, Tuesday works.")
+    expect(row.textContent).toContain("Review")
+    close()
+  }
+})
+
+it("counts a call that needs his yes once everywhere, and shows its card above the requests", async () => {
+  const feed = { type: "feed", items: [mail(1), mail(3, { kind: "waiting" })] }, at = Date.now()
+  const call = { id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask for a table", action: "a1", state: "asking", at }
+  const work = new MockWork("live"), read = work.read()
+  work.read = ((now) => () => now)({ ...read, requests: [...read.requests, { id: "call_c1_a1", agent: "remy", kind: "call" as const, title: "Call Juniper Room?", yes: "Call", at, thread: "thr_call_c1" }] })
+  await import("@/components/phone-cards")
+  for (const page of [undefined, "needs"]) {
+    const el = await open(page, work, gmail, feed, { type: "features", types: ["phone.v1"] })
+    const { id } = send.mock.calls.map(([m]) => m).find((m) => m.type === "phone.get")
+    await push({ type: "phone", id, phone: { number: "+14155550100", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: [call], requests: [] } })
+    const main = el.querySelector("main")!, total = read.requests.length + 2
+    expect([...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!.textContent).toBe("Needs you" + total)
+    expect(main.textContent).toContain(page ? `For you ${total}` : `${total} total`)
+    const shown = () => main.querySelectorAll("[role=group][aria-label='Phone call: Juniper Room']")
+    await vi.waitFor(async () => { await act(async () => {}); expect(shown().length).toBeGreaterThan(0) })
+    const cards = shown()
+    expect(cards).toHaveLength(1)
+    expect(main.querySelector("article[aria-label='Call Juniper Room?']")).toBeNull()
+    expect(cards[0].compareDocumentPosition(main.querySelector("article")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    close()
+  }
+}, 30_000)
+
+it("keeps the total and the way to the page on Home when only request cards wait", async () => {
+  const el = await open(undefined, source, gmail, { type: "feed", items: [] })
+  const needs = el.querySelector('main section[aria-label="Needs you"]')!
+  expect(needs.textContent).toContain(source.read().requests.length + " total")
+  await act(async () => [...needs.querySelectorAll("button")].find((b) => b.textContent === "See all")!.click())
+  expect(el.querySelector('main section[aria-label="Waiting on you"]')).not.toBeNull()
+})
+
+it("keeps an answer he is typing into a request when the first mail row arrives", async () => {
+  const el = await open(undefined, source, gmail, { type: "feed", items: [] })
+  const field = el.querySelector<HTMLInputElement>("main article input")!
+  await push({ type: "feed", items: [mail(1)] })
+  expect(el.querySelector('[data-item="f1"]')).not.toBeNull()
+  expect(el.querySelector("main article input")).toBe(field)
+})
+
+it("says so, with Retry, when what the bots asked for hasn't loaded after 10 seconds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const work = new MockWork("empty"), reload = vi.fn()
+    work.read = ((now) => () => now)({ ...work.read(), loading: true })
+    const main = (await open("needs", Object.assign(work, { reload }), gmail, { type: "feed", items: [] })).querySelector("main")!
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await pass(9_900)
+    expect(main.querySelector('[data-slot="skeleton"]')).not.toBeNull()
+    await pass(200)
+    expect(main.querySelector('[data-slot="skeleton"]')).toBeNull()
+    expect(main.querySelector("[role=alert]")!.textContent).toContain("Couldn’t load what your bots asked for")
+    await act(async () => main.querySelector<HTMLButtonElement>("[role=alert] button")!.click())
+    expect(reload).toHaveBeenCalledOnce()
+    expect(main.querySelector('[data-slot="skeleton"]')).not.toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+it("says nothing needs him only once everything was read and no card waits", async () => {
+  const says = async (from: MockWork, ...messages: object[]) => {
+    const text = (await open("needs", from, ...messages)).querySelector("main")!.textContent!
+    close()
+    return /Nothing needs you|No items to show/.test(text)
+  }
+  const none = new MockWork("empty"), loading = new MockWork("empty")
+  loading.read = ((work) => () => work)({ ...none.read(), loading: true })
+  expect(await says(loading, gmail, { type: "feed", items: [] })).toBe(false)
+  expect(await says(none, gmail)).toBe(false)
+  expect(await says(none, gmail, { type: "feed", items: [], partial: ["gmail"] })).toBe(false)
+  expect(await says(source, gmail, { type: "feed", items: [] })).toBe(false)
+  expect(await says(none, gmail, { type: "feed", items: [] })).toBe(true)
+  writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
+  expect(await says(none)).toBe(false)
+  writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
+  const paused = await open("needs", loading, { type: "paused", paused: true })
+  expect(paused.querySelector('main [data-slot="skeleton"]')).toBeNull()
+  close()
+  const nothingSaved = await open("needs", loading, { type: "paused", paused: true })
+  expect(nothingSaved.querySelector('main [data-slot="skeleton"]')).toBeNull()
+})

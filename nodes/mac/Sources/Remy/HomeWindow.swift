@@ -602,7 +602,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private func retirePage() {
         page += 1
         cancelClose()
-        codeHost.retire()
+        codeHost.pageClosed()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil

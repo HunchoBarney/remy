@@ -320,7 +320,7 @@ public actor CodeHelper {
         }
     }
 
-    private func expire(_ id: Int) {
+    func expire(_ id: Int) {
         replies.removeValue(forKey: id)?.resume(throwing: HelperFailure.timeout)
     }
 

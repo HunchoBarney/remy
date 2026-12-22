@@ -168,6 +168,89 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(relayed[0]["command"] as? NSDictionary, ["op": "run.stop", "all": true])
     }
 
+    func testTalkingWithTheWindowClosedStartsANewConversationEachTime() {
+        var relayed: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message) })
+        home.show(AppVoice.Shown(phase: .listening))
+        home.show(AppVoice.Shown())
+        XCTAssertTrue(relayed.isEmpty, "nothing to tell a brain without shared work")
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string(BrainLink.coreCapability)])]))
+        for _ in 0..<2 {
+            home.show(AppVoice.Shown(phase: .listening))
+            home.show(AppVoice.Shown(phase: .thinking))
+            home.show(AppVoice.Shown(phase: .listening, partial: "And then"))
+            home.show(AppVoice.Shown())
+        }
+        XCTAssertEqual(relayed.map { $0["type"] as? String }, ["core.watch", "core.watch"])
+        XCTAssertTrue(relayed.allSatisfy { $0["talk"] is NSNull && ($0["logs"] as? [String]) == [] })
+        relayed = []
+        home.window.onMessage?(["type": "core.watch", "id": "1", "logs": [String](), "talk": "thr_1"])
+        home.show(AppVoice.Shown(phase: .listening))
+        home.show(AppVoice.Shown())
+        XCTAssertEqual(relayed.compactMap { $0["id"] as? String }, ["1"], "a page that said where his words go says it again itself")
+        home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        home.show(AppVoice.Shown(phase: .listening))
+        XCTAssertTrue(relayed.last?["talk"] is NSNull)
+    }
+
+    func testWordsHeldThroughADropGoWhereHeWasLookingWhenHeSaidThem() {
+        let brain = BrainLink()
+        brain.offerVoice = true
+        let home = HomeLink(brain: brain)
+        var sent: [[String: Any]] = []
+        brain.frames = { sent.append($0) }
+        brain.onHome = { home.fromBrain($0) }
+        brain.onConnected = { home.connected($0) }
+        brain.onSpoken = { home.spoke(id: $0, as: $1) }
+        let types = ["app-only.v1", AppVoice.capability, BrainLink.coreCapability, BrainLink.receiptsCapability, BrainLink.pipelineCapability]
+        func connect() {
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+        }
+        func look(_ id: String, _ thread: String) {
+            home.window.onMessage?(["type": "core.watch", "id": id, "logs": [String](), "talk": thread])
+        }
+        func say(_ id: String) {
+            home.requested(id: id, text: id)
+            brain.request(id: id, text: id, speech: .final(quiet: true, confirmation: nil))
+        }
+        connect()
+        look("1", "thr_a")
+        home.show(AppVoice.Shown(phase: .listening))
+        brain.disconnect(message: "lost", closeSocket: false, reconnecting: true)
+        say("still here")
+        look("2", "thr_b")
+        say("the first there")
+        say("the second there")
+        look("3", "thr_c")
+        say("and here")
+        sent = []
+        connect()
+        XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String },
+                       ["still here", "thr_b", "the first there", "the second there", "thr_c", "and here"])
+        sent = []
+        look("4", "thr_c")
+        say("now")
+        XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String }, ["thr_c", "now"])
+    }
+
+    func testAPageHearsWhatHeAskedForInThisTalkOnly() {
+        let home = HomeLink(brain: BrainLink())
+        home.requested(id: "typed", text: "Before")
+        home.show(AppVoice.Shown(phase: .listening))
+        home.requested(id: "a", text: "What's on tomorrow?")
+        home.spoke(id: "a", as: "r1")
+        home.spoke(id: "typed", as: "r0")
+        XCTAssertEqual(home.said, ["r1"])
+        home.show(AppVoice.Shown(phase: .thinking))
+        home.show(AppVoice.Shown())
+        XCTAssertEqual(home.said, ["r1"])
+        home.show(AppVoice.Shown(phase: .listening))
+        XCTAssertEqual(home.said, [])
+        home.spoke(id: "a", as: "r1")
+        XCTAssertEqual(home.said, [], "words held back until the next talk aren't part of it")
+    }
+
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
         for state in ["reserved", "unsent"] {
             let brain = BrainLink()

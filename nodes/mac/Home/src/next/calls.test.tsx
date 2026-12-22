@@ -18,7 +18,7 @@ delete (Element.prototype as Partial<Element>).animate
 vi.mock("@/lib/dither", () => ({ useDither: () => false }))
 vi.mock("@/components/details", () => ({ DetailHost: () => null }))
 vi.mock("@/views/home", () => ({ Home: ({ ask, decisions }: Record<string, React.ReactNode>) => <>{ask}{decisions}</> }))
-vi.mock("@/views/inbox", () => ({ Inbox: () => null }))
+vi.mock("@/views/inbox", () => ({ Inbox: ({ decisions }: Record<string, React.ReactNode>) => <>{decisions}</> }))
 
 const AT = new Date(2026, 11, 21, 14, 0).getTime()
 let root: Root | undefined

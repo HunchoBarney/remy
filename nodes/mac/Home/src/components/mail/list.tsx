@@ -228,7 +228,7 @@ function Blank({ list }: { list: MailList }) {
   )
 }
 
-export function ConversationList({ onLabel }: { onLabel: () => void }) {
+export function ConversationList({ onLabel, folders }: { onLabel: () => void; folders?: boolean }) {
   const desk = useDesk()
   const list = useMail((state) => state.list)
   const accounts = useMail((state) => state.accounts)
@@ -307,7 +307,7 @@ export function ConversationList({ onLabel }: { onLabel: () => void }) {
 
   return (
     <section aria-label="Conversations" className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
-      <FoldersBar />
+      <FoldersBar folders={folders} />
       <div className="shrink-0 px-1.5">{selected.size ? <Bulk onLabel={onLabel} /> : <SearchField />}</div>
       <Notes list={list} />
       {list.sorted === "promotions" && <CleanUp />}

@@ -1,12 +1,15 @@
 import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
-import { ConfirmCard } from "@/components/cards"
 import { later } from "@/components/later"
+import { Skeleton } from "@/components/ui/skeleton"
+import { InlineError } from "@/components/inline-error"
+import { inboxItems } from "@/lib/inbox"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Home } from "@/views/home"
+import { Inbox } from "@/views/inbox"
 import type { View } from "@/shell"
 import { useStore, useWork } from "@/work/store"
 import { live } from "@/work/model"
@@ -25,9 +28,10 @@ const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.
 export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
-  const { confirms, turns } = useRemyState()
+  const state = useRemyState()
+  const { confirms, turns } = state
   const { requests, waiting } = useNeeds()
-  const needs = requests.length + waiting + confirms.length
+  const decided = requests.length + waiting
   const [query, setQuery] = useState("")
   const [finding, setFinding] = useState(false)
   const q = query.trim().toLowerCase()
@@ -42,7 +46,7 @@ export function HomeSide({ route }: { route: Route }) {
   return (
     <Side label="Home">
       <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
-      <SideItem icon={BellDot} label="Needs you" count={needs} strong={needs > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
+      <SideItem icon={BellDot} label="Needs you" count={decided + inboxItems(state).needs} strong={decided + confirms.length > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
       <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
       <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
       <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
@@ -74,35 +78,44 @@ function NewChat({ route }: { route: Route }) {
 }
 
 function NeedsPage({ route }: { route: Route }) {
-  const { confirms } = useRemyState()
-  const { requests, calls } = useNeeds()
+  const work = useWork()
+  const { requests, calls, waiting } = useNeeds()
+  const { paused } = useRemyState()
+  const { source } = useStore()
+  const reading = Boolean(work.loading && !work.offline && !paused)
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!reading) return setLate(false)
+    if (late) return
+    const timer = setTimeout(() => setLate(true), 10_000)
+    return () => clearTimeout(timer)
+  }, [reading, late])
   return (
-    <div className="h-full overflow-y-auto px-6 pb-10"><div className="mx-auto max-w-[680px] space-y-2.5">
-      {confirms.map((c) => <ConfirmCard key={c.id} confirm={c} />)}
-      {calls && <div className="-mx-3"><PhoneCards /></div>}
-      {requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
-      {!requests.length && !confirms.length && !calls && <p className="text-body text-muted-foreground">Nothing needs you</p>}
-    </div></div>
+    <div className="@container/view h-full overflow-y-auto">
+      <Inbox onChat={() => route.go(placeFor("chat"))} decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
+    </div>
   )
 }
 
-/** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. */
-export const placeFor = (view: View): Place => ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
+/** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. With `mail`, his Gmail has the Mail area and what else waits for him is a page of Home. */
+export const placeFor = (view: View, mail = false): Place => mail && view === "inbox" ? { area: "home", page: "inbox" } : ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
 
-export function HomeArea({ route, preview, container }: { route: Route; preview?: ReactNode; container: HTMLElement | null }) {
+export function HomeArea({ route, preview, inbox, container }: { route: Route; preview?: ReactNode; /** Today's Inbox, when the Mail area is his Gmail. */ inbox?: ReactNode; container: HTMLElement | null }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
-  const { requests } = useNeeds()
+  const { requests, waiting } = useNeeds()
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "new") return <NewChat route={route} />
   if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code" })} /></div>
+  if (place.page === "inbox" && inbox) return inbox
   if (place.page === "needs") return <NeedsPage route={route} />
   if (place.page === "todos") return <Issues todos route={route} container={container} />
   if (place.page === "did") return <DidView route={route} />
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+        decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
           <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">

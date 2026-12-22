@@ -72,7 +72,7 @@ test("an email he answered in Mail is no longer waiting on him", async () => {
   const me = await person(rig)
   try {
     await me.sees("Design review", 20_000)
-    await me.page.getByRole("button", { name: "Open Inbox" }).click()
+    await me.page.getByRole("button", { name: "See all" }).click()
     await me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first().waitFor()
     await me.page.getByRole("button", { name: /^Dana Wu: Contract redlines/ }).first().waitFor({ state: "detached", timeout: 15_000 })
   } finally { await me.close() }
@@ -96,6 +96,34 @@ test("Mail has Inbox's place in the sidebar, and he reads and answers an email t
     assert.equal(today.services.outbox.filter(({ body }) => body === "Yes, two of us.").length, 1)
     assert.deepEqual(me.errors, [])
   } finally { await me?.close(); await today.stop() }
+})
+
+test("in the new app he answers an email in the Mail area, finds an old one with ⌘K, and writes to someone from People", async () => {
+  const me = await person(rig)
+  try {
+    await me.sees("Design review", 20_000)
+    await me.go("Mail")
+    const folders = me.page.getByRole("navigation", { name: "Mail", exact: true })
+    await folders.getByRole("button", { name: /^Sent/ }).waitFor()
+    await me.page.getByRole("region", { name: "Conversations" }).getByRole("button", { name: /Dinner Saturday\?/ }).first().click()
+    await me.sees(/They need a number by tonight/)
+    await me.page.getByRole("button", { name: "Reply", exact: true }).first().click()
+    await me.page.getByRole("textbox", { name: "Message" }).fill("Count me in.")
+    await me.page.getByRole("button", { name: /^Send/ }).first().click()
+    assert.ok(await went("Count me in.", 30_000))
+    assert.equal(rig.services.outbox.filter(({ body }) => body === "Count me in.").length, 1)
+    await me.page.getByRole("button", { name: /^Search/ }).first().click()
+    await me.page.getByPlaceholder("Search or ask Remy").fill("truckee")
+    await me.page.getByRole("option", { name: /Cabin keys/ }).click()
+    await me.page.getByRole("dialog").getByText(/bring firewood/).first().waitFor()
+    await me.page.keyboard.press("Escape")
+    await me.go("Contacts")
+    await me.page.getByRole("option", { name: /^Marcus Bell/ }).first().click()
+    await me.page.getByRole("region", { name: "Contact details" }).getByRole("button", { name: "Email", exact: true }).click()
+    await me.page.getByRole("dialog").getByTitle("marcus@northwindlabs.io", { exact: true }).waitFor()
+    assert.equal(await me.page.locator("[data-shell=next]").getAttribute("data-area"), "mail")
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
 })
 
 test("someone who wrote to him has a page in Contacts with their mail, and Email there writes to them in Mail", async () => {

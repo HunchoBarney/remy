@@ -95,7 +95,7 @@ function Connect() {
   return <div className="grid h-full place-items-center pb-[12vh]"><Button className="rounded-full px-4" disabled={phase === "opening"} onClick={() => client.connectApp("gmail")}>Connect Gmail</Button></div>
 }
 
-function Desk(handOff: MailHandOff) {
+function Desk({ folders, ...handOff }: MailHandOff & { folders?: boolean }) {
   const desk = useDesk()
   const open = useMail((state) => state.open)
   const [box, setBox] = useState<HTMLDivElement | null>(null)
@@ -129,7 +129,7 @@ function Desk(handOff: MailHandOff) {
   const reader = open && <ViewBoundary key="reader"><Suspense fallback={<div className="flex-1" />}><Reader narrow={!wide} onLabel={label} {...handOff} /></Suspense></ViewBoundary>
   return (
     <div ref={setBox} className="flex h-full min-h-0 gap-2 px-2 pt-1">
-      {(wide || !open) && <div className={wide ? "flex min-h-0 w-[clamp(288px,37%,400px)] shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}><ConversationList onLabel={label} /></div>}
+      {(wide || !open) && <div className={wide ? "flex min-h-0 w-[clamp(288px,37%,400px)] shrink-0 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}><ConversationList onLabel={label} folders={folders} /></div>}
       {(wide || open) && <div className="flex min-h-0 min-w-0 flex-1 flex-col">{reader ?? <div className="min-h-0 flex-1 overflow-y-auto pt-10"><Overview /></div>}</div>}
       {card.current && <Suspense><WriterCard /></Suspense>}
       {labelling && <LabelCard rows={labelling} onClose={() => setLabelling(undefined)} />}
@@ -162,8 +162,8 @@ export function MailPage() {
   )
 }
 
-/** His mail: the list, and beside it the conversation he's reading. With `onIssue` or `onGive`, a conversation can be handed on as work. */
-export function MailView(handOff: MailHandOff) {
+/** His mail: the list, and beside it the conversation he's reading. With `onIssue` or `onGive`, a conversation can be handed on as work. `folders`: whether the app around it has them on screen. */
+export function MailView(props: MailHandOff & { folders?: boolean }) {
   const mail = useDesk()
   const on = useMail((state) => state.on)
   const accounts = useMail((state) => state.accounts)
@@ -185,5 +185,5 @@ export function MailView(handOff: MailHandOff) {
   if (!accounts && (trouble || !online)) return (
     <div role="status" className="flex h-full flex-col items-center justify-center gap-2 pb-[12vh] text-muted-foreground"><p>{online ? trouble : "Offline"}</p>{online && <Button size="sm" variant="outline" className="rounded-full" onClick={() => { void mail.accounts(true).catch(() => {}); mail.refresh() }}>Retry</Button>}</div>
   )
-  return <Desk {...handOff} />
+  return <Desk {...props} />
 }

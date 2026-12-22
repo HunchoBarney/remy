@@ -79,9 +79,11 @@ async function home() {
     return reply
   }
   const hold = () => { held = [] }
+  /** What is held so far, to deliver later than what follows it. */
+  const take = () => held!.splice(0)
   const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
+  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -373,6 +375,23 @@ it("asks a new connection for nothing until that connection says it has the core
   expect(h.mac.sent).toEqual([])
 })
 
+it("loads at once when he asks again, though the first answer never came", async () => {
+  const h = await open()
+  h.hold()
+  await h.connect()
+  expect(h.read().loading).toBe(true)
+  const first = h.take()
+  h.source.reload()
+  h.release()
+  await settle()
+  await h.start("Fix the build")
+  expect(h.read()).toMatchObject({ threads: [{ title: "Fix the build" }] })
+  first.forEach((deliver) => deliver())
+  await settle()
+  h.push({ type: "usage", usage: null })
+  expect(h.read().threads).toHaveLength(1)
+})
+
 it("shows one comment for one press, and who wrote those from another app", async () => {
   const h = await open()
   await h.connect()
@@ -448,6 +467,44 @@ it("shows nothing of one home in the next", async () => {
   h.source.open(id)
   h.push({ type: "snapshot.clear" })
   expect(JSON.stringify([h.read(), h.source.entries(id)])).not.toContain("Private plan")
+})
+
+it("tells the brain where his words go, and nothing until a window says so", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Plan my trip")
+  const close = h.source.open(id)
+  await settle()
+  const talks = () => h.mac.sent.flatMap((m) => (m.type === "core.watch" ? [m.talk] : []))
+  expect(talks().every((talk) => talk === undefined)).toBe(true)
+  h.source.talk(id)
+  h.source.talk(id)
+  await settle()
+  expect(talks().filter((talk) => talk === id)).toHaveLength(2)
+  h.source.talk({ kind: "area", id: "calendar", label: "Calendar" })
+  expect(talks().at(-1)).toBeNull()
+  h.source.talk({ kind: "mail", id: "m1", label: "Lease", account: "a" })
+  expect(talks().at(-1)).toEqual({ kind: "mail", id: "m1", label: "Lease", account: "a" })
+  h.source.talk(null)
+  close()
+  await settle()
+  const before = talks().length
+  h.drop()
+  await h.connect()
+  await settle()
+  expect(talks(), "the brain kept it, and may have moved on to a conversation he just started").toHaveLength(before)
+  h.drop()
+  h.source.talk(id)
+  expect(talks().slice(before), "the Mac keeps it for what he says meanwhile").toEqual([id])
+  await h.connect()
+  await settle()
+  expect(talks().slice(before)).toEqual([id, id])
+  h.drop()
+  h.source.talk(null)
+  h.source.talk(id)
+  await h.connect()
+  await settle()
+  expect(talks().slice(before + 2), "back where he was, though the Mac may have sent the other").toEqual([null, id, id])
 })
 
 it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {
