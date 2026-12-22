@@ -221,11 +221,13 @@ const recordName = (id, hash) => `passed-${id}-${hash}`
 /**
  * Whether a run is proof that a check passed on the files behind `record`. An artifact's name isn't: any job in the
  * repository can upload one, and so can a package that a job installs. A job's name, its result and its steps' names come
- * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count.
+ * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count. A run on main does,
+ * whoever pressed merge, and so does a rerun, whoever asked for it: neither changes whose code it is.
  */
 export function proves(run, jobs, id, record) {
   if (run.path !== ".github/workflows/ci.yml" || !run.repository?.id || run.head_repository?.id !== run.repository.id) return false
-  if ([run.actor, run.triggering_actor].some((who) => who?.type !== "User") || run.head_branch?.startsWith("dependabot/")) return false
+  const landed = run.head_branch === "main" && run.event !== "pull_request"
+  if (!landed && (run.actor?.type !== "User" || run.head_branch?.startsWith("dependabot/"))) return false
   return jobs.some((job) => job.name === id && job.conclusion === "success" && job.steps?.some((step) => step.name === `Record ${record}` && step.conclusion === "success"))
 }
 

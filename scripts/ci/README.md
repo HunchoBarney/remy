@@ -24,7 +24,7 @@ hash is the same as on the base, the check isn't affected. If a run already pass
 repeated: on your machine for as long as the checkout exists, and on GitHub for 30 days, on any branch. So a pull request that
 passed isn't tested again on main, and a second push repeats only what it touched.
 
-On GitHub the proof is a `ci.yml` run of a branch in this repository, started by a person, whose job for that check
+On GitHub the proof is a `ci.yml` run of main, or of a branch in this repository that a person pushed, whose job for that check
 succeeded and recorded that hash. Forks and Dependabot can't provide it. A failed rerun takes it back.
 
 This is only safe while `inputs` lists everything a check reads. `check.test.mjs` fails when code imports a file
