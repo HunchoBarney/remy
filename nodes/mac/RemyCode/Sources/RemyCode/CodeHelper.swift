@@ -380,10 +380,10 @@ public actor CodeHelper {
     static func event(_ name: String, _ params: JSON) -> CodexEvent? {
         switch name {
         case "turn.thread": return params["threadId"]?.string.map(CodexEvent.thread)
-        case "turn.delta": return params["text"]?.string.map(CodexEvent.delta)
+        case "turn.delta": return params["text"]?.string.map { .delta($0, item: params["id"]?.string) }
         case "turn.correction":
-            guard let drop = params["drop"]?.int, drop >= 0, let text = params["text"]?.string else { return nil }
-            return .correction(drop: drop, text: text)
+            guard let item = params["id"]?.string, let text = params["text"]?.string else { return nil }
+            return .correction(item: item, text: text)
         case "turn.step": return params["text"]?.string.map(CodexEvent.step)
         case "turn.output": return params["text"]?.string.map(CodexEvent.output)
         case "turn.resolved": return params["approvalId"]?.string.map(CodexEvent.resolved)

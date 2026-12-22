@@ -469,17 +469,16 @@ public actor HarnessSessions: CodeServing {
             snapshot.threads[i].status = .running
             snapshot.threads[i].waitingFor = nil
         }
-        func add(_ kind: CodeThread.Step.Kind, _ text: String, continuing: Bool = false) {
+        func add(_ change: (inout HarnessThread) -> Void) {
             if lives[id]?.requests.isEmpty != false { running() }
-            if snapshot.threads[i].loaded { snapshot.threads[i].append(kind, text, continuing: continuing) }
+            if snapshot.threads[i].loaded { change(&snapshot.threads[i]) }
         }
         switch event {
         case .turn(_, .thread): if snapshot.threads[i].status == .starting { running() }
-        case .turn(_, .delta(let text)): add(.assistant, text, continuing: true)
-        case .turn(_, .correction(let drop, let text)):
-            if let last = snapshot.threads[i].steps.lastIndex(where: { $0.kind == .assistant }) { snapshot.threads[i].steps[last].text.correct(drop: drop, text) }
-        case .turn(_, .step(let text)): add(.tool, text)
-        case .turn(_, .output(let text)): add(.tool, text, continuing: true)
+        case .turn(_, .delta(let text, let item)): add { $0.say(text, item: item) }
+        case .turn(_, .correction(let item, let text)): add { $0.correct(item, text) }
+        case .turn(_, .step(let text)): add { $0.append(.tool, text) }
+        case .turn(_, .output(let text)): add { $0.append(.tool, text, continuing: true) }
         case .turn(_, .diff): refreshChanges(id)
         case .turn(_, .approval(let approval)): request(approval, [], on: id)
         case .question(_, let approval, let questions): request(approval, questions, on: id)

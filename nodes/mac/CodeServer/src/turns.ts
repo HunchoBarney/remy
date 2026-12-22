@@ -101,7 +101,7 @@ export class Turn {
   private resolveFinished!: (outcome: TurnOutcome) => void;
   private readonly byRequest = new Map<string, Approval>();
   private readonly details = new Map<string, Details>();
-  private readonly spoken = new Map<string, string>();
+  private readonly spoken = new Map<string, { readonly id: string; readonly text: string }>();
   private readonly stepped = new Set<string>();
   private readonly outputs = new Set<string>();
   private failure: OrchestrationV2TurnItem | undefined;
@@ -242,22 +242,20 @@ export class Turn {
   }
 
   private onMessage(message: Message) {
-    if (message.role === "assistant") this.speak(message.id, message.text, !message.streaming);
+    if (message.role === "assistant") this.speak(message.id, undefined, message.text, !message.streaming);
   }
 
-  /** Passes on what a message has beyond what was already passed on, and what its finished text says differently. */
-  private speak(messageId: string, text: string, whole: boolean) {
-    const sent = this.spoken.get(messageId) ?? "";
-    if (text.length > sent.length && text.startsWith(sent)) {
-      this.spoken.set(messageId, text);
-      this.send("turn.delta", { text: text.slice(sent.length) });
-    } else if (whole && text !== sent) {
-      this.spoken.set(messageId, text);
-      const [was, is] = [[...sent], [...text]];
-      let same = 0;
-      while (same < was.length && was[same] === is[same]) same++;
-      this.send("turn.correction", { drop: was.length - same, text: is.slice(same).join("") });
-    }
+  /**
+   * Passes on what a message has beyond what was already passed on. A finished one can differ from
+   * what was streamed, and one that Codex wrote anew ends empty: then its whole text goes again.
+   */
+  private speak(messageId: string, itemId: string | undefined, text: string, whole: boolean) {
+    const said = this.spoken.get(messageId) ?? { id: itemId ?? messageId, text: "" };
+    if (text === said.text) return;
+    if (text.startsWith(said.text)) this.send("turn.delta", { id: said.id, text: text.slice(said.text.length) });
+    else if (whole) this.send("turn.correction", { id: said.id, text });
+    else return;
+    this.spoken.set(messageId, { id: said.id, text });
   }
 
   private stepOnce(key: string, text: string) {
@@ -271,7 +269,7 @@ export class Turn {
     switch (item.type) {
       case "assistant_message":
         // While Codex still writes, only this has the text; the message comes once it is whole.
-        this.speak(item.messageId, item.text, !item.streaming);
+        if (item.textOmitted !== true) this.speak(item.messageId, item.id, item.text, !item.streaming);
         return;
       case "reasoning":
         if (item.status === "completed") this.stepOnce(item.id, item.text);

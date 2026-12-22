@@ -12,7 +12,7 @@ export const packageDir = resolve(here, "..");
 const vendor = resolve(packageDir, "../../../vendor/t3code");
 export const adapterBundle = process.env.REMY_ADAPTER_BUNDLE ?? join(packageDir, "dist/remy-code-server-adapter.mjs");
 export const serverEntry = process.env.T3_SERVER_ENTRY ?? join(vendor, "apps/server/dist/bin.mjs");
-const fixtures = join(vendor, "apps/server/testkit/fixtures");
+export const fixtures = join(vendor, "apps/server/testkit/fixtures");
 const fakeCodexDir = join(here, "fake-codex");
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
