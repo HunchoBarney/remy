@@ -19,9 +19,10 @@ export function refuses(pr) {
   if (pr.baseRefName !== "main") return `goes into ${pr.baseRefName}, not main`
   if (pr.isCrossRepository) return "comes from a fork"
   // A rerun adds a second result under the same name; the last one started counts.
+  // Actions reports a name and a conclusion; other apps can report a context and a state.
   const latest = new Map()
-  for (const c of pr.statusCheckRollup.filter((c) => c.name).toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""))) latest.set(`${c.workflowName} ${c.name}`, c)
-  const failed = [...latest.values()].filter((c) => ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion)).map((c) => c.name)
+  for (const c of pr.statusCheckRollup.toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""))) latest.set(`${c.workflowName} ${c.name ?? c.context}`, c)
+  const failed = [...latest.values()].filter((c) => ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion || c.state)).map((c) => c.name ?? c.context)
   if (failed.length) return `fails ${failed.join(", ")}`
   if (!latest.size) return "has no result from CI yet"
 }
@@ -33,10 +34,12 @@ const text = (done) => (done.stderr || done.stdout || "").trim()
  * the rest go on. Real merge commits, so GitHub marks each pull request merged when the batch lands.
  */
 export function build({ prs, branch, git }) {
-  const taken = [], left = []
+  const taken = [], left = prs.map((pr) => [pr, refuses(pr)]).filter(([, no]) => no)
   for (const pr of prs) {
-    const no = refuses(pr)
-    if (no) { left.push([pr, no]); continue }
+    if (left.some(([other]) => other === pr)) continue
+    // Merging this one would bring in everything it was built on.
+    const inside = left.find(([other]) => other.state === "OPEN" && git("merge-base", "--is-ancestor", other.headRefOid, pr.headRefOid).status === 0)
+    if (inside) { left.push([pr, `contains #${inside[0].number}, which is left out`]); continue }
     const merged = git("merge", "--no-ff", "-m", `Merge #${pr.number}: ${pr.title}`, pr.headRefOid)
     if (merged.status === 0) { taken.push(pr); continue }
     const files = git("diff", "--name-only", "--diff-filter=U").stdout.trim().split("\n").filter(Boolean)

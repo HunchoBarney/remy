@@ -19,6 +19,7 @@ test("only an open pull request into main that isn't failing goes in", () => {
   assert.match(refuses(pr(1, { isCrossRepository: true })), /fork/)
   assert.match(refuses(pr(1, { statusCheckRollup: [] })), /no result/)
   assert.match(refuses(pr(1, { statusCheckRollup: [check("FAILURE", "2026-12-21T10:00:00Z")] })), /fails swift/)
+  assert.match(refuses(pr(1, { statusCheckRollup: [check("SUCCESS", "2026-12-21T10:00:00Z"), { context: "deploy", state: "ERROR", startedAt: "2026-12-21T10:00:00Z" }] })), /fails deploy/)
 })
 
 test("a rerun's result replaces the first one", () => {
@@ -35,6 +36,9 @@ test("a batch keeps each exact head, and leaves out only what conflicts", () => 
     commit("shared", "start")
     const head = (number, file, content) => { git("checkout", "-qb", `pr${number}`, "main"); return pr(number, { headRefOid: commit(file, content) }) }
     const prs = [head(1, "shared", "one"), head(2, "shared", "two"), head(3, "other", "three")]
+    const failing = { ...head(4, "fourth", "four"), statusCheckRollup: [check("FAILURE", "2026-12-21T10:00:00Z")] }
+    git("checkout", "-qb", "pr5", "pr4")
+    const onTop = pr(5, { headRefOid: commit("fifth", "five") })
     git("checkout", "-q", "--detach", "main")
     const batch = build({ prs, branch: "land/x", git })
     assert.deepEqual(batch.taken.map((p) => p.number), [1, 3])
@@ -42,6 +46,9 @@ test("a batch keeps each exact head, and leaves out only what conflicts", () => 
     assert.match(batch.left[0][1], /conflicts.*shared/)
     for (const taken of batch.taken) assert.equal(git("merge-base", "--is-ancestor", taken.headRefOid, "HEAD").status, 0)
     assert.equal(git("status", "--porcelain").stdout, "")
+    const stacked = build({ prs: [onTop, failing, prs[2]], branch: "land/y", git })
+    assert.deepEqual(stacked.left.map(([p, why]) => [p.number, why]), [[4, "fails swift"], [5, "contains #4, which is left out"]])
+    assert.notEqual(git("merge-base", "--is-ancestor", failing.headRefOid, "HEAD").status, 0)
     assert.match(describe(batch), /#2 conflicts/)
   } finally { rmSync(folder, { recursive: true, force: true }) }
 })
