@@ -26,14 +26,15 @@ import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
-import { Dock, onScreen } from "./dock"
+import { carry, focusAsk } from "./ask"
+import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { HomeArea, HomeSide, placeFor } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
 import { Palette } from "./palette"
 import { Rail } from "./rail"
-import { Route, useAreaPlace, usePlace, type Area, type Place } from "./route"
+import { Route, threadPlace, useAreaPlace, usePlace, type Area, type Place } from "./route"
 import { unstopped } from "./stop"
 import { ThreadView } from "./thread"
 import "./next.css"
@@ -52,6 +53,9 @@ export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: (
 
 /** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
 const showsCalls = ({ area, page }: Place) => page === "chat" || (area === "home" && (!page || page === "needs" || page === "earlier"))
+
+/** The box a page has of its own. Where there is one, "Ask Remy" goes to it and no panel opens beside it. */
+const ownBox = ({ area, page, id }: Place) => (page === "chat" && id ? "thread:" + id : area !== "home" ? undefined : page === "new" ? "new" : page ? undefined : "home")
 
 const SIDE = 236
 const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
@@ -101,6 +105,21 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const openMail = slot?.useOpen()
   const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
+  // On a page with its own box the panel stays away, and is back when he leaves.
+  const panel = dock && !ownBox(place)
+  /** Goes to the page's own box, and from Today to his latest chat with what he had typed there. False where there is none. */
+  const toBox = useCallback(() => {
+    let box = ownBox(route.read())
+    if (!box) return false
+    const chat = box === "home" ? latestChat(store.read()) : undefined
+    if (chat) {
+      carry(client, box, "thread:" + chat.id)
+      route.go(threadPlace(chat))
+      box = "thread:" + chat.id
+    }
+    focusAsk(box)
+    return true
+  }, [client, route, store])
   useAlerts(route)
   useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
@@ -144,7 +163,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       const n = Number(e.key)
       const act = e.key === "k" ? () => setPalette((p) => !p) : inDialog ? undefined
         : e.ctrlKey && e.metaKey && e.code === "KeyS" ? toggleSide
-        : e.key === "j" ? () => setDock((d) => !d)
+        : e.key === "j" ? () => { if (!toBox()) setDock((d) => !d) }
         : e.key === "." ? stop
         : e.key === "n" ? () => route.go(route.read().area === "code" ? { area: "code" } : { area: "home", page: "new" })
         : e.key === "," ? () => route.go({ area: "settings" })
@@ -156,7 +175,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [native, route, stop, toggleSide])
+  }, [native, route, stop, toBox, toggleSide])
 
   useMailCheck()
 
@@ -192,7 +211,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
         <motion.span initial={false} animate={{ width: sideOpen && !narrow ? Math.max(0, SIDE - 118) : 4 }} transition={spring} className="shrink-0" />
         <div className="min-w-0 flex-1"><Title route={route} /></div>
-        <Bar route={route} search={() => setPalette(true)} stop={stop} dock={dock} setDock={setDock} />
+        <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <OfflineNotice />
       <ConnectionProgress />
@@ -212,12 +231,12 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
             </Activity>
           ))}
         </main>
-        {dock && <Dock route={route} about={about} close={() => setDock(false)} />}
+        {panel && <Dock route={route} about={about} close={() => setDock(false)} />}
       </div>
       <DetailHost container={root} go={go} />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => setDock(true)} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (!toBox()) setDock(true) }} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
   )
 }

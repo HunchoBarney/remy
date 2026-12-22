@@ -8,7 +8,8 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { toast } from "sonner"
-import { Route } from "./route"
+import { latestChat } from "./dock"
+import { Route, threadPlace } from "./route"
 import { NextShell } from "./shell"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -63,6 +64,164 @@ it("starts coding from Home and keeps it going while he is somewhere else", asyn
   await press("3")
   expect(route.read()).toEqual(place)
 })
+
+it("goes on with his latest chat from Ask Remy, and adds no second box where one is in front of him", async () => {
+  const { el, source, route, pass, button, press } = await open()
+  const latest = latestChat(source.read())!
+  const panel = () => el.querySelector<HTMLElement>('aside[aria-label="Remy"]')
+  const reply = () => el.querySelector<HTMLTextAreaElement>('main [data-shell="home"] textarea[aria-label="Reply"]')!
+  await type(el.querySelector<HTMLTextAreaElement>("main textarea")!, "move it to Friday")
+  await act(async () => button(/Ask Remy$/).click())
+  await pass(500)
+  expect(route.read()).toEqual(threadPlace(latest))
+  expect(panel()).toBeNull()
+  expect(reply().value).toBe("move it to Friday")
+  expect(document.activeElement).toBe(reply())
+
+  await act(async () => reply().blur())
+  await press("j")
+  expect(panel()).toBeNull()
+  expect(document.activeElement).toBe(reply())
+
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  const beside = () => panel()!.querySelector<HTMLTextAreaElement>("textarea")!
+  expect(beside().value).toBe("move it to Friday")
+  await type(beside(), "move it to Monday")
+  await act(async () => route.go(threadPlace(latest)))
+  expect(panel()).toBeNull()
+  expect(reply().value).toBe("move it to Monday")
+
+  await act(async () => route.go({ area: "calendar" }))
+  expect(beside().value).toBe("move it to Monday")
+  await act(async () => button("New chat", panel()!).click())
+  expect(beside().value).toBe("")
+  expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
+}, 30_000)
+
+it("leaves words typed in the panel in front of him when his chats arrive after them", async () => {
+  const { el, source, pass, press, route } = await open()
+  const all = source.read().threads
+  await act(async () => { route.go({ area: "calendar" }); source["set"]({ threads: [] }) })
+  await press("j")
+  await pass(500)
+  const beside = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await type(beside(), "am I free on Friday?")
+  await act(async () => source["set"]({ threads: all }))
+  expect(beside().value).toBe("am I free on Friday?")
+  expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
+}, 30_000)
+
+it("leaves Home's words where they are when the chat still holds a reply nothing answered", async () => {
+  const { el, source, pass, press, route } = await open()
+  const chat = latestChat(source.read())!
+  const box = () => el.querySelector<HTMLTextAreaElement>("main textarea:not([hidden])")!
+  const enter = async () => { await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) }); await pass(500) }
+  await act(async () => route.go(threadPlace(chat)))
+  await pass(500)
+  source.failing = true
+  await type(box(), "move it to Friday")
+  await enter()
+  await act(async () => route.go({ area: "home" }))
+  await pass(500)
+  const home = () => el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Remy"]')!
+  await type(home(), "and book the room")
+  await press("j")
+  await pass(500)
+  expect(route.read()).toEqual(threadPlace(chat))
+  expect([...el.querySelectorAll("textarea")].map((t) => t.value)).toContain("move it to Friday")
+  await act(async () => route.go({ area: "home" }))
+  await pass(500)
+  expect(home().value).toBe("and book the room")
+}, 30_000)
+
+it("drops a chat from the panel once it is a bot's", async () => {
+  const { el, source, pass, press, route } = await open()
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  const first = latestChat(source.read())!
+  await act(async () => source["set"]({ threads: source.read().threads.map((t) => (t.id === first.id ? { ...t, agent: "scout" } : t)) }))
+  const next = latestChat(source.read())
+  expect(next?.id).not.toBe(first.id)
+  const panel = el.querySelector('aside[aria-label="Remy"]')!
+  expect(panel.textContent).not.toContain(first.title)
+}, 30_000)
+
+it("brings back the words of a new chat when the panel is opened again", async () => {
+  const { el, pass, press, button, route } = await open()
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  const beside = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await act(async () => { button("New chat", el.querySelector('aside[aria-label="Remy"]')!).click() })
+  await type(beside(), "am I free on Friday?")
+  await press("j")
+  await pass(500)
+  await press("j")
+  await pass(500)
+  expect(beside().value).toBe("am I free on Friday?")
+}, 30_000)
+
+/** The app before his chats have arrived, and what it sends once they do. */
+async function opening() {
+  const app = await open()
+  const { threads } = app.source.read()
+  const run = vi.spyOn(app.source, "run")
+  await act(async () => app.source["set"]({ loading: true, threads: [] }))
+  const ready = async () => { await act(async () => app.source["set"]({ loading: false, threads })); await app.pass(500) }
+  const enter = async (box: HTMLTextAreaElement) => { await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) }) }
+  const sent = () => run.mock.calls.map(([command]) => command)
+  return { ...app, ready, enter, sent }
+}
+
+it("keeps Ask Remy pressed from Home while opening on Home's box, and sends the early Enter once", async () => {
+  const { el, route, button, ready, enter, sent } = await opening()
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box, "what is due this week")
+  await enter(box)
+  await act(async () => button(/Ask Remy$/).click())
+  expect(route.read()).toEqual({ area: "home" })
+  expect(el.querySelector('aside[aria-label="Remy"]')).toBeNull()
+  expect(document.activeElement).toBe(box)
+  expect(sent()).toEqual([])
+  await ready()
+  expect(sent()).toEqual([expect.objectContaining({ type: "thread.start", text: "what is due this week" })])
+}, 30_000)
+
+it("waits for him to send an early Enter once he has left its box", async () => {
+  const { el, pass, press, ready, enter, sent } = await opening()
+  const home = () => el.querySelector<HTMLTextAreaElement>('main textarea[aria-label="Ask Remy"]')!
+  await type(home(), "what is due this week")
+  await enter(home())
+  await press("3")
+  await pass(500)
+  await ready()
+  await press("1")
+  await pass(500)
+  expect(home().value).toBe("what is due this week")
+  expect(sent()).toEqual([])
+  await enter(home())
+  expect(sent()).toEqual([expect.objectContaining({ type: "thread.start", text: "what is due this week" })])
+}, 30_000)
+
+it("doesn't send an early Enter from a panel he closed", async () => {
+  const { el, route, pass, press, ready, enter, sent } = await opening()
+  const beside = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  await type(beside(), "am I free on Friday?")
+  await enter(beside())
+  await press("j")
+  await pass(500)
+  await ready()
+  await press("j")
+  await pass(500)
+  expect(beside().value).toBe("am I free on Friday?")
+  expect(sent()).toEqual([])
+}, 30_000)
 
 it("keeps his words when sending fails", async () => {
   const { el, source, route, errors, pass } = await open()
