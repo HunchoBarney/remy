@@ -134,6 +134,38 @@ struct BrainLinkSettlementTests {
         #expect(silent.replies() == ["typed:error:" + Self.warning])
     }
 
+    /// The type of each frame the next connection sends, with the run of one that names a run.
+    private func returned(_ mac: (link: BrainLink, timer: BrainLinkReceiptsTests.Timer, sent: () -> [[String: Any]], replies: () -> [String])) -> [String] {
+        let before = mac.sent().count
+        connect(mac.link)
+        return mac.sent().dropFirst(before).map { frame in
+            [frame["type"] as? String, frame["run"] as? String].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
+    @Test func stoppingEverythingWhileOfflineIsTheFirstThingTheNextConnectionHears() {
+        let mac = dropped()
+        mac.link.stopRun()
+        #expect(returned(mac) == ["stop", "stop typed", "request.resume"])
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        #expect(!returned(mac).contains("stop"))
+    }
+
+    @Test func pausingWhileOfflineStopsWhatTheBrainKeptGoingOnceRemyResumes() {
+        let mac = dropped()
+        mac.link.start()
+        mac.link.stop(pausing: true)
+        mac.link.stop(pausing: true)
+        #expect(returned(mac) == ["stop"])
+    }
+
+    @Test func aStopOwedBeforeSigningOutIsNotSentAfterSigningIn() {
+        let mac = dropped()
+        mac.link.stopRun()
+        mac.link.stop()
+        #expect(returned(mac).isEmpty)
+    }
+
     @Test func aStopPressedWhileOfflineReachesTheNextConnection() {
         let mac = dropped()
         mac.link.stopRun("typed")

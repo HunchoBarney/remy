@@ -181,6 +181,9 @@ final class BrainLink {
         var stopping = false
     }
 
+    /// He stopped everything, or paused, while no connection could carry the Stop. The next one hears it before anything else.
+    private var owesStop = false
+
     private let requiresReceipts: Bool
 
     init(tools: NodeTools? = nil, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts,
@@ -259,6 +262,7 @@ final class BrainLink {
 
     func stop(pausing: Bool = false) {
         let wasActive = running || connected || socket != nil
+        owesStop = pausing && (owesStop || (running && !connected))
         let socket = self.socket
         let connecting = self.connecting
         running = false
@@ -559,6 +563,10 @@ final class BrainLink {
     /// and send the requests that never reached a socket. A pipelined request the brain hadn't accepted goes out again
     /// under the same UUID, which the brain runs at most once.
     private func resume(asking: Bool) {
+        if owesStop {
+            owesStop = false
+            send(["type": "stop"])
+        }
         for (id, missed) in missing {
             guard asking else {
                 giveUp(id, missed)
@@ -711,6 +719,7 @@ final class BrainLink {
             Task { [weak self] in for id in local { self?.settle(id, "Okay, I stopped.", state: "done") } }
         }
         if let run, receiptOf[run] != nil || local.contains(run) { return }
+        if run == nil, !negotiated { owesStop = true }
         send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
     }
 
