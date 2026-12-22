@@ -1,4 +1,6 @@
 # One sandbox for one person: the runner, with no way out but the gateway. The gateway holds what the runner must not.
+name: remy-runner
+
 services:
   gateway:
     image: ${REMY_IMAGE:-remy-runner}
@@ -10,13 +12,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     pids_limit: 64
     mem_limit: 256m
+    restart: unless-stopped
     networks: [inside, outside]
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       REMY_GATEWAY:
-      REMY_GATEWAY_KEY_FILE: /secrets/key
-      REMY_BROKER_SECRET_FILE: /secrets/broker
-    volumes: ["${REMY_SECRETS:?}/gateway:/secrets:ro"]
+    volumes: ["gateway-secrets:/secrets:ro"]
 
   runner:
     image: ${REMY_IMAGE:-remy-runner}
@@ -30,18 +31,30 @@ services:
     pids_limit: 4096
     mem_limit: ${REMY_MEMORY:-8g}
     cpus: ${REMY_CPUS:-4}
+    restart: unless-stopped
     networks: [inside]
     environment:
       REMY_RUNNER:
-      REMY_TICKET_FILE: /secrets/ticket
-      REMY_GATEWAY_KEY_FILE: /secrets/key
       NODE_USE_ENV_PROXY: "1"
       HTTP_PROXY: http://gateway:8080
       HTTPS_PROXY: http://gateway:8080
       NO_PROXY: gateway
-    volumes: ["data:/data", "${REMY_SECRETS:?}/runner:/secrets:ro"]
+    volumes: ["data:/data", "runner-secrets:/secrets:ro"]
     tmpfs: ["/tmp:mode=1777,size=2g"]
     stop_grace_period: 20s
+
+  # Not part of the running sandbox: src/setup.ts, before it starts.
+  setup:
+    image: ${REMY_IMAGE:-remy-runner}
+    profiles: [setup]
+    command: [node, src/setup.ts, prepare]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    networks: [outside]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["data:/data", "runner-secrets:/secrets/runner", "gateway-secrets:/secrets/gateway"]
 
 networks:
   inside:
@@ -50,5 +63,8 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   outside: {}
 
+# Docker's own volumes, also on Windows: a folder shared from there would be open to every user in the container.
 volumes:
   data: {}
+  runner-secrets: {}
+  gateway-secrets: {}
