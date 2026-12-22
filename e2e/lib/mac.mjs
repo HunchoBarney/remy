@@ -645,7 +645,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", "core.alerts.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)
