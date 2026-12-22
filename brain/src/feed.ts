@@ -8,6 +8,7 @@ import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type M
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
+import { sentProof } from "./mail-read.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -192,7 +193,7 @@ export function person(text: unknown): { name: string; handle?: string } | undef
   return match ? { name: match[1].trim() || match[2], handle: match[2] } : { name: raw };
 }
 
-/** How far before a send its copy in the thread may be stamped, for clocks that disagree. */
+/** How far before a send its copy in Slack may be stamped, for clocks that disagree. */
 const SENT_SLACK_MS = 2 * 60 * 1000;
 
 /** Whether an app's copy of a message says what the person sent: the same words, ignoring spacing and formatting marks. */
@@ -483,12 +484,11 @@ export const SOURCES: Record<string, {
         ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
     async sent(run, item, text, since) {
-      if (!item.ref?.thread) throw new Error("That email has no thread.");
+      if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
-      const found = list(data.messages).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")
-        && time(message.messageTimestamp, 0) >= since - SENT_SLACK_MS && same(message.messageText ?? message.preview?.body, text));
-      return found ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      const copies = list(data.messages).filter((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT") && same(message.messageText ?? message.preview?.body, text));
+      return sentProof(copies, { to: [item.from.handle] }, since, item.at) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;

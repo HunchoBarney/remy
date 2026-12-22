@@ -1814,6 +1814,45 @@ test("a send that timed out keeps its item locked until the app answers, so a se
   }
 });
 
+test("a reply from Home that never went isn't taken for an older one with the same words, or one to somebody else, and isn't sent again when one may be it", async () => {
+  const original = globalThis.fetch;
+  const now = Date.now();
+  for (const [name, copy, went] of [
+    ["from his phone, before she asked again", { messageTimestamp: new Date(now - 80_000).toISOString() }, false],
+    ["from his phone, after she asked and before he pressed Send", { messageTimestamp: new Date(now - 20_000).toISOString() }, false],
+    ["to somebody else", { to: "omar@example.com" }, false],
+    ["to her and somebody else", { to: "Priya Shah <priya@example.com>, omar@example.com" }, false],
+    ["it went, and only the answer was lost", { to: "Priya Shah <Priya@example.com>" }, true],
+  ] as [string, Record<string, unknown>, boolean][]) {
+    let tries = 0;
+    const asked = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0], messageTimestamp: new Date(now - 60_000).toISOString() };
+    const reply = { messageId: "s1", threadId: "t1", labelIds: ["SENT"], to: "priya@example.com", messageTimestamp: new Date(now + 5_000).toISOString(), messageText: "Yes", ...copy };
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (path === "/tool_router/session") return Response.json({ session_id: "trs_1" }, { status: 201 });
+      if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }] });
+      if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
+      if (body?.tool_slug === "GMAIL_REPLY_TO_THREAD") { tries++; return Response.json({ error: { message: "no" } }, { status: 504 }); }
+      const data = body?.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: [asked, reply] } : body?.tool_slug === "GMAIL_FETCH_EMAILS" ? { messages: [asked] } : DATA[body?.tool_slug] ?? {};
+      return path.endsWith("/execute") ? Response.json({ result_type: "completed", data }) : Response.json({ error: { message: "unexpected" } }, { status: 500 });
+    }) as typeof fetch;
+    try {
+      const { sent, say } = home({ COMPOSIO_API_KEY: "key" });
+      await say({ type: "feed.get", id: "f1" });
+      const item = `gmail:${gmailFixtureKey}:m1`;
+      const press = async (id: string) => { await say({ type: "feed.send", id, replies: [{ item, text: "Yes" }] }); return sent.findLast((answer: any) => answer.id === id); };
+      const one = await press("s1");
+      assert.deepEqual([one.sent, one.failed?.map((failure: any) => failure.maybe_sent)], went ? [[item], undefined] : [[], [true]], name);
+      assert.equal(one.items.length, went ? 0 : 1, name);
+      if (!went) assert.equal((await press("s2")).failed[0].maybe_sent, true, name);
+      assert.equal(tries, 1, name);
+    } finally {
+      globalThis.fetch = original;
+    }
+  }
+});
+
 test("a proactive check pushes each new suggestion once, ranked, and the window lists, dismisses, stops and snoozes them", async () => {
   const now = Date.now();
   const start = new Date(now + 3 * HOUR).toISOString();

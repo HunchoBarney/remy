@@ -153,6 +153,42 @@ test("other mail to the same person is never taken for a forward that didn't go"
   assert.equal(composio.of("GMAIL_FORWARD_MESSAGE").length, 1);
 });
 
+test("an email with the same words from before he pressed Send, or to somebody else, never proves a new one, a reply or a forward went", async () => {
+  const later = { at: Date.now() + 5000 };
+  for (const kind of [{}, { thread: "a" }, { forward: "a1" }] as Partial<MailCompose>[]) for (const [name, copy, went] of [
+    ["sent before", { at: Date.now() - 60_000 }, false], ["to one more", { ...later, to: "priya@acme.example, sam@acme.example" }, false], ["his", later, true],
+  ] as const) {
+    const { composio, mine, send, rest } = setup();
+    mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck", at: Date.now() - 90_000 });
+    mine.add({ thread: kind.thread ?? "b", from: "Kay <kay@work.example>", to: "Priya <Priya@acme.example>", subject: kind.forward ? "Fwd: Deck" : kind.thread ? "Re: Deck" : "Lunch", text: "Noon?", labels: ["SENT"], ...copy });
+    composio.fault = (tool) => /SEND_EMAIL|REPLY|FORWARD/.test(tool) ? { status: 503 } : undefined;
+    for (const press of ["first", "again"]) {
+      if (!went || press === "first") await send(kind);
+      assert.equal((await rest())[0].state, went ? "sent" : "unsure", `${JSON.stringify(kind)} ${name}, ${press}`);
+    }
+    assert.equal(composio.calls.filter(({ tool }) => /SEND_EMAIL|REPLY|FORWARD/.test(tool)).length, 1, `${JSON.stringify(kind)} ${name}`);
+  }
+});
+
+test("once its copy was found, a restart never sends it again, even if Gmail shows no copy then", async () => {
+  const sql = memorySql();
+  let copy: { thread?: string } | undefined;
+  let sends = 0;
+  let cleaning = false;
+  const box = () => new MailOutbox(sql, { deliver: async () => { sends++; throw new TypeError("lost"); }, sent: async () => copy, unclear: () => true,
+    gone: () => { cleaning = true; return new Promise(() => {}); }, reason: () => "", changed: () => {}, wake: () => {} }, undefined, 1);
+  const mail = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const first = box();
+  assert.equal((await first.sendNow(mail))?.state, "unsure");
+  copy = {};
+  first.hold(mail, 0);
+  while (!cleaning) await pause(1);
+  copy = undefined;
+  const second = box();
+  await second.run();
+  assert.deepEqual([second.items()[0].state, sends], ["unsure", 1]);
+});
+
 test("a send found in Sent, now or after a restart, leaves no draft behind", async () => {
   for (const restarts of [false, true]) {
     const { composio, mine, ask, send, restart, rest, desk } = setup();
