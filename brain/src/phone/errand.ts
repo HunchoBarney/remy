@@ -14,7 +14,8 @@ export type Step =
   | { do: "wait" }
   | { do: "finish"; outcome: "answered" | "voicemail" | "declined" | "no_answer"; summary: string; follow_ups: string[] };
 
-export interface Report { summary: string; follow_ups: string[] }
+/** `declined`: the other side didn't want an AI call, a transcript or more calls. */
+export interface Report { summary: string; follow_ups: string[]; declined?: boolean }
 
 const text = (description: string) => ({ type: "string", description });
 const tool = (name: string, description: string, properties: Record<string, unknown>) => ({
@@ -67,7 +68,7 @@ export async function nextStep({ client, model }: Model, row: Row, lines: Line[]
     model, reasoning: effort, max_output_tokens: 1200, store: false, tool_choice: "required", parallel_tool_calls: false, tools: TOOLS,
     input: [
       { role: "developer", content: RULES },
-      { role: "developer", content: `Calling: ${row.who}\nThe task: ${row.purpose ?? ""}\nWhat to find out: ${row.inner.brief ?? row.purpose ?? ""}\nMay be shared: ${row.inner.may_share || "nothing beyond his name"}` },
+      { role: "developer", content: `Calling: ${row.who}\nThe task: ${row.purpose ?? ""}\nWhat to find out: ${row.find_out ?? row.purpose ?? ""}\nMay be shared: ${row.may_share || "nothing beyond his name"}` },
       { role: "user", content: untrusted("phone call", transcript(lines)) },
     ],
   }, { signal });
@@ -85,10 +86,11 @@ export async function report({ client, model }: Model, row: Row, lines: Line[], 
       { role: "user", content: untrusted("phone call", `${row.purpose ? `Task: ${row.purpose}\n` : ""}${transcript(lines, 200)}`) },
     ],
     text: { format: { type: "json_schema", name: "call_report", strict: true, schema: {
-      type: "object", required: ["summary", "follow_ups"], additionalProperties: false,
-      properties: { summary: text("One to three short sentences."), follow_ups: { type: "array", items: { type: "string" }, description: "Open things to do, at most 3. Empty when there are none." } },
+      type: "object", required: ["summary", "follow_ups", "declined"], additionalProperties: false,
+      properties: { summary: text("One to three short sentences."), follow_ups: { type: "array", items: { type: "string" }, description: "Open things to do, at most 3. Empty when there are none." },
+        declined: { type: "boolean", description: "Whether the other side didn't want an AI call or a transcript, or asked not to be called again." } },
     } } },
   }, { signal });
   const parsed = JSON.parse(reply.output_text) as Record<string, unknown>;
-  return { summary: clean(parsed.summary, 900), follow_ups: list(parsed.follow_ups) };
+  return { summary: clean(parsed.summary, 900), follow_ups: list(parsed.follow_ups), ...(row.kind !== "you" && parsed.declined === true ? { declined: true } : {}) };
 }

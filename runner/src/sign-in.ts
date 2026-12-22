@@ -18,23 +18,25 @@ const WRONG: Record<string, string> = {
   rate_limited: "Too many tries. Wait a minute.",
 };
 
+export const newSecret = () => randomBytes(32).toString("base64url");
+const runnerOf = (text: string): string | undefined => { try { const { runner } = JSON.parse(text); return typeof runner === "string" && runner ? runner : undefined; } catch { return undefined; } };
+
 /**
- * Trades a code from Remy for a sign-in (docs/core-protocol.md, "Adding a computer that only runs work"). The secrets
- * are made here and only their hashes leave. An answer that got lost is asked for again with the same ones.
+ * Trades a code from Remy for a sign-in (docs/core-protocol.md, "Adding a computer that only runs work"). Only the
+ * hashes of the secrets leave. The same code with the same secrets gets the same answer, so a lost one is asked for again.
  */
-export async function join(brain: string, code: string, name: string, kind: SignIn["kind"], tries = 4): Promise<{ runner: SignIn; gateway: SignIn }> {
-  const [secret, git] = [0, 1].map(() => randomBytes(32).toString("base64url")) as [string, string];
+export async function join(brain: string, code: string, name: string, kind: SignIn["kind"], tries = 4, { runner: secret, gateway: git } = { runner: newSecret(), gateway: newSecret() }): Promise<{ runner: SignIn; gateway: SignIn }> {
   const hash = (text: string) => createHash("sha256").update(text).digest("hex");
   const body = JSON.stringify({ code, name, kind, key: hash(secret), git: hash(git) });
   for (let left = tries; ; left--) {
     const answer = await fetch(`${brain}/v1/runner/join`, { method: "POST", body, signal: AbortSignal.timeout(15_000) })
       .then(async (response) => ({ status: response.status, text: await response.text() })).catch(() => undefined);
-    if (answer?.status === 201) {
-      const { runner } = JSON.parse(answer.text) as { runner: string };
+    const runner = answer?.status === 201 ? runnerOf(answer.text) : undefined;
+    if (runner) {
       const common = { brain, runner, name, kind };
       return { runner: { ...common, secret }, gateway: { ...common, secret: git } };
     }
-    if (answer && answer.status < 500) {
+    if (answer && answer.status !== 201 && answer.status < 500) {
       const known = Object.keys(WRONG).find((error) => answer.text.includes(`"${error}"`));
       throw new Error(known ? WRONG[known] : "Remy doesn't take computers like this one yet.");
     }

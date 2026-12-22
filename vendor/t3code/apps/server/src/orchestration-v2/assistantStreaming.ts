@@ -174,6 +174,8 @@ function readyBoundary(scan: AssistantTextScan): number {
 // Long enough to ride out normal gaps between chunks; short enough that text written before a
 // long tool call or background wait does not look lost.
 const ASSISTANT_IDLE_FLUSH_MS = 800;
+// Often enough to read as it is written; each delivery is also stored.
+const LIVE_INTERVAL_MS = 250;
 
 type StreamedMessage = {
   readonly id: string;
@@ -217,6 +219,9 @@ function withText(
  * Paragraph mode delivers streamed text at Markdown boundaries, at most every 400ms. A snapshot
  * held back that way is delivered whole once its message has been idle for `idleFlushMs`, so a
  * provider that pauses mid-turn still shows everything it wrote.
+ *
+ * Live mode delivers what the assistant says as it is written, at most every 250ms, wherever the
+ * text happens to end. Reasoning keeps to paragraphs.
  */
 export function makeAssistantStreamingFilter(
   mode: ResponseStreamingMode,
@@ -252,6 +257,9 @@ export function makeAssistantStreamingFilter(
     const key = `${event.type}:${message.id}`;
     if (!message.streaming) return { delivered: event, key, track: null };
     if (mode === "turn") return { delivered: null };
+    const live =
+      mode === "live" &&
+      !(event.type === "turn_item.updated" && event.turnItem.type === "reasoning");
     const previous = tracks.get(key);
     const delivered = previous?.text ?? "";
     const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({
@@ -261,11 +269,16 @@ export function makeAssistantStreamingFilter(
         text: delivered,
         at: previous?.at ?? Number.NEGATIVE_INFINITY,
         held: message.text !== delivered ? event : null,
-        dueAt: now + idleFlushMs,
+        dueAt: now + (live ? LIVE_INTERVAL_MS : idleFlushMs),
         scan,
       },
     });
-    if (previous && now - previous.at < 400) return hold();
+    if (previous && now - previous.at < (live ? LIVE_INTERVAL_MS : 400)) return hold();
+    if (live) {
+      if (message.text === delivered) return hold();
+      const track = { text: message.text, at: now, held: null, dueAt: now, scan: EMPTY_SCAN };
+      return { delivered: event, key, track };
+    }
     const scan = advanceScan(previous?.scan ?? EMPTY_SCAN, message.text);
     const boundary = readyBoundary(scan);
     const ready = boundary === -1 ? "" : message.text.slice(0, boundary);

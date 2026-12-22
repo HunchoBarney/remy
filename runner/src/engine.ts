@@ -13,11 +13,15 @@ export interface EngineRun {
   signal: AbortSignal;
   /** The conversation to go on in: an earlier run's in the same workspace, or this run's own when it is tried `again`. */
   session?: string;
+  /** The spec's, when the conversation doesn't have it yet or it changed. It goes ahead of the prompt. */
+  context?: string;
   /** The runner restarted during this run, and the engine had already begun it. */
   again: boolean;
   /** What the person added before the restart. */
   said: string[];
   saveSession(session: string): void;
+  /** The conversation has the context now, so the next run in it needn't bring it again. */
+  gaveContext(): void;
   emit(kind: Extract<EventKind, "text" | "step" | "usage">, data: Record<string, unknown>): void;
   /** Puts one question to the person and waits. A stop rejects it. */
   ask(question: { title: string; detail?: string }): Promise<boolean>;

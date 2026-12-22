@@ -3,42 +3,12 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { part } from "../src/harness/changes.ts";
 import { Harness } from "../src/harness/harness.ts";
 import { Tokens } from "../src/harness/tokens.ts";
+import { cleanup, onServer, setUp } from "./task.mjs";
 import { fingerprint, git, gitServer, installPrograms, plainRepo, plantRepository, shapes, write } from "./repos.mjs";
-
-const cleanup = [];
-after(() => cleanup.forEach((run) => run()));
-
-/** A task ready to change, in a repository of the given shape. */
-const setUp = async (make = plainRepo) => {
-  const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-changes-")));
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  const home = join(root, "home");
-  write(home, { ".gitconfig": "[user]\n\tname = Test Person\n\temail = person@example.invalid\n[credential]\n\thelper = !touch " + join(root, "his-credentials-asked") + "\n" });
-  const folder = await make(root);
-  const run = { root, home, folder, events: [], logs: [], running: false };
-  run.harness = new Harness({
-    baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome: home, path: process.env.PATH, running: () => run.running,
-    log: (line) => run.logs.push(line),
-    emit: (event, params) => (run.events.push({ event, params }), run.onEvent?.(event, params)),
-  });
-  run.call = (method, params = {}) => run.harness.handle(method, { threadId: "task", ...params });
-  run.refuses = async (method, params) => {
-    const error = await run.call(method, params).then(() => assert.fail(`${method} should be refused`), (caught) => caught);
-    assert.ok(error.extra?.detail, `${error.stack}\n${run.logs.join("\n")}`);
-    return error.extra;
-  };
-  run.project = await run.call("project.open", { path: folder });
-  run.plan = await run.harness.plan({ projectId: run.project.projectId }, "Change things", undefined);
-  run.harness.begin(run.plan, { threadId: "task", turnId: "turn", commandId: undefined, mode: "workspaceWrite", model: "m", effort: undefined });
-  await run.harness.build(run.plan, new AbortController().signal, () => {});
-  run.harness.update("task", { launched: true, outcome: "completed" });
-  run.path = run.plan.path;
-  return run;
-};
 
 const wholeDiff = async (run, params = {}) => {
   let text = "";
@@ -203,24 +173,6 @@ test("a repository the agent cloned inside its folder is left out and never runs
   assert.equal((await run.call("workspace.remove")).kept.reason, "uncommitted", "its files are nowhere else");
   assert.equal(existsSync(join(run.root, "evil-ran")), false);
 });
-
-const onServer = async (token = "first-token") => {
-  let server;
-  const run = await setUp(async (root) => {
-    const seed = plainRepo(root, "seed");
-    const bare = join(root, "bare.git");
-    git(root, "clone", "-q", "--bare", seed, bare);
-    git(bare, "config", "http.receivepack", "true");
-    server = await gitServer(root, bare, token);
-    cleanup.push(server.close);
-    git(root, "clone", "-q", bare, "repo");
-    git(join(root, "repo"), "remote", "set-url", "origin", `http://${server.host}/someone/thing.git`);
-    return join(root, "repo");
-  });
-  run.server = server;
-  run.bare = join(run.root, "bare.git");
-  return run;
-};
 
 test("nothing a task's files name is started by looking at, committing, removing or restoring them", async () => {
   const run = await setUp(shapes["submodules checked out"]);
