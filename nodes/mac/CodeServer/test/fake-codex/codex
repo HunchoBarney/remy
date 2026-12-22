@@ -135,6 +135,15 @@ const startTurn = (message) => {
   void play(thread, message.id);
 };
 
+// The recording goes on once the message it was given is in. One without a steer takes any message quietly.
+const steerTurn = (message) => {
+  const thread = threads.get(message.params.threadId);
+  if (!thread) return send({ id: message.id, error: { code: -32600, message: "unknown thread" } });
+  if (thread.entries[thread.cursor]?.frame.method !== "turn/steer") return send({ id: message.id, result: { turnId: thread.turnId } });
+  thread.cursor++;
+  void play(thread, message.id);
+};
+
 const interruptTurn = (message) => {
   const thread = threads.get(message.params.threadId);
   if (!thread) return send({ id: message.id, result: {} });
@@ -172,6 +181,8 @@ const handle = (message) => {
       return startThread(message);
     case "turn/start":
       return startTurn(message);
+    case "turn/steer":
+      return steerTurn(message);
     case "turn/interrupt":
       return interruptTurn(message);
     default: {

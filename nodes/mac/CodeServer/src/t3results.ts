@@ -68,10 +68,10 @@ export const turnDiffText = (result: Pick<OrchestrationGetTurnDiffResult, "diff"
     .map((part) => (part.endsWith("\n") ? part : `${part}\n`))
     .join("");
 
-/** T3's reply when `thread.delete` names a thread it has no record of (ProjectionStoreThreadNotFoundError). */
+/** T3's reply when a request names a thread it has no record of (ProjectionStoreThreadNotFoundError), itself or as the cause. */
 export const isUnknownThread = (error: unknown, threadId: string): boolean => {
   const expected = `No orchestration projection exists for thread ${threadId}.`;
   if (typeof error !== "object" || error === null) return false;
-  const { detail, message } = error as { detail?: unknown; message?: unknown };
-  return detail === expected || message === expected;
+  const { detail, message, cause } = error as { detail?: unknown; message?: unknown; cause?: unknown };
+  return detail === expected || message === expected || isUnknownThread(cause, threadId);
 };

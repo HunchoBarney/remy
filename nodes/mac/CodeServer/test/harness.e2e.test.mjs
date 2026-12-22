@@ -45,6 +45,9 @@ describe("without --worktrees the harness is off", { timeout: 120_000 }, () => {
     }
     const refused = await helper.request("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly", workspace: { projectId: "x" } });
     assert.equal(refused.error.code, "invalid");
+    for (const added of [{ title: "x" }, { commandId: "x" }, { model: "x" }, { effort: "x" }]) {
+      assert.equal((await helper.request("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly", ...added })).error?.code, "invalid", Object.keys(added)[0]);
+    }
     assert.equal(existsSync(join(run.base, "harness")), false);
     assert.equal(existsSync(run.worktrees), false);
   });

@@ -84,7 +84,7 @@ const uncommittedCount = async (git: Git, path: string) => {
   return zeroSplit(text).length;
 };
 
-const remoteName = async (git: Git, root: string): Promise<string | undefined> => {
+export const remoteName = async (git: Git, root: string): Promise<string | undefined> => {
   const names = (await git.line(root, ["remote"])).split("\n").filter(Boolean);
   return names.includes("origin") ? "origin" : names[0];
 };

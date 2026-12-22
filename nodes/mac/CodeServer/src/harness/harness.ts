@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { Diffs, changesSize, changesStatus, commit, keptBecause, unmergedCount } from "./changes.ts";
+import { Diffs, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineGit, inside, real } from "./git.ts";
 import { Programs } from "./programs.ts";
-import { inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
-import { State, type Task } from "./state.ts";
+import { State, type Child, type Queued, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
@@ -50,7 +50,7 @@ export class Harness {
   readonly tools: Tools;
   private readonly worktrees: string;
   private readonly git: Git;
-  private readonly state: State;
+  readonly state: State;
   private readonly globalConfig: string;
   private readonly projects = new Map<string, ProjectInfo>();
   private readonly inFlight = new Map<string, Promise<Record<string, unknown>>>();
@@ -138,10 +138,10 @@ export class Harness {
     }
   }
 
-  /** Undoes tasks an earlier helper died while preparing. Nothing ran in them, so nothing is lost. */
+  /** Undoes tasks an earlier helper died while preparing. Swift may not know them yet, so the same command starts afresh. */
   private recover(): Promise<void> {
     this.recovered ??= (async () => {
-      for (const task of this.state.tasks) if (!task.launched) await this.abandon(task.threadId);
+      for (const task of this.state.tasks) if (!task.launched && !task.ready) await this.abandon(task.threadId, false);
     })();
     return this.recovered;
   }
@@ -189,7 +189,7 @@ export class Harness {
 
   private known(params: Record<string, unknown>): Task {
     const task = typeof params.threadId === "string" ? this.state.task(params.threadId) : undefined;
-    return task?.launched ? task : fail("stale", "The code server does not know this thread.");
+    return task && made(task) ? task : fail("stale", "The code server does not know this thread.");
   }
 
   /** A task whose folder is there. */
@@ -317,7 +317,7 @@ export class Harness {
     const project = this.project(params.projectId);
     const query = text(params.query, "query")?.toLowerCase();
     const [current, refs] = await Promise.all([
-      this.git.ask(project.root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+      currentBranch(this.git, project.root),
       this.git.run(project.root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"]),
     ]);
     const branches = refs.text
@@ -342,8 +342,9 @@ export class Harness {
     const title = (text(titled, "title") ?? prompt.split("\n").find((line) => line.trim())?.trim() ?? "Task").slice(0, TITLE_LENGTH).trim();
     const fromOrigin = wanted.startFromOrigin === true;
     const named = text(wanted.base, "workspace.base") ?? (fromOrigin ? project.defaultBranch : undefined);
-    const remoteBranch = fromOrigin ? named?.replace(/^origin\//, "") : undefined;
-    const { base, commit } = await resolveBase(this.git, project.root, remoteBranch === undefined ? named : `origin/${remoteBranch}`);
+    const remote = fromOrigin ? ((await remoteName(this.git, project.root)) ?? refuse("noRemote", "This project has no remote to start from.")) : undefined;
+    const remoteBranch = remote === undefined ? undefined : (named ?? "").startsWith(`${remote}/`) ? named!.slice(remote.length + 1) : (named ?? refuse("unknownBase", "This project's remote has no default branch. Choose a branch."));
+    const { base, commit } = await resolveBase(this.git, project.root, remoteBranch === undefined ? named : `${remote}/${remoteBranch}`, remote !== undefined);
     const includeUncommitted = wanted.includeUncommitted === true;
     if (includeUncommitted && commit !== (await this.git.line(project.root, ["rev-parse", "HEAD"]))) {
       return refuse("uncommittedNeedsCurrent", "Your uncommitted changes can only come along when the task starts from the commit you have open.");
@@ -367,7 +368,7 @@ export class Harness {
   /** Remembers a task before its worktree exists, so a helper that dies meanwhile can undo it. */
   begin(
     plan: Plan,
-    input: { threadId: string; turnId: string; commandId: string | undefined; mode: TurnMode; model: string; effort: string | undefined },
+    input: { threadId: string; turnId: string; prompt?: string; commandId: string | undefined; mode: TurnMode; model: string; effort: string | undefined },
   ) {
     const now = new Date().toISOString();
     this.state.saveTask({
@@ -384,6 +385,7 @@ export class Harness {
       updatedAt: now,
       turnId: input.turnId,
       firstTurnId: input.turnId,
+      ...(input.prompt === undefined ? {} : { queue: [{ turnId: input.turnId, text: input.prompt }] }),
       mode: input.mode,
       model: input.model,
       launched: false,
@@ -414,7 +416,7 @@ export class Harness {
     try {
       stage("worktree", "running");
       // Read his folder at once: the copy is of the moment he asked.
-      const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, ignores, signal)) : undefined;
+      const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, plan.baseCommit, ignores, signal)) : undefined;
       snapshot?.catch(() => {});
       const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
       const commit = fresh ?? plan.baseCommit;
@@ -432,6 +434,8 @@ export class Harness {
         stage("uncommitted", "skipped", "There was nothing uncommitted.");
         return commit;
       }
+      const made = this.state.tasks.find(({ path }) => path === plan.path);
+      if (made) this.state.saveTask({ ...made, copied: tree });
       await applyUncommitted(this.git, plan.path, tree, signal);
       stage("uncommitted", "done");
       return commit;
@@ -442,34 +446,80 @@ export class Harness {
     }
   }
 
-  /** Removes a task nothing ever ran in, with its worktree and branch. */
-  async abandon(threadId: string) {
+  /**
+   * Removes a task nothing ever ran in, with its worktree and branch. One whose folder holds anything
+   * but what was put there stays, as a stopped task. A repeated start is still told its ids, unless `receipt` is false.
+   */
+  async abandon(threadId: string, receipt = true) {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
+    let undone = false;
     try {
-      if (existsSync(task.root)) await undoWorktree(this.git, { ...task, commit: task.baseCommit });
+      undone = existsSync(task.commonDir) ? await undoWorktree(this.git, { ...task, commit: task.baseCommit }) : !existsSync(task.path);
     } catch (error) {
-      return this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
+      this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
     }
-    this.state.dropTask(threadId);
+    if (undone) return this.state.dropTask(threadId, receipt);
+    const { queue, ...kept } = task;
+    const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
+    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
-  update(threadId: string, change: { readonly launched?: true; readonly outcome?: TurnOutcome }) {
+  update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }) {
     const task = this.state.task(threadId);
     if (task) this.state.saveTask({ ...task, ...change, updatedAt: new Date().toISOString() });
   }
 
-  /** A new turn began, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; mode: TurnMode; model: string; effort: string | undefined }) {
+  /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
+  resumed(threadId: string, change: { turnId: string; prompt?: string; mode: TurnMode; model: string; effort: string | undefined }) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
-    const { effort, ...rest } = change;
-    this.state.saveTask({ ...kept, ...rest, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() });
+    const { effort, prompt, ...rest } = change;
+    const later = (task.queue ?? []).filter(({ turnId }) => turnId !== change.turnId);
+    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt }, ...later];
+    this.state.saveTask({ ...kept, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() });
   }
 
   task(threadId: string): Task | undefined {
     return this.state.task(threadId);
+  }
+
+  // ---- messages the engine doesn't have yet
+
+  queued(threadId: string, turnId: string): string | undefined {
+    return this.state.task(threadId)?.queue?.find((message) => message.turnId === turnId)?.text;
+  }
+
+  /** Adds to a message that still waits. */
+  amend(threadId: string, turnId: string, more: string) {
+    const task = this.state.task(threadId);
+    if (!task) return;
+    const queue = (task.queue ?? []).map((message) => (message.turnId === turnId ? { ...message, text: `${message.text}\n\n${more}` } : message));
+    this.state.saveTask({ ...task, queue });
+  }
+
+  queue(threadId: string, message: Queued) {
+    const task = this.state.task(threadId);
+    if (task) this.state.saveTask({ ...task, queue: [...(task.queue ?? []), message] });
+  }
+
+  /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */
+  unqueue(threadId: string, turnId?: string): boolean {
+    const task = this.state.task(threadId);
+    const left = turnId === undefined ? [] : (task?.queue ?? []).filter((message) => message.turnId !== turnId);
+    if (!task || left.length === (task.queue ?? []).length) return false;
+    this.state.saveTask({ ...task, queue: left });
+    return true;
+  }
+
+  queuedOn(turnId: string): Task | undefined {
+    return this.state.tasks.find((task) => task.queue?.some((message) => message.turnId === turnId));
+  }
+
+  /** The task whose conversation this is, its own or one of its agents'. */
+  owner(threadId: string): Task | undefined {
+    return this.state.task(threadId) ?? this.state.task(this.state.child(threadId)?.taskId ?? "");
   }
 
   /** Where a task's next turn runs. */
@@ -488,36 +538,55 @@ export class Harness {
     this.state.dropTask(threadId);
   }
 
-  async threads(params: Record<string, unknown>, live: (threadId: string) => { status: ThreadStatus; turnId: string } | undefined) {
+  async threads(params: Record<string, unknown>, live: (threadId: string) => { status: ThreadStatus; turnId: string } | undefined, working: (childId: string) => boolean) {
     await this.recover();
     const projectId = text(params.projectId, "projectId");
     const tasks = this.state.tasks
       .filter((task) => projectId === undefined || task.projectId === projectId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return {
-      more: tasks.length > MAX_THREADS,
-      threads: tasks.slice(0, MAX_THREADS).map((task) => {
-        const now = live(task.threadId);
-        return {
-          threadId: task.threadId,
-          projectId: task.projectId,
-          title: task.title,
-          status: now?.status ?? ended(task.outcome),
-          branch: task.branch,
-          base: task.base,
-          path: task.path,
-          model: task.model,
-          ...(task.effort === undefined ? {} : { effort: task.effort }),
-          mode: task.mode,
-          createdAt: task.createdAt,
-          updatedAt: task.updatedAt,
-          workspaceMissing: task.launched && !existsSync(join(task.path, ".git")),
-          ...(now === undefined ? {} : { turnId: now.turnId }),
-        };
-      }),
-    };
+    const shown = tasks.slice(0, MAX_THREADS).flatMap((task) => {
+      const now = live(task.threadId);
+      const own = {
+        threadId: task.threadId,
+        projectId: task.projectId,
+        title: task.title,
+        status: now?.status ?? (waits(task) ? "queued" : ended(task.outcome)),
+        branch: task.branch,
+        base: task.base,
+        path: task.path,
+        model: task.model,
+        ...(task.effort === undefined ? {} : { effort: task.effort }),
+        mode: task.mode,
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+        workspaceMissing: made(task) && !existsSync(join(task.path, ".git")),
+        ...(now === undefined ? {} : { turnId: now.turnId }),
+        ...(task.queue?.length ? { queue: task.queue } : {}),
+      };
+      const { turnId: _, queue: __, ...shared } = own as typeof own & { turnId?: string; queue?: unknown };
+      const children = this.state.children(task.threadId).map(([threadId, child]) => ({
+        ...shared,
+        threadId,
+        parentThreadId: child.parentThreadId,
+        title: child.title,
+        // A helper that died left its children's last status behind.
+        status: AT_WORK.has(child.status) && !working(threadId) ? ("stopped" as const) : child.status,
+        createdAt: child.createdAt,
+        updatedAt: child.updatedAt,
+      }));
+      return [own, ...children];
+    });
+    return { more: tasks.length > MAX_THREADS, threads: shown };
   }
 }
+
+const AT_WORK: ReadonlySet<Child["status"]> = new Set(["queued", "running", "waiting"]);
+
+/** Its worktree was made, so it is a task the person can see and change. */
+const made = ({ ready, launched }: Task) => ready === true || launched;
+
+/** Its turn never reached the engine before the helper ended, and goes on later. */
+const waits = ({ queue, turnId }: Task) => queue?.[0]?.turnId === turnId;
 
 const failureOf = (at: "worktree" | "uncommitted", error: unknown): string => {
   if (error instanceof ProtocolError) return error.message;

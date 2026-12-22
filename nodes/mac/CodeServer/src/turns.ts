@@ -36,18 +36,40 @@ export interface Approval {
   readonly kind: ApprovalKind;
   resolved: boolean;
   answered: boolean;
+  /** Ids of a question's parts, each of which takes its own answer. */
+  readonly questionIds: readonly string[];
 }
 
 interface Details {
+  readonly questions?: readonly Question[];
   readonly command?: string;
   readonly changes?: string;
   readonly reason?: string;
+}
+
+interface Question {
+  readonly id: string;
+  readonly header: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>;
+  readonly multiple: boolean;
+  readonly freeText: boolean;
 }
 
 const step = (text: string) => {
   const line = text.replaceAll("**", "").split("\n").find((part) => part.trim())?.trim() ?? "";
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS - 1)}…` : line;
 };
+
+const questionsOf = ({ questions }: Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>): Question[] =>
+  questions.map(({ id, header, question, options, multiSelect, allowCustomAnswer }) => ({
+    id,
+    header,
+    question,
+    options: options.map(({ label, description }) => ({ label, description })),
+    multiple: multiSelect === true,
+    freeText: allowCustomAnswer !== false,
+  }));
 
 /** The command an approval asks about, without the trailing cwd line T3 appends to its prompt. */
 const commandOf = (prompt: string) => prompt.replace(/\ncwd [^\n]*$/, "");
@@ -92,18 +114,28 @@ export class Turn {
   preparing: { readonly abort: AbortController; readonly settled: Promise<void> } | undefined;
   /** Set once Swift's Stop is accepted: no answer for this turn reaches T3 after that. */
   stopRequested = false;
+  /** The engine has been given its message, or is about to be. */
+  sent = false;
+  /** Resolves once Codex works on it and takes more messages, or it ended. */
+  readonly begun: Promise<void>;
+  /** Whether it is a harness task's, whose person can answer questions and follow each step. */
+  readonly harness: boolean;
+  /** It is in line for a place to run. */
+  waiting = false;
 
   private readonly emit: Emit;
   private readonly onComplete: (turn: Turn) => Promise<void>;
   private readonly nextApprovalId: () => string;
   private readonly readOnly: boolean;
   private readonly decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
+  private resolveBegun!: () => void;
   private resolveFinished!: (outcome: TurnOutcome) => void;
   private readonly byRequest = new Map<string, Approval>();
   private readonly details = new Map<string, Details>();
   private readonly spoken = new Map<string, number>();
   private readonly stepped = new Set<string>();
   private readonly outputs = new Set<string>();
+  private attemptId: OrchestrationV2Run["activeAttemptId"] | undefined;
   private failure: OrchestrationV2TurnItem | undefined;
   private completing = false;
   private checkpointSeen = false;
@@ -119,6 +151,7 @@ export class Turn {
     onComplete: (turn: Turn) => Promise<void>;
     /** Read-only never asks: an approval request is declined here, and Swift never sees it. */
     readOnly: boolean;
+    harness: boolean;
     decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
   }) {
     this.turnId = input.turnId;
@@ -129,8 +162,10 @@ export class Turn {
     this.nextApprovalId = input.nextApprovalId;
     this.onComplete = input.onComplete;
     this.readOnly = input.readOnly;
+    this.harness = input.harness;
     this.decline = input.decline;
     this.finished = new Promise((resolve) => (this.resolveFinished = resolve));
+    this.begun = new Promise((resolve) => (this.resolveBegun = resolve));
   }
 
   get running() {
@@ -146,6 +181,11 @@ export class Turn {
     this.send(event, params);
   }
 
+  wait(position: number, why?: "memory" | "limit") {
+    this.waiting = position > 0;
+    this.send("turn.queued", { position, ...(why === undefined ? {} : { why }) });
+  }
+
   private send(event: string, params: Record<string, unknown>) {
     if (this.outcome !== undefined) return;
     this.emit(event, { turnId: this.turnId, ...params });
@@ -158,6 +198,7 @@ export class Turn {
     this.outcome = outcome;
     for (const approval of this.approvals.values()) approval.resolved = true;
     this.checkpointWaiter?.();
+    this.resolveBegun();
     this.resolveFinished(outcome);
   }
 
@@ -191,6 +232,7 @@ export class Turn {
     for (const request of projection.runtimeRequests) if (requestIds.has(request.id)) this.onRequest(request);
     for (const message of projection.messages) if (message.runId === run.id) this.onMessage(message);
     if (projection.checkpoints.some((checkpoint) => checkpoint.runId === run.id)) this.markCheckpoint();
+    if (this.harness) for (const turn of projection.providerTurns) this.onProviderTurn(turn);
     this.onRun(run);
   }
 
@@ -201,6 +243,9 @@ export class Turn {
           this.adoptRun(event.payload);
           this.onRun(event.payload);
         }
+        return;
+      case "provider-turn.updated":
+        this.onProviderTurn(event.payload);
         return;
       case "message.updated":
         if (this.mine(event.payload.runId)) this.onMessage(event.payload);
@@ -226,6 +271,11 @@ export class Turn {
   private adoptRun(run: OrchestrationV2Run) {
     this.runId ??= run.id;
     this.ordinal = run.ordinal;
+    this.attemptId = run.activeAttemptId;
+  }
+
+  private onProviderTurn({ runAttemptId, status }: OrchestrationV2ThreadProjection["providerTurns"][number]) {
+    if (status === "running" && runAttemptId !== null && runAttemptId === this.attemptId) this.resolveBegun();
   }
 
   private markCheckpoint() {
@@ -253,7 +303,7 @@ export class Turn {
     const label = step(text);
     if (!label || this.stepped.has(key)) return;
     this.stepped.add(key);
-    this.send("turn.step", { text: label });
+    this.send("turn.step", { ...(this.harness ? { id: key } : {}), text: label });
   }
 
   private onTurnItem(item: OrchestrationV2TurnItem) {
@@ -267,7 +317,11 @@ export class Turn {
         if (item.status !== "running" && item.output && !this.outputs.has(item.id)) {
           this.outputs.add(item.id);
           const tail = item.output.length > MAX_OUTPUT_BYTES ? item.output.slice(-MAX_OUTPUT_BYTES) : item.output;
-          this.send("turn.output", tail === item.output ? { text: tail } : { text: tail, truncated: true });
+          this.send("turn.output", {
+            ...(this.harness ? { id: `${item.id}:output` } : {}),
+            text: tail,
+            ...(tail === item.output ? {} : { truncated: true }),
+          });
         }
         return;
       case "file_change":
@@ -286,6 +340,7 @@ export class Turn {
       case "user_input_request":
         this.details.set(item.requestId, {
           reason: item.questions.map((question) => question.question).join("\n"),
+          ...(this.harness ? { questions: questionsOf(item) } : {}),
         });
         return;
       case "error":
@@ -312,6 +367,7 @@ export class Turn {
       kind: KINDS[request.kind] ?? "other",
       resolved: false,
       answered: false,
+      questionIds: this.details.get(request.id)?.questions?.map(({ id }) => id) ?? [],
     };
     this.byRequest.set(request.id, approval);
     if (this.readOnly && approval.kind !== "question") {
@@ -329,6 +385,7 @@ export class Turn {
       changes: details.changes ?? null,
       cwd: this.cwd,
       reason: details.reason ?? null,
+      ...(details.questions ? { questions: details.questions } : {}),
     });
   }
 }

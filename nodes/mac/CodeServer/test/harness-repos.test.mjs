@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -44,7 +44,7 @@ describe("a task starts from every kind of repository and leaves the person's ow
       const harness = makeHarness(root, logs);
       const project = await harness.handle("project.open", { path: folder });
       assert.deepEqual(fingerprint(folder), before, "opening changes nothing");
-      const { plan, stages } = await startTask(harness, project.projectId);
+      const { plan, threadId, stages } = await startTask(harness, project.projectId);
       assert.deepEqual(stages.map(([stage, status]) => `${stage} ${status}`), ["worktree running", "worktree done"], logs.join("\n"));
       assert.deepEqual(fingerprint(folder), before, "starting changes nothing of his");
       assert.equal(git(plan.path, "rev-parse", "HEAD"), git(folder, "rev-parse", "HEAD"));
@@ -58,6 +58,10 @@ describe("a task starts from every kind of repository and leaves the person's ow
       if (name === "submodules checked out") assert.equal(readFileSync(join(plan.path, "vendor/library/README.md"), "utf8"), "hello\n");
       if (name === "submodules not checked out") assert.match(stages[1][2], /vendor\/library couldn't be copied/);
       if (name === "sparse checkout") assert.equal(existsSync(join(plan.path, "other")), false);
+      await harness.abandon(threadId);
+      assert.equal(existsSync(plan.path), false, "nothing ran, so nothing stays");
+      assert.equal(git(folder, "for-each-ref", "refs/heads/remy"), "");
+      assert.deepEqual(fingerprint(folder), before, "undoing changes nothing of his");
     });
   }
 });
@@ -328,6 +332,117 @@ test("stopping while a worktree is made leaves nothing behind", async () => {
   assert.equal(git(folder, "for-each-ref", "refs/heads/remy"), "");
   assert.equal(git(folder, "worktree", "list").split("\n").length, 1);
   assert.deepEqual(fingerprint(folder), before);
+});
+
+test("undoing, removing and restoring a task leave another worktree alone, even one whose disk is away", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const other = join(root, "other");
+  git(folder, "worktree", "add", "-q", "-b", "other", other);
+  write(other, { "src/a.txt": "one\nstaged draft\n" });
+  git(other, "add", ".");
+  write(other, { "src/a.txt": "one\nlater\n" });
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const undone = await startTask(harness, projectId);
+  const { threadId } = await startTask(harness, projectId);
+  harness.update(threadId, { launched: true });
+  renameSync(other, join(root, "away"));
+  await harness.abandon(undone.threadId);
+  assert.deepEqual(await harness.handle("workspace.remove", { threadId }), { removed: true, branchDeleted: true });
+  await harness.handle("workspace.restore", { threadId });
+  const { path } = harness.task(threadId);
+  rmSync(path, { recursive: true });
+  await harness.handle("workspace.restore", { threadId });
+  rmSync(path, { recursive: true });
+  await harness.handle("workspace.remove", { threadId });
+  renameSync(join(root, "away"), other);
+  assert.equal(git(other, "show", ":src/a.txt"), "one\nstaged draft");
+  assert.equal(git(folder, "worktree", "list").split("\n").length, 2);
+});
+
+describe("a task that never ran is undone only when its folder holds nothing else", () => {
+  const theirs = {
+    "a new file": (path) => write(path, { "note.txt": "mine\n" }),
+    "an ignored file": (path) => write(path, { ".env": "SECRET=1\n" }),
+    "an edit": (path) => write(path, { "src/a.txt": "mine\n" }),
+    "an edit to a copied change": (path) => write(path, { "draft.txt": "mine\n" }),
+    "a commit": (path) => git(path, "commit", "-q", "--allow-empty", "-m", "mine"),
+    "another branch": (path) => git(path, "switch", "-qc", "mine"),
+  };
+  const setUp = async () => {
+    const root = scratch();
+    const folder = plainRepo(root);
+    write(folder, { "src/a.txt": "his draft\n", "draft.txt": "his\n" });
+    const first = makeHarness(root);
+    const { projectId } = await first.handle("project.open", { path: folder });
+    return { root, folder, ...(await startTask(first, projectId, { workspace: { includeUncommitted: true }, commandId: "press" })) };
+  };
+  for (const [name, change] of Object.entries(theirs)) {
+    test(`${name} keeps it`, async () => {
+      const { root, folder, plan, threadId } = await setUp();
+      change(plan.path);
+      const before = fingerprint(plan.path);
+      const second = makeHarness(root);
+      const { threads } = await second.threads({}, () => undefined, () => false);
+      assert.deepEqual(threads.map((thread) => [thread.threadId, thread.status, thread.workspaceMissing]), [[threadId, "stopped", false]]);
+      assert.deepEqual(fingerprint(plan.path), before);
+      assert.equal(git(folder, "for-each-ref", "refs/heads/remy") === "", false);
+      assert.equal((await second.handle("workspace.remove", { threadId })).removed, false);
+    });
+  }
+  test("only copies of his own work go", async () => {
+    const { root, folder, plan } = await setUp();
+    rmSync(join(plan.path, "draft.txt"));
+    git(folder, "show", "HEAD:src/a.txt");
+    write(plan.path, { "src/a.txt": `${git(folder, "show", "HEAD:src/a.txt")}\n` });
+    assert.deepEqual((await makeHarness(root).threads({}, () => undefined, () => false)).threads, []);
+    assert.equal(existsSync(plan.path), false);
+    assert.equal(git(folder, "for-each-ref", "refs/heads/remy"), "");
+  });
+});
+
+test("uncommitted work isn't copied from a folder that moved to another commit meanwhile", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  write(folder, { "draft.txt": "his\n" });
+  const plan = await harness.plan({ projectId, includeUncommitted: true }, "x", undefined);
+  git(folder, "switch", "-qc", "elsewhere");
+  write(folder, { "src/a.txt": "committed elsewhere\n" });
+  git(folder, "commit", "-qam", "elsewhere");
+  harness.begin(plan, { threadId: "moved", turnId: "t", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+  const stages = [];
+  await assert.rejects(harness.build(plan, new AbortController().signal, (...stage) => stages.push(stage)));
+  assert.match(stages.at(-1).join(" "), /failed Your folder moved to another commit/);
+});
+
+test("a task from the remote never starts from a local branch of the same name", async () => {
+  const root = scratch();
+  const folder = shapes["ordinary clone"](root);
+  git(folder, "branch", "origin/main", "HEAD~1");
+  git(folder, "branch", "only-here");
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  for (const base of [undefined, "main", "origin/main"]) {
+    const plan = await harness.plan({ projectId, startFromOrigin: true, ...(base ? { base } : {}) }, "x", undefined);
+    assert.equal(plan.baseCommit, git(folder, "rev-parse", "refs/remotes/origin/main"));
+  }
+  assert.equal((await refusal(harness.plan({ projectId, startFromOrigin: true, base: "only-here" }, "x", undefined))).reason, "unknownBase");
+});
+
+test("a start that was stopped isn't started again by a repeat", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { threadId } = await startTask(harness, projectId, { commandId: "press" });
+  const { turnId } = harness.task(threadId);
+  await harness.abandon(threadId);
+  for (const helper of [harness, makeHarness(root)]) {
+    assert.deepEqual((await helper.once("press", () => assert.fail("ran again"))).result, { turnId, threadId });
+  }
 });
 
 test("remote addresses are read without their passwords", () => {
