@@ -541,9 +541,9 @@ const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarg
   : { ids: (ids ?? []) as number[], ...(typeof about === "string" ? { about } : {}) };
 
 const HISTORY_ITEMS = 30;
-/** The conversation is dropped an hour after the last request. */
 /** How long an invite stays away when Google didn't say his yes landed; then the next read shows whether it did. */
 const UNCONFIRMED_HIDE_MS = 5 * 60 * 1000;
+/** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
 // Verified against Cua Driver 0.38.0 (cua-driver-rs-v0.38.0, nodes/mac/ThirdParty/Cua/pin.json).
