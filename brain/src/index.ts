@@ -3010,7 +3010,11 @@ export class Home extends DurableObject<Env> {
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
       expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
       this.gitHub(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
-    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
+    // What the core needs may have come sooner while this looked at the rest.
+    const at = Math.min(next, this.hasCore() ? this.core().agents!.next() : Infinity);
+    if (!Number.isFinite(at)) return;
+    this.coreWakeAt = at;
+    await this.ctx.storage.setAlarm(at);
   }
 
   private async scopeSuggestions(found: Candidate[], mail: readonly MailSource[], google?: GoogleCalendarRoute): Promise<string | undefined> {

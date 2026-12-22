@@ -42,3 +42,23 @@ test("a question that expires is taken away without anyone answering", async (t)
   await it.home.alarm();
   assert.deepEqual([lists(ws).at(-1), it.list("request")[0].state], [[], "expired"]);
 });
+
+test("a request that expires soon is taken away in time, whatever the alarm was set for before, and one that already expired is never shown", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-21T20:00:00Z") });
+  const it = lab(t, () => new Promise(() => {}));
+  const ws = await it.open(MAC);
+  const [run] = it.list("run", { thread: (await it.change({ op: "thread.create", text: "Go" })).made });
+  const ask = (seconds: number) => it.core.change((work: any) => work.ask({ kind: "approval", title: "Go on?", run: run.id, expires_at: Date.now() + seconds * 1000 })).value.id;
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  it.core.change((work: any) => work.moveRun(run.id, "running"));
+  ask(-1);
+  assert.ok(lists(ws).every((open) => !open.length));
+  it.core.agents.end();
+  const first = ask(60);
+  await settled();
+  it.core.change((work: any) => work.withdraw(first));
+  await it.home.schedule();
+  const second = ask(120);
+  await settled();
+  assert.ok(it.alarms.at(-1)! <= it.object("request", second).expires_at!);
+});

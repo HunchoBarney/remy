@@ -73,7 +73,7 @@ export class Core {
   /** Everything that waits for him, for `core.alerts`. */
   alerts(): CoreAlert[] {
     const { store } = this;
-    return store.all("request", { state: ["open"] }).map(({ id, kind, thread, agent, created_at }) => {
+    return store.all("request", { state: ["open"] }).filter(({ expires_at = Infinity }) => expires_at > store.now).map(({ id, kind, thread, agent, created_at }) => {
       const name = store.get("agent", agent ?? "")?.name ?? "Remy";
       return { id, thread, agent, text: kind === "question" ? `${name} has a question` : `${name} needs your OK`, at: created_at };
     }).sort((a, b) => a.at - b.at);
