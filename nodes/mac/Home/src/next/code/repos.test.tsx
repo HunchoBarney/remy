@@ -66,7 +66,7 @@ it("keeps what he typed when it couldn't be added", async () => {
 it("says so when no computer could work in a repository of that name", async () => {
   const { el, run, press, add } = await open()
   await press("Add a repository")
-  for (const name of ["him/..", "bad_owner/app", "him/.github", "him/" + "a".repeat(101)]) {
+  for (const name of ["him/..", "him/app.git.git", "bad_owner/app", "him/.github", "him/" + "a".repeat(101)]) {
     await add(name)
     expect(el.querySelector("[role=alert]")!.textContent, name).toBe("Remy can’t use that name. Check it on GitHub.")
   }
@@ -83,6 +83,19 @@ it("leaves what he typed since alone when an earlier one couldn't be added", asy
   await fill("him/site")
   await act(async () => fail(new Error("Remy is offline.")))
   expect(el.querySelector("input")!.value).toBe("him/site")
+})
+
+it("doesn't bring an earlier one back once he has opened and cleared it since", async () => {
+  const { el, run, press, add, fill } = await open()
+  let fail = (_: Error) => {}
+  run.mockReturnValueOnce(new Promise((_, no) => { fail = no }))
+  await press("Add a repository")
+  await add("him/app")
+  await press("Add a repository")
+  await fill("him/site")
+  await fill("")
+  await act(async () => fail(new Error("Remy is offline.")))
+  expect(el.querySelector("input")!.value).toBe("")
 })
 
 it("asks before it removes one", async () => {

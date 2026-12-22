@@ -5,13 +5,14 @@ import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
-import { closed, type About, type Agent, type Thread, type Work } from "@/work/model"
+import { closed, type About, type Agent, type Command, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
-/** `runner` is the computer he picked, for that project and bot alone. `key` is the press that got no answer, kept until he changes something, so sending it again can't do it twice. */
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; key?: string }
+type Sent = Extract<Command, { type: "thread.start" | "thread.say" }>
+/** What he chose himself. `runner` is the computer he picked, for that project and bot alone. `sent` is a press the brain didn't answer, kept until he changes something, so sending it again is the same press. */
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; sent?: Sent }
 /** Unsent words by where they were typed, so moving around never loses them. Another home starts with none. */
 const drafts = homeCache(() => new Map<string, Kept>())
 
@@ -49,17 +50,19 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   }, [draft.text])
 
   const text = draft.text
-  const guess = !thread && !about && draft.project === undefined && !given && !home ? guessProject(text, work) : undefined
-  const project = work.projects.find((p) => p.id === draft.project) ?? (draft.project === undefined ? work.projects.find((p) => p.id === (agentOf(work, draft.agent ?? given)?.project ?? home)) : undefined)
-  const agent = agentOf(work, draft.agent ?? given) ?? taker(work, project?.id)
-  const issue = work.issues.find((i) => i.id === draft.issue)
-  const codes = !thread && !about && isCoding(project, agent)
+  const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
+  const shown: Kept = sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
+  const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(text, work) : undefined
+  const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (agentOf(work, shown.agent ?? given)?.project ?? home)) : undefined)
+  const agent = agentOf(work, shown.agent ?? given) ?? taker(work, project?.id)
+  const issue = work.issues.find((i) => i.id === shown.issue)
+  const codes = sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
   const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
-  const picked = codes && draft.runner?.project === project?.id && draft.runner?.agent === agent?.id ? draft.runner : undefined
+  const picked = codes && (sent || shown.runner?.project === project?.id && shown.runner?.agent === agent?.id) ? shown.runner : undefined
   // One he picked that is gone since is his to replace.
   const coder = picked ? work.coders.find((c) => c.id === picked.id) : codes ? coderFor(work.coders, project, agent) : undefined
-  const cannot = !codes || (!coder && work.coders.length > 0) ? undefined : refusal(coder, project)
-  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, key: undefined, ...patch }))
+  const cannot = !codes || (coder ? sent : work.coders.length > 0) ? undefined : refusal(coder, project)
+  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, sent: undefined, ...patch }))
   /** Picking what is already there leaves the press as it was. */
   const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
   /** An issue brings its own project, so it doesn't stay in another. */
@@ -80,14 +83,13 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const send = async () => {
     const words = text.trim()
     if (!words || sending || !agent && !thread || codes && !coder || cannot) return
-    const key = draft.key ?? crypto.randomUUID()
-    // Sending it again sends the same thing, whatever the defaults are by then.
-    const before: Kept = { ...draft, key, ...(!thread && { agent: agent!.id, project: project?.id ?? null, runner: coder && on(coder.id) }) }
+    const key = crypto.randomUUID()
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
     setSending(true)
     setDraft({ text: "" })
-    const answer = await run(thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, about, key })
+    const answer = await run(command)
     setSending(false)
-    if (!answer) return setDraft((now) => (now.text ? now : before))
+    if (!answer) return setDraft((now) => (now.text ? now : { ...draft, sent: store.refused(command) ? undefined : command }))
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
 

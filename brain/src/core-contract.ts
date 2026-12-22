@@ -280,8 +280,8 @@ export interface ImportedThread {
 type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
-  /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. */
+  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */

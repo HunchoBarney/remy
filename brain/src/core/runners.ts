@@ -361,6 +361,8 @@ export class Runners {
           store.set("run", run, { reason: wait });
         }
       });
+      // One that couldn't start leaves its place to the next.
+      if (plans.some(({ run, wait }) => !wait && store.get("run", run.id)?.state === "failed")) return this.settle();
     }
     for (const [runner, last] of this.sent) {
       for (const { n, command } of store.orders(runner, last)) {

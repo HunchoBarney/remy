@@ -63,6 +63,7 @@ export class WorkStore {
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
+  private turned = new WeakSet<Command>()
   constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now()) {}
 
   subscribe = (listener: () => void) => {
@@ -86,6 +87,9 @@ export class WorkStore {
     return this.shown
   }
 
+  /** Whether this was turned down, so nothing came of it. Without an answer, it may have been done. */
+  refused = (command: Command) => this.turned.has(command)
+
   run = async (command: Command): Promise<Answer | undefined> => {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     this.pending.push(entry)
@@ -97,6 +101,7 @@ export class WorkStore {
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer
     } catch (error) {
+      if (error instanceof Error && "code" in error && error.code) this.turned.add(command)
       this.onError(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
       return undefined
     } finally {

@@ -1,5 +1,5 @@
 import { FolderGit2, Plus, X } from "lucide-react"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { withRepo, type Project } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
@@ -7,7 +7,7 @@ import { Panel, Sheet } from "./overview"
 
 /** The owner/name in what he typed or pasted, which can be the address of its page or of its clone. Only one a computer can work in. */
 export const repoName = (typed: string) =>
-  /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)?([a-z\d][a-z\d-]{0,38}\/[\w-][\w.-]{0,99}?)(?:\.git)?\/?$/i.exec(typed.trim())?.[1]
+  /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)?([a-z\d][a-z\d-]{0,38}\/[\w-][\w.-]{0,99}?)(?<!\.git)(?:\.git)?\/?$/i.exec(typed.trim())?.[1]
 
 /** Every repository of a project. A task starts in the first. */
 export function Repositories({ project }: { project: Project }) {
@@ -17,16 +17,20 @@ export function Repositories({ project }: { project: Project }) {
   const [typed, setTyped] = useState("")
   const [wrong, setWrong] = useState("")
   const [asked, setAsked] = useState("")
+  const opened = useRef(0)
+  const open = () => { opened.current++; setAdding(true) }
   const close = () => { setAdding(false); setTyped(""); setWrong("") }
   const add = async () => {
     const repo = repoName(typed)
     if (!repo) return setWrong(/^[^\s/]+\/[^\s/]+$/.test(typed.trim()) ? "Remy can’t use that name. Check it on GitHub." : "Write it as owner/name.")
     if (withRepo(project.repos, repo) === project.repos) return setWrong(repo + " is already here.")
     close()
-    if (!(await run({ type: "project.repo", project: project.id, repo }))) { setAdding(true); setTyped((now) => now || typed) }
+    const at = opened.current
+    // His words come back, unless he has opened this for something else since.
+    if (!(await run({ type: "project.repo", project: project.id, repo })) && at === opened.current) { setAdding(true); setTyped(typed) }
   }
   return (
-    <Panel title="Repositories" action={!adding && <Button size="xs" variant="ghost" className="text-muted-foreground" aria-label="Add a repository" disabled={offline} onClick={() => setAdding(true)}><Plus /> Add</Button>}>
+    <Panel title="Repositories" action={!adding && <Button size="xs" variant="ghost" className="text-muted-foreground" aria-label="Add a repository" disabled={offline} onClick={open}><Plus /> Add</Button>}>
       {(project.repos.length > 0 || adding) && <Sheet>
         {project.repos.map(({ repo }, i) => (
           <div key={repo} className="group flex h-10 items-center gap-2.5 px-3">

@@ -88,6 +88,13 @@ export class Work {
     return object;
   }
 
+  /** Refuses when work in `project` would start in another repository than the one he was shown. */
+  expectRepo(repo: string, project?: string): void {
+    const object = project ? this.store.need("project", project) : undefined;
+    if (object?.repos[0]?.repo.toLowerCase() === repo.toLowerCase()) return;
+    throw new CoreError("conflict", `${object?.name ?? "This"} no longer starts in ${repo}. Check its repositories and try again.`, object && { kind: "project", object });
+  }
+
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
     store.need("agent", draft.agent ?? REMY_AGENT);

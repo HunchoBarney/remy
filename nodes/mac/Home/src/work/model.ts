@@ -189,7 +189,7 @@ export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access>
 export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
 export type Command =
   /** The same `key` again is the same press, so trying again never does it twice. */
-  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; about?: About; key?: string }
+  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
   | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
   | { type: "request.answer"; request: string; yes: boolean }

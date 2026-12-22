@@ -497,6 +497,32 @@ test("work waiting for a computer keeps the repository it was sent for, and does
   assert.deepEqual(it.mac.started.at(-1)!.project!.repos.map(({ repo }) => repo), ["Him/App"]);
 });
 
+test("work starts only in the repository he was shown", () => {
+  const it = pair();
+  it.connect();
+  it.run();
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "him/app" }, { repo: "him/site" }] } }).made!;
+  const create = (repo: string) => it.change({ op: "thread.create", runner: MAC, project, repo, text: "Fix it" });
+  assert.throws(() => create("him/site"), /App no longer starts in him\/site\. Check its repositories and try again\./);
+  assert.equal(it.runs(create("Him/App").made!)[0].repo, "him/app");
+});
+
+test("work that can't start any more leaves its place to the next", () => {
+  const it = pair(new RunnerStandIn("Studio Mac", 1));
+  it.connect();
+  it.run();
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "him/app" }, { repo: "him/site" }] } }).made!;
+  it.drop();
+  const lost = start(it, "Fix the app", { project });
+  it.change({ op: "project.update", project, expect: it.object("project", project).revision, set: { repos: [{ repo: "him/site" }] } });
+  const next = start(it, "Fix the site", { project });
+  it.connect();
+  it.run();
+  assert.equal(it.object("run", lost.run).state, "failed");
+  assert.deepEqual(it.mac.started.map(({ text }) => text), ["Fix the site"]);
+  assert.notEqual(it.object("run", next.run).state, "queued");
+});
+
 test("a run that waits for him gives its place on the Mac to the next", () => {
   const it = pair(new RunnerStandIn("Studio Mac", 1));
   it.connect();

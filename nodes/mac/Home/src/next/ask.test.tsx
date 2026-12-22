@@ -6,12 +6,13 @@ import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { Refused } from "@/work/core"
 import { NO_CODER } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { sayRefused } from "./alerts"
-import { Ask } from "./ask"
+import { Ask, taker } from "./ask"
 import { addDevice, Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -105,7 +106,7 @@ it("is a new press when he picks another computer after one that got no answer",
   expect(second.key).not.toBe(first.key)
 })
 
-type Sent = { key: string; agent: string; project?: string; issue?: string; runner?: string }
+type Sent = { key: string; text: string; agent: string; repo?: string; project?: string; issue?: string; runner?: string }
 /** Sends once and gets no answer, so what he typed comes back. */
 async function unanswered(change: Partial<Work> = {}) {
   const h = await open({ project: "site" }, change)
@@ -131,6 +132,45 @@ it("sends it again to the same computer, though another would be the default by 
   await h.press("Send")
   const [first, second] = h.sent()
   expect(second).toEqual(first)
+})
+
+it("sends exactly the same again when the project has lost its repository or is gone", async () => {
+  const h = await unanswered()
+  const projects = source.read().projects
+  for (const now of [projects.map((p) => (p.id === "site" ? { ...p, repo: undefined, repos: [], folders: [] } : p)), projects.filter((p) => p.id !== "site")]) {
+    await h.now({ projects: now })
+    h.run.mockRejectedValueOnce(new Error("No answer"))
+    await h.press("Send")
+  }
+  const [first, second, third] = h.sent()
+  expect(first).toMatchObject({ project: "site", runner: "dev_mac", repo: projects.find((p) => p.id === "site")!.repo })
+  expect([second, third]).toEqual([first, first])
+})
+
+it("chooses the bot and the computer afresh when he moves an unanswered one to another project", async () => {
+  const h = await open({ project: "remy" })
+  h.run.mockRejectedValueOnce(new Error("No answer"))
+  await h.type("Fix the footer")
+  await h.press("Send")
+  await h.press("remy")
+  await h.choose("remy-site")
+  await h.press("Send")
+  const [first, second] = h.run.mock.calls.map(([command]) => command as unknown as Sent)
+  expect(second.key).not.toBe(first.key)
+  expect(second).toMatchObject({ project: "site", agent: taker(source.read(), "site")!.id })
+  expect(second.agent).not.toBe(first.agent)
+})
+
+it("is a new press after one that was turned down, with what is there by then", async () => {
+  const h = await open({ project: "site" })
+  h.run.mockRejectedValueOnce(new Refused("remy-site no longer starts in him/old.", "conflict"))
+  await h.type("Fix the footer")
+  await h.press("Send")
+  await h.now({ projects: source.read().projects.map((p) => (p.id === "site" ? { ...p, repo: "him/new", repos: [{ repo: "him/new" }] } : p)) })
+  await h.press("Send")
+  const [first, second] = h.run.mock.calls.map(([command]) => command as unknown as Sent)
+  expect(second).toMatchObject({ text: "Fix the footer", repo: "him/new" })
+  expect(second.key).not.toBe(first.key)
 })
 
 it("asks him to choose again when the computer it was sent to is gone", async () => {
