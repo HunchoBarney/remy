@@ -1,7 +1,7 @@
 import { clockMinute, decentHour, dialable, namesCall, quietAt, shown, usNumber } from "./numbers.ts";
 import { checkPin, Gate, hashPin, PIN, TRIES_PER_CALL, weakPin } from "./gate.ts";
 import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
-import { OPEN, type Call, type CallStops, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
+import { OPEN, type Call, type CallStop, type CallStops, type Left, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
 import { CALL_SID, connect, hangup, pause, pressKey, reject, say, type Twilio, type TwilioAccount, TwilioError, twiml } from "./twilio.ts";
 import { PhoneError, Voice, type Socket } from "./voice.ts";
 import { closing, digits, disclosure, errandStart, farewell, ownerStart } from "./words.ts";
@@ -811,19 +811,31 @@ export class Line {
     const now = this.now();
     if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", now);
     for (const one of never) for (const kind of mine ? ["him"] : later ? ["call", "him"] : ["call"]) this.store.askOnce(`${kind}:${one}`, "", now);
-    const his = (name: string, called?: string) => !mine && (who === undefined || namesCall(name, who) || (called !== undefined && namesCall(called, who)));
+    const going = [...this.store.waiting(), ...(undialed ? [] : this.store.open())];
+    const named = (loosely: boolean) => (name: string, called?: string) => who === undefined || namesCall(name, who, loosely) || (called !== undefined && namesCall(called, who, loosely));
+    const exactly = named(false);
+    const found = [...this.looking].some((one) => exactly(one.who, one.called)) || going.some((row) => row.kind !== "you" && exactly(row.who, row.inner.called));
+    const his = mine ? () => false : named(!found);
     const looked = [...this.looking].filter((one) => !one.stopped && his(one.who, one.called) && (!request || within(request, one.request)));
     for (const one of looked) {
       one.stopped = true;
       if (one.request) this.store.askOnce(`call:${one.request}`, "", now);
     }
-    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : his(row.who, row.inner.called) && (!request || only.includes(row.id)));
+    const rows = going.filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : his(row.who, row.inner.called) && (!request || only.includes(row.id)));
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
     const stopped = await Promise.all(rows.map((row) => this.stop(row).then(() => ({}), () => {
       this.log("phone_stop_failed");
       return { unsure: true as const };
     })));
     return [...looked.map(({ who }) => ({ who, dialed: false })), ...rows.map(({ kind, who, state }, n) => ({ who: kind === "you" ? "you" : who, dialed: OPEN.includes(state), ...stopped[n] })), ...rings.map((at) => ({ who: "you", dialed: false, at }))];
+  }
+
+  /** What became of the requests a stop named with `never`, so nobody says a call won't happen while it can. */
+  outcome(never: string[], { mine, later }: CallStop): Left {
+    const made = never.flatMap((one) => (mine ? ["him"] : later ? ["call", "him"] : ["call"]).map((kind) => this.store.asked(`${kind}:${one}`)));
+    const rows = made.flatMap((id) => { const row = id ? this.store.get(id) : undefined; return row ? [row] : []; });
+    const going = rows.find((row) => row.kind !== "you" && ["asking", "starting", ...OPEN].includes(row.state))?.who;
+    return { never: made.includes("") || rows.some((row) => row.state === "cancelled"), ...(going ? { going } : {}) };
   }
 
   /** A call as the shared record keeps it, with what was said once it's written up. */

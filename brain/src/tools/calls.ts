@@ -2,7 +2,7 @@ import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
 import { namesCall, shown, wordsOf } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
-import type { Call, CallStop, Stopped } from "../phone/store.ts";
+import type { Call, CallStop, Left, Stopped } from "../phone/store.ts";
 
 /** What the home's phone line does for a run. Each answers with what happened or why not, in a sentence. */
 export interface Calls {
@@ -11,7 +11,7 @@ export interface Calls {
   /** Stops the call this request placed. */
   stop(): Promise<void>;
   /** Stops the calls the last thing he wrote tells Remy to stop. Only there when that is all it says. */
-  stopAsked?(): Promise<{ stopped: Stopped[]; /** A call asked for but not placed yet now never is. */ never: boolean }>;
+  stopAsked?(): Promise<{ stopped: Stopped[] } & Left>;
 }
 
 export const CALLS_GUIDE = "Phone calls: call_for_him has Remy phone a business or a person for him. Find the number yourself with web_search (the business's own site or listing, for the branch near him) and check it's open now, and ask him only when you can't tell which place he means. "
@@ -71,11 +71,10 @@ export function asksToBeCalled(request: string): boolean {
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
 
-/** What he calls who Remy calls as `who`, when none of the name is in what he wrote. */
-export function calledAs(wrote: string[], who: string): string | undefined {
-  const asked = wrote.flatMap((text) => { const named = callee(text); return named?.length ? [named.join(" ")] : []; });
-  const said = wordsOf(wrote.join(" "));
-  return asked.length === 1 && !names(who.split(",")[0]).some((word) => said.includes(word)) ? asked[0] : undefined;
+/** What he called who Remy calls, if those words are his. */
+export function calledAs(wrote: string[], said: string | undefined): string | undefined {
+  const words = names(said ?? "");
+  return words.length && wrote.some((text) => ` ${wordsOf(own(text)).join(" ")} `.includes(` ${wordsOf(said!).join(" ")} `)) ? said : undefined;
 }
 /** Whether `request`, still being worked on, asks for a call that `stop` covers. */
 export function leadsToCall(request: string, { who, mine, later }: CallStop): boolean {
@@ -96,6 +95,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         type: "object",
         properties: {
           who: field("The business or person, as he'd recognise it, with a comma and the branch when there are several."),
+          he_said: field("The words he used for them, copied from what he wrote: \"mom\", \"the hardware store\". Empty if he didn't name them."),
           kind: { type: "string", enum: ["business", "person"] },
           number: field("Their phone number."),
           source_url: field("The page the number is on. Empty only when he gave it himself."),
@@ -103,14 +103,14 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
           find_out: field("Everything to find out, in order, with details that help (model, size, date, budget)."),
           may_share: field("What Remy may tell them about him, only from what he said. Empty for just his name."),
         },
-        required: ["who", "kind", "number", "source_url", "purpose", "find_out", "may_share"], additionalProperties: false,
+        required: ["who", "he_said", "kind", "number", "source_url", "purpose", "find_out", "may_share"], additionalProperties: false,
       },
       strict: true,
       execute: async (args: any) => {
-        const { kind, ...errand } = args as Record<string, string>;
+        const { kind, he_said, ...errand } = args as Record<string, string>;
         if (turn.canDispatch?.() === false) return "Stopped before calling.";
         const asked = !turn.tapOnly && asksForCall(turn.request, errand.who ?? "") && hisWords(errand.may_share ?? "", turn.request) && !saysMore(`${errand.purpose} ${errand.find_out}`, turn.request);
-        const result = await calls.propose({ ...errand, kind: kind === "person" ? "contact" : "business", asked } as Errand);
+        const result = await calls.propose({ ...errand, called: he_said, kind: kind === "person" ? "contact" : "business", asked } as Errand);
         if ("refused" in result) return `Not calling: ${result.refused}`;
         const { call } = result;
         if (turn.canDispatch?.() === false) {
@@ -149,9 +149,10 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
       strict: true,
       execute: async () => {
-        const { stopped, never } = await calls.stopAsked!();
+        const { stopped, never, going } = await calls.stopAsked!();
         const list = (unsure: boolean) => stopped.filter((one) => (one.unsure === true) === unsure).map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who === "you" ? "him" : who}`)).join(", ");
-        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") || (never ? "Remy won't make that call." : "There was no call to stop.");
+        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") 
+          || [never && "Remy won't make that call.", going && `The call to ${going} is still on. Ask if that's the one he means: he can press Cancel or Hang up on it.`].filter(Boolean).join(" ") || "There was no call to stop.";
       },
     })] : []),
   ];

@@ -25,7 +25,7 @@ function phone(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1] =
   });
   line.store.set({ owner_number: HIM, callback_number: HIM, owner_name: "Sam Rivera", calls_for_you: true, time_zone: NOON });
   const plug = () => { it.home.phoneLine = () => ({ message: (message: any) => line.message(message), look: async (id: string) => line.look(id),
-    propose: async (errand: Errand) => line.propose(errand).then((call) => ({ call }), (error) => ({ refused: String(error.message) })), stopCalls: (which: object) => line.stopCalls(which), hold: async (by: string) => line.hold(by),
+    propose: async (errand: Errand) => line.propose(errand).then((call) => ({ call }), (error) => ({ refused: String(error.message) })), stopCalls: (which: object) => line.stopCalls(which), hold: async (by: string) => line.hold(by), outcome: async (never: string[], which: object) => line.outcome(never, which),
     callHim: async (brief: string, at?: number, request?: string) => { try { if (at === undefined) await line.callHim(brief, true, request && `him:${request}`); else line.ringAt(at, brief, request && `him:${request}`); return {}; } catch (error) { return { refused: String((error as Error).message) }; } } }); };
   plug();
   const runs = (thread: string) => it.list("run", { thread });
@@ -563,6 +563,89 @@ test("a call stopped before any window showed it ends its work at once, and Remy
   await it.ended(made);
   assert.ok(performance.now() - at < 1_500, "without waiting for a window");
   assert.ok(it.asks.some(({ all }) => all.includes("he stopped it before it dialed")));
+});
+
+/** Tells Remy `text` in Chat or a new thread and gives back its answer. */
+async function tell(it: ReturnType<typeof lab>, ws: any, where: string, text: string): Promise<string> {
+  if (where === "Chat") {
+    const id = crypto.randomUUID();
+    void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" }));
+    const reply = () => ws.sent.find((message: any) => message.type === "reply" && message.id === id);
+    await it.until(reply, "Chat's answer");
+    return reply().text;
+  }
+  const { made } = await it.change({ op: "thread.create", text });
+  await it.ended(made);
+  return it.said(made).at(-1)!;
+}
+const STOPPING = /^Don't call/;
+const stopsOr = (other: (ask: any) => any) => (ask: any) => (STOPPING.test(last(ask.input)) ? use("stop_calls", {}) : ask.input.at(-1).type === "function_call_output" ? say(`Remy: ${last(ask.input)}`) : other(ask));
+
+test("a stop that names a store his way ends the call to it, and he is only told it won't happen when it can't", async (t) => {
+  for (const where of ["Chat", "a thread"]) {
+    const { it, line, placed, dials } = phone(t, stopsOr(callThem));
+    dials("landline");
+    const ws = await it.open();
+    await it.change({ op: "thread.create", text: "Call Main Street Hardware store and see if they have a charger" });
+    await it.until(() => line.store.waiting().length === 1, "the call");
+    const [{ id }] = line.store.waiting();
+    await line.message({ type: "phone.call.shown", id: "s", call: id });
+    assert.match(await tell(it, ws, where, "Don't call Main Street Hardware store"), /won't call Main Street Hardware|Stopped: the call to Main Street Hardware/);
+    assert.deepEqual([line.store.get(id)!.state, placed], ["cancelled", []], where);
+    it.close();
+  }
+});
+
+test("a request whose call has another name than he now says isn't promised to be off", async (t) => {
+  for (const where of ["Chat", "a thread"]) {
+    const { it, line, dials } = phone(t, stopsOr((ask) => use("call_for_him", { ...FOR_HIM, who: "Walgreens" })));
+    dials("landline");
+    const ws = await it.open();
+    await it.change({ op: "thread.create", text: "Call the pharmacy and ask if my order is ready" });
+    await it.until(() => line.store.waiting().length === 1, "the call");
+    const told = await tell(it, ws, where, "Don't call the pharmacy");
+    assert.match(told, /call to Walgreens is still on/, where);
+    assert.doesNotMatch(told, /won't make that call/);
+    assert.equal(line.store.waiting().length, 1);
+    it.close();
+  }
+});
+
+test("a call has only the name he used for it, not one from a request he corrected", async (t) => {
+  for (const [where, he_said, stopped] of [["Chat", "Dana", false], ["a thread", "Dana", false], ["Chat", "the hardware store", true], ["a thread", "the hardware store", true]] as const) {
+    const held = gate();
+    const { it, line, dials } = phone(t, async (ask) => { if (/^Call Dana/.test(last(ask.input))) { await held.until; } return stopsOr(() => use("call_for_him", { ...FOR_HIM, who: "Ace", he_said: "the hardware store" }))(ask); });
+    dials("landline");
+    const ws = await it.open();
+    const { made } = await it.change({ op: "thread.create", text: "Call Dana and ask what time to meet" });
+    await it.until(() => it.asks.length === 1, "Remy to think");
+    await it.change({ op: "thread.send", thread: made, text: "Actually, call the hardware store and see if they have a charger" });
+    held.go();
+    await it.until(() => line.store.waiting().length === 1, "the store's call");
+    await tell(it, ws, where, `Don't call ${he_said}`);
+    assert.equal(line.store.waiting().length, stopped ? 0 : 1, `${where}: ${he_said}`);
+    it.close();
+  }
+});
+
+test("a request whose stop may be forgotten by now can't call him by itself", async (t) => {
+  for (const [days, calls] of [[1, true], [31, false]] as const) {
+    const held = gate();
+    const { it, line, placed } = phone(t, async (ask) => { if (ask.input.at(-1)!.type !== "function_call_output") { await held.until; return use("call_him", { about: "The charger", at: "" }); } return say(`Remy: ${last(ask.input)}`); });
+    line.store.set({ pin: { salt: "s", hash: "h" } as never });
+    await it.open();
+    const { made } = await it.change({ op: "thread.create", text: "Call me about the charger" });
+    await it.until(() => it.asks.length === 1, "Remy to think");
+    const real = Date.now;
+    try {
+      Date.now = () => real() + days * 24 * 60 * 60_000 + 1_000;
+      held.go();
+      await it.until(() => it.said(made).length === 1, "Remy's answer");
+      assert.equal(placed.length === 1, calls, `${days} days`);
+      if (!calls) assert.match(it.said(made)[0], /has to ask again/);
+    } finally { Date.now = real; }
+    it.close();
+  }
 });
 
 test("a request Remy only gets to a day later waits for his tap", async (t) => {

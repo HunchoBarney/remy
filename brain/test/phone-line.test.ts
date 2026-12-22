@@ -1064,6 +1064,11 @@ test("a stop also refuses the calls it covers that haven't been placed: one bein
   assert.deepEqual(await line.stopCalls({ who: "Bob", never: ["r3"] }), [], "a call the same request already made for someone else goes on");
   assert.deepEqual(await line.stopCalls({ who: "Mom" }), [{ who: "Main Street Hardware", dialed: false }], "by the name he used, whatever name it got");
   assert.equal(line.store.get(kept.id)!.state, "cancelled");
+  const store = await line.propose({ ...errand, request: "r4" });
+  assert.deepEqual([line.outcome(["r4"], {}), line.outcome(["r3"], {}), line.outcome(["r2"], {}), line.outcome(["r9"], {})], [{ never: false, going: "Main Street Hardware" }, { never: true }, { never: true }, { never: false }], "only a call that can't happen is said not to");
+  assert.deepEqual(await line.stopCalls({ who: "Main Avenue Hardware store" }), []);
+  assert.deepEqual(await line.stopCalls({ who: "Main Street Hardware store" }), [{ who: "Main Street Hardware", dialed: false }], "a word for what it is doesn't make it another place");
+  assert.equal(line.store.get(store.id)!.state, "cancelled");
   await pass(9_000);
   assert.equal(world.placed.length, 0);
 });

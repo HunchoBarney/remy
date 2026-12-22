@@ -36,7 +36,7 @@ import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
 import { Gate } from "./phone/gate.ts";
-import { type Call as PhoneCall, type CallStop, type CallStops, type Line as PhoneSaid, PhoneStore, type Stopped } from "./phone/store.ts";
+import { type Call as PhoneCall, type CallStop, type CallStops, type Left, type Line as PhoneSaid, ASKED_MS, PhoneStore, type Stopped } from "./phone/store.ts";
 import { PhoneError, type Socket as PhoneSocket } from "./phone/voice.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
@@ -1018,6 +1018,10 @@ export class PhoneLine extends DurableObject<Env> {
 
   stopCalls(which?: CallStops): Promise<Stopped[]> {
     return this.line.stopCalls(which);
+  }
+
+  async outcome(never: string[], which: CallStop): Promise<Left> {
+    return this.line.outcome(never, which);
   }
 
   async hold(by: string): Promise<void> {
@@ -2573,7 +2577,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async hangUp(ws: WebSocket, which: CallStops): Promise<string> {
     const { home, timeZone } = attached(ws);
     if (home !== OWNER || !this.mayApprove(ws)) return "";
-    const calls = await (async () => await this.phoneLine()?.stopCalls({ later: false, ...which }) ?? [])().catch(() => undefined);
+    let left: Left | undefined;
+    const calls = await (async () => {
+      const line = this.phoneLine(), stopped = await line?.stopCalls({ later: false, ...which }) ?? [];
+      if (line && !stopped.length && which.never?.length) left = await line.outcome(which.never, which);
+      return stopped;
+    })().catch(() => undefined);
+    if (left) return [left.never && "Okay, I won't make that call.", left.going && `My call to ${left.going} is still on. If you mean that one, say "Don't call ${left.going}" or press Cancel or Hang up on it.`].filter(Boolean).join(" ");
     if (!calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
     const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
     return calls.map(({ who, dialed, at, unsure }) => at ? `I won't call you ${clock(at)}.` : unsure ? `I'm still trying to hang up the call to ${who}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
@@ -4493,17 +4503,18 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const stop = callStop(more.at(-1) ?? (his ? text : ""));
     turn.calls = {
       propose: async (errand) => {
-        const result = await line.propose({ ...errand, request, run: run.id, called: calledAs([text, ...more], errand.who), asked: errand.asked && wrote().length === added && Date.now() - asked.at < STALE_ASK_MS });
+        const result = await line.propose({ ...errand, request, run: run.id, called: calledAs([text, ...more], errand.called), asked: errand.asked && wrote().length === added && Date.now() - asked.at < STALE_ASK_MS });
         if ("refused" in result) return result;
         this.callRecord?.made(result.call);
         if (wrote().length === added || result.call.state !== "starting") return result;
         await line.hold(request);
         return { call: { ...result.call, state: "asking", starts_at: undefined } };
       },
-      callHim: (brief, at) => line.callHim(brief, at, request),
+      // After that, a "don't call me" he said since may be forgotten.
+      callHim: async (brief, at) => Date.now() - asked.at < ASKED_MS ? line.callHim(brief, at, request) : { refused: "He asked for that too long ago. He has to ask again." },
       stop: async () => { await line.stopCalls({ request }); },
       // Only the last thing he wrote, so a correction takes an earlier "stop" back.
-      ...(stop ? { stopAsked: async () => { const never = this.yetToCall(stop); return { stopped: await line.stopCalls({ ...stop, never }), never: never.length > 0 }; } } : {}),
+      ...(stop ? { stopAsked: async () => { const never = this.yetToCall(stop), stopped = await line.stopCalls({ ...stop, never }); return { stopped, ...(stopped.length || !never.length ? { never: false } : await line.outcome(never, stop)) }; } } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }
@@ -8610,7 +8621,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const ofCalls = !stopsEverything(text) && this.hasPhone(ws) && speaksOfCalls(text);
     if (!clarification && fresh === undefined && calls && !stopsEverything(text)) {
       const never = ofCalls && this.mayApprove(ws) ? this.yetToCall(calls) : [];
-      const said = await this.hangUp(ws, { ...calls, never }) || (never.length ? "Okay, I won't make that call." : "");
+      const said = await this.hangUp(ws, { ...calls, never });
       if (said) return void await this.say(ws, id, text, via, said);
     }
     if (!clarification && concurrent && fresh === undefined) {
@@ -8961,7 +8972,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const line = attachment.home === OWNER && this.mayApprove(ws) && (via === "typed" || (via === "voice" && speechFinal)) ? this.phoneLine() : undefined;
     const mayCall = async () => this.mayApprove(ws) && await this.admitted(ws, true);
     if (line) turn.calls = {
-      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, called: calledAs([text], errand.who), spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, called: calledAs([text], errand.called), spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at, id) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       stop: async () => { await line.stopCalls({ request: id }); },
     };

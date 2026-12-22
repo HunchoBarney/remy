@@ -160,6 +160,7 @@ test("words about calls in Chat never stop other work, nor the answer whose call
   let going = 0;
   const never: string[] = [];
   (it.home as any).phoneLine = () => ({
+    outcome: async () => ({ never: true }),
     propose: async () => { going++; return { call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
     message: async () => ({}),
     stopCalls: async ({ who, mine, request, never: blocked = [] }: { who?: string; mine?: boolean; request?: string; never?: string[] }) => { never.push(...blocked); if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
@@ -195,11 +196,11 @@ test("which unplaced call a stop reaches", () => {
   ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
 });
 
-test("a call keeps the name he used only when its own name says it otherwise, and he named one", () => {
-  for (const [wrote, who, called] of [
-    [["Call mom and ask what time dinner is"], "Linda Kang", "mom"], [["Call Main Street Hardware"], "Main Street Hardware, 4th Street", undefined], [["Call mom, and if she's out call Dana"], "Dana Lee", undefined],
-    [["Call mom", "Then call Bob"], "Linda Kang", undefined], [["Find a florist nearby and call them"], "Rose & Co", undefined], [["Call mom", "It's about dinner"], "Linda Kang", "mom"],
-  ] as const) assert.equal(calledAs([...wrote], who), called, wrote.join(" / "));
+test("a call keeps what he called them only when those are his own words", () => {
+  for (const [wrote, said, called] of [
+    [["Call mom and ask what time dinner is"], "mom", "mom"], [["Call Mom", "It's about dinner"], "mom", "mom"], [["Call the hardware store"], "the hardware store", "the hardware store"],
+    [["Call mom"], "Linda", undefined], [["Call mom"], "", undefined], [["Call mom"], undefined, undefined], [["Find a florist and call them"], "them", undefined], [["Call the store \"Dana\" likes"], "Dana", undefined],
+  ] as const) assert.equal(calledAs([...wrote], said), called, `${wrote.join(" / ")}: ${said}`);
 });
 
 test("only a device that may approve things, and only finished words, can have Remy place a call", async (t) => {

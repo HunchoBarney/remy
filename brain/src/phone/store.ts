@@ -98,6 +98,8 @@ export interface CallStop { who?: string; later?: boolean; mine?: boolean }
 export interface CallStops extends CallStop { request?: string; undialed?: boolean; never?: string[] }
 /** A call that was stopped. `at`: one to him that was set for then. `unsure`: the phone company hasn't confirmed it yet, and is told again. */
 export interface Stopped { who: string; dialed: boolean; at?: number; unsure?: true }
+/** What became of requests he told Remy not to call for. `never`: one can't make a call any more. `going`: who a call that one already made is to, under a name that isn't the one he said. */
+export interface Left { never: boolean; going?: string }
 
 export interface Line { who: "remy" | "you" | "them" | "note"; text: string; at: number }
 export interface PhoneRequest { id: string; call: string; prompt: string; app?: string; kind: "send" | "delete" | "pay" | "other"; expires_at: number }
@@ -106,6 +108,8 @@ export interface PhoneRequest { id: string; call: string; prompt: string; app?: 
 export const OPEN: readonly CallState[] = ["dialing", "live"];
 const KEEP = 200;
 const DAY_MS = 24 * 60 * 60_000;
+/** How long a request is known to have made its call, or to have been stopped. */
+export const ASKED_MS = 30 * DAY_MS;
 
 export class PhoneStore {
   private readonly sql: Sql;
@@ -182,9 +186,9 @@ export class PhoneStore {
   made(key: string): string[] {
     return this.sql.exec("SELECT call FROM phone_asked WHERE key = ? OR substr(key, 1, ?) = ?", key, key.length + 1, `${key}:`).toArray().map((row) => String(row.call));
   }
-  /** One request makes at most one call, however often it arrives. */
+  /** One request makes at most one call, however often it arrives. Kept for `ASKED_MS`, so an older request may not call him by itself. */
   askOnce(key: string, call: string, now: number): void {
-    this.sql.exec("DELETE FROM phone_asked WHERE at <= ?", now - 30 * DAY_MS);
+    this.sql.exec("DELETE FROM phone_asked WHERE at <= ?", now - ASKED_MS);
     this.sql.exec("INSERT OR IGNORE INTO phone_asked (key, call, at) VALUES (?, ?, ?)", key, call, now);
   }
 
