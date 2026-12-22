@@ -444,6 +444,22 @@ test("a task never works in another folder that took its folder's place", async 
   git(run.folder, "worktree", "remove", "--force", run.path);
   git(run.folder, "worktree", "add", "-q", run.path, run.plan.branch);
   assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  git(run.folder, "worktree", "move", run.path, mine);
+
+  // Put there while the missing folder's task is being removed.
+  const { git: used } = run.harness;
+  const { ask } = used;
+  used.ask = async (...args) => {
+    const answer = await ask.apply(used, args);
+    if (existsSync(mine)) {
+      write(mine, { "draft.txt": "his draft\n" });
+      git(run.folder, "worktree", "move", mine, run.path);
+    }
+    return answer;
+  };
+  assert.equal((await run.call("workspace.remove", {})).removed, false);
+  used.ask = ask;
+  assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
   git(run.folder, "worktree", "remove", "--force", run.path);
   assert.equal((await run.call("workspace.restore")).path, run.path);
   assert.equal((await run.call("changes.status")).uncommitted, 0);
