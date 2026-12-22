@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Tue, 22 Dec 2026 04:30:00 +0000
+Subject: [PATCH 23/23] Codex: a message it never took counts as dropped, not
+ read
+
+
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+index 2322780f06d88b48a2cee1217bffd036729806fa..75ccd3e18b5e515526509e5f4c225edba8471da2 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
+@@ -1598,7 +1598,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
+         [
+           { messageId: steerMessageId, status: "pending", runId: turn.runId },
+           ...(scenario.rejected || scenario.recorded
+-            ? [{ messageId: steerMessageId, status: "completed", runId: turn.runId }]
++            ? [
++                {
++                  messageId: steerMessageId,
++                  status: scenario.recorded ? "completed" : "cancelled",
++                  runId: turn.runId,
++                },
++              ]
+             : []),
+         ],
+       );
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+index 26888c624389ad3307b56ea3960be409c16e0144..6150319cd32d4ac64357b1e98b3903a95eb7647f 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
+@@ -10018,10 +10018,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
+                   threadId,
+                 })
+                 .pipe(
+-                  // A steer Codex did not take is not waiting to be read; the caller handles the failure.
++                  // A steer Codex did not take was never read; the caller handles the failure.
+                   Effect.onError(() =>
+                     pendingSteers.delete(clientUserMessageId)
+-                      ? emitProviderEvent({ ...pendingSteer, status: "completed" })
++                      ? emitProviderEvent({ ...pendingSteer, status: "cancelled" })
+                       : Effect.void,
+                   ),
+                 );
