@@ -24,8 +24,13 @@ hash is the same as on the base, the check isn't affected. If a run already pass
 repeated: on your machine for as long as the checkout exists, and on GitHub for 30 days, on any branch. So a pull request that
 passed isn't tested again on main, and a second push repeats only what it touched.
 
+On GitHub the proof is a `ci.yml` run of a branch in this repository, started by a person, whose job for that check
+succeeded and recorded that hash. Forks and Dependabot can't provide it. A failed rerun takes it back.
+
 This is only safe while `inputs` lists everything a check reads. `check.test.mjs` fails when code imports a file
-outside its check's inputs. It can't see a file opened by a path built at run time, so list those by hand. Every check
+outside its check's inputs. It can't see a file opened by a path built at run time, so list those by hand. A check also reads every
+file directly in its folder or one above it, except Markdown, because tools look there for settings. Symbolic links aren't
+allowed, because Git records where one points and not what is there. Every check
 also runs on main once a day whatever changed, and a change to these scripts or to `ci.yml` runs them all.
 
 Macs are the scarce runners, so a Mac check waits while a pull request is a draft, and a check marked `afterMerge` runs on
@@ -40,7 +45,7 @@ and nothing else.
 | --- | --- |
 | `inputs` | Files and folders (ending in `/`) it reads. `!` leaves one out. |
 | `cwd`, `node`, `python` | Where it runs and what CI installs first |
-| `install` | Runs only when one of its `lock` files, or Node, changed |
+| `install` | Runs only when the package files, their settings or Node changed |
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
 | `inPlan` | Quick enough that CI runs it while planning, without a runner of its own |
@@ -59,8 +64,9 @@ A failing file is run a second time only to tell you whether it is flaky. The ch
 yours, add the test to `quarantine.json`:
 
 ```json
-{ "check": "brain", "test": "the test's exact name", "issue": "KAR-123", "since": "2026-12-21", "until": "2026-12-28" }
+{ "check": "brain", "file": "test/calendar.test.ts", "test": "the test's exact name", "issue": "KAR-123", "since": "2026-12-21", "until": "2026-12-28" }
 ```
 
 A quarantined test still runs and is reported, but can't fail the check. The entry stops working after `until`, at
-most 14 days on, so the test has to be fixed. For Swift, `test` is a pattern `swift test --filter` accepts.
+most 14 days on, so the test has to be fixed, and a check with a quarantined test is never reused. For Swift, leave out
+`file`; `test` is a pattern `swift test --filter` accepts.

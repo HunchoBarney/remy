@@ -4,8 +4,8 @@
 // `inputs` decides when a check runs, so list everything it reads: a folder ends in "/", and "!" leaves a path out.
 
 const NODE = 24
-const pnpm = { run: "corepack pnpm install --frozen-lockfile", lock: ["package.json", "pnpm-lock.yaml"] }
-const npm = { run: "npm ci --no-audit --no-fund", lock: ["package.json", "package-lock.json"] }
+const pnpm = { run: "corepack pnpm install --frozen-lockfile" }
+const npm = { run: "npm ci --no-audit --no-fund" }
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
     "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/package.json", "brain/tsconfig.json"],

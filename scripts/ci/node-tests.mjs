@@ -36,7 +36,7 @@ function runPart({ cwd, file, part, parts, flaky, idleMs, stuckMs, scratch, n })
 function problem(r) {
   const failed = r.tests.filter((t) => !t.ok && t.todo === undefined)
   if (failed.length) return failed.map((t) => `✗ ${t.name}\n${t.error}`).join("\n")
-  if (r.seen === undefined || r.code !== 0) return `The file stopped with ${r.code}.\n${r.output}`
+  if (r.names === undefined || r.code !== 0) return `The file stopped with ${r.code}.\n${r.output}`
   const top = r.tests.filter((t) => t.nesting === 0).length
   if (top !== r.mine) return `${r.mine} tests should have run and ${top} reported a result.\n${r.output}`
 }
@@ -62,11 +62,14 @@ export async function runNodeTests({ cwd, files, split = {}, flaky = [], jobs = 
         log(`\n${next.file}\n${wrong.split("\n").map((l) => "  " + l).join("\n")}\n  ${again ? "" : "It passed when run again, so it is flaky. Fix it, or quarantine it in scripts/ci/quarantine.json if it isn't yours."}`)
       }
     }))
-    // Every part of a shared file must see the same tests, and together run each one once.
+    // Every part of a shared file must see the same tests in the same order, and together run each one once.
     for (const file of files) {
       const own = results.filter((r) => r.file === file)
-      const seen = own[0].seen, ran = own.reduce((sum, r) => sum + (r.mine ?? 0), 0)
-      if (!own.some((r) => r.wrong) && (own.some((r) => r.seen !== seen) || ran !== seen)) { own[0].wrong = true; log(`\n${file}\n  It has ${seen} tests but its parts ran ${ran}.`) }
+      if (own.some((r) => r.wrong)) continue
+      const names = JSON.stringify(own[0].names), ran = own.reduce((sum, r) => sum + r.mine, 0)
+      const fault = !own[0].names.length ? "It has no tests." : own.some((r) => JSON.stringify(r.names) !== names) ? "Its tests aren't the same, in the same order, each time it loads, so it can't be split."
+        : ran !== own[0].names.length ? `It has ${own[0].names.length} tests but its parts ran ${ran}.` : undefined
+      if (fault) { own[0].wrong = true; log(`\n${file}\n  ${fault}`) }
     }
   } finally { rmSync(scratch, { recursive: true, force: true }) }
   const all = results.flatMap((r) => r.tests)
@@ -76,7 +79,8 @@ export async function runNodeTests({ cwd, files, split = {}, flaky = [], jobs = 
   const slow = [...time].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([f, ms]) => `${f} ${(ms / 1000).toFixed(0)} s`)
   const wrong = new Set(results.filter((r) => r.wrong).map((r) => r.file))
   log(`\n${all.filter((t) => t.ok).length} tests passed in ${files.length} files in ${((Date.now() - started) / 1000).toFixed(0)} s, ${wrong.size ? `and ${wrong.size} files failed: ${[...wrong].join(", ")}` : "none failed"}. Slowest: ${slow.join(", ")}`)
-  return { ok: wrong.size === 0, tests: all, results }
+  if (!files.length) log("No test files were found.")
+  return { ok: files.length > 0 && wrong.size === 0, tests: all, results }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

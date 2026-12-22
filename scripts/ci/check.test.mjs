@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { affected, filesOf, inputHash, later, reads, ROOT } from "./check.mjs"
+import { affected, filesOf, inputHash, later, proves, reads, ROOT } from "./check.mjs"
 import { checks } from "./checks.mjs"
 import { runNodeTests } from "./node-tests.mjs"
 import { active } from "./quarantine.mjs"
@@ -34,6 +34,34 @@ test("adding, removing or changing the mode of a file counts as a change", () =>
 
 test("a change to how checks run runs every check", () => {
   assert.deepEqual(after({ "scripts/ci/check.mjs": "2" }), Object.keys(checks).sort())
+})
+
+test("a settings file above or beside a check's code runs it, and a document doesn't", () => {
+  for (const file of ["scripts/check", ".gitattributes", "package.json", "pnpm-workspace.yaml", ".npmrc"]) assert.deepEqual(after({ [file]: "1" }), Object.keys(checks).sort(), file)
+  assert.ok(after({ "nodes/mac/GNUmakefile": "1" }).includes("swift"))
+  assert.ok(!after({ "nodes/mac/GNUmakefile": "1" }).includes("brain"))
+  assert.deepEqual(after({ "AGENTS.md": "1" }), ["test-isolation"])
+})
+
+test("only a successful ci.yml job that a person started here, and that recorded these files, proves a check", () => {
+  const person = { type: "User" }, here = { id: 1 }
+  const run = { path: ".github/workflows/ci.yml", repository: here, head_repository: here, head_branch: "fix", actor: person, triggering_actor: person }
+  const job = { name: "brain", conclusion: "success", steps: [{ name: "Record passed-brain-abc", conclusion: "success" }] }
+  const proven = (r = {}, j = {}) => proves({ ...run, ...r }, [{ ...job, ...j }], "brain", "passed-brain-abc")
+  assert.equal(proven(), true)
+  assert.equal(proven({ head_repository: { id: 2 } }), false)
+  assert.equal(proven({ head_repository: null }), false)
+  assert.equal(proven({ path: ".github/workflows/other.yml" }), false)
+  assert.equal(proven({ actor: { type: "Bot" } }), false)
+  assert.equal(proven({ head_branch: "dependabot/npm/x" }), false)
+  assert.equal(proven({}, { conclusion: "failure" }), false)
+  assert.equal(proven({}, { name: "home" }), false)
+  assert.equal(proven({}, { steps: [{ name: "Record passed-brain-abd", conclusion: "success" }] }), false)
+  assert.equal(proven({}, { steps: [{ name: "Record passed-brain-abc", conclusion: "skipped" }] }), false)
+})
+
+test("no symbolic links, which would hide a change to what they point at", () => {
+  assert.deepEqual(filesOf("HEAD").filter(([, entry]) => entry.startsWith("120000")).map(([path]) => path), [])
 })
 
 test("only Mac checks wait, and never on main or in a batch", () => {
@@ -94,6 +122,19 @@ test("a split file runs each of its tests once", async () => {
   assert.deepEqual(tests.map((t) => t.name).sort(), Array.from({ length: 10 }, (_, i) => `t${i}`))
 })
 
+test("a split file whose tests change order between loads fails", async () => {
+  const code = `const bad = () => test("bad", () => assert.fail("x")), good = () => test("good", () => {})
+if (JSON.parse(process.env.REMY_TEST_RUN).part === 0) { good(); bad() } else { bad(); good() }`
+  const { ok, text } = await run({ "order.test.mjs": code }, { split: { "test/order.test.mjs": 2 } })
+  assert.equal(ok, false)
+  assert.match(text, /same order/)
+})
+
+test("no test files, or a file without tests, fails", async () => {
+  assert.equal((await run({})).ok, false)
+  assert.equal((await run({ "ok.test.mjs": "test('ok', () => {})", "empty.test.mjs": "" })).ok, false)
+})
+
 test("a failure in one part of a split file fails the check and is named", async () => {
   const { ok, text } = await run({ "many.test.mjs": "for (let i = 0; i < 6; i++) test(`t${i}`, () => assert.notEqual(i, 4))" }, { split: { "test/many.test.mjs": 3 } })
   assert.equal(ok, false)
@@ -138,10 +179,14 @@ test("a quarantined test runs and is reported, and only it is forgiven", async (
 })
 
 test("quarantine ends by itself within 14 days", () => {
-  const entry = { check: "brain", test: "t", issue: "KAR-1", since: "2026-12-01", until: "2026-12-10" }
+  const entry = { check: "brain", file: "test/t.test.ts", test: "t", issue: "KAR-1", since: "2026-12-01", until: "2026-12-10" }
   assert.equal(active([entry], "brain", Date.parse("2026-12-10T12:00:00Z")).length, 1)
   assert.equal(active([entry], "brain", Date.parse("2026-12-11T12:00:00Z")).length, 0)
   assert.equal(active([entry], "home", Date.parse("2026-12-10T12:00:00Z")).length, 0)
   assert.throws(() => active([{ ...entry, until: "2027-01-10" }], "brain"), /14 days/)
   assert.throws(() => active([{ ...entry, issue: undefined }], "brain"), /needs "issue"/)
+  assert.throws(() => active([{ ...entry, until: "2026-11-30" }], "brain"), /14 days/)
+  assert.throws(() => active([{ ...entry, file: undefined }], "brain"), /needs "file"/)
+  assert.equal(active([{ ...entry, check: "swift", file: undefined }], "swift", Date.parse("2026-12-02")).length, 1)
+  assert.equal(active([entry], "brain", Date.parse("2026-11-30T12:00:00Z")).length, 0)
 })

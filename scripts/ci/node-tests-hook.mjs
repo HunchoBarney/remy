@@ -5,7 +5,8 @@ import * as real from "node:test"
 import { registerHooks } from "node:module"
 
 const { part, parts, flaky, count, idleMs, stuckMs } = JSON.parse(process.env.REMY_TEST_RUN)
-let seen = 0, mine = 0, idle, finished = false
+const names = []
+let mine = 0, idle, finished = false
 const open = new Set()
 const timers = new Map()
 const realSetTimeout = setTimeout, realClearTimeout = clearTimeout
@@ -37,12 +38,13 @@ const watch = () => {
 }
 
 const wrap = (register) => (...args) => {
-  if (seen++ % parts !== part) return Promise.resolve()
-  mine++
   const at = args.findIndex((a) => typeof a === "function")
   const options = args.slice(0, at < 0 ? args.length : at).find((a) => a && typeof a === "object") ?? {}
   const name = typeof args[0] === "string" ? args[0] : options.name ?? args[at]?.name
-  const key = `${name} (#${seen})`
+  names.push(name)
+  if ((names.length - 1) % parts !== part) return Promise.resolve()
+  mine++
+  const key = `${name} (#${names.length})`
   open.add(key)
   watch()
   const quarantine = flaky.find((q) => q.test === name)
@@ -59,5 +61,5 @@ registerHooks({ resolve: (specifier, context, next) => specifier === "node:test"
 process.on("beforeExit", () => { finished = true })
 process.on("exit", (code) => {
   if (!finished && code === 0) { console.error("\nThe file called process.exit() before it was done."); process.exitCode = 98 }
-  writeFileSync(count, JSON.stringify({ seen, mine }))
+  writeFileSync(count, JSON.stringify({ names, mine }))
 })
