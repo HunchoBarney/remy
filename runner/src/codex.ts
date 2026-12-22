@@ -204,7 +204,7 @@ export class Codex implements Engine {
       notify: (method, params) => {
         // A short turn can complete in the same read as the answer that names it.
         if (method === "turn/completed" && (!turnId || params.turn.id === turnId)) done.resolve(params.turn);
-        else if (method === "thread/tokenUsage/updated") run.emit("usage", usage(params.tokenUsage.total));
+        else if (method === "thread/tokenUsage/updated") run.emit("usage", { ...usage(params.tokenUsage.total), session: threadId });
         else if (method === "error" && params.willRetry) {
           // Codex keeps trying for as long as the network is away. Say so once, not at every try.
           if (!talk.waiting) run.emit("step", { title: "Waiting to reach the model" });
@@ -330,6 +330,7 @@ function noTools(config: Json): Json {
 /** Codex remembers a conversation's place by this name and waits for one that is gone, so a later run brings the same one back. */
 function place(spec: EngineRun["spec"]): string { return spec.workspace ?? spec.runId; }
 
+/** Codex counts a conversation from its first run on. */
 function usage(total: Json): Json {
   return { input: total.inputTokens, cached: total.cachedInputTokens, output: total.outputTokens };
 }

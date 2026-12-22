@@ -1,7 +1,7 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { doneRows } from "@/lib/did"
-import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Result, Run } from "../../../../../brain/src/core-contract"
+import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Result, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
@@ -71,7 +71,9 @@ export class CoreSource implements WorkSource {
   private revision?: number
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
-  private history: Partial<Record<"run" | "result", string>> = {}
+  /** Where the lists of runs and results go on from. `since`: every run made after it is here. `whole`: threads with all their runs here. */
+  private history: Partial<Record<"run" | "result", string>> & { since: number; whole: Set<string> } = { since: Infinity, whole: new Set() }
+  private counting = false
   /** The last code, until a computer joins: it is used then, by `joined`. */
   private code?: Invite
   /** He was given a code that no computer is known to have used. It outlives `code` when the next one is refused. */
@@ -122,7 +124,7 @@ export class CoreSource implements WorkSource {
       gone: named.filter((a) => a.deleted),
       projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(from.project),
       threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
-        .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at))),
+        .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at), this.whole(t))),
       requests: copy.all("request").filter((r) => r.state === "open").sort((a, b) => b.created_at - a.created_at).map((r) => from.request(r, copy)),
       closed: copy.all("request").filter((r) => r.state !== "open" && r.mail?.edit).map((r) => from.request(r, copy)),
       issues: [
@@ -163,6 +165,7 @@ export class CoreSource implements WorkSource {
         const cursor = this.history[kind]
         return cursor && this.list({ op: "list", kind, limit: 200, cursor })
       }))
+      void this.count()
     } : undefined
   }
 
@@ -514,7 +517,7 @@ export class CoreSource implements WorkSource {
       if (fresh) this.copy.clear()
       if (fresh) {
         this.past = reply.more ? {} : undefined
-        this.history = {}
+        this.history = { since: Infinity, whole: new Set() }
       }
       this.spend(reply.changes, (id) => had.has(id))
       // After this long nothing says whether a computer came and went.
@@ -525,7 +528,7 @@ export class CoreSource implements WorkSource {
       for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
-      if (fresh && this.copy.all("project").length) void this.list({ op: "list", kind: "run", limit: 200 }).catch(() => undefined)
+      void this.count()
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
@@ -538,9 +541,35 @@ export class CoreSource implements WorkSource {
     const history = this.history
     const { changes, cursor } = await this.get(query)
     if (query.op === "list" && (query.kind === "run" || query.kind === "result")) history[query.kind] = cursor
+    if (query.op === "list" && query.kind === "run") history.since = cursor ? (changes!.at(-1) as { object: Run }).object.created_at : 0
     this.copy.apply(changes)
     this.changed()
     return cursor
+  }
+
+  private whole = (thread: Thread) => thread.created_at > this.history.since || this.history.whole.has(thread.id)
+
+  /** Gets the runs still missing from the projects' tasks: the newest of all first, then the rest of each task that has older ones. */
+  private async count() {
+    if (this.counting || !this.loaded) return
+    this.counting = true
+    const { copy, history } = this
+    try {
+      if (history.since === Infinity && copy.all("project").length) await this.list({ op: "list", kind: "run", limit: 200 })
+      for (let next: Thread | undefined; history === this.history && (next = copy.all("thread").find((t) => t.project && !t.archived && !this.whole(t)));) {
+        for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) {
+          const reply: Reply = await this.get({ op: "list", kind: "run", thread: next.id, limit: 200, cursor })
+          if (history !== this.history) return
+          copy.apply(reply.changes)
+          cursor = reply.cursor
+        }
+        history.whole.add(next.id)
+        this.changed()
+      }
+    } catch { /* The next change or connection goes on from here. */ } finally {
+      this.counting = false
+      if (history !== this.history) void this.count()
+    }
   }
 
   private async watch() {
@@ -606,6 +635,7 @@ export class CoreSource implements WorkSource {
     for (const log of this.copy.append(events)) void this.catchUp(log).catch(() => undefined)
     for (const log of new Set(events.map((e) => e.log))) if (this.shown.has(log)) this.look(log)
     this.changed()
+    void this.count()
   }
 
   private receive(raw: Inbound) {

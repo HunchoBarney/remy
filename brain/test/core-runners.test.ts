@@ -428,6 +428,29 @@ test("another device can't report on a run that isn't its own, and a damaged rep
   assert.equal(it.object("run", run).state, "done");
 });
 
+test("a run keeps the last total it reported and the conversation that is of, also when it comes late or again", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "usage", usage: { input: 100, output: 20, cached: 40, session: "talk" } }, { type: "usage", usage: { input: 300, output: 50, cached: 90, session: "talk" } });
+  it.run();
+  assert.deepEqual(it.object("run", run).usage, { input: 300, output: 50, cached: 90, session: "talk" });
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  it.change({ op: "thread.send", thread, text: "Go on" });
+  it.run();
+  const [next] = it.runs(thread);
+  it.mac.report(next.id, { type: "usage", usage: { input: 500, output: 80, session: "talk" } });
+  it.drop();
+  it.mac.report(run, { type: "usage", usage: { input: 320, output: 60, session: "talk" } });
+  it.restart();
+  it.connect();
+  it.run();
+  it.drop();
+  it.connect();
+  it.run();
+  assert.deepEqual(it.runs(thread).map(({ usage }) => usage), [{ input: 500, output: 80, session: "talk" }, { input: 320, output: 60, session: "talk" }]);
+});
+
 test("a large result is read from the Mac in parts, and says so when the Mac is away", async () => {
   const it = online();
   const { run } = start(it);

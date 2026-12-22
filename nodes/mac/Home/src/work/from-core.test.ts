@@ -1,18 +1,29 @@
 import { expect, it } from "vitest"
 import type { Run, Thread } from "../../../../../brain/src/core-contract"
-import { thread } from "./from-core"
+import { spent, thread } from "./from-core"
 
 const task: Thread = { id: "helper", parent: "lead", agent: "scout", title: "Check the release", state: "done", active: 0, last_at: 2, revision: 1, created_at: 1, updated_at: 2 }
 const original: Run = { id: "first", thread: task.id, agent: task.agent, title: task.title, parent: "lead-run", root: "lead-run", depth: 1, access: "read", state: "done", revision: 2, created_at: 1, updated_at: 5, usage: { input: 150, cached: 80, output: 40 } }
 const followUp: Run = { ...original, id: "second", root: "second", parent: undefined, depth: 0, created_at: 3, updated_at: 4, usage: undefined }
-const project = (...runs: Run[]) => thread(task, runs, [], new Map(), { get: () => undefined }, false)
+const project = (...runs: Run[]) => thread(task, runs, [], new Map(), { get: () => undefined }, false, true)
 
 it("keeps a separately resumed helper outside the original stop group even after it finishes", () => {
-  expect(project(original)).toMatchObject({ detached: false, tokens: 190 })
-  expect(project(original, followUp)).toMatchObject({ detached: true, tokens: undefined })
+  expect(project(original)).toMatchObject({ detached: false, spent: { tokens: 190, runs: 1, reported: 1 } })
+  expect(project(original, followUp)).toMatchObject({ detached: true, spent: { tokens: 190, runs: 1, reported: 1 } })
 })
 
-it("uses only the current run's report even when an earlier run reports late", () => {
-  expect(project(original, { ...followUp, usage: { input: 0, output: 0 } }).tokens).toBeUndefined()
-  expect(project(original, { ...followUp, usage: { input: 240, output: 60, cached: 80 } }).tokens).toBe(300)
+const used = (id: string, input: number, output: number, session?: string): Run => ({ ...original, id, started_at: 1, usage: { input, output, cached: input / 2, session } })
+
+it("adds up a task's runs, and only the highest total of those that went on in one conversation", () => {
+  expect(spent([used("a", 100, 20), used("b", 300, 40)])).toEqual({ tokens: 460, runs: 2, reported: 2 })
+  expect(spent([used("a", 100, 20, "talk"), used("b", 300, 40, "talk"), used("c", 10, 5, "other")])).toEqual({ tokens: 355, runs: 3, reported: 3 })
+  // The first run's last report came after the next one's, and a run that ended at once only repeated what was there.
+  expect(spent([used("b", 300, 40, "talk"), used("a", 120, 20, "talk"), used("c", 300, 40, "talk")])).toEqual({ tokens: 340, runs: 3, reported: 3 })
+})
+
+it("says which runs reported nothing, and leaves out those that never started", () => {
+  const silent = { ...used("b", 0, 0), usage: undefined }
+  expect(spent([used("a", 100, 20), silent, { ...used("c", 0, 0) }])).toEqual({ tokens: 120, runs: 3, reported: 1 })
+  expect(spent([{ ...silent, started_at: undefined, state: "queued" }])).toEqual({ tokens: 0, runs: 0, reported: 0 })
+  expect(thread(task, [used("a", 100, 20)], [], new Map(), { get: () => undefined }, false, false).spent).toBeUndefined()
 })

@@ -97,7 +97,12 @@ export interface About { kind: "mail" | "event" | "thread" | "issue" | "agent"; 
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
 
 export type Effort = "low" | "medium" | "high";
-export interface Usage { input: number; output: number; cached?: number; cents?: number }
+/**
+ * Tokens so far; `cached` is the part of `input` that was cached. With `session`, they are those of a whole conversation
+ * with the engine, which later runs can go on in, so runs with the same one are never added up: its highest total counts.
+ * Without, they are the run's own.
+ */
+export interface Usage { input: number; output: number; cached?: number; cents?: number; session?: string }
 
 export interface Run extends Row {
   thread: string;
