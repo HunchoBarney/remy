@@ -500,3 +500,103 @@ func whatHeSentRunsOnceWhenHeQuitsRemyRightAfter() async throws {
     }
     #expect(await sessions.close())
 }
+
+/// Keeps back the helper's answers to one kind of request.
+private final class Losing: HelperChannel, @unchecked Sendable {
+    let lines: AsyncThrowingStream<Data, Error>
+    private struct Line: Decodable { let id: Int?, method: String? }
+    private let process: HelperProcess, method: String
+    private let lock = NSLock()
+    private var asked: [Int] = [], lost: [Int] = []
+    var sent: [Int] { lock.withLock { asked } }
+    /// Those the helper did answer.
+    var answered: [Int] { lock.withLock { lost } }
+
+    init(_ process: HelperProcess, _ method: String) {
+        (self.process, self.method) = (process, method)
+        let (lines, sink) = AsyncThrowingStream<Data, Error>.makeStream()
+        self.lines = lines
+        Task { [self] in
+            do {
+                for try await line in process.lines where !keeps(line) { sink.yield(line) }
+            } catch {}
+            sink.finish()
+        }
+    }
+
+    private func keeps(_ line: Data) -> Bool {
+        guard let id = (try? JSONDecoder().decode(Line.self, from: line))?.id else { return false }
+        return lock.withLock {
+            guard asked.contains(id) else { return false }
+            lost.append(id)
+            return true
+        }
+    }
+
+    func send(_ line: Data) throws {
+        let request = try JSONDecoder().decode(Line.self, from: line)
+        if request.method == method, let id = request.id { lock.withLock { asked.append(id) } }
+        try process.send(line)
+    }
+
+    func exited(within limit: Duration) async -> Bool { await process.exited(within: limit) }
+    func terminate() async -> Bool { await process.terminate() }
+}
+
+private final class Losings: @unchecked Sendable {
+    private let lock = NSLock(), method: String
+    private var all: [Losing] = []
+    init(_ method: String) { self.method = method }
+    var sent: Int { lock.withLock { all }.map(\.sent.count).reduce(0, +) }
+    var last: Losing { lock.withLock { all.last! } }
+    func add(_ process: HelperProcess) -> Losing {
+        let one = Losing(process, method)
+        lock.withLock { all.append(one) }
+        return one
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aDeleteTheRealHelperDidIsDoneAndOneItRefusedNeverTakesWhatCameAfter() async throws {
+    enum Lost: CaseIterable { case time, helper }
+    let trial = try await RealTrial(), first = trial.sessions
+    try await first.run(["type": "saveSetup", "folderId": trial.folder, "test": "echo begun; sleep 3; echo new > generated.txt"])
+    var ids: [String] = []
+    for text in ["Quince one.", "Quince two."] {
+        let id = try await trial.start(text)
+        try await first.until(seconds: 60) { $0.thread(id)?.status == .completed }
+        ids.append(id)
+    }
+    #expect(await first.close())
+
+    for (lost, id) in zip(Lost.allCases, ids) {
+        let comment: Comment = "\(lost)", helpers = Losings("workspace.remove")
+        let sessions = try trial.real.sessions(trial.account, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        let path = try #require(await sessions.snapshot.thread(id)?.path), made = path + "/generated.txt"
+        func discard() async throws -> Result<Void, any Error> {
+            let before = helpers.sent, helper = helpers.last
+            let pressed = Task { _ = try await sessions.run(["type": "removeWorkspace", "threadId": id, "discard": true]) }
+            try await eventually { helper.answered.count == helper.sent.count && helpers.sent == before + 1 }
+            if before == 0 { try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.state == .passed } }
+            if lost == .time { await sessions.current?.expire(helper.answered.last!) } else { _ = await sessions.current?.ended() }
+            let result = await pressed.result
+            #expect(helpers.sent == before + 1, comment)
+            return result
+        }
+        // It said no because the tests ran, and they then made a file.
+        try await sessions.run(["type": "test", "threadId": id, "scope": "all"])
+        try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.output?.contains("begun") == true }
+        let refused = try await discard()
+        #expect(throws: CodeError.unconfirmed, comment) { try refused.get() }
+        #expect(FileManager.default.fileExists(atPath: made), comment)
+        #expect(await sessions.snapshot.thread(id)?.workspaceMissing == nil, comment)
+
+        // It did this one, and only its answer is lost.
+        _ = try await discard().get()
+        #expect(await sessions.snapshot.thread(id)?.workspaceMissing == true, comment)
+        #expect(!FileManager.default.fileExists(atPath: path), comment)
+        if id == ids.last { try await sessions.run(["type": "saveSetup", "folderId": trial.folder]) }
+        #expect(await sessions.close(), comment)
+    }
+}
