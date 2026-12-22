@@ -109,7 +109,7 @@ test("switched on again, nothing he made is lost", async () => {
   assert.ok(await find("Can you cover standup?"))
 })
 
-test("an email he pressed Send on still goes when Mail is switched off before it left", { todo: "It waits, unsaid, and goes the moment Mail is switched on again, however much later" }, async () => {
+test("an email he pressed Send on still goes when Mail is switched off before it left", async () => {
   const { id } = await find("Contract redlines, need your OK")
   await reply(id, "One more thing.", 5_000)
   const { dir } = rig

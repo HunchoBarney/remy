@@ -292,6 +292,7 @@ describe("Code, with editing on", () => {
   test("a change can be read as a diff, and his own folder is untouched", async () => {
     await c.ask("Fix src/store/file.ts so two writes at once keep both notes")
     await c.me.page.getByRole("button", { name: "Changes", exact: true }).click()
+    await c.me.page.getByRole("button", { name: "Compare working copy" }).click()
     await c.until("The diff", async () => /src\/store\/file\.ts/.test(await changes().innerText()))
     assert.equal(execFileSync("git", ["status", "--short"], { cwd: c.rig.panel.folder, encoding: "utf8" }), "")
   })
@@ -316,6 +317,7 @@ describe("Code, with editing on", () => {
     await c.newTask()
     await c.ask("Add a retry note to docs/deploy.md")
     await c.me.page.getByRole("button", { name: "Changes", exact: true }).click()
+    await c.me.page.getByRole("button", { name: "Compare working copy" }).click()
     await c.until("The diff", async () => /docs\/deploy\.md/.test(await changes().innerText()))
     const offered = (await Promise.all([c.task(), changes()].map((part) => part.getByRole("button").evaluateAll((all) => all.map((one) => one.ariaLabel || one.innerText))))).flat()
     assert.ok(offered.some((one) => /apply|commit|push|merge|pull request|\bPR\b/i.test(one)), "Code offers: " + offered.join(", "))
