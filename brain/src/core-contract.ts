@@ -285,7 +285,9 @@ export type CoreInbound =
   | { type: "core.get"; id: string; query: CoreQuery }
   | { type: "core.change"; id: string; key: string; command: CoreCommand }
   /** The logs whose events this window shows, replacing the last ones; objects always arrive. */
-  | { type: "core.watch"; id: string; logs: string[] }
+  | { type: "core.watch"; id: string; logs: string[];
+      /** Where what he says goes: the thread he is looking at, what a new one is about, or null for a new one. Left out, it goes to Chat. */
+      talk?: string | About | null }
   /** All of a `full` result, read from its runner now, one part at a time: `next` in the answer is the next `offset`. */
   | { type: "core.fetch"; id: string; result: string; offset?: number };
 

@@ -21,6 +21,8 @@ export interface Listener {
   settled?(request: Request): void;
   /** Stop was pressed on a run that had started. May come again before it ends. Confirm with `moveRun(run, "stopped")` once it really has. */
   stopping?(run: Run): void;
+  /** Anything changed. */
+  changed?(): void;
 }
 
 const as = <K extends CoreKind>(kind: K, objects: CoreObjects[K][]) => objects.map((object) => ({ kind, object }) as unknown as CoreChange);
@@ -65,6 +67,7 @@ export class Core {
   }
 
   private tell(changes: CoreChange[]): void {
+    if (changes.length) for (const listener of this.listeners) listener.changed?.();
     for (const change of changes) {
       if ("gone" in change) continue;
       for (const listener of this.listeners) {
