@@ -47,12 +47,12 @@ function Row({ row }: { row: MailRow }) {
 /** His newest mail: what matters first, the rest one press away with what it is, and nothing left out. */
 export function HomeMail({ needs }: { needs: number }) {
   const state = useRemyState()
-  const { mail, reading, apps, checks, connection, partial, errors, loaded } = state
+  const { mail, mailMore, reading, apps, checks, connection, partial, errors, loaded } = state
   const [open, setOpen] = useState(false)
   if (!apps.some((app) => mailApps.has(app.slug) && app.status === "connected")) return null
   const shownAbove = new Set(topNeeds(state, needs).map(({ id }) => id))
   const all = (mail ?? []).filter((row) => !shownAbove.has(row.id))
-  const first = [...all.filter((row) => row.matters), ...all.filter((row) => !row.matters)].slice(0, SHOWN).sort((a, b) => b.at - a.at)
+  const first = [...all.filter((row) => row.matters), ...all.filter((row) => !row.matters)].slice(0, SHOWN)
   const lead = new Set(first)
   const folded = all.filter((row) => !lead.has(row))
   const counts = Object.entries(rest).flatMap(([kind, name]) => {
@@ -65,7 +65,7 @@ export function HomeMail({ needs }: { needs: number }) {
   const loading = connection !== "offline" && !mail?.length && !errors["load-feed"] && (reading.some((app) => mailApps.has(app)) || !loaded.feed || mail !== null && !answered && !failed)
   if (!loading && (!mail || (mail.length ? !all.length : failed))) return null
   return (
-    <Section title="Mail" action={unread > 0 && <span className="text-small text-muted-foreground tabular">{unread} unread</span>}>
+    <Section title="Mail" action={unread > 0 && <span className="text-small text-muted-foreground tabular">{unread}{mailMore && "+"} unread</span>}>
       {loading ? (
         <div role="status" aria-label="Reading mail" className="space-y-1 px-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div>
       ) : !mail?.length ? <Empty>{connection === "offline" ? "Offline" : "Inbox empty"}</Empty> : (

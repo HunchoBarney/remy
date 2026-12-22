@@ -4,9 +4,10 @@ import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { Inbound, Suggestion } from "@/bridge/types"
+import type { FeedItem, Inbound, Outbound, Suggestion } from "@/bridge/types"
 import { openDetail, useDetail } from "@/lib/detail"
 import { RemyProvider } from "@/state"
+import { TooltipProvider } from "./ui/tooltip"
 import { DetailHost } from "./details"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -39,4 +40,31 @@ describe("an open card whose item leaves the list (KAR-502)", () => {
     act(() => push({ type: "suggestions", suggestions: [] }))
     expect(el.querySelector("[data-testid=probe]")!.getAttribute("data-open")).toBe("")
   })
+})
+
+it("keeps an opened email in full when the list behind it is refreshed, and reads it again", () => {
+  let push: (m: Inbound) => void = () => {}
+  const sent: Outbound[] = []
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (l) => { push = l; return () => {} } })
+  client.start()
+  const say = (m: Inbound) => act(() => push(m))
+  const reads = () => sent.filter((m) => m.type === "feed.detail")
+  const answer = (text: string) => say({ type: "feed.detail", id: reads().at(-1)!.id, item: { ...email, thread: [{ app: "gmail", from: { name: "Dana Wu" }, at: 1, text }] } })
+  const email: FeedItem = { id: "gmail:work:1", app: "gmail", kind: "reply", at: 1, title: "Contract", snippet: "Two changes", from: { name: "Dana Wu", handle: "dana@acme.co" } }
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  act(() => root.render(<TooltipProvider><MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig></TooltipProvider>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  say({ type: "connection", state: "online" })
+  say({ type: "features", types: ["feed.detail"] })
+  say({ type: "feed", items: [email] })
+  act(() => openDetail({ kind: "feed", id: email.id }))
+  answer("Two changes, and a 60 day exit.")
+  expect(document.body.textContent).toContain("a 60 day exit")
+  say({ type: "feed", items: [{ ...email }] })
+  expect(document.body.textContent).toContain("a 60 day exit")
+  expect(reads()).toHaveLength(2)
+  answer("Two changes, and a 90 day exit.")
+  expect(document.body.textContent).toContain("a 90 day exit")
+  expect(reads()).toHaveLength(2)
 })
