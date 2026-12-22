@@ -8,10 +8,13 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { Bar } from "./bar"
+import { Issues } from "./code/issues"
 import { Devices } from "./device"
 import { HomeArea, HomeSide } from "./home"
 import { People } from "./person"
 import { Route } from "./route"
+import { Settings } from "./settings"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => value }))
@@ -96,4 +99,47 @@ it("says nothing needs him only once everything was read and no card waits", asy
   expect(await says(none, gmail, { type: "feed", items: [], partial: ["gmail"] })).toBe(false)
   expect(await says(source, gmail, { type: "feed", items: [] })).toBe(false)
   expect(await says(none, gmail, { type: "feed", items: [] })).toBe(true)
+})
+
+const linda = { name: "Linda Kang", handle: "linda@example.com" }
+const open3 = [
+  { id: "f1", app: "gmail", kind: "reply", from: linda, title: "Dinner on Sunday?", at: Date.now() },
+  { id: "f2", app: "gmail", kind: "promised", from: linda, title: "Send Linda the photos", at: Date.now(), chip: "said today" },
+  { id: "f3", app: "gmail", kind: "waiting", from: linda, title: "Which flight are you on?", at: Date.now(), chip: "no reply 3 d" },
+]
+
+it("tells apart what someone needs, what he promised them and what they owe him", async () => {
+  const { part } = await open(People,
+    { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] },
+    { type: "feed", items: open3, contacts: [{ id: "f1", app: "gmail", name: "Linda Kang", handle: "linda@example.com", title: "Dinner on Sunday?", at: Date.now() }] })
+  expect(part("Needs you")).toMatch(/Dinner on Sunday\?/)
+  expect(part("Needs you")).not.toMatch(/photos|flight/)
+  expect(part("You promised")).toContain("Send Linda the photos")
+  expect(part("Waiting on Linda")).toContain("Which flight are you on?")
+})
+
+it("shows beside his to-dos what he promised and what others owe him", async () => {
+  const { part } = await open(({ route }) => <Issues todos route={route} container={null} />, { type: "feed", items: open3 })
+  expect(part("You promised")).toContain("Send Linda the photos")
+  expect(part("Waiting on others")).toContain("Which flight are you on?")
+  expect(document.body.textContent).not.toContain("Dinner on Sunday?")
+})
+
+const press = (el: ParentNode, text: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.includes(text))!.click() })
+const notion = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "notion", name: "Notion", status: "needs_auth", stopped_at: Date.now() }] }
+
+it("says on Account which app stopped, and leads to it", async () => {
+  const { el, part } = await open(Settings, notion, { type: "settings", settings: { account: { name: "Karanvir Kang", home: "Home", mac: "Mac" }, apps: [{ app: "Calendar", granted: true }, { app: "Microphone", granted: false }] } })
+  await vi.waitFor(() => expect(part("This home")).toContain("AppsNotion stopped"))
+  expect(part("This home")).toContain("Permissions1 of 2 allowed")
+  await press(el.querySelector('section[aria-label="This home"]')!, "Notion stopped")
+  expect(el.querySelector("h1")?.textContent).toBe("Apps")
+})
+
+it("keeps a stopped app to one button, with reconnecting behind it", async () => {
+  const { el } = await open(({ route }) => <Bar route={route} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} />, notion)
+  await press(el, "Notion stopped")
+  expect(document.querySelector('[aria-label^="Reconnect Notion"]')).not.toBeNull()
+  await press(document, "Hide Notion")
+  expect(el.textContent).not.toContain("Notion stopped")
 })

@@ -48,7 +48,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, mail 
             <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat<CommandShortcut>⌘N</CommandShortcut></CommandItem>
             <CommandItem value="Issues list" onSelect={() => then(() => route.go({ area: "code", page: "issues" }))}><CircleDot /> Issues</CommandItem>
             <CommandItem value="Ask Remy about this" onSelect={() => then(dock)}><MessageCircle /> Ask Remy about this<CommandShortcut>⌘J</CommandShortcut></CommandItem>
-            {!appOnly && settings && <CommandItem value="Talk to Remy" disabled={paused || settings.wake?.on === false} onSelect={() => then(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
+            {(appOnly ? settings?.talk : settings) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => then(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
             {turns.length > 0 && <CommandItem value="Earlier chats" onSelect={() => then(() => route.go({ area: "home", page: "earlier" }))}>Earlier chats</CommandItem>}
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => then(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => then(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
