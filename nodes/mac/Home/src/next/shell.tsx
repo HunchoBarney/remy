@@ -214,7 +214,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         </main>
         {dock && <Dock route={route} about={about} close={() => setDock(false)} />}
       </div>
-      <DetailHost container={root} go={go} />
+      <DetailHost container={root} go={go} uber />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
       <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => setDock(true)} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />

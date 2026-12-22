@@ -86,7 +86,9 @@ export interface Errand { facts: ErrandFact[]; options: ErrandOption[]; next?: {
 export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day">
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
 export interface CalendarSource { connection_key?: string; id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
-export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
+/** Where an event's own calendar puts its place. */
+export interface Pin { lat: number; lon: number }
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
 /** One event a ⌘K search found, on any day, with its calendar's name and color. */
 export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string }
 export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }

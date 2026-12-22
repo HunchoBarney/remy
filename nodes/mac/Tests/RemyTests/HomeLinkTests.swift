@@ -1,3 +1,5 @@
+import CoreLocation
+import EventKit
 import Foundation
 import Synchronization
 import WebKit
@@ -14,6 +16,19 @@ struct HomeLinkTests {
         #expect(!HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "two", notes: reference))
         #expect(!HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "one", notes: "Remy ref 345def"))
         #expect(!HomeEventKit.matchesBooking(reference, target: "mac:one", calendar: "one", notes: nil))
+    }
+
+    @Test func aPinIsOnlyTheEventsOwnPlace() {
+        func place(_ title: String, _ lat: Double?, _ lon: Double = -122.405818) -> EKStructuredLocation {
+            let place = EKStructuredLocation(title: title)
+            place.geoLocation = lat.map { CLLocation(latitude: $0, longitude: lon) }
+            return place
+        }
+        #expect(HomeEventKit.pin(of: place("Coit Tower", 37.802374), in: "Coit Tower\n1 Telegraph Hill Blvd") == ["lat": 37.802374, "lon": -122.405818])
+        #expect(HomeEventKit.pin(of: place("Coit Tower", 37.802374), in: "Ferry Building") == nil)
+        #expect(HomeEventKit.pin(of: place("Coit Tower", nil), in: "Coit Tower") == nil)
+        #expect(HomeEventKit.pin(of: place("Coit Tower", 0, 0), in: "Coit Tower") == nil)
+        #expect(HomeEventKit.pin(of: nil, in: "Coit Tower") == nil)
     }
 
     private func home() -> HomeLink {

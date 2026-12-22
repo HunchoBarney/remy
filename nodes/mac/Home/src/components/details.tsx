@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react"
 import { addDays } from "date-fns"
-import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
+import { ArrowUpRight, Car, CarTaxiFront, Check, Circle, Mail, MapPinned, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import type { CalEvent, Errand, FeedItem, Suggestion, Task, TaskRef } from "@/bridge/types"
+import type { CalEvent, Errand, FeedItem, Pin, Suggestion, Task, TaskRef } from "@/bridge/types"
 import { isNative } from "@/bridge/native"
 import { feedDetailTarget } from "@/bridge/client"
 import { among, calendarKeys } from "@/bridge/connections"
@@ -23,7 +23,7 @@ import { StaleLine } from "./stale"
 import type { View } from "@/shell"
 import { AppLogo } from "./app-logo"
 import { DetailCard, Fact, Group } from "./detail-card"
-import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, RelatedList } from "./evidence"
+import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, PinMap, RelatedList } from "./evidence"
 import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
@@ -491,7 +491,10 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
   )
 }
 
-function EventDetail({ id, searched, container, go, open }: { id: string; searched?: { account?: string; found?: boolean }; go: (view: View) => void } & CardProps) {
+/** Uber's own rider link, with only the drop-off point in it. */
+const uberTo = ({ lat, lon }: Pin) => `https://m.uber.com/looking?${encodeURIComponent("drop[0]")}=${encodeURIComponent(JSON.stringify({ latitude: lat, longitude: lon }))}`
+
+function EventDetail({ id, searched, container, go, open, uber }: { id: string; searched?: { account?: string; found?: boolean }; go: (view: View) => void; uber?: boolean } & CardProps) {
   const client = useClient()
   const state = useRemyState()
   const { calendar, agenda, features, stale, foundEvents } = state
@@ -503,6 +506,8 @@ function EventDetail({ id, searched, container, go, open }: { id: string; search
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
   const left = Boolean(searched?.account && !(among(calendarKeys(state), searched.account) && among(state.eventAccounts, searched.account)))
   useEffect(() => { if (left) close() }, [left])
+  const [ride, setRide] = useState<{ map?: boolean; moved?: Pin } | null>(null)
+  useEffect(() => { if (!open) setRide(null) }, [open])
   if (!e || left) return null
   const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
     ?? (e === hit ? { name: hit.calendar_name, color: hit.color } : undefined)
@@ -510,6 +515,34 @@ function EventDetail({ id, searched, container, go, open }: { id: string; search
   const attendees = e.attendees ?? []
   const pending = !searched && e !== hit && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
+  const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
+  if (ride && dropOff) {
+    const pin = ride.moved ?? dropOff
+    return (
+      <DetailCard
+        open={open}
+        onOpenChange={onOpenChange}
+        container={container}
+        layoutId={morphId({ kind: "event", id })}
+        size="sm"
+        eyebrow={<span className="truncate">{e.title}</span>}
+        title="Uber"
+        footer={
+          <>
+            <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: uberTo(pin) }); close() }}>Open Uber <ArrowUpRight /></Button>
+            <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => setRide(null)}>Back</Button>
+            {ride.moved && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3" onClick={() => setRide({ map: true })}>Reset</Button>}
+          </>
+        }
+      >
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1"><Fact label="Drop-off"><span aria-live="polite" className="wrap-anywhere">{ride.moved ? "Dropped pin" : e.place}</span></Fact></div>
+          {!ride.map && <Button size="sm" variant="ghost" className="mt-0.5 -mr-2 rounded-full px-3" onClick={() => setRide({ map: true })}><MapPinned /> Move</Button>}
+        </div>
+        {ride.map && <PinMap pin={pin} onMove={(moved) => setRide({ map: true, moved })} className="mt-2" />}
+      </DetailCard>
+    )
+  }
   return (
     <DetailCard
       open={open}
@@ -529,6 +562,7 @@ function EventDetail({ id, searched, container, go, open }: { id: string; search
           )}
           {e.link && !pending && <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: href(e.link!) }); close() }}><Video /> Join</Button>}
           {!virtual && e.place && <Button size="sm" variant={e.link ? "ghost" : "default"} className="rounded-full px-3.5" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(e.place!)}` })}><Car /> Directions</Button>}
+          {dropOff && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => setRide({})}><CarTaxiFront /> Uber</Button>}
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { close(); go("calendar") }}>Open in Calendar</Button>
         </>
       }
@@ -564,7 +598,8 @@ function TvCard({ container, open }: CardProps) {
   )
 }
 
-export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
+/** `uber` offers a ride to an upcoming event's pinned place; only the new app asks for it. */
+export function DetailHost({ container, go, uber }: { container: HTMLElement | null; go: (view: View) => void; uber?: boolean }) {
   const current = useDetail()
   const { feed, mail, foundMail, suggestions, tasks, unavailableFeedDetails } = useRemyState()
   const [last, setLast] = useState(current)
@@ -590,5 +625,5 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") return item ? <TaskDetail key={detail.id} task={item as Task} container={container} open={open} go={go} /> : null
-  return <EventDetail key={detail.id} id={detail.id} searched={detail.searched} container={container} go={go} open={open} />
+  return <EventDetail key={detail.id} id={detail.id} searched={detail.searched} container={container} go={go} open={open} uber={uber} />
 }

@@ -12,11 +12,13 @@ import type { Sql } from "./memory.ts";
 /** One calendar the window can show. `id` is "remy" or "<app>:<native id>" or an account-scoped Google Calendar id. */
 export interface CalendarSource { id: string; name: string; source: string; account?: string; connection_key?: string; color: string; writable: boolean; shown: boolean }
 
-/** One event; times are epoch ms, and an all-day event ends at the following midnight. `prep` is the last email thread with its guests, for today's next few meetings. */
+/** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. */
 export interface CalEvent {
-  id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; guests?: boolean;
+  id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean;
   attendees?: Attendee[]; prep?: Related[];
 }
+
+export interface Pin { lat: number; lon: number }
 
 /** Someone invited to an event, with their answer. */
 export interface Attendee { name: string; email?: string; status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean; you?: boolean }
@@ -418,7 +420,7 @@ export const CALENDAR_APPS: Record<string, {
             ...optional({ email: text(attendee.emailAddress?.address), status: OUTLOOK_STATUS[attendee.status?.response] }),
           })),
         ]) : {}),
-        ...optional({ place: text(event.location?.displayName), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
+        ...optional({ place: text(event.location?.displayName), pin: pinOf(event.location?.coordinates), notes: text(event.bodyPreview, 2000), link: text(event.onlineMeeting?.joinUrl) }),
       }));
     },
     async create(run, calendar, event, timeZone) {
@@ -439,6 +441,12 @@ export const CALENDAR_APPS: Record<string, {
     remove: (_calendar, id) => ({ tool: "OUTLOOK_DELETE_CALENDAR_EVENT", arguments: { user_id: "me", event_id: id } }),
   },
 };
+
+/** Outlook's own point for a place, when it has one. */
+function pinOf(point: any): Pin | undefined {
+  const { latitude: lat, longitude: lon } = point ?? {};
+  return typeof lat === "number" && typeof lon === "number" && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0) ? { lat, lon } : undefined;
+}
 
 /** One Google Calendar event as the window shows it, without its calendar. */
 function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {

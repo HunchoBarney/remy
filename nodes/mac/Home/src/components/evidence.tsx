@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react"
-import { ArrowUpRight, Check, CircleHelp, Clock3, FileText, Presentation, Sheet, X as No } from "lucide-react"
-import type { CalEvent, Draft, FileRef, Message, Person, Related } from "@/bridge/types"
+import { useEffect, useRef, useState } from "react"
+import { ArrowUpRight, Check, CircleHelp, Clock3, FileText, Minus, Plus, Presentation, Sheet, X as No } from "lucide-react"
+import type { CalEvent, Draft, FileRef, Message, Person, Pin, Related } from "@/bridge/types"
+import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { clock } from "@/lib/clock"
@@ -145,10 +146,68 @@ export function Attendees({ people }: { people: NonNullable<CalEvent["attendees"
 }
 
 const Z = 16
-const tileOf = (lat: number, lon: number) => {
-  const n = 2 ** Z
+const tileOf = (lat: number, lon: number, z = Z) => {
+  const n = 2 ** z
   const r = (lat * Math.PI) / 180
   return { x: ((lon + 180) / 360) * n, y: ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n }
+}
+
+const placeOf = (x: number, y: number, z: number) => {
+  const n = 2 ** z
+  const fixed = (v: number) => Number(v.toFixed(6))
+  return { lat: fixed((Math.atan(Math.sinh(Math.PI * (1 - (2 * Math.min(Math.max(y, 0), n)) / n))) * 180) / Math.PI), lon: fixed(((((x / n) % 1) + 1) % 1) * 360 - 180) }
+}
+const mapTone = "dark:[filter:invert(0.92)_hue-rotate(180deg)_saturate(0.6)]"
+
+function MapPin() {
+  return (
+    <span className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-full">
+      <svg width="22" height="28" viewBox="0 0 22 28" aria-hidden><path d="M11 27s9-8.6 9-15.5A9 9 0 0 0 2 11.5C2 18.4 11 27 11 27Z" fill="#E85262" stroke="#fff" strokeWidth="2" /><circle cx="11" cy="11.5" r="3.2" fill="#fff" /></svg>
+    </span>
+  )
+}
+
+const MapCredit = () => <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="absolute right-1 bottom-1 rounded bg-background/80 px-1 text-[9px] text-muted-foreground">© OpenStreetMap</a>
+
+/** A street map that slides under its pin, by dragging or with the arrow keys, to choose a point. At most 512 px wide. */
+export function PinMap({ pin, onMove, className }: { pin: Pin; onMove: (pin: Pin) => void; className?: string }) {
+  const [z, setZ] = useState(Z)
+  const held = useRef<{ x: number; y: number; from: { x: number; y: number } } | null>(null)
+  const at = tileOf(pin.lat, pin.lon, z)
+  const n = 2 ** z
+  const tx = Math.floor(at.x), ty = Math.floor(at.y)
+  const slide = (from: { x: number; y: number }, dx: number, dy: number) => onMove(placeOf(from.x + dx / 256, from.y + dy / 256, z))
+  return (
+    <div className={cn("relative h-[260px] overflow-hidden rounded-card border bg-muted", className)}>
+      <div
+        role="application"
+        aria-label="Drop-off map"
+        tabIndex={0}
+        className="absolute inset-0 cursor-grab touch-none rounded-card outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
+        onPointerDown={(e) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); held.current = { x: e.clientX, y: e.clientY, from: at } } }}
+        onPointerMove={(e) => { const h = held.current; if (h && (e.clientX !== h.x || e.clientY !== h.y)) slide(h.from, h.x - e.clientX, h.y - e.clientY) }}
+        onPointerUp={() => { held.current = null }}
+        onPointerCancel={() => { held.current = null }}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 64 : 8
+          const by = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key]
+          if (by) { e.preventDefault(); slide(at, ...by) }
+        }}
+      >
+        <span className={cn("pointer-events-none absolute top-1/2 left-1/2 block", mapTone)} style={{ transform: `translate(${(tx - at.x) * 256}px, ${(ty - at.y) * 256}px)` }}>
+          {[-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) => ty + dy >= 0 && ty + dy < n && (
+            <img key={`${z}/${tx + dx}/${ty + dy}`} src={`https://tile.openstreetmap.org/${z}/${(tx + dx + n) % n}/${ty + dy}.png`} alt="" width={256} height={256} draggable={false} className="absolute max-w-none" style={{ left: dx * 256, top: dy * 256 }} />
+          )))}
+        </span>
+        <MapPin />
+      </div>
+      <div className="absolute top-2 right-2 flex flex-col gap-1">
+        <Button size="icon-sm" variant="outline" aria-label="Zoom in" disabled={z >= 18} onClick={() => setZ(z + 1)}><Plus /></Button>
+        <Button size="icon-sm" variant="outline" aria-label="Zoom out" disabled={z <= 4} onClick={() => setZ(z - 1)}><Minus /></Button>
+      </div>
+      <MapCredit />
+    </div>
+  )
 }
 
 /** An OpenStreetMap street map around a place, with a pin. Pressing it opens Maps. */
@@ -161,16 +220,14 @@ export function MapTile({ lat, lon, name, className }: { lat: number; lon: numbe
   return (
     <div className={cn("relative h-[132px] overflow-hidden rounded-card border bg-muted", className)}>
       <button onClick={() => open(`https://maps.apple.com/?q=${encodeURIComponent(name)}&ll=${lat},${lon}`)} aria-label={`${name} in Maps`} className="absolute inset-0">
-        <span className="absolute top-1/2 left-1/2 block dark:[filter:invert(0.92)_hue-rotate(180deg)_saturate(0.6)]" style={{ transform: `translate(${-256 - px}px, ${-256 - py}px)` }}>
+        <span className={cn("absolute top-1/2 left-1/2 block", mapTone)} style={{ transform: `translate(${-256 - px}px, ${-256 - py}px)` }}>
           {tiles.map(({ dx, dy }) => (
             <img key={`${dx}${dy}`} src={`https://tile.openstreetmap.org/${Z}/${tx + dx}/${ty + dy}.png`} alt="" width={256} height={256} draggable={false} className="absolute max-w-none" style={{ left: (dx + 1) * 256, top: (dy + 1) * 256 }} />
           ))}
         </span>
-        <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-full">
-          <svg width="22" height="28" viewBox="0 0 22 28" aria-hidden><path d="M11 27s9-8.6 9-15.5A9 9 0 0 0 2 11.5C2 18.4 11 27 11 27Z" fill="#E85262" stroke="#fff" strokeWidth="2" /><circle cx="11" cy="11.5" r="3.2" fill="#fff" /></svg>
-        </span>
+        <MapPin />
       </button>
-      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="absolute right-1 bottom-1 rounded bg-background/80 px-1 text-[9px] text-muted-foreground">© OpenStreetMap</a>
+      <MapCredit />
     </div>
   )
 }
