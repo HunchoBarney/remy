@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -68,6 +68,9 @@ test("a conversation is read a page at a time, oldest first, without the engine'
   assert.deepEqual([last.items.map(({ id }) => id), last.more], [["item-2:output", "item-3"], true]);
   assert.deepEqual((await harness.page(whole(items), "item-2:output", 2)).items.map(({ id }) => id), ["item-1", "item-2"]);
   await assert.rejects(harness.page(whole(items), "unknown", 2), { code: "invalid" });
+  const waits = [...items, item(5, "user_message", { text: "and this", messageId: "waits" })];
+  assert.equal((await harness.page(whole(waits), undefined, 1, ["waits"])).items[0].id, "item-3");
+  assert.deepEqual((await harness.page(whole(waits), "item-5", 1, ["waits"])).items.map(({ id }) => id), ["item-3"], "one that is hidden by now still marks its place");
   const long = Array.from({ length: 100 }, (_, index) => item(index, "assistant_message", { text: "y".repeat(16_000) }));
   const page = await harness.page(whole(long), undefined, 100);
   assert.ok(page.more && page.items.length < 20, "a page stays far below one protocol line");
@@ -117,6 +120,59 @@ test("a message taken back while its turn is being readied never runs, and the n
     await until(() => launched.length > 0);
     assert.deepEqual(launched, ["second"]);
     assert.deepEqual(adapter.harness.state.task("task").queue, [queue[1]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a message and its answer are saved together, however it is taken", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-said-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const { state } = adapter.harness;
+    adapter.harness.folder = () => root;
+    adapter.modelSelection = async () => ({ instanceId: "codex", model: "m", options: [] });
+    adapter.launch = () => new Promise(() => {});
+    adapter.greeted = true;
+    state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed" });
+    const saves = [];
+    const write = state.write.bind(state);
+    state.write = () => (write(), saves.push(JSON.parse(readFileSync(join(root, "base", "harness", "state.json"), "utf8"))));
+    const sends = [
+      ["starts", { method: "turn.start", params: { prompt: "starts", mode: "readOnly" } }],
+      ["joins", { method: "turn.message", params: { text: "joins", delivery: "steer" } }],
+      ["waits", { method: "turn.message", params: { text: "waits", delivery: "queue" } }],
+    ];
+    for (const [commandId, { method, params }] of sends) await adapter.dispatch({ id: 1, method, params: { ...params, threadId: "task", commandId } });
+    for (const [commandId] of sends) {
+      assert.ok(saves.at(-1).commands[commandId], commandId);
+      for (const { tasks, commands } of saves) assert.equal(tasks.task.queue.some(({ text }) => text.includes(commandId)), commands[commandId] !== undefined, commandId);
+    }
+    assert.deepEqual(state.task("task").queue.map(({ text }) => text), ["starts\n\njoins", "waits"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an answer is known for a week, however many came after it", (t) => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-answers-"));
+  try {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const state = new harness.State(join(root, "state.json"));
+    const answer = (name) => {
+      for (let i = 0; i < 1_001; i++) state.saveCommand(`${name}-${i}`, { turnId: `${name}-${i}` });
+    };
+    answer("first");
+    t.mock.timers.tick(6 * 24 * 60 * 60 * 1000);
+    answer("second");
+    assert.deepEqual(state.command("first-0"), { turnId: "first-0" });
+    t.mock.timers.tick(2 * 24 * 60 * 60 * 1000);
+    answer("third");
+    assert.equal(state.command("first-0"), undefined);
+    assert.deepEqual(state.command("second-0"), { turnId: "second-0" });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

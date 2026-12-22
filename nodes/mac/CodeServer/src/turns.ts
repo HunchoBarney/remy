@@ -102,7 +102,7 @@ const outcomeOf = (run: OrchestrationV2Run, failure: OrchestrationV2TurnItem | u
 export class Turn {
   readonly turnId: string;
   readonly threadId: string;
-  readonly messageId: string;
+  messageId: string;
   readonly cwd: string;
   runId: OrchestrationV2Run["id"] | undefined;
   outcome: TurnOutcome | undefined;
