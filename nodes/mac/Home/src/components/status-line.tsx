@@ -40,7 +40,7 @@ export function useTalking() {
   return appOnly && settings?.talk === true && !paused && voice.state !== "standby"
 }
 
-function CloseMicrophone() {
+export function CloseMicrophone() {
   const client = useClient()
   if (!useTalking()) return null
   return (

@@ -381,38 +381,52 @@ test("a yes on its way for one card never approves the card that takes its place
   } finally { seat.resolve(); await done(); }
 });
 
-test("\"yes, forget it\" counts only where it was asked, and only for one thing", async () => {
-  let ids: number[] = [];
-  const { home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "forget", { ids, final: true }));
+test("forgetting waits on a card, so a yes forgets only what he was looking at, and only where he was asked", async () => {
+  let args: object = {};
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((body, n) => /"Yes"/.test(JSON.stringify(body.input.at(-1))) ? toolCall(n, "confirm_pending", {})
+    : /forget/i.test(JSON.stringify(body.input.at(-1))) ? toolCall(n, "forget", { ...args, final: true }) : modelSays("Okay."));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
   let asked = 0;
-  const ask = async (via: string, text: string) => {
+  const ask = async (via: string, text: string, fields: object = {}) => {
     const id = `ask-${++asked}`;
-    await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, via, final: true, text }));
+    await frame({ type: "request", id, via, final: true, text, ...fields });
     await settle(() => replies(sent).some((item) => item.id === id));
     return replies(sent).find((item) => item.id === id).text;
   };
+  const card = () => (home as any).pendingConfirm?.id;
   try {
-    await home.webSocketMessage(ws as never, JSON.stringify(talkHello));
+    await frame(talkHello);
     const memory = (home as any).memoryFor("owner");
     const color = await memory.remember("His favorite color is green.", "preference");
     const flower = await memory.remember("His favorite flower is a tulip.", "preference");
     const kept = async () => (await memory.recall("", 10)).map((fact: any) => fact.id).sort();
     const both = await kept();
-    assert.equal(both.length, 2);
-    ids = [color.id];
-    await ask("voice", "Forget my favorite color");
-    ids = [flower.id];
-    await ask("voice", "Forget my favorite flower");
-    assert.match(await ask("typed", "Yes, forget it"), /didn't guess/);
+    args = { ids: [color.id] };
+    assert.match(await ask("voice", "Forget my favorite color"), /green/);
+    const first = card();
+    assert.match(await ask("voice", "Yes, forget it"), /green/, "asks again rather than forgetting");
+    args = { ids: [flower.id] };
+    await ask("typed", "Forget my favorite flower", { card: null });
+    assert.match(await ask("typed", "Yes", { card: first }), /needs a tap/);
+    assert.match(await ask("voice", "Yes"), /needs a tap/);
+    await frame({ type: "confirm.answer", id: first, yes: true, source: "tap" });
     assert.deepEqual(await kept(), both);
-    await ask("voice", "Forget my favorite flower");
-    ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n2" });
-    await ask("typed", "Yes, forget it");
-    assert.deepEqual(await kept(), both, "asked on another device");
-    ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n1" });
-    await ask("typed", "Forget my favorite flower");
-    await ask("typed", "Yes, forget it");
+    assert.equal(sent.findLast((item) => item.type === "confirm").kind, "delete");
+    await ask("typed", "Yes", { card: card() });
     assert.deepEqual(await kept(), [color.id]);
+    args = { all: true };
+    await ask("voice", "Forget everything");
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n2" });
+    await ask("typed", "Yes, forget everything", { card: null });
+    assert.deepEqual(await kept(), [color.id], "asked on another device");
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n1" });
+    await ask("voice", "Forget everything");
+    await frame({ type: "confirm.answer", id: card(), yes: true, source: "tap" });
+    await settle();
+    assert.deepEqual(await kept(), []);
+    assert.ok(sent.some((item) => item.type === "history.deleted"));
   } finally { await done(); }
 });
 
@@ -445,21 +459,6 @@ test("app voice can turn a card down", async () => {
     await settle(() => replies(sent).length > 0);
     assert.equal(sent.find((item) => item.type === "confirm.cleared")?.outcome, "no");
     assert.equal((home as any).pendingConfirm, undefined);
-  } finally { await done(); }
-});
-
-test("app voice never forgets from a spoken yes", async () => {
-  const { home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "forget", { all: true, final: true }));
-  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
-  try {
-    await frame(talkHello);
-    for (const [id, text] of [["ask", "Forget everything"], ["yes", "Yes, forget everything"]]) {
-      await frame({ type: "request", id, via: "voice", final: true, text });
-      await settle(() => replies(sent).some((item) => item.id === id));
-    }
-    assert.match(replies(sent).find((item) => item.id === "ask").text, /In Chat, type "yes, forget everything"/);
-    assert.match(replies(sent).find((item) => item.id === "yes").text, /won't forget anything from a spoken yes/);
-    assert.ok(!sent.some((item) => item.type === "history.deleted"));
   } finally { await done(); }
 });
 

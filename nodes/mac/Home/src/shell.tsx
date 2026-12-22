@@ -12,7 +12,7 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { RemyMark } from "@/components/remy-mark"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { later, loadAfterHome } from "@/components/later"
-import { StatusLine, StatusMark, useTalking } from "@/components/status-line"
+import { CloseMicrophone, StatusLine, StatusMark, useTalking } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -365,6 +365,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
           <span className="size-3 rounded-full bg-[#28C840] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
         </span>
       )}
+      <div data-mic-alone className="absolute top-3.5 left-[112px] z-20 hidden"><CloseMicrophone /></div>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button ref={sidebarButton} variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>

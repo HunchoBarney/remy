@@ -142,8 +142,7 @@ export const macAction = (tool: string, args: Record<string, unknown>, step: str
 export { RESERVED_ARGS } from "./untrusted.ts";
 
 /** Facts and a topic the person is asked to confirm forgetting. */
-/** `contested`: asked while an earlier question about something else still waited, so a yes could mean either. */
-export interface ForgetTarget { ids: number[]; about?: string; contested?: true }
+export interface ForgetTarget { ids: number[]; about?: string }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
@@ -197,6 +196,8 @@ export class Turn {
   forgetAllAsked = false;
   /** Spoken in the app window (src/app-voice.ts): it can start work, never approve it. */
   tapOnly = false;
+  /** The app window he asked in shows a card for each question, so forgetting waits on one (src/tools/memory.ts). */
+  forgetByCard = false;
   /** This turn asked the person to confirm forgetting everything. */
   asksForgetAll = false;
   /** What Remy asked the person, in the last few minutes, to confirm forgetting. */
