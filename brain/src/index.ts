@@ -4900,6 +4900,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         fed(Date.now());
         const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts, digest);
         send({ type: "feed", id: message.id, ...feed });
+        if (message.retry === true && feed.partial?.some((app) => app === "gmail" || app === "outlook")) this.mailChecked(home);
         draftWaiting(feed);
         judgeOpen();
         if (feed.reading && whole) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => { if (late) { draftWaiting(late); judgeOpen(); } }));
@@ -6500,6 +6501,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (mailed) this.mailChanged(home);
   }
 
+  /** He asked for another try at mail that couldn't be checked: every open window hears if it works now. */
+  private mailChecked(home: string | undefined): void {
+    this.ctx.waitUntil(this.lookForMail(home).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+  }
+
   /** Remy changed his Gmail: every open window gets its list again. */
   private mailChanged(home: string | undefined): void {
     this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
@@ -6746,6 +6752,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       for (const app of new Set(mail.reading)) if (!reading.includes(app)) reading.push(app);
       for (const app of [...mail.reading, ...mail.failed]) if (!partial.includes(app)) partial.push(app);
+      for (const source of mailboxes) {
+        const missed = this.mailNews.trouble(source);
+        if (!missed && !this.recentMail.failed(source)) continue;
+        const app = source.app ?? "gmail";
+        const key = await connectionKey(app, source.account);
+        const check = checks.find((one) => one.slug === app && one.key === key);
+        const good = Math.max(missed?.good ?? 0, this.recentMail.good(source) ?? 0, check?.last_success ?? 0);
+        if (missed && !this.recentMail.failed(source) && good > missed.at) continue;
+        if (!partial.includes(app)) partial.push(app);
+        const failing: ReadCheck = { slug: app, key, status: "failed", checked_at: missed?.at ?? Date.now(), ...(good ? { last_success: good } : {}) };
+        if (check) Object.assign(check, failing);
+        else checks.push(failing);
+      }
       const shown = new Set(items.map(({ id }) => id));
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
       for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
