@@ -230,7 +230,7 @@ test("codes and removals need a device that proved its key, and all of it needs 
 
 test("with `CORE` set to `owner`, computers join the owner's home and no other", async () => {
   for (const owner of [true, false]) {
-    const it = home({ CORE: "owner", HOME: { idFromName: () => (owner ? HOME : "owner") } });
+    const it = home({ CORE: "owner", BRAIN_URL: "https://brain.example", HOME: { idFromName: () => (owner ? HOME : "owner") } });
     assert.equal((await it.say({ type: "runners.invite", id: "1" })).type, owner ? "runners.invite" : "error");
     if (owner) await it.home.runnerAdded(RUNNER, "His PC", "pc");
     else await assert.rejects(it.home.runnerAdded(RUNNER, "His PC", "pc"));
