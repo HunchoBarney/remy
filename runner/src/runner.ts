@@ -95,6 +95,7 @@ export class Runner {
         };
       },
       receive: (message) => this.receive(message),
+      removed: () => { for (const live of this.live.values()) live.abort.abort(new Stopped("stop")); },
       active: () => this.live.size > 0 || [...this.runs.values()].some((run) => run.saved.seen < run.seq),
     });
     for (const journal of this.runs.values()) {
