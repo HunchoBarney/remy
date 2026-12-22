@@ -5962,7 +5962,8 @@ test("pressing Accept on an invite whose row shows it sends the answer without a
 
 test("an invite that moved or was renamed since its row was drawn isn't accepted, and the row is read again", async (t) => {
   for (const change of [{ start: Date.now() + 5 * HOUR }, { summary: "Board prep and dinner" }]) {
-    const { sent, event, writes, shown, accept, latest } = await invited(t);
+    const { say, sent, event, writes, shown, accept, latest } = await invited(t);
+    await say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + DAY });
     Object.assign(event, change);
     await accept({ shown });
     assert.deepEqual(writes, []);

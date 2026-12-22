@@ -5135,11 +5135,8 @@ export class Home extends DurableObject<Env> {
    * If it moved or was renamed since, nothing is sent and the row is read again.
    */
   private async acceptShown(ws: WebSocket, home: string | undefined, item: Kept, shown: { title?: unknown; start?: unknown }, timeZone: string, live?: () => boolean): Promise<ActivityItem> {
-    let route = await this.inviteRoute(home, item.id, timeZone);
-    if (!this.calendar.shows(item, timeZone, route.google)) {
-      this.calendar.invalidate("googlecalendar");
-      route = await this.inviteRoute(home, item.id, timeZone);
-    }
+    this.calendar.invalidate("googlecalendar");
+    const route = await this.inviteRoute(home, item.id, timeZone);
     if (shown.title !== item.title || shown.start !== item.due_at || !this.calendar.shows(item, timeZone, route.google)) {
       await this.feed.moved("googlecalendar", item.id.split(":")[1]);
       this.feedChanged(home);
