@@ -603,8 +603,10 @@ export class GitHubApp {
     this.cancelled++;
     const row = this.grant();
     await this.release(() => {
-      if (this.grant()?.ended) this.sql.exec("UPDATE github_tokens SET gone = ? WHERE gone = 0", this.now());
-      else this.sql.exec("DELETE FROM github_tokens");
+      // Ending a working sign-in ends its tokens. Without one, and for a computer that left before, each token is owed on its own.
+      const grant = this.grant();
+      if (grant && !grant.ended) this.sql.exec("DELETE FROM github_tokens WHERE gone = 0");
+      this.sql.exec("UPDATE github_tokens SET gone = ?", this.now());
       this.sql.exec("DELETE FROM github_state WHERE name = 'grant'");
       this.sql.exec("DELETE FROM github_flows");
     });

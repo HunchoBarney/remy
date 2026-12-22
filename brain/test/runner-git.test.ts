@@ -45,8 +45,9 @@ async function setup(repo = "octo-owner/first", report: object | undefined = { b
   const run = begin();
   if (report) await tell(run, 1, { type: "workspace", id: "w1", repo, ...report });
   const ask = (id = run, refused = false, runner = RUNNER) => it.home.runnerGit(runner, id, refused);
+  const owed = () => it.sql.exec("SELECT kind FROM github_revoke").toArray().map(({ kind }) => String(kind)).sort();
   const minted = () => hub.calls.filter(({ path }) => path.endsWith("/token/scoped")).length;
-  return { ...it, it, hub, github, change, begin, tell, run, ask, minted };
+  return { ...it, it, hub, github, change, begin, tell, run, ask, owed, minted };
 }
 
 test("a run gets a token for its own repository and branch, and none once it has ended", async () => {
@@ -181,7 +182,7 @@ test("disconnecting GitHub forgets a removed computer's token only once GitHub e
     it.hub.fault = (method) => (method === "DELETE" ? { status } : undefined);
     await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
     await it.github.disconnect();
-    assert.ok(it.github.nextSweep(), `still owed after ${status}`);
+    assert.deepEqual(it.owed(), ["grant", "token"], `still owed after ${status}`);
     it.hub.fault = () => undefined;
     it.hub.now += 20 * 60_000;
     await it.github.sweep();
@@ -209,7 +210,7 @@ test("disconnecting GitHub forgets a removed computer's token only once GitHub e
   for (let i = 0; i < 50; i++) { away.hub.now += 60_000; await away.github.disconnect(); }
   assert.ok(away.github.nextSweep(), "it isn't given up while the token may work");
 
-  // Nobody signs in again while his is owed.
+  // Nobody signs in again while the sign-out is owed, and its token is still owed beside it.
   const mixed = await setup();
   const his = (await mixed.ask()).token;
   mixed.hub.fault = (method) => (method === "DELETE" ? { status: 422 } : undefined);
@@ -218,7 +219,8 @@ test("disconnecting GitHub forgets a removed computer's token only once GitHub e
   const browser = "c".repeat(43);
   const step = await mixed.github.start(new URL(await mixed.github.connect()).searchParams.get("ticket")!, browser) as any;
   assert.equal(step.go, undefined);
-  assert.ok(mixed.hub.tokens.has(his) && mixed.github.nextSweep(), "his is still owed");
+  assert.ok(mixed.hub.tokens.has(his));
+  assert.deepEqual(mixed.owed(), ["grant", "token"]);
   mixed.hub.fault = () => undefined;
   mixed.hub.now += 60 * 60_000;
   await mixed.github.sweep();
@@ -254,4 +256,49 @@ test("the gateway has a sign-in of its own, which opens nothing else", async () 
   assert.equal((await post("/git", { run: "run_1" }, `${runner}.${git}`)).status, 503);
   const socket = await gate.fetch(new Request(`${BASE}/v1/runner`, { headers: { upgrade: "websocket", authorization: `Bearer ${runner}.${git}` } }));
   assert.equal(socket.status, 401);
+});
+
+test("a removed computer's token that couldn't be read yet stays owed through every disconnect", async () => {
+  for (const signIn of ["ended", "kept"] as const) {
+    const it = await setup();
+    const { token } = await it.ask();
+    if (signIn === "ended") {
+      it.hub.now = it.hub.tokens.get(token)!.expires - 20 * 60_000;
+      it.hub.refreshes.clear();
+      await it.github.check(0).catch(() => {});
+      assert.notEqual(it.github.status().state, "connected");
+    }
+    const keyless = new GitHubApp({ sql: it.it.sql, base: BASE, changed: () => {}, defer: () => {}, fetch: it.hub.fetch, now: () => it.hub.now, timeout: 20 } as never);
+    await keyless.macGone(RUNNER);
+    it.hub.fault = (method) => (method === "DELETE" ? { status: 422 } : undefined);
+    await it.github.disconnect();
+    await it.github.disconnect();
+    assert.ok(it.hub.tokens.has(token) && it.github.nextSweep(), `still owed, sign-in ${signIn}`);
+    it.hub.fault = (method, path) => (method === "DELETE" && path.endsWith("/grant") ? { status: 422 } : undefined);
+    it.hub.now += 10 * 60_000;
+    await it.github.sweep();
+    assert.equal(it.hub.tokens.has(token), false, "GitHub was asked about this very token");
+  }
+});
+
+test("a token owed on its own doesn't keep him from signing in again, and is still ended", async () => {
+  const it = await setup();
+  const { token } = await it.ask();
+  it.hub.now = it.hub.tokens.get(token)!.expires - 20 * 60_000;
+  it.hub.refreshes.clear();
+  await it.github.check(0).catch(() => {});
+  it.hub.fault = (method) => (method === "DELETE" ? { status: 422 } : undefined);
+  await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  await it.github.disconnect();
+  assert.deepEqual(it.owed(), ["token"]);
+  const browser = "c".repeat(43);
+  const step = await it.github.start(new URL(await it.github.connect()).searchParams.get("ticket")!, browser) as any;
+  await it.github.callback(it.hub.allow(step.go), browser);
+  assert.equal(it.github.status().state, "connected");
+  assert.ok(it.hub.tokens.has(token));
+  assert.deepEqual(it.owed(), ["token"], "signing in doesn't forget it");
+  it.hub.fault = () => undefined;
+  it.hub.now += 10 * 60_000;
+  await it.github.sweep();
+  assert.deepEqual([it.hub.tokens.has(token), it.github.nextSweep(), it.github.status().state], [false, undefined, "connected"]);
 });
