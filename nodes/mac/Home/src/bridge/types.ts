@@ -168,7 +168,7 @@ export type BrainIn =
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
   /** The owner's own monthly spending limit, nearly used. */
-  | { type: "usage.notice"; usage?: undefined; spending: { percent: number }; resets_at: number }
+  | { type: "usage.notice"; usage?: undefined; spending: { /** Of `limit`, which is in cents. */ percent: number; limit: number }; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
 

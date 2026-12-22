@@ -91,7 +91,7 @@ export interface RemyState {
   usage: PlanUsage | null
   billing: BillingStatus | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
-  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; resets_at: number; at: number } | null
+  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; key: string; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
@@ -286,6 +286,8 @@ export class RemyClient {
   private refreshOnSignIn = false
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
+  /** The last notice about his spending limit he pressed OK on. */
+  private spendingSeen: string | null = null
 
   constructor(private bridge: Bridge) {
     this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore() }
@@ -293,6 +295,7 @@ export class RemyClient {
       try {
         const ids = JSON.parse(localStorage.getItem(`remy.hidden.${this.key}`) ?? "[]")
         if (Array.isArray(ids)) this.state.hiddenNotices = ids.filter(id => typeof id === "string")
+        this.spendingSeen = localStorage.getItem(`remy.spending.${this.key}`)
       } catch {}
     }
   }
@@ -556,6 +559,13 @@ export class RemyClient {
     if (this.freshAt.apps !== undefined) this.set({ stale: { ...this.state.stale, apps: this.freshAt.apps } })
     if (this.state.connection !== "online") return
     this.send({ type: "apps.list", id: `apps-load-${this.inventoryScope}-${nextId()}`, removal_history: true }, "load-apps")
+  }
+
+  sawSpending(key: string) {
+    this.spendingSeen = key
+    if (this.state.planEvent?.kind === "spending") this.set({ planEvent: null })
+    if (!this.key) return
+    try { localStorage.setItem(`remy.spending.${this.key}`, key) } catch {}
   }
 
   hideNotice(id: string) {
@@ -1836,7 +1846,13 @@ export class RemyClient {
       }
       case "usage.notice":
       case "usage.paused": {
-        if (!message.usage) return message.spending && this.set({ planEvent: { kind: "spending", percent: message.spending.percent, resets_at: message.resets_at, at: Date.now() } })
+        if (!message.usage) {
+          if (!message.spending) return
+          const { percent, limit } = message.spending
+          const key = `${message.resets_at}:${limit}:${percent < 100 ? "near" : "reached"}`
+          if (this.spendingSeen === key || (s.planEvent?.kind === "spending" && s.planEvent.key === key && s.planEvent.percent === percent)) return
+          return this.set({ planEvent: { kind: "spending", percent, key, resets_at: message.resets_at, at: Date.now() } })
+        }
         if (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan)) return
         const kind = message.type === "usage.paused" ? "paused" : "notice"
         const repeat = kind === "paused" && s.planEvent?.kind === "paused" && s.planEvent.resets_at === message.resets_at

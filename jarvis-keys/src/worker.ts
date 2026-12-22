@@ -165,7 +165,7 @@ async function deliverAlert(env: Env, subject: string, text: string): Promise<Al
 async function sendAlerts(env: Env, config: Config) {
   const alerts = await ledgerOf(env).dueAlerts({
     now: Date.now(), globalDailyCents: config.limits.globalDailyCents, warnFraction: config.metering.warnFraction,
-    ownerMonthlyCents: config.limits.owner.monthlyCents,
+    ownerMonthlyCents: config.limits.owner?.monthlyCents,
   });
   for (const alert of alerts) {
     const [subject, text] = ALERT_TEXT[alert.kind](alert);

@@ -749,17 +749,21 @@ export function createApp(deps: Deps) {
     const slot = live
       ? { id, perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
-    const continues = c.req.header("X-Remy-Continues") === "1";
+    const work = /^[\w-]{1,64}$/.exec(c.req.header("X-Remy-Work") ?? "")?.[0];
     const result = await ledger.admit({
-      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash, continues,
+      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash, work,
       reservationID: slot ? undefined : id,
     });
+    const { owner } = config.limits;
     if (route === "responses" && result.owner) {
-      c.header("X-Remy-Places", String(config.limits.owner.inFlight));
-      c.header("X-Remy-Per-Minute", String(config.limits.owner.responsesPerMinute));
+      if (owner?.inFlight !== undefined) c.header("X-Remy-Places", String(owner.inFlight));
+      if (owner?.responsesPerMinute !== undefined) c.header("X-Remy-Per-Minute", String(owner.responsesPerMinute));
+    }
+    if (route === "responses" && result.monthPercent !== undefined) {
+      c.header("X-Remy-Month-Percent", String(result.monthPercent));
+      c.header("X-Remy-Month-Limit", String(owner?.monthlyCents));
     }
     if ("status" in result) return fail(c, result);
-    if (route === "responses" && result.monthPercent !== undefined) c.header("X-Remy-Month-Percent", String(result.monthPercent));
     c.set("installID", result.installID);
     c.set("spentCents", 0);
     if (slot) c.set("liveSlot", { id: slot.id, budget: result.budget });

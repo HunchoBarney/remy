@@ -25,9 +25,10 @@ export interface Limits {
    * The owner's own (see `isOwner`): Responses calls a minute and at once for
    * each of his installs, in place of everyone's, and what his home may
    * spend in a UTC month, metered Live included, before new work is refused;
-   * no cap without one.
+   * no cap without one. One left out is everyone's. A Worker on a version
+   * before this sends none.
    */
-  owner: { responsesPerMinute: number; inFlight: number; monthlyCents?: number };
+  owner?: { responsesPerMinute?: number; inFlight?: number; monthlyCents?: number };
   /** Estimated spend per install per UTC day, except `member` and `developer` installs. */
   installDailyCents: number;
   /**
@@ -58,6 +59,8 @@ export interface Denial {
   retryAfter?: number;
   /** The install is the owner's, so `Limits.owner` holds for it. */
   owner?: true;
+  /** How much of the owner's monthly cap is used. */
+  monthPercent?: number;
 }
 
 export type SqlValue = string | number | null;
@@ -231,6 +234,15 @@ export const SCHEMA = [
     spent_cents REAL NOT NULL,
     recorded_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS owner_days (
+    scope TEXT NOT NULL,
+    day TEXT NOT NULL,
+    PRIMARY KEY (scope, day)
+  ) WITHOUT ROWID`,
+  `CREATE TABLE IF NOT EXISTS owner_work (
+    id TEXT PRIMARY KEY,
+    began_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -397,8 +409,8 @@ const NETWORK_LIMITED = "Too many new Macs were set up on this network today. Si
 
 /** The spend scope that books the anonymous pool's daily spend beside each install's own and the global one. */
 const ANONYMOUS_POOL = "pool:anonymous";
-/** The scope that books the owner's home, whichever of his installs spent it, so removing one takes nothing out of his month. */
-const OWNER_POOL = "pool:owner";
+/** How long after it began the owner's work may go on past his monthly cap. */
+const OWNER_WORK_MS = DAY;
 
 const untilTomorrow = (now: number) => Math.ceil((DAY - (now % DAY)) / 1000);
 const untilNextMonth = (now: number) => {
@@ -428,7 +440,7 @@ export class Ledger {
     if (!sql.all<{ name: string }>("PRAGMA table_info(live_open)").some((column) => column.name === "budget")) {
       sql.all("ALTER TABLE live_open ADD COLUMN budget TEXT");
     }
-    this.seedOwnerSpend();
+    this.markOwnerDays();
   }
 
   /**
@@ -533,7 +545,8 @@ export class Ledger {
    * the spend since the trial started instead; a `developer`
    * install has no per-install cap, only the global one and, for the owner,
    * the month's in `limits.owner`, which also has his Responses limits. Past
-   * the month's cap a call that `continues` work already started still runs.
+   * the month's cap a Responses call still runs when its `work` began under
+   * the cap within OWNER_WORK_MS.
    * A call admitted with an `inFlight` id also takes one of the install's
    * and the service's in-flight slots until it settles or the slot
    * expires; the reservation remains independent of the slot.
@@ -543,7 +556,7 @@ export class Ledger {
    * usage report. Slots opened a day ago or more no longer count.
    */
   admit(input: {
-    tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string; continues?: boolean;
+    tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string; work?: string;
     slot?: { id: string; perInstall: number; global: number };
     comparisonHash?: string; reservationID?: string;
   }): { installID: string; budget: BudgetScope; comparisonGeneration?: number; owner?: true; monthPercent?: number } | Denial {
@@ -619,10 +632,14 @@ export class Ledger {
         retryAfter: untilNextMonth(now),
       };
     }
-    const cap = owner ? limits.owner.monthlyCents : undefined;
+    const cap = owner ? limits.owner?.monthlyCents : undefined;
     const month = cap === undefined ? 0 : this.ownerSpend(now);
-    if (cap !== undefined && month >= cap && !input.continues) {
+    const used = cap === undefined ? {} : { monthPercent: cap > 0 ? Math.floor((100 * month) / cap) : 100 };
+    const work = cap !== undefined && route === "responses" ? input.work : undefined;
+    if (cap !== undefined && month >= cap && !(work !== undefined
+      && this.sql.all("SELECT 1 FROM owner_work WHERE id = ? AND began_at > ?", work, now - OWNER_WORK_MS).length)) {
       return {
+        ...used,
         status: 429,
         code: "owner_monthly_limit",
         message: "Remy reached this month's spending limit. It resets on the 1st, UTC.",
@@ -633,7 +650,7 @@ export class Ledger {
       this.sql.all("DELETE FROM in_flight WHERE started_at <= ?", now - IN_FLIGHT_EXPIRY);
       const running = (where = "", ...params: SqlValue[]) =>
         this.sql.all<{ count: number }>(`SELECT COUNT(*) AS count FROM in_flight ${where}`, ...params)[0]?.count ?? 0;
-      if (running("WHERE install_id = ?", installID) >= (owner ? limits.owner.inFlight : limits.inFlight.perInstall)) {
+      if (running("WHERE install_id = ?", installID) >= ((owner ? limits.owner?.inFlight : undefined) ?? limits.inFlight.perInstall)) {
         return { ...whose, status: 429, code: "too_many_in_flight", message: "This Mac has too many requests running. Try again in a moment.", retryAfter: 5 };
       }
       if (running() >= limits.inFlight.global) {
@@ -661,9 +678,9 @@ export class Ledger {
       }
     }
     const minute = Math.floor(now / MINUTE);
-    const perMinute = owner && route === "responses" ? limits.owner.responsesPerMinute : limits.perMinute[route];
-    if (!this.hit(`rate:${installID}:${route}`, minute, perMinute)
-      || (googleAccount !== undefined && !this.hit(`rate:account:${googleAccount}:${route}`, minute, perMinute))) {
+    const ownRate = owner && route === "responses" ? limits.owner?.responsesPerMinute : undefined;
+    if (!this.hit(`rate:${installID}:${route}`, minute, ownRate ?? limits.perMinute[route])
+      || (ownRate === undefined && googleAccount !== undefined && !this.hit(`rate:account:${googleAccount}:${route}`, minute, limits.perMinute[route]))) {
       return {
         ...whose,
         status: 429,
@@ -685,8 +702,11 @@ export class Ledger {
         input.reservationID, installID, now, reserveCents, JSON.stringify(budget), comparisonGeneration ?? null);
     }
     this.addSpend(budget, reserveCents, now, live);
-    return { installID, budget, ...(comparisonGeneration === undefined ? {} : { comparisonGeneration }), ...whose,
-      ...(cap ? { monthPercent: Math.floor((100 * month) / cap) } : {}) };
+    if (work !== undefined && cap !== undefined && month < cap) {
+      this.sql.all("DELETE FROM owner_work WHERE began_at <= ?", now - OWNER_WORK_MS);
+      this.sql.all("INSERT OR IGNORE INTO owner_work (id, began_at) VALUES (?, ?)", work, now);
+    }
+    return { installID, budget, ...(comparisonGeneration === undefined ? {} : { comparisonGeneration }), ...whose, ...used };
   }
 
   /** Records the Live session a slot admitted, so its usage reports and its end find the slot. */
@@ -1123,32 +1143,45 @@ export class Ledger {
   }
 
   /**
-   * What the owner's home spent by UTC month, newest first: every call and
-   * metered Live, holds included, on installs that were his at the time.
+   * What the owner's home spent by UTC month from `since` on, newest first,
+   * metered Live and holds included. It sums what his installs booked for
+   * themselves on the days they were his (`owner_days`), so removing one
+   * takes nothing out, and an older version of this code, which books the
+   * same rows, leaves nothing to reconcile.
    */
-  private ownerMonths(): { month: string; cents: number }[] {
+  private ownerMonths(since = ""): { month: string; cents: number }[] {
     return this.sql.all<{ month: string; cents: number }>(
-      "SELECT substr(day, 1, 7) AS month, SUM(cents) AS cents FROM spend WHERE scope = ? GROUP BY month ORDER BY month DESC LIMIT 6", OWNER_POOL);
+      `SELECT substr(s.day, 1, 7) AS month, SUM(s.cents) AS cents FROM owner_days o
+       JOIN spend s ON s.day = o.day AND s.scope IN (o.scope, 'live:' || o.scope)
+       WHERE o.day >= ? GROUP BY month ORDER BY month DESC LIMIT 6`, since);
   }
 
   private ownerSpend(now: number): number {
-    return this.ownerMonths().find((row) => row.month === utcPeriod(now))?.cents ?? 0;
+    return this.ownerMonths(`${utcPeriod(now)}-01`).find((row) => row.month === utcPeriod(now))?.cents ?? 0;
   }
 
-  /** Books what his installs spent before the owner's home had a total of its own, once. */
-  private seedOwnerSpend(): void {
-    if (!this.sql.all("INSERT INTO settings (key, value) VALUES ('owner_spend', '1') ON CONFLICT (key) DO NOTHING RETURNING key").length) return;
+  /**
+   * Marks the days the owner's installs spent on without this code: before it
+   * was first deployed, or while it was rolled back. Leaves out a device that
+   * someone else has an install on, whose days can't be told apart.
+   */
+  private markOwnerDays(): void {
     this.sql.all(
-      `WITH his AS (
-        SELECT DISTINCT COALESCE('device:' || d.device, i.id) AS scope FROM installs i
+      `WITH known AS (
+        SELECT COALESCE('device:' || d.device, i.id) AS scope, b.account_id AS brain,
+          COALESCE(CASE WHEN l.install_id IS NULL THEN t.tier ELSE a.tier END, 'none') AS tier
+        FROM installs i
         LEFT JOIN install_devices d ON d.install_id = i.id
         LEFT JOIN install_tiers t ON t.install_id = i.id
         LEFT JOIN install_accounts l ON l.install_id = i.id
         LEFT JOIN accounts a ON a.id = l.account_id
-        WHERE CASE WHEN l.install_id IS NULL THEN t.tier ELSE a.tier END = 'developer'
-          AND NOT EXISTS (SELECT 1 FROM install_brain_accounts b WHERE b.install_id = i.id))
-      INSERT INTO spend (scope, day, cents)
-      SELECT ?, day, SUM(cents) FROM spend WHERE scope IN (SELECT scope FROM his UNION SELECT 'live:' || scope FROM his) GROUP BY day`, OWNER_POOL);
+        LEFT JOIN install_brain_accounts b ON b.install_id = i.id
+        WHERE i.revoked_at IS NULL),
+      his AS (
+        SELECT scope FROM known GROUP BY scope
+        HAVING SUM(brain IS NULL AND tier = 'developer') > 0 AND SUM(brain IS NOT NULL OR tier NOT IN ('developer', 'none')) = 0)
+      INSERT OR IGNORE INTO owner_days (scope, day)
+      SELECT his.scope, s.day FROM his JOIN spend s ON s.scope IN (his.scope, 'live:' || his.scope)`);
   }
 
   /** A member's monthly cap, or its trial's cap, raised by its holder's top-ups for the month (see `topups`). */
@@ -1470,11 +1503,12 @@ export class Ledger {
     if (!Number.isFinite(cents) || cents === 0) return;
     const day = utcDay(now);
     const mine = [budget.own, ...(budget.account === undefined ? [] : [budget.account])];
-    for (const scope of [...mine.map((scope) => (live ? `live:${scope}` : scope)), "global", ...(budget.anonymous ? [ANONYMOUS_POOL] : []), ...(isOwner(budget) ? [OWNER_POOL] : [])]) {
+    for (const scope of [...mine.map((scope) => (live ? `live:${scope}` : scope)), "global", ...(budget.anonymous ? [ANONYMOUS_POOL] : [])]) {
       this.sql.all(
         "INSERT INTO spend (scope, day, cents) VALUES (?, ?, ?) ON CONFLICT (scope, day) DO UPDATE SET cents = cents + excluded.cents",
         scope, day, cents);
     }
+    if (isOwner(budget)) this.sql.all("INSERT OR IGNORE INTO owner_days (scope, day) VALUES (?, ?)", budget.own, day);
   }
 
   pruneResponseComparisons(now: number): void {

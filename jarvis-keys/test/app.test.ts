@@ -2657,7 +2657,7 @@ describe("brain admin interface (KAR-213)", () => {
     expect(report(100)).toMatchObject({ capped: false });
     expect(await months()).toEqual([{ month: "2026-11", cents: 600 }]);
 
-    h.config.limits.owner.monthlyCents = 800;
+    h.config.limits.owner = { monthlyCents: 800 };
     expect(await jevCall(pc.token)).toBe(200);
     await admin.setTier(pc.token, "none");
     expect(await months(), "a removed device's spending stays").toEqual([{ month: "2026-11", cents: 700 }]);
@@ -2673,39 +2673,74 @@ describe("brain admin interface (KAR-213)", () => {
     h.setClock(Date.UTC(2026, 11, 1));
     expect(await jevCall(mac.token)).toBe(200);
     expect(await months()).toEqual([{ month: "2026-12", cents: 100 }, { month: "2026-11", cents: 850 }]);
-    expect(harness(vars).config.limits.owner).toEqual({ responsesPerMinute: 20, inFlight: 4 });
+    expect(harness(vars).config.limits.owner).toEqual({});
   });
 
-  it("lets work the owner's home has started finish past his cap, says how much is used, and gives neither to anyone else", async () => {
-    const h = harness({ GLOBAL_DAILY_CENTS: "100000", OWNER_MONTHLY_CENTS: "100", MEMBER_MONTHLY_CENTS: "0" });
+  it("lets work the owner began under his cap finish past it for a day, and gives that to no other work, route or person", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100000", OWNER_MONTHLY_CENTS: "100", MEMBER_MONTHLY_CENTS: "100" });
     const { admin } = adminOf(h);
     const [owner, member] = [await h.register(), await h.register()];
     await admin.setTier(owner.token, "developer");
     await admin.setTier(member.token, "member");
     h.setReply(() => Response.json({ output: [], usage: { input_tokens: 0, output_tokens: 80_000 } }));
-    const ask = async (token: string, continues = false) => {
-      const reply = await h.request("/v1/responses", { token, body: terra, headers: continues ? { "x-remy-continues": "1" } : {} });
-      return [reply.status === 200 ? 200 : (await body(reply)).error.code, reply.headers.get("x-remy-month-percent")];
+    const ask = async (token: string, work?: string) => {
+      const reply = await h.request("/v1/responses", { token, body: terra, headers: work ? { "x-remy-work": work } : {} });
+      return [reply.status === 200 ? 200 : (await body(reply)).error.code, reply.headers.get("x-remy-month-percent"), reply.headers.get("x-remy-month-limit")];
     };
-    expect(await ask(owner.token)).toEqual([200, "0"]);
-    expect(await ask(owner.token), "started at 40%").toEqual([200, "40"]);
-    expect(await ask(owner.token)).toEqual([200, "80"]);
-    expect(await ask(owner.token)).toEqual(["owner_monthly_limit", null]);
-    expect(await ask(owner.token, true)).toEqual([200, "120"]);
-    expect(await ask(member.token, true)).toEqual(["monthly_limit", null]);
+    expect(await ask(owner.token, "w1")).toEqual([200, "0", "100"]);
+    expect(await ask(owner.token, "w2")).toEqual([200, "40", "100"]);
+    expect(await ask(owner.token)).toEqual([200, "80", "100"]);
+    for (const work of [undefined, "w3", "w3"]) expect(await ask(owner.token, work)).toEqual(["owner_monthly_limit", "120", "100"]);
+    expect(await ask(owner.token, "w1")).toEqual([200, "120", "100"]);
+    for (const [path, request] of [["/v1/jev", jev], ["/v1/live/sessions", live]] as const) {
+      expect((await body(await h.request(path, { token: owner.token, body: request, headers: { "x-remy-work": "w1" } }))).error.code).toBe("owner_monthly_limit");
+    }
+    for (let i = 0; i < 3; i++) await ask(member.token, "m1");
+    expect(await ask(member.token, "m1")).toEqual(["monthly_limit", null, null]);
+    h.advance(86_400_000);
+    expect((await ask(owner.token, "w1"))[0]).toBe("owner_monthly_limit");
   });
 
-  it("starts the owner's home at what his installs had spent before it had a total, once", async () => {
-    const h = harness({ GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100" });
+  it("knows what the owner's home spent before this and while it was rolled back, and leaves out a device a member has now", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "10000", MEMBER_MONTHLY_CENTS: "10000" });
     const { admin } = adminOf(h);
-    const [owner, member] = [await h.register(), await h.register()];
-    await admin.setTier(owner.token, "developer");
+    const [owner, old, member] = [await h.register(), await h.register(), await h.register()];
+    for (const { token } of [owner, old]) await admin.setTier(token, "developer");
     await admin.setTier(member.token, "member");
-    for (const { token } of [owner, member]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    for (const { installID } of [old, member]) h.db.prepare("INSERT INTO install_devices (install_id, device) VALUES (?, 'shared')").run(installID);
+    for (const { token } of [owner, old, member]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
     h.local.addLiveUsage({ installID: owner.installID, sessionID: "live_a", weightedSeconds: 60, cents: 50, now: h.now() });
-    h.db.exec("DELETE FROM spend WHERE scope = 'pool:owner'; DELETE FROM settings WHERE key = 'owner_spend'");
+    h.db.exec("DROP TABLE owner_days");
     const sql = { all: (query: string, ...params: any[]) => h.db.prepare(query).all(...params) as any[] };
-    for (let i = 0; i < 2; i++) expect(new Ledger(sql, h.config.metering).usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 150 }]);
+    const restart = () => new Ledger(sql, h.config.metering);
+    for (let i = 0; i < 2; i++) expect(restart().usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 150 }]);
+    const reserved = { tokenHash: hashed(owner.token), route: "responses" as const, limits: h.config.limits, now: h.now(), reserveCents: 90, inFlight: "r1", reservationID: "r1" };
+    expect(restart().admit(reserved)).toMatchObject({ owner: true });
+    h.db.exec("DROP TABLE owner_days");
+    restart().settle({ reservationID: "r1", spentCents: 0 });
+    expect(restart().usage(h.now()).ownerMonths, "a refund never leaves less than was spent").toEqual([{ month: "2026-11", cents: 150 }]);
+  });
+
+  it("takes the limits of a Worker from before the owner had any", async () => {
+    const h = harness();
+    const owner = await h.register();
+    h.local.setTier({ installID: owner.installID, tier: "developer" });
+    const { owner: _none, ...limits } = h.config.limits;
+    expect(h.local.admit({ tokenHash: hashed(owner.token), route: "responses", reserveCents: 5, limits, now: h.now(), inFlight: "r1" })).toMatchObject({ installID: owner.installID });
+  });
+
+  it("gives each of the owner's installs its own calls a minute, though they share a Google account", async () => {
+    const run = async (vars: Record<string, string>) => {
+      const h = harness({ RESPONSES_PER_MINUTE: "2", GLOBAL_DAILY_CENTS: "100000", ...vars });
+      const installs = [await h.register(), await h.register()];
+      for (const { installID } of installs) h.link(installID, "google:him");
+      h.local.setAccountTier({ email: "him@example.com", tier: "developer" });
+      const statuses: number[] = [];
+      for (const { token } of installs) for (let i = 0; i < 2; i++) statuses.push((await h.request("/v1/responses", { token, body: terra })).status);
+      return statuses;
+    };
+    expect(await run({})).toEqual([200, 200, 429, 429]);
+    expect(await run({ OWNER_RESPONSES_PER_MINUTE: "2" })).toEqual([200, 200, 200, 200]);
   });
 
   it("answers a signed-in account with no tier 403 not_admitted on Responses, Jev and Live, not a limit", async () => {
