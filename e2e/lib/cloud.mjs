@@ -79,28 +79,39 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       },
     ],
   }
-  const mf = new Miniflare(convertV4MiniflareOptions(options))
-  let url = await mf.ready
+  let mf, workers
+  const boot = async (port) => {
+    mf = new Miniflare(convertV4MiniflareOptions({ ...options, port }))
+    const url = await mf.ready
+    const [keys, admin] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
+    workers = { keys, admin }
+    return url
+  }
+  let url = await boot(port)
   if (phone) {
     // The Brain's own install, for work no device asked for: registered and put on a tier as the owner does by hand.
     const file = join(dir, "brain-token")
     if (!existsSync(file)) {
-      const keysWorker = await mf.getWorker("keys")
-      const made = await (await keysWorker.fetch("http://rig/v1/installs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json()
-      await keysWorker.fetch(`http://rig/admin/installs/${made.installID}/tier`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer rig-admin" }, body: JSON.stringify({ tier: "developer" }) })
+      const made = await (await workers.keys.fetch("http://rig/v1/installs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json()
+      await workers.keys.fetch(`http://rig/admin/installs/${made.installID}/tier`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer rig-admin" }, body: JSON.stringify({ tier: "developer" }) })
       writeFileSync(file, made.token)
     }
     options.workers[0].bindings.KEYS_TOKEN = readFileSync(file, "utf8")
-    await mf.setOptions(convertV4MiniflareOptions(options))
-    url = await mf.ready
+    await mf.dispose()
+    url = await boot(port)
   }
-  const [keysWorker, adminWorker] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
-  const via = (target) => async (path, { method = "GET", headers = {}, body } = {}) => {
-    const reply = await target.fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  /** Kills the Brain and jarvis-keys where they stand, with nothing closed or finished, and starts them again on what they had stored. */
+  const crash = async () => {
+    for (const pid of spawnSync("pgrep", ["-P", String(process.pid), "workerd"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)) process.kill(Number(pid), "SIGKILL")
+    await mf.dispose().catch(() => {})
+    await boot(Number(new URL(url).port))
+  }
+  const via = (name) => async (path, { method = "GET", headers = {}, body } = {}) => {
+    const reply = await workers[name].fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const text = await reply.text()
     let json
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: String(url).replace(/\/$/, ""), keys: via(keysWorker), admin: via(adminWorker), stop: () => mf.dispose(), require }
+  return { url: String(url).replace(/\/$/, ""), keys: via("keys"), admin: via("admin"), crash, stop: () => mf.dispose(), require }
 }
