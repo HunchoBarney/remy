@@ -6094,9 +6094,10 @@ test("a question about an invite can't answer it while an accept is on its way, 
   await accepting;
   assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
   assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
-  assert.match(other.sent.findLast((frame) => frame.type === "turn").turn.text, /already being answered/);
+  assert.match(other.sent.findLast((frame) => frame.type === "turn").turn.text, /this one wasn't sent/);
 
   const next = await invited(t);
+  next.other.ws.serializeAttachment({ ...next.other.ws.deserializeAttachment(), node: "other" });
   await next.other.say({ type: "feed.act", id: "late", item: next.invite.id, action: "rsvp", answer: "no" });
   const late = next.other.sent.findLast((frame) => frame.type === "confirm").id;
   await next.accept({ answer: "yes", shown: next.shown });
