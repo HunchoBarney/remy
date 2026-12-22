@@ -531,6 +531,55 @@ test("cancelling all calls in Chat or another thread reaches a call a thread has
   }
 });
 
+test("stopping one call leaves another the same thread asked for", async (t) => {
+  const held = gate();
+  const { it, line, dials } = phone(t, async (ask) => {
+    if (/Then call Dana/.test(last(ask.input))) await held.until;
+    return last(ask.input) === "Don't call Dana" && ask.input.at(-1)!.type !== "function_call_output" ? use("stop_calls", {}) : callThem(ask);
+  });
+  dials("landline");
+  await it.open();
+  const { made } = await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => line.store.waiting().length === 1, "the store's call");
+  await it.change({ op: "thread.send", thread: made, text: "Then call Dana and ask what time to meet" });
+  const { made: other } = await it.change({ op: "thread.create", text: "Don't call Dana" });
+  await it.ended(other);
+  assert.equal(line.store.waiting().length, 1, "the store's goes on");
+  assert.match(it.said(other).at(-1)!, /Remy won't make that call/);
+  await it.change({ op: "run.stop", thread: made });
+  held.go();
+  await it.ended(made);
+  assert.equal(line.store.waiting().length, 0);
+});
+
+test("a call stopped before any window showed it ends its work at once, and Remy knows he stopped it", async (t) => {
+  const { it, line, dials } = phone(t, (ask) => (last(ask.input) === "Don't call Main Street Hardware" ? say("ok") : callThem(ask)));
+  dials("landline");
+  await it.open();
+  const { made } = await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  const at = performance.now();
+  await line.stopCalls({ who: "Main Street Hardware" });
+  await it.ended(made);
+  assert.ok(performance.now() - at < 1_500, "without waiting for a window");
+  assert.ok(it.asks.some(({ all }) => all.includes("he stopped it before it dialed")));
+});
+
+test("a request Remy only gets to a day later waits for his tap", async (t) => {
+  const held = gate();
+  const { it, line, dials } = phone(t, async (ask) => { await held.until; return callThem(ask); });
+  dials("landline");
+  await it.open();
+  await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => it.asks.length === 1, "Remy to think");
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + 24 * 60 * 60_000 + 1_000;
+  held.go();
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  assert.equal(line.store.waiting()[0].state, "asking");
+});
+
 test("a correction takes back an earlier word to stop calling", async (t) => {
   const held = gate();
   const { it, line } = phone(t, async (ask) => { await held.until; return say(`Remy: ${last(ask.input)}`); });

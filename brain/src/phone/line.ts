@@ -54,6 +54,8 @@ export interface LineDeps {
 export interface Errand {
   kind: "business" | "contact";
   who: string;
+  /** What he called them, when `who` says it otherwise. */
+  called?: string;
   number: string;
   /** Finishes "I'm calling to …", said to the other side first. */
   purpose: string;
@@ -113,7 +115,7 @@ export class Line {
   private readonly questions = new Map<string, { call: string; delegation: string; timer: ReturnType<typeof setTimeout> }>();
   private readonly dialing = new Map<string, ReturnType<typeof setTimeout>>();
   /** Calls whose number is being looked up, which a stop reaches before there is a row for them. */
-  private readonly looking = new Set<{ who: string; request?: string; stopped?: boolean; held?: boolean }>();
+  private readonly looking = new Set<{ who: string; called?: string; request?: string; stopped?: boolean; held?: boolean }>();
   /** Calls being written up now. */
   private readonly writing = new Set<string>();
   /** Calls waiting for a window to say it shows them. */
@@ -646,7 +648,8 @@ export class Line {
     }
     const { number } = target;
     const key = errand.request && `call:${errand.request}`;
-    const lookup: { who: string; request?: string; stopped?: boolean; held?: boolean } = { who, request: errand.request };
+    const called = text(errand.called, 120) || undefined;
+    const lookup: { who: string; called?: string; request?: string; stopped?: boolean; held?: boolean } = { who, called, request: errand.request };
     const check = (daily?: number) => {
       if (era !== this.era) refuse("The phone was reset.");
       if (lookup.stopped) refuse("He stopped it before it dialed.");
@@ -676,7 +679,7 @@ export class Line {
     const row: Row = {
       id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, find_out: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined, ...(source ? { source_url: source } : {}), ...(errand.run ? { run: errand.run } : {}),
       state: starts ? "starting" : "asking", at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
-      action: crypto.randomUUID(), inner: { daily, ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
+      action: crypto.randomUUID(), inner: { daily, ...(called ? { called } : {}), ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
     };
     for (const other of this.store.waiting()) this.cancel(other);
     this.store.add(row);
@@ -718,6 +721,7 @@ export class Line {
       now.state = "asking";
       now.starts_at = undefined;
     });
+    this.unseen.get(id)?.();
     return true;
   }
 
@@ -761,12 +765,14 @@ export class Line {
   private cancel(row: Row, why?: string): Row {
     clearTimeout(this.dialing.get(row.id));
     this.dialing.delete(row.id);
-    return this.update(row.id, (now) => {
+    const gone = this.update(row.id, (now) => {
       now.state = "cancelled";
       now.ended_at = this.now();
       now.starts_at = undefined;
       if (why) now.summary = why;
     });
+    this.unseen.get(row.id)?.();
+    return gone;
   }
 
   private async dial(id: string): Promise<void> {
@@ -802,18 +808,16 @@ export class Line {
   /** Stops every call for him to someone else, dialed or not, or those `CallStops` says, and says who they were to. One Twilio can't be told about now is `unsure` and ended by `tick`. */
   async stopCalls({ request, undialed, later, who, mine, never = [] }: CallStops = {}): Promise<Stopped[]> {
     const only = request ? this.store.made(`call:${request}`) : [], him = request ? this.store.made(`him:${request}`) : [];
-    // A call the request named made under another name is still the one he means.
-    const asked = mine ? [] : never.flatMap((one) => this.store.made(`call:${one}`));
     const now = this.now();
     if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", now);
     for (const one of never) for (const kind of mine ? ["him"] : later ? ["call", "him"] : ["call"]) this.store.askOnce(`${kind}:${one}`, "", now);
-    const his = (one: { who: string }) => !mine && (who === undefined || namesCall(one.who, who));
-    const looked = [...this.looking].filter((one) => !one.stopped && (his(one) || (!mine && never.some((by) => within(by, one.request)))) && (!request || within(request, one.request)));
+    const his = (name: string, called?: string) => !mine && (who === undefined || namesCall(name, who) || (called !== undefined && namesCall(called, who)));
+    const looked = [...this.looking].filter((one) => !one.stopped && his(one.who, one.called) && (!request || within(request, one.request)));
     for (const one of looked) {
       one.stopped = true;
       if (one.request) this.store.askOnce(`call:${one.request}`, "", now);
     }
-    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : (his(row) || asked.includes(row.id)) && (!request || only.includes(row.id)));
+    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : his(row.who, row.inner.called) && (!request || only.includes(row.id)));
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
     const stopped = await Promise.all(rows.map((row) => this.stop(row).then(() => ({}), () => {
       this.log("phone_stop_failed");

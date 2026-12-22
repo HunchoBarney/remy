@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, asksToBeCalled, callTools, leadsToCall } = await import("../src/tools/calls.ts");
+const { asksForCall, asksToBeCalled, calledAs, callTools, leadsToCall } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 
@@ -193,6 +193,13 @@ test("which unplaced call a stop reaches", () => {
     ["Call Main Street Hardware and see if they have a charger for Dana", { who: "Dana" }, false], ["Call this project Dana and write a short brief", { who: "Dana" }, false], ["Call the store", { who: "Dana" }, false],
     ["Research bikes", {}, false], ["Write about conference calls", {}, false], ["Call Dana", { mine: true, later: true }, false], ["Call me at five", {}, false],
   ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
+});
+
+test("a call keeps the name he used only when its own name says it otherwise, and he named one", () => {
+  for (const [wrote, who, called] of [
+    [["Call mom and ask what time dinner is"], "Linda Kang", "mom"], [["Call Main Street Hardware"], "Main Street Hardware, 4th Street", undefined], [["Call mom, and if she's out call Dana"], "Dana Lee", undefined],
+    [["Call mom", "Then call Bob"], "Linda Kang", undefined], [["Find a florist nearby and call them"], "Rose & Co", undefined], [["Call mom", "It's about dinner"], "Linda Kang", "mom"],
+  ] as const) assert.equal(calledAs([...wrote], who), called, wrote.join(" / "));
 });
 
 test("only a device that may approve things, and only finished words, can have Remy place a call", async (t) => {

@@ -60,6 +60,8 @@ export interface Inner {
   sid?: string;
   /** The caller typed the right PIN on this call. */
   verified?: boolean;
+  /** What he called them, when the call's own name says it otherwise. */
+  called?: string;
   /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
   see_by?: number;
   /** He asked for it on a call with Remy, so Remy has to tell him about it there. */

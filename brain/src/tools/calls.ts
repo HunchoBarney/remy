@@ -11,7 +11,7 @@ export interface Calls {
   /** Stops the call this request placed. */
   stop(): Promise<void>;
   /** Stops the calls the last thing he wrote tells Remy to stop. Only there when that is all it says. */
-  stopAsked?(): Promise<Stopped[]>;
+  stopAsked?(): Promise<{ stopped: Stopped[]; /** A call asked for but not placed yet now never is. */ never: boolean }>;
 }
 
 export const CALLS_GUIDE = "Phone calls: call_for_him has Remy phone a business or a person for him. Find the number yourself with web_search (the business's own site or listing, for the branch near him) and check it's open now, and ask him only when you can't tell which place he means. "
@@ -71,6 +71,12 @@ export function asksToBeCalled(request: string): boolean {
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
 
+/** What he calls who Remy calls as `who`, when none of the name is in what he wrote. */
+export function calledAs(wrote: string[], who: string): string | undefined {
+  const asked = wrote.flatMap((text) => { const named = callee(text); return named?.length ? [named.join(" ")] : []; });
+  const said = wordsOf(wrote.join(" "));
+  return asked.length === 1 && !names(who.split(",")[0]).some((word) => said.includes(word)) ? asked[0] : undefined;
+}
 /** Whether `request`, still being worked on, asks for a call that `stop` covers. */
 export function leadsToCall(request: string, { who, mine, later }: CallStop): boolean {
   if ((mine || later) && asksToBeCalled(request)) return true;
@@ -111,6 +117,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
           await calls.stop();
           return "Stopped before calling.";
         }
+        if (call.state === "cancelled") return "Not calling: he stopped it before it dialed.";
         const line = `${call.who} at ${shown(call.number)}, to ${call.purpose}`;
         turn.actions.push(`${call.state === "starting" ? "Calling" : "Waiting for your yes to call"} ${call.who}`);
         return call.state === "starting" ? `Calling ${line}. It rings in a few seconds, and he can stop it in the app. If he writes before then, it waits for his tap. What they say comes to this thread when the call ends.`
@@ -142,9 +149,9 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
       strict: true,
       execute: async () => {
-        const stopped = await calls.stopAsked!();
+        const { stopped, never } = await calls.stopAsked!();
         const list = (unsure: boolean) => stopped.filter((one) => (one.unsure === true) === unsure).map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who === "you" ? "him" : who}`)).join(", ");
-        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") || "There was no call to stop.";
+        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") || (never ? "Remy won't make that call." : "There was no call to stop.");
       },
     })] : []),
   ];

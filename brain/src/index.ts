@@ -74,7 +74,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
-import { leadsToCall, callTools } from "./tools/calls.ts";
+import { calledAs, callTools, leadsToCall } from "./tools/calls.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
@@ -789,6 +789,8 @@ function pcSetup(env: Env): { command: string; script: string } | undefined {
   return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
 }
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && (env.CORE === "on" || env.CORE === "owner") ? everyRunner(env) : undefined);
+/** How long his typed request for a store call dials by itself. After that it waits for his tap. */
+const STALE_ASK_MS = 24 * 60 * 60_000;
 /** What a node hears when it sends faster than RATES. */
 const PASSPORT_WITHHELD = "I don't need or save passport numbers. For travel checks, share only the issuing country.";
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
@@ -2582,10 +2584,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const chat = [...this.runs.values()].filter((run) => leadsToCall(run.request, which)).map((run) => run.id);
     if (!this.hasCore()) return chat;
     const { store, work } = this.core();
-    return [...chat, ...work.activeRuns().flatMap((run) => {
-      const added = this.wroteTo(run);
-      return [store.body(run.id) ?? "", ...added].some((text) => leadsToCall(text, which)) ? [0, ...added.map((_, n) => n + 1)].map((n) => `${run.id}:${n}`) : [];
-    })];
+    // Only the message that asks for it: another call the same work was asked for goes on.
+    return [...chat, ...work.activeRuns().flatMap((run) => [store.body(run.id) ?? "", ...this.wroteTo(run)].flatMap((text, n) => leadsToCall(text, which) ? [`${run.id}:${n}`] : []))];
   }
 
   /** What he added to `run` after he asked for it. */
@@ -4493,7 +4493,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const stop = callStop(more.at(-1) ?? (his ? text : ""));
     turn.calls = {
       propose: async (errand) => {
-        const result = await line.propose({ ...errand, request, run: run.id, asked: errand.asked && wrote().length === added });
+        const result = await line.propose({ ...errand, request, run: run.id, called: calledAs([text, ...more], errand.who), asked: errand.asked && wrote().length === added && Date.now() - asked.at < STALE_ASK_MS });
         if ("refused" in result) return result;
         this.callRecord?.made(result.call);
         if (wrote().length === added || result.call.state !== "starting") return result;
@@ -4503,7 +4503,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       callHim: (brief, at) => line.callHim(brief, at, request),
       stop: async () => { await line.stopCalls({ request }); },
       // Only the last thing he wrote, so a correction takes an earlier "stop" back.
-      ...(stop ? { stopAsked: () => line.stopCalls({ ...stop, never: this.yetToCall(stop) }) } : {}),
+      ...(stop ? { stopAsked: async () => { const never = this.yetToCall(stop); return { stopped: await line.stopCalls({ ...stop, never }), never: never.length > 0 }; } } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }
@@ -8961,7 +8961,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const line = attachment.home === OWNER && this.mayApprove(ws) && (via === "typed" || (via === "voice" && speechFinal)) ? this.phoneLine() : undefined;
     const mayCall = async () => this.mayApprove(ws) && await this.admitted(ws, true);
     if (line) turn.calls = {
-      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, called: calledAs([text], errand.who), spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at, id) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       stop: async () => { await line.stopCalls({ request: id }); },
     };
