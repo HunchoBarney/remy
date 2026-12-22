@@ -60,7 +60,7 @@ export const agentOf = (work: Work, id?: string) => work.agents.find((a) => a.id
 export const nameOf = (work: Work, id?: string) => id === "me" ? "You" : agentOf(work, id)?.name ?? "Someone"
 
 /** Minutes first, seconds only in the first one: "42s", "18m", "2h". */
-export function lasted(from: number, now: number) {
+function lasted(from: number, now: number) {
   const s = Math.max(0, Math.round((now - from) / 1000))
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86_400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86_400) + "d"
 }
@@ -75,6 +75,20 @@ export function useMinute() {
     return () => clearInterval(timer)
   }, [shown])
   return now
+}
+
+/** How long work has gone on, by the second for the first minute. */
+export function Since({ from }: { from: number }) {
+  const shown = useShown()
+  const [now, setNow] = useState(clock)
+  useEffect(() => {
+    if (!shown) return
+    let timer: ReturnType<typeof setTimeout>
+    const tick = () => { const at = clock(); setNow(at); timer = setTimeout(tick, at - from < 60_000 ? 1000 : 30_000) }
+    tick()
+    return () => clearTimeout(timer)
+  }, [shown, from])
+  return <span className="shrink-0 text-small text-faint tabular">{lasted(from, now)}</span>
 }
 
 export interface Choice { value: string; label: string; icon?: ReactNode; hint?: string }

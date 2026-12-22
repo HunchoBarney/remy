@@ -1,4 +1,6 @@
 import { BellDot, Search, Square } from "lucide-react"
+import { ConfirmCard } from "@/components/cards"
+import { useRemyState } from "@/state"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -6,7 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils"
 import { useWork } from "@/work/store"
 import { live } from "@/work/model"
-import { agentOf, Dot, Face, lasted, useMinute } from "./bits"
+import { agentOf, Dot, Face, Since } from "./bits"
 import { RequestCard } from "./request"
 import { threadPlace, type Route } from "./route"
 import { useState } from "react"
@@ -17,7 +19,6 @@ const pill = "btn-frost flex h-7 items-center gap-1.5 rounded-full px-2.5 text-s
 /** Everything running, from any area, with the one Stop. */
 function Working({ route, stop }: { route: Route; stop: () => void }) {
   const work = useWork()
-  const now = useMinute()
   const [open, setOpen] = useState(false)
   const running = work.threads.filter((t) => t.state === "running" || t.state === "queued")
   const list = ordered(work.threads.filter((t) => live(t.state))).flatMap((t) => [t, ...work.threads.filter((c) => c.parent === t.id && live(c.state))])
@@ -29,7 +30,7 @@ function Working({ route, stop }: { route: Route; stop: () => void }) {
         {list.map((t) => (
           <button key={t.id} onClick={() => { setOpen(false); route.go(threadPlace(t)) }} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-muted focus-visible:bg-muted", t.parent && list.some((p) => p.id === t.parent) && "pl-8")}>
             <Face agent={agentOf(work, t.agent)} size={24} /><span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground"><Dot state={t.state!} /><span className="truncate">{t.step}</span></span></span>
-            {t.started_at && <span className="text-small text-faint tabular">{lasted(t.started_at, now)}</span>}
+            {t.started_at && <Since from={t.started_at} />}
           </button>
         ))}
         <Button variant="ghost" size="sm" className="mt-1 justify-start text-muted-foreground" onClick={() => { setOpen(false); stop() }}><Square className="size-2.5! fill-current" /> Stop everything <Kbd className="ml-auto">⌘.</Kbd></Button>
@@ -39,12 +40,15 @@ function Working({ route, stop }: { route: Route; stop: () => void }) {
 }
 function Needs({ route }: { route: Route }) {
   const work = useWork()
+  const { confirms } = useRemyState()
+  const needs = work.requests.length + confirms.length
   const [open, setOpen] = useState(false)
-  if (!work.requests.length) return null
+  if (!needs) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><button className={pill} aria-label={work.requests.length + " need you"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {work.requests.length}<span className="max-[1000px]:hidden">{work.requests.length === 1 ? "needs you" : "need you"}</span></button></PopoverTrigger>
+      <PopoverTrigger asChild><button className={pill} aria-label={needs + " need you"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {needs}<span className="max-[1000px]:hidden">{needs === 1 ? "needs you" : "need you"}</span></button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[min(560px,75vh)] w-[380px] gap-2 overflow-y-auto p-2" onClick={(e) => { if ((e.target as Element).closest("[data-goes]")) setOpen(false) }}>
+        {confirms.map((c) => <ConfirmCard key={c.id} confirm={c} />)}
         {work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
       </PopoverContent>
     </Popover>
