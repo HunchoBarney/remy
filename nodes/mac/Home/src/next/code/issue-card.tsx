@@ -1,12 +1,12 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { ChevronRight, Folder, Play, Plus } from "lucide-react"
 import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { ago, dayLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { IssueState } from "@/work/model"
-import { live } from "@/work/model"
-import { useRun, useWork } from "@/work/store"
+import { closed, live } from "@/work/model"
+import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
 import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useMinute } from "../bits"
 import { PullIcon } from "../pane"
@@ -20,6 +20,8 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const now = useMinute()
   const [text, setText] = useState("")
   const [sub, setSub] = useState("")
+  const { source } = useStore()
+  useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
   const close = () => { const { id: _, ...page } = route.read(); route.go(page) }
   if (!issue) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="issue-none" title="" />
@@ -29,7 +31,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const blockers = work.issues.filter((i) => issue.blocked_by?.includes(i.id))
   const agent = agentOf(work, issue.assignee)
   const bot = agent && agent.id !== "remy" ? agent : taker(work, issue.project)
-  const idle = issue.state !== "done" && !threads.some((t) => live(t.state))
+  const idle = !closed(issue) && !threads.some((t) => live(t.state))
   const project = work.projects.find((p) => p.id === issue.project)
   return (
     <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>} title={issue.title}
@@ -63,7 +65,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
         </form>}
       </section>
       <section aria-label="Comments" className="mt-5 border-t pt-4">
-        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
+        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
         <form onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; void run({ type: "issue.comment", issue: issue.id, text: text.trim() }); setText("") }}>
           <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>

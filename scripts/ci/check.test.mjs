@@ -25,6 +25,8 @@ test("a change runs the checks that read it, and no others", () => {
 test("a file two parts of the app share runs both parts' checks", () => {
   assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "swift", "test-isolation"])
   assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core-contract.ts": "2" }), ["brain", "home", "home-budget", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core/work.ts": "2" }), ["brain", "home", "test-isolation"])
 })
 
 test("adding, removing or changing the mode of a file counts as a change", () => {
