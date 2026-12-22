@@ -52,6 +52,8 @@ export interface RemyState {
   /** What searching Gmail for `query` found: rows in the order to show, or null until it answers. */
   mailSearch: { query: string; rows: MailRow[] | null; failed?: true } | null
   eventSearch: { query: string; rows: FoundEvent[] | null; accounts?: string[]; failed?: true } | null
+  /** The calendar accounts the Brain's last search could use, which stands until a later search says otherwise. */
+  eventAccounts: string[] | null
   /** Search results he has opened, so their cards stay open while the search changes. */
   foundEvents: FoundEvent[]
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
@@ -138,6 +140,7 @@ const initial: RemyState = {
   mailMore: false,
   mailSearch: null,
   eventSearch: null,
+  eventAccounts: null,
   foundEvents: [],
   foundMail: [],
   updates: [],
@@ -479,7 +482,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -1892,7 +1895,7 @@ export class RemyClient {
       case "calendar.found":
         if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
         this.pending.delete(message.id)
-        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) } })
+        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message

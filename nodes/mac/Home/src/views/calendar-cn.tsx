@@ -16,10 +16,9 @@ import { QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import { askDay, useAskedDay } from "@/lib/show-day"
-import { calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
-import type { CalEvent, CalendarSource, FoundEvent } from "@/bridge/types"
+import type { CalEvent, CalendarSource } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
@@ -72,26 +71,25 @@ function TodayPopover({ rail }: { rail: ReactNode }) {
 }
 
 /** Opens the day something else asked Calendar for, such as a ⌘K search result, and says which hour the grid starts at. */
-function useAskedHour(onPick: (event?: FoundEvent) => void) {
+function useAskedHour() {
   const asked = useAskedDay()
   const { showDay, viewSettings: { showWeekends }, toggleWeekends } = useCalendar()
   const [opened, setOpened] = useState({ hour: 8, times: 0 })
   useEffect(() => {
     if (!asked) return
-    askDay(null)
     const at = new Date(asked.at)
+    // A Saturday or Sunday has no column while weekends are hidden, so they come back before the day is shown.
+    if (!showWeekends && isWeekend(at)) { toggleWeekends(); return }
+    askDay(null)
     setOpened(({ times }) => ({ hour: asked.all_day ? 8 : Math.max(0, at.getHours() - 1), times: times + 1 }))
-    onPick(asked.event)
-    // A Saturday or Sunday has no column while weekends are hidden
-    if (!showWeekends && isWeekend(at)) toggleWeekends()
     showDay(at)
-  }, [asked, showDay, showWeekends, toggleWeekends, onPick])
+  }, [asked, showDay, showWeekends, toggleWeekends])
   return opened
 }
 
-function Body({ filter, rail, onPick }: { filter: ReactNode; rail: ReactNode; onPick: (event?: FoundEvent) => void }) {
+function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
   const { view, monthName, year } = useCalendar()
-  const opened = useAskedHour(onPick)
+  const opened = useAskedHour()
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="@container/header flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -117,9 +115,7 @@ function Body({ filter, rail, onPick }: { filter: ReactNode; rail: ReactNode; on
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const state = useRemyState()
-  const { settings } = state
-  const [picked, setPicked] = useState<FoundEvent>()
+  const { settings } = useRemyState()
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -127,17 +123,9 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     return () => client.closeCalendarGrid()
   }, [client, range, settings?.epoch])
   const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
-  const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
-  const visible = events.filter((e) => shown.has(e.calendar))
-  // The grid reads only the selected account's shown calendars, so an event picked from a search comes along until
-  // that read holds it. It isn't in `byId`, so nothing done to it is sent.
-  const keys = calendarKeys(state)
-  const read = Boolean(picked && visible.some((e) => calendarEventKey(e) === calendarEventKey(picked)))
-  useEffect(() => { if (read) setPicked(undefined) }, [read])
-  const extra = picked && !read && (!keys || keys.includes(picked.connection_key)) ? picked : undefined
   const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
-  if (extra && !calendars.some((c) => c.id === extra.calendar)) infos.push({ id: extra.calendar, name: extra.calendar_name, color: colorName(extra.color) })
-  const mapped: DetailedCalendarEvent[] = (extra ? [...visible, extra] : visible).map((e) => ({
+  const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
+  const mapped: DetailedCalendarEvent[] = events.filter((e) => shown.has(e.calendar)).map((e) => ({
     id: calendarEventKey(e),
     title: e.title,
     start: new Date(e.start),
@@ -169,7 +157,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
-            <Body filter={filter} rail={rail} onPick={setPicked} />
+            <Body filter={filter} rail={rail} />
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>

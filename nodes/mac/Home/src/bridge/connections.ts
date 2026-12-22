@@ -12,9 +12,15 @@ export function active(app?: ConnectedApp) {
   return app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? [app.account ?? ""]
 }
 
-/** The Google Calendar accounts still signed in, or null until the inventory has been read. */
-export function calendarKeys({ apps, loaded, removing }: { apps: ConnectedApp[]; loaded: { apps?: boolean }; removing: string[] }) {
-  return loaded.apps ? active(apps.find(app => app.slug === "googlecalendar")).filter(key => !removing.includes(key)) : null
+/** The Google Calendar accounts still signed in, or null while the inventory can't say: unread, or empty and not read again yet. */
+export function calendarKeys({ apps, loaded, removing, stale }: { apps: ConnectedApp[]; loaded: { apps?: boolean }; removing: string[]; stale: { apps?: number } }) {
+  const keys = active(apps.find(app => app.slug === "googlecalendar")).filter(key => !removing.includes(key))
+  return loaded.apps && (keys.length || removing.length || stale.apps === undefined) ? keys : null
+}
+
+/** Whether an account is still one of `keys`; what names no account needs any. Unknown keys rule nothing out. */
+export function among(keys: string[] | null, account?: string) {
+  return !keys || (account ? keys.includes(account) : keys.length > 0)
 }
 
 export function added(app: ConnectedApp, before?: ConnectedApp) {

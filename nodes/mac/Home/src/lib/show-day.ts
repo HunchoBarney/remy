@@ -1,8 +1,6 @@
 import { useSyncExternalStore } from "react"
-import type { FoundEvent } from "@/bridge/types"
 
-/** `event`: a search result, which the grid's own read may not hold: another account's, or a hidden calendar's. */
-export interface Day { at: number; all_day?: boolean; event?: FoundEvent }
+export interface Day { at: number; all_day?: boolean }
 
 let asked: Day | null = null
 const listeners = new Set<() => void>()

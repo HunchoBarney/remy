@@ -86,7 +86,7 @@ it("opens Calendar on the chosen event's day with its card, which can't answer t
   answer([found("a", "Dinner <img src=x onerror=alert(1)>", 45, { place: "Elm Street", attendees: [{ name: "Me", you: true, status: "pending" }] })])
   press("Dinner")
   expect(opened).toHaveBeenCalled()
-  expect(asked()).toEqual({ at: day(45), event: expect.objectContaining({ id: "googlecalendar:k1:p:a" }) })
+  expect(asked()).toEqual({ at: day(45) })
   const card = document.querySelector("[role=dialog]")!
   expect(card.textContent).toContain("Dinner <img src=x onerror=alert(1)>")
   expect(card.textContent).toContain("Family")
@@ -223,20 +223,78 @@ it("says when the search couldn't use an account he sees connected, and reads th
   expect(sent.filter((m) => m.type === "apps.list").length).toBe(reads + 1)
 })
 
-it("puts an event from a hidden calendar or another account on its day in Calendar, until that account leaves", () => {
-  const { type, answer, press, client, sent } = mount({ accounts: [work, home], view: true })
+it("drops an account's cached events as soon as the search says it can't use it, and closes its card", () => {
+  const theirs: CalendarSource = { ...family, id: "googlecalendar:k2:home", connection_key: "k2" }
+  const { type, press, titles, push, finds } = mount({ events: [held("Dinner", 1, { id: "googlecalendar:k2:p:held", calendar: theirs.id })], calendars: [family, theirs], accounts: [work, home] })
+  type("dinner", 100)
+  press("Dinner")
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Dinner")
+  type("dinner")
+  push({ type: "calendar.found", id: finds().at(-1)!.id!, events: [], accounts: ["k1"] })
+  expect(titles()).toEqual(["Couldn’t search Calendar"])
+  expect(document.querySelector("[role=dialog]")?.textContent ?? "").not.toContain("Dinner")
+  type("dinne")
+  expect(titles()).toEqual(["Searching Calendar…"])
+  push({ type: "calendar.found", id: finds().at(-1)!.id!, events: [], accounts: ["k1", "k2"] })
+  expect(titles()).toEqual(["Dinner"])
+})
+
+it("reads today's calendar again when he searches, so a cancelled event doesn't stay", () => {
+  const { type, answer, titles, sent, push } = mount({ events: [held("Dinner", 1)], calendars: [family] })
+  const reads = sent.filter((m) => m.type === "calendar.get").length
+  type("dinn")
+  answer([])
+  expect(titles()).toEqual(["Dinner"])
+  const read = sent.filter((m) => m.type === "calendar.get").slice(reads).at(-1)!
+  expect(read.type === "calendar.get" && read.check_today).toBe(true)
+  if (read.type !== "calendar.get") return
+  push({ type: "calendar", id: read.id, from: read.from, to: read.to, calendars: [family], events: [] })
+  expect(titles()).toEqual([])
+})
+
+it("a row picked before the answer shows what that row held, not what an earlier search found", () => {
+  const { type, answer, press } = mount({ events: [held("Dinner", 1, { place: "New Street" })], calendars: [family] })
+  type("dinner")
+  answer([found("held", "Dinner", 1, { place: "Old Street" })])
+  press("Dinner")
+  act(() => openDetail(null))
+  type("dinne", 100)
+  press("Dinner")
+  expect(document.querySelector("[role=dialog]")!.textContent).toContain("New Street")
+})
+
+it("asks the Brain when an empty account list may be out of date, and says when it can't look", () => {
+  const { type, titles, finds, push, client } = mount({ accounts: [] })
+  act(() => client.loadApps())
+  type("trip")
+  expect(finds()).toHaveLength(1)
+  push({ type: "calendar.found", id: finds()[0].id!, events: [], failed: true })
+  expect(titles()).toEqual(["Couldn’t search Calendar"])
+})
+
+it("opens only the card for a picked event, with no way to create, edit or duplicate it, on a day that is shown", () => {
+  const { type, answer, press, sent } = mount({ accounts: [work, home], view: true })
   const drawn = () => [...document.querySelectorAll("[data-event-id]")].map((el) => el.textContent)
+  const key = (name: string, target: Element = document.body, more: KeyboardEventInit = {}) => act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, ...more })) })
   type("swim")
-  // 2026-12-12 is a Saturday, so with weekends hidden it has no column
-  const open = (el: Element) => act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
-  open([...document.querySelectorAll("button")].find((button) => button.textContent!.startsWith("Week"))!)
-  open([...document.querySelectorAll("[role=menuitem]")].find((item) => item.textContent === "View settings")!)
-  act(() => [...document.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")].find((item) => /weekends/i.test(item.textContent!))!.click())
-  answer([found("a", "Swim", 2, { calendar: "googlecalendar-view:k2:pool", connection_key: "k2" })])
+  // Three days at a time with weekends hidden: 2026-12-12 is a Saturday, so it has no column
+  const item = (name: RegExp) => [...document.querySelectorAll<HTMLElement>("[role^=menuitem]")].find((found) => name.test(found.textContent!))!
+  const menu = () => key("Enter", [...document.querySelectorAll("button")].find((button) => /^(Week|3 days)$/.test(button.textContent!))!)
+  menu()
+  key("Enter", item(/^Number of days/))
+  act(() => item(/^3 days/).click())
+  menu()
+  key("Enter", item(/^View settings/))
+  act(() => item(/weekends/i).click())
+  answer([found("a", "Swim", 2, { calendar: "googlecalendar-view:k2:pool", connection_key: "k2", place: "Pool", ...invited })])
   press("Swim")
   act(() => vi.advanceTimersByTime(300))
-  expect(drawn().join()).toContain("Swim")
-  act(() => client.removeAccount("googlecalendar", "k2"))
+  const card = document.querySelector("[role=dialog]")!
+  expect(card.textContent).toContain("Swim")
+  expect([...card.querySelectorAll("button")].map((button) => button.textContent!.trim()).filter(Boolean)).toEqual(["Directions", "Open in Calendar"])
   expect(drawn().join()).not.toContain("Swim")
+  const grid = sent.filter((m) => m.type === "calendar.get" && m.id.startsWith("grid-")).at(-1)!
+  expect(grid.type === "calendar.get" && grid.from <= day(2) && day(2) < grid.to).toBe(true)
+  key("d", document.body, { metaKey: true, ctrlKey: true })
   expect(sent.filter((m) => /^(event\.|calendar\.(create|update|delete|show))/.test(m.type))).toEqual([])
 })

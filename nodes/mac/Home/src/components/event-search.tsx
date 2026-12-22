@@ -1,6 +1,6 @@
 import { useEffect } from "react"
 import { CalendarDays } from "lucide-react"
-import { calendarKeys } from "@/bridge/connections"
+import { among, calendarKeys } from "@/bridge/connections"
 import type { FoundEvent, Person } from "@/bridge/types"
 import { CommandGroup, CommandItem, CommandShortcut } from "@/components/ui/command"
 import { PaletteGroup } from "@/components/palette-group"
@@ -23,12 +23,12 @@ const names = (row: Row) => [row.id, row.id.replace(/(_\d{8}(T\d{6}Z)?|@\d+)$/, 
 export function EventSearch({ query, run, openCalendar }: { query: string; run: (open: () => void) => void; openCalendar: () => void }) {
   const client = useClient()
   const state = useRemyState()
-  const { agenda, apps, calendar, connection, eventSearch, features, removing } = state
+  const { agenda, apps, calendar, connection, eventAccounts, eventSearch, features, removing } = state
   const q = query.trim()
   const google = apps.find((app) => app.slug === "googlecalendar")
   const connected = calendarKeys(state)
   const unreachable = google?.accounts?.some((a) => a.status !== "connected" && !a.removal && !removing.includes(a.key))
-  // Until the inventory is read, the Brain is asked anyway: it checks its own, and says when it can't.
+  // While the inventory can't say, the Brain is asked anyway: it checks its own, and says when it can't.
   const able = features.includes("calendar.find") && connected?.length !== 0
   const searchable = able && connection === "online"
   const accounts = connected?.join()
@@ -42,13 +42,16 @@ export function EventSearch({ query, run, openCalendar }: { query: string; run: 
     return () => clearTimeout(timer)
   }, [client, q, searchable, accounts])
   useEffect(() => () => client.searchEvents(""), [client])
+  // Today's events Home holds are read again as he starts, so one cancelled since the last read doesn't stay.
+  const asking = searchable && q !== ""
+  useEffect(() => { if (asking) client.refreshCalendar() }, [client, asking])
   if (!q) return null
 
   const words = plain(q).split(/\s+/)
   const text = (row: Row) => plain([row.title, row.place, ...(row.attendees ?? []).filter((p) => !p.you).flatMap((p) => [p.name, p.email])].filter(Boolean).join("\n"))
   const now = clock()
   const nearest = (a: Row, b: Row) => Number(b.end > now) - Number(a.end > now) || (a.end > now ? a.at - b.at : b.at - a.at)
-  const signedIn = (account?: string) => !connected || (account ? connected.includes(account) : connected.length > 0)
+  const signedIn = (account?: string) => among(connected, account) && among(eventAccounts, account)
   // Google matches whole words, so only for those does a full answer without a row Home holds mean the row is out of date.
   const searched = (row: Row) => Boolean(answer && !answer.failed && !missed && row.google && words.every((word) => text(row).split(/[^\p{L}\p{N}]+/u).includes(word)))
 
@@ -76,8 +79,8 @@ export function EventSearch({ query, run, openCalendar }: { query: string; run: 
       {(row) => (
         <CommandItem key={row.id} value={`event:${row.id}`} keywords={[row.title]} onSelect={() => run(() => {
           if (row.found) client.keepEvent(row.found)
-          if (!row.reminder) { askDay({ at: row.at, all_day: row.all_day, event: row.found }); openCalendar() }
-          openDetail({ kind: "event", id: row.id, searched: { account: row.account } })
+          if (!row.reminder) { askDay({ at: row.at, all_day: row.all_day }); openCalendar() }
+          openDetail({ kind: "event", id: row.id, searched: { account: row.account, found: Boolean(row.found) } })
         })}>
           <CalendarDays /><span className="truncate">{row.title}</span>
           <CommandShortcut className="shrink-0 pl-3 tracking-normal">{when(row.at)}</CommandShortcut>
