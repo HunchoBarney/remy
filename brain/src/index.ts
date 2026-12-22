@@ -1809,7 +1809,8 @@ export class Home extends DurableObject<Env> {
     if (this.wiped) return;
     const { home, install } = attached(ws);
     const mind = helping ? { model: this.env.MODEL,
-      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...this.inLine(install, RANK.first), ms: HELP_MS }) } : undefined;
+      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...this.inLine(install, RANK.first), ms: HELP_MS,
+        dispatch: () => { if (this.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
     await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind);
   }
 
@@ -2776,6 +2777,7 @@ export class Home extends DurableObject<Env> {
     this.bots.wipe();
     this.shared?.agents?.end();
     this.shared = undefined;
+    for (const line of this.lines.values()) line.close();
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -5201,7 +5203,7 @@ export class Home extends DurableObject<Env> {
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
         const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone, false, google);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, this.inLine(install, RANK.first)), this.env.MODEL, pings, events, now, timeZone,
+        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, RANK.first), dispatch: () => { if (!unchanged()) throw new Error("That suggestion has gone"); } }), this.env.MODEL, pings, events, now, timeZone,
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
         if (!unchanged()) throw new Refusal("That suggestion has gone.");
         this.catchups.set(suggestion.id, { at: now, value });
@@ -6197,7 +6199,8 @@ export class Home extends DurableObject<Env> {
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
     try {
-      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, this.inLine(install, rank)), this.env.MODEL, wanted);
+      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, rank),
+        dispatch: () => { if (!wanted.every(({ id }) => current(id))) throw new Error("An app was disconnected"); } }), this.env.MODEL, wanted);
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {
         this.feed.keepDraft(wanted[i], draft);
