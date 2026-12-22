@@ -240,6 +240,28 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
     }
 
+    func testASpokenRequestWhoseAnswerWasLostSaysSoInTheChatOnceTheTalkIsOver() async {
+        let rig = Rig()
+        rig.connect()
+        let home = HomeLink(brain: rig.brain), talk = rig.talk
+        rig.talk.onRequested = { home.requested(id: $0, text: $1) }
+        rig.brain.onReplyWithoutHistory = { home.replyWithoutHistory(id: $0) }
+        rig.brain.onReply = { id, text, state, _, quiet, brain in
+            talk.replied(id, text: text, state: state, quiet: quiet, brain: brain)
+            home.replied(id: id, text: text, state: state)
+        }
+        _ = await rig.talk.start()
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
+        rig.brain.disconnect(message: "gone", closeSocket: false, reconnecting: true)
+        rig.talk.stop()
+        rig.connect()
+        let turns = home.sessionChat.flatMap(\.turns)
+        XCTAssertEqual(turns.compactMap { $0["who"] as? String }, ["you", "remy"])
+        XCTAssertEqual(turns.first?["text"] as? String, "Research desks")
+        XCTAssertEqual((turns.last?["text"] as? String)?.hasPrefix("Remy lost its connection"), true)
+        XCTAssertTrue(rig.engine.said.isEmpty)
+    }
+
     func testACrashedPageClosesTheMicrophone() {
         let home = HomeLink(brain: BrainLink())
         var closed = 0

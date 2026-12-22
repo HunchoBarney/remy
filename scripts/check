@@ -1,0 +1,3 @@
+#!/bin/bash
+# Runs the checks your change needs, the same ones CI runs. scripts/ci/README.md has the options.
+exec node "$(dirname "$0")/ci/check.mjs" "$@"
