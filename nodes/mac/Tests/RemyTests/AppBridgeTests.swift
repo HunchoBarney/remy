@@ -374,6 +374,24 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(step.answers.count, 0, "a step on this Mac")
     }
 
+    /// Without request receipts a card doesn't say whose it is until its reply comes, right behind it.
+    func testStoppingARequestBeforeItsReplyRetiresItsCard() {
+        for answered in [false, true] {
+            for replied in [false, true] {
+                let cards = Cards()
+                cards.home.requested(id: "mine", text: "Email Ada")
+                cards.ask("mail", Self.gmail)
+                if answered { cards.tap("mail") }
+                cards.stop("mine")
+                if replied { cards.home.replied(id: "mine", text: "Gmail: send email. Should I go ahead?", state: "confirm") }
+                cards.drop()
+                cards.ask("mail", Self.gmail)
+                cards.tap("mail")
+                XCTAssertEqual(cards.answers.count, answered ? 1 : 0)
+            }
+        }
+    }
+
     /// The brain counts messages before it looks at them, so this one refusal says the answer was never read.
     func testOnlyTheRateLimitUnlocksAnAnsweredCard() {
         for fields in [Self.gmail, ["kind": .string("send"), "question": .string("token")]] {

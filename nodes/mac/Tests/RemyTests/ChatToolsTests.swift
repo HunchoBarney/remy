@@ -238,6 +238,44 @@ struct ChatToolsTests {
         #expect(mail.sources.filter { $0 == send }.count == 1)
     }
 
+    /// The Stop is lost in a drop, and the brain sends the approved step to the new connection while the yes is fresh.
+    @Test(arguments: [nil, "r1", "someone-else"] as [String?], [(false, false), (false, true), (true, false), (true, true)])
+    func aStopTakesBackAYesWhoseStepHasntStarted(_ stopped: String?, _ given: (receipt: Bool, resent: Bool)) async throws {
+        let mail = Mail()
+        let (link, wire) = link(sending(mail))
+        var taps: [[String: Any]] = []
+        let home = HomeLink(brain: link, forward: { message, _ in taps.append(message) }, defaults: try #require(UserDefaults(suiteName: "ChatToolsTests-\(UUID())")))
+        link.onHome = { home.fromBrain($0) }
+        link.onConnected = { home.connected($0) }
+        func reconnect() {
+            link.disconnect(message: "lost", reconnecting: true)
+            connect(link, ["app-only.v1", ChatTools.capability])
+        }
+        let args: [String: JSONValue] = ["draft_id": .number(7), "final": .bool(true)]
+        call(link, "ask", "mail_send", args)
+        await wait { wire.result("ask") != nil }
+        let token = try #require(wire.result("ask")?["consent_token"] as? String)
+        var card: [String: JSONValue] = ["type": .string("confirm"), "id": .string("card"), "prompt": .string("Send it?"), "question": .string(token),
+                                         "expires_at": .number(Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000)]
+        if given.receipt { card["run"] = .string("r1") }
+        link.handle(.object(card))
+        home.replied(id: "r1", text: "Send it. Tap Approve on the Mac to continue.", state: "confirm")
+        home.window.onMessage?(["type": "confirm.answer", "id": "card", "yes": true])
+        if given.resent {
+            reconnect()
+            link.handle(.object(card))
+        }
+        var stop: [String: Any] = ["type": "stop", "id": "stop"]
+        stop["run"] = stopped
+        home.window.onMessage?(stop)
+        reconnect()
+        let run = given.receipt ? "r1" : try #require(taps.first?["request"] as? String)
+        call(link, "step", "mail_send", args.merging(["approval": .string(token), "approved": .string("Send it?")]) { $1 }, run: run)
+        await wait { wire.result("step") != nil }
+        #expect(wire.result("step")?["ok"] as? Bool == (stopped == "someone-else"))
+        #expect(mail.sources.contains(MailTool.sendScript) == (stopped == "someone-else"))
+    }
+
     @Test func aTapReleasesOnlyItsOwnStepAndANewRequestOrPauseDropsIt() {
         let tools = tools()
         func asked() -> String? { tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: nil, run: "r")?.consentToken }

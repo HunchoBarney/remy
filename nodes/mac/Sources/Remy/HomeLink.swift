@@ -261,9 +261,13 @@ final class HomeLink {
         for id in answers.keys { answers[id]?.waiting = false }
     }
 
-    /// He stopped `run`, or everything: its card never comes back, even if the brain sends it again before the Stop gets there.
+    /// He stopped `run`, or everything: its card never comes back, and a yes already given starts nothing here, even if the
+    /// brain goes on before the Stop gets there. A card whose run isn't known yet may be this one's, so it goes too.
     private func retireConfirmations(of run: String?) {
-        for (id, card) in cards where run == nil || card.run == run || answers[id]?.request == run {
+        if run == nil { brain.chatTools?.consent.clear() }
+        let going = run.flatMap { runs[$0] } != nil
+        for (id, card) in cards where run == nil || card.run == run || answers[id]?.request == run || (going && card.run == nil) {
+            brain.chatTools?.cleared(id)
             retire(id)
             showCard(["type": "confirm.cleared", "id": id, "outcome": "expired"])
         }
@@ -487,7 +491,6 @@ final class HomeLink {
             if let answer = answers[id] {
                 guard !answer.waiting else { return }
                 guard Self.repeatable(object) else {
-                    retire(id)
                     return showCard(["type": "error", "id": id, "error": Self.alreadyAnswered])
                 }
                 answers[id] = nil
