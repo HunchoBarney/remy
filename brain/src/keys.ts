@@ -206,7 +206,7 @@ const modelLabel = (value: unknown) => typeof value === "string" && /^gpt-[\w.-]
 const tiers = new Set(["default", "auto", "standard", "fast", "priority", "ultrafast", "flex", "scale"]);
 const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(value) ? value : undefined;
 
-/** A call from when it is asked for until it is answered, however often it goes back in line. `outstanding`: sent, and not known to be over. */
+/** A call from when it is asked for until it is answered, however often it goes back in line. `outstanding`: sent for a run that counts its usage (`settled`), and not known to be over. */
 interface Queued { turn: Turn; dispatched: boolean; outstanding: boolean; ordinal: number }
 
 /** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
@@ -370,7 +370,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         request.headers.set("X-Remy-Work", work);
         options?.dispatch?.(queued.dispatched);
         queued.dispatched = true;
-        queued.outstanding = !!options?.dispatch;
+        queued.outstanding = !!options?.settled;
         let reply = await send(request);
         if (reply.ok) line.learn(reply.headers);
         const month = Number(reply.headers.get("x-remy-month-percent"));

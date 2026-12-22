@@ -228,6 +228,38 @@ test("in Chat a new bot waits for a tap: a typed yes doesn't make it, the tap do
   assert.equal(it.list("agent").length, 2);
 });
 
+test("by voice Remy starts and stops work as Chat does, and a spoken yes never makes the bot", async (t) => {
+  let hold = false;
+  const it = lab(t, (ask) => {
+    const told = ask.input.at(-1)!;
+    if (told.type === "function_call_output") return say(String(told.output));
+    const heard = last(ask.input);
+    if (heard.includes("Look into")) return start({ title: "Flights", text: "Find flights" });
+    if (heard.includes("bot for bills")) return use("manage", { change: { op: "agent.create", agent: { name: "Bills", instructions: "Tell me what's due.", tools: ["mail"], connections: [] } } });
+    if (heard.includes("Find flights")) { hold = true; return new Promise(() => {}); }
+    return use("confirm_pending", {});
+  });
+  const ws = await it.open(["core.v1", "app-only.voice.v1"]);
+  const reply = async (id: string, text: string) => {
+    void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "voice", final: true }));
+    await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === id), id);
+    return ws.sent.find((message: any) => message.type === "reply" && message.id === id).text;
+  };
+  await reply("start", "Look into flights to Rome");
+  const [thread] = it.list("thread");
+  assert.equal(thread.title, "Flights");
+  await it.until(() => hold, "the work to start");
+  assert.match(await reply("stop", "Stop everything"), /Stopp.*Flights/);
+  await it.ended(thread.id);
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "bot", text: "Make a bot for bills", via: "voice", final: true }));
+  await it.until(() => ws.sent.some((message: any) => message.type === "confirm"), "the card");
+  const card = ws.sent.find((message: any) => message.type === "confirm");
+  for (const yes of ["yes", "yes, make it", "go ahead"]) assert.match(await reply(yes, yes), /needs a tap/);
+  assert.equal(it.list("agent").length, 1, "nothing is approved by voice");
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "confirm.answer", id: card.id, yes: true, source: "tap" }));
+  await it.until(() => it.list("agent").length === 2, "the bot");
+});
+
 test("a lead works through issues in the order they depend on each other, side by side where it can, and closes them", async (t) => {
   let together = 0;
   const release: (() => void)[] = [];

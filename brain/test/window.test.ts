@@ -4460,6 +4460,15 @@ test("a wait for a place outlasts any limit on the call itself, holds none of hi
   await late;
 });
 
+test("a call that is only checked before it is sent gives its hold back when it fails", async () => {
+  let held = 0;
+  const budget = { check: async (hold: number) => (held += hold, { held: hold }), charge: (_cents: number, hold: number) => { held -= hold; } };
+  const KEYS = { fetch: async () => Response.json({ error: { code: "upstream_error" } }, { status: 502 }) };
+  const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, budget, undefined, { dispatch: () => {} });
+  await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
+  assert.equal(held, 0);
+});
+
 test("a call turned away gives its hold back while it waits, runs on what the budget says when its turn comes, and is over when that is no", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-21T10:00:00Z") });
   let held = 0, full = true, gone = false, says: Record<string, unknown> = {}, settled = 0, dispatched = 0;
