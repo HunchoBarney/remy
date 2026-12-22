@@ -1,6 +1,6 @@
 # Remy runner
 
-A runner is where a run executes. This one takes runs from the Brain, does each in its own Git worktree and process group, and reports them. It is a prototype: nothing in Remy starts it, connects to it or ships it.
+A runner is where a run executes. This one takes runs from the Brain, does each in its own Git clone and process group, and reports them. It is a prototype: nothing in Remy starts it, connects to it or ships it.
 
 It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) edits files in a folder, and the runner does the rest.
 
@@ -39,10 +39,10 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 
 ## What happens to a run
 
-- **Workspace.** One bare copy of each repository, and one worktree and branch for each run. Runs at the same time share the copy.
+- **Workspace.** One bare copy of each repository, and a clone and branch for each run, which borrows the copy's objects instead of downloading them again.
 - **Finish.** The checks run at the same time. The work is committed and pushed to the task branch, never forced and never to the base branch. Failing checks fail the run, but the branch is still pushed.
 - **Lost connection.** The run carries on. Its events are on disk before they are sent.
-- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same worktree with the engine's saved session. After three attempts the run fails and says why.
+- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same clone with the engine's saved session. After three attempts the run fails and says why.
 - **Stop.** Stops the run and its children on this runner. `stopped` is true only when their processes are gone.
 
 ## Codex
@@ -52,9 +52,36 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 - **One Codex, many runs.** A single `codex app-server` holds the sign-in and every conversation. OpenAI asks that one sign-in isn't shared by jobs running at once, so there is never a second process using it.
 - **Commands run elsewhere.** Each run has its own `codex-exec-server`, in the run's process group and as another user. Ending it ends what the agent started, and a command can't read the sign-in.
 - **Nothing from the repository runs beside the sign-in.** Hooks, plugins, tool servers and Codex's own agents are off.
-- **An unreachable model is waited for.** Codex keeps trying, and the run says once that it is waiting.
+- **An unreachable model is waited for.** Codex keeps trying, and the runner starts it again if it gives up, for an hour. The run says once that it is waiting.
 
 `codex-exec-server` and `environment/add` are marked experimental in Codex 0.166.0, the release Remy pins.
+
+## Sandbox
+
+`sandbox/` holds one image and a compose file for a cloud machine, or for a computer of his with Docker. One sandbox serves one person and runs many agents.
+
+```sh
+docker build -t remy-runner -f sandbox/Dockerfile --build-context codex=<unpacked Codex package> .
+```
+
+There are two containers, and the runner's has no network except to the other:
+
+| | Runner (`src/main.ts`) | Gateway (`src/gateway.ts`) |
+| --- | --- | --- |
+| Holds | The work, the Codex sign-in, a ticket for the Brain | A secret for the token broker |
+| Users | root starts work and ends it; Codex, Git's network commands and every run have one each | its own, with no capabilities |
+| Reaches | The gateway | The hosts on its list, never a private address |
+
+- **Runs are kept apart.** Each has its own user, home and temporary folder, so it can't read another's files, see its environment or end its processes. A repository's bare copy is readable only by the runs on that repository, and none of them can change it.
+- **Git.** Only the runner can use the gateway's Git, with a key no run can read. A run's remote is `http://gateway:8080/git/<run>/<owner>/<repo>.git`. The gateway asks the broker what that run may do and adds a token that ends soon. A push asks again and may only touch the run's own branch, so a run the Brain ended can't write. The sandbox never holds a Git credential.
+- **Model.** With an API account the gateway adds the key. A ChatGPT sign-in is Codex's own and lives in the sandbox, readable by Codex and root only.
+- **The broker** isn't built. It belongs in the Brain, which knows each run, and would mint GitHub App tokens for one repository. `test/github.ts` stands in for it.
+
+Runs in one sandbox still share its network address, its list of processes and its memory. One can connect to a port another opens, and see the command lines of its processes but not their environment.
+
+On a host with its own egress control, such as Cloudflare Containers, the gateway's work moves into the Worker.
+
+Measured on 4 vCPU with a stand-in model that takes 1.5 s a step, 10 steps and one test run each: ready in about 1 s, first command after about 2 s, and 16 agents at once peaked at 259 MB of memory and finished in 18.6 s, against 16.9 s for one. Real builds and tests cost far more than the agents do.
 
 ## Limits
 
@@ -71,3 +98,5 @@ npm test
 ```
 
 The tests use a real WebSocket, real Git repositories and real processes, with a stand-in Brain (`test/brain.ts`) and a scripted engine in place of a model (`test/scripted.ts`). With `CODEX_DIR` set to an unpacked Codex package they also run the real Codex against a stand-in for OpenAI's API (`test/model.ts`), with no account.
+
+With `REMY_IMAGE` set to the built image, `test/sandbox.test.ts` runs a whole job in the real sandbox, cuts its network, kills its container, stops it, and has an agent try to reach what isn't its own.
