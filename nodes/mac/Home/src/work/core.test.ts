@@ -12,6 +12,7 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 /** The parts of the brain's core this test drives. It is loaded by path, so Home's types never have to cover the brain's. */
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
+  createThread(draft: { issue: string }): { id: string }
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
