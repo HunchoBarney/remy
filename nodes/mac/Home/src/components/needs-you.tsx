@@ -1,4 +1,4 @@
-import { lazy, type MouseEvent, type ReactNode, Suspense, useEffect, useState } from "react"
+import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
@@ -14,11 +14,13 @@ import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail } from "@/lib/inbox"
+import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
 import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
+import { later } from "./later"
 import { emptyReason } from "./connection-notice"
 import { accountRows, issues } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
@@ -53,12 +55,13 @@ function when(item: FeedItem) {
   if (item.chip) return item.chip
   return item.due_at ? dueLabel(item.due_at) : ago(item.at, clock())
 }
+const inviteTime = (item: FeedItem) => item.kind === "invite" ? inviteWhen(item) : undefined
 const urgent = (item: FeedItem) => Boolean(item.due_at && item.due_at - clock() < 24 * 3_600_000)
 
 function act(client: ReturnType<typeof useClient>, item: FeedItem, main: NonNullable<(typeof primary)[FeedItem["kind"]]>) {
   if (main.action === "reply") return openDetail({ kind: "feed", id: item.id })
   if (main.action === "open") return client.send({ type: "open", target: item.url ?? item.app })
-  client.send({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes" }, `feed-${item.id}`)
+  void acceptInvite(client, item)
 }
 
 /** One line per item: who, what, and the evidence for its rank. */
@@ -71,9 +74,9 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /></span>}
       <p className="flex min-w-0 flex-1 items-baseline gap-2 text-body">
         <span className="max-w-[40%] shrink-0 truncate font-medium">{item.from?.name ?? name}</span>
-        <span className="truncate text-muted-foreground">{item.title}</span>
+        <span className={cn("text-muted-foreground", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{item.title}</span>
       </p>
-      <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
+      <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{inviteTime(item) ?? when(item)}</span>
       {(main || asksForAToDo(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
@@ -123,8 +126,8 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
-        <p className="mt-0.5 truncate text-body font-medium">{said ?? item.title}</p>
-        {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
+        <p className={cn("mt-0.5 text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{said ?? item.title}</p>
+        {inviteTime(item) ? <p className="text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
           !said && (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
@@ -234,8 +237,8 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
         <span className={cn("shrink-0 text-small tabular", urgent(item) ? "text-coral" : "text-faint")}>{when(item)}</span>
       </div>
-      <p className="mt-2 line-clamp-1 w-full text-body font-medium">{item.title}</p>
-      {item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
+      <p className={cn("mt-2 w-full text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "line-clamp-1")}>{item.title}</p>
+      {inviteTime(item) ? <p className="mt-0.5 w-full text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
       <div className="mt-auto flex w-full items-center gap-2 pt-2">
         {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
         {(main || asksForAToDo(item)) && (
@@ -249,7 +252,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   )
 }
 
-const Drafts = lazy(() => import("./drafts"))
+const Drafts = later(() => import("./drafts").then((m) => m.Drafts))
 
 /** J and K move, R replies, E marks done, H snoozes until tomorrow. Typing, dialogs and menus keep their keys. */
 function useTriageKeys(on: boolean) {
@@ -463,7 +466,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConne
         )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Suspense><Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} /></Suspense>}
+      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
     </Section>
   )
 }

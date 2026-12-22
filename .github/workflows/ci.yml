@@ -16,12 +16,6 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  # A closed pull request's github.ref is main, so its number names the group.
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  # A newer push, or closing the pull request, stops the run before it. A run on main finishes, and only the newest waits.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
@@ -36,6 +30,13 @@ jobs:
       (github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Jobs replace each other, not whole runs: a run cancelled before its matrix is known leaves a cancelled check called
+    # `matrix.id` on the pull request for good.
+    # A newer commit stops an older one from planning, so the older one can't queue its checks later and push the newer
+    # one's out: GitHub keeps only the last job to join a queue. Main always plans from all its files, so nothing is lost.
+    concurrency:
+      group: plan-${{ github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
+      cancel-in-progress: true
     permissions:
       contents: read
       actions: read
@@ -63,13 +64,19 @@ jobs:
     name: ${{ matrix.id }}
     needs: plan
     # The plan also runs the quick repository-wide check. If that fails, these still run, and `checks` fails for it.
-    if: ${{ !cancelled() && needs.plan.outputs.any == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result != 'cancelled' && needs.plan.outputs.any == 'true' }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.include) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    # On a pull request, a check replaces the same check of an older push. On main it finishes what it is testing, and only
+    # the newest commit waits for it. A check that waits for a Mac doesn't hold up the others. A rerun on main is on its own,
+    # so it can't take the newest commit's place.
+    concurrency:
+      group: check-${{ github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}-${{ matrix.id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,7 +107,9 @@ jobs:
           key: ${{ matrix.id }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('nodes/mac/Package.resolved') }}-${{ github.run_id }}
           restore-keys: |
             ${{ matrix.id }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('nodes/mac/Package.resolved') }}-
+      # Shorter than the job's limit, because GitHub calls a job that runs out of time cancelled, not failed.
       - run: scripts/check --ci-run ${{ matrix.id }}
+        timeout-minutes: 40
         env:
           CHECK_BASE: ${{ matrix.base }}
       # Pull requests read this but never write it: their own copies would push main's out of the 10 GB limit.
@@ -125,11 +134,26 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # A closed pull request gives its Mac, or its place in the queue for one, to the others. Its Linux checks end by themselves.
+  stop:
+    name: stop
+    if: github.event.action == 'closed'
+    concurrency:
+      group: check-${{ github.event.pull_request.number }}-swift
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "Stopped this pull request's swift check, if it had one."
+
   # The one check to require: it passes only when everything the plan asked for did.
   checks:
     name: checks
     needs: [plan, check]
-    if: always() && !(github.event_name == 'workflow_dispatch' && inputs.source-pins) && github.event.action != 'closed'
+    # On main, a commit that a newer one overtook has no result of its own, and its run shows as cancelled.
+    if: >-
+      always() && !(github.event_name == 'workflow_dispatch' && inputs.source-pins) && github.event.action != 'closed' &&
+      !(github.event_name == 'push' && contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

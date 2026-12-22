@@ -1,21 +1,25 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, object, type Turn } from "../agent.ts";
+import { narrowed } from "../app-tools.ts";
 
-/** The person's Reminders, and timers on the Mac. */
-export function remindersTool(direct: Direct, turn?: Turn): Tool {
+const ACTIONS = { list: "reminders", add: "add_reminder", complete: "complete_reminder", set_timer: "set_timer", timers: "timers", cancel_timer: "cancel_timer" };
+
+/** The person's Reminders, and timers on the Mac. `offered`: the only node tools this Mac runs, for typed Chat. */
+export function remindersTool(direct: Direct, turn?: Turn, offered?: readonly string[]): Tool {
+  const { actions, description } = narrowed(ACTIONS, [
+    offered && !offered.includes("set_timer") ? "Reminders." : "Reminders and timers.",
+    "list: the open reminders with due dates, list name and an id (list keeps one list, by name).",
+    "add: a reminder with title, optional due (ISO 8601 with offset, which also alerts then) and list (default list without one).",
+    "complete: mark reminder id done, or every reminder in ids at once; its report has the exact counts to say.",
+    "set_timer: \"set a timer for 10 minutes\" is seconds: 600, optional label like \"pasta\"; the Mac shows a notification with a sound when it ends.",
+    "timers: the running timers with time left and an id.",
+    "cancel_timer: timer id, or \"all\".",
+  ], offered);
   return tool({
     name: "reminders",
-    description: [
-      "Reminders and timers.",
-      "list: the open reminders with due dates, list name and an id (list keeps one list, by name).",
-      "add: a reminder with title, optional due (ISO 8601 with offset, which also alerts then) and list (default list without one).",
-      "complete: mark reminder id done, or every reminder in ids at once; its report has the exact counts to say.",
-      "set_timer: \"set a timer for 10 minutes\" is seconds: 600, optional label like \"pasta\"; the Mac shows a notification with a sound when it ends.",
-      "timers: the running timers with time left and an id.",
-      "cancel_timer: timer id, or \"all\".",
-    ].join(" "),
+    description,
     parameters: object({
-      action: { type: "string", enum: ["list", "add", "complete", "set_timer", "timers", "cancel_timer"] },
+      action: { type: "string", enum: actions },
       id: { type: "string" }, ids: { type: "array", items: { type: "string" } }, title: { type: "string" }, due: { type: "string" }, list: { type: "string" },
       seconds: { type: "integer" }, label: { type: "string" }, final: FINAL,
     }, ["action"]),

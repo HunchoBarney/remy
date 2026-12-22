@@ -56,6 +56,15 @@ export function stepWords(step: string): string {
   return `${say.doing} ${app}`
 }
 
+/** A step in a shared conversation, whose title is the app and then its tool: "Google Calendar: events list". */
+export function stepTitle(title: string, state: "started" | "done" | "failed"): string {
+  const [, name, tool] = /^(?:Read all of )?([A-Z][\w ]*): ([a-z0-9 ]+)$/.exec(title) ?? []
+  const slug = Object.keys(apps).find((one) => apps[one] === name)
+  if (!slug) return title
+  const { app, say } = words(slug + " " + tool)
+  return `${say[({ started: "doing", done: "done", failed: "failed" } as const)[state]]} ${app}`
+}
+
 const SIGNED_OUT = /not connected|no (?:active )?connected account|\b401\b|unauthori[sz]ed|invalid_grant|(?:token|connection) (?:has |is )?(?:expired|inactive|been revoked)/i
 const UNREACHED = /(?:n[’']t|not|no longer) (?:yet )?connected|\b(?:re)?connect (?:it|your|the)\b|signed (?:Remy |me )?out|sign in there/i
 

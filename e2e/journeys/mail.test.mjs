@@ -14,6 +14,12 @@ before(async () => {
 after(async () => { await me?.close(); await rig?.stop() })
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+})
+
 test("opening an email shows all of it", async () => {
   await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
   await me.sees(/a 60 day exit/)
@@ -41,16 +47,34 @@ test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
 })
 
+test("Home lists the trip, the bill and the appointment found in his mail, soonest first", async () => {
+  await me.go("Home")
+  const coming = me.page.getByRole("region", { name: "Coming up" })
+  await coming.waitFor({ timeout: 30_000 })
+  const text = await coming.innerText()
+  const at = ["Amari", "PG&E", "Seattle"].map((one) => text.indexOf(one))
+  assert.ok(at.every((one, n) => one >= 0 && one > (at[n - 1] ?? -1)), text)
+  await coming.getByRole("button", { name: /Seattle/ }).click()
+  await coming.getByText("Check-in reminder").waitFor()
+  await me.go("Inbox")
+})
+
 test("an invite accepted in the Inbox is accepted in the calendar", async () => {
   await me.go("Inbox")
-  await me.click("Accept")
-  await me.click("Allow")
+  const row = me.page.locator("[data-item]").filter({ hasText: "All hands" })
+  await row.waitFor()
+  assert.match(await row.innerText(), /[A-Z][a-z]{2} \d{1,2}, 12:30.*1:00.PM/)
+  await row.hover()
+  await row.getByRole("button", { name: "Accept" }).click()
+  await row.waitFor({ state: "detached", timeout: 2_000 })
+  await me.sees("Accepted “All hands”")
+  assert.equal(await me.page.getByRole("button", { name: "Allow" }).count(), 0)
   const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
   for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
   assert.ok(mine().includes("All hands"))
 })
 
-test("an accepted invite leaves the Inbox", { todo: "It keeps offering Accept until Remy is opened again" }, async () => {
+test("an accepted invite leaves the Inbox", async () => {
   await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
