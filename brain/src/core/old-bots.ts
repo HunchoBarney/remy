@@ -38,6 +38,9 @@ function news(live: Agent, before: Copy, copy: Copy): Set {
   return set as Set;
 }
 
+/** Whether his bots from before the core are in it, so their schedules are its own. */
+export const copied = (sql: Sql): boolean => sql.exec("SELECT 1 FROM core_old_bots LIMIT 1").toArray().length > 0;
+
 /**
  * Copies his bots from before the core, which stay as they are. Doing it again adds only new ones and what he has since
  * changed in the old ones; a copy he deleted here stays that way. `visits`: the day each old bot last ran by itself, so
