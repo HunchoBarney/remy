@@ -517,7 +517,10 @@ export class RemyClient {
     this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, mail: true, ...(retry ? { retry: true } : {}) }, "load-feed")
   }
 
-  /** Asks whether any mail moved; the brain sends the feed again only if some did. */
+  /** Looks for new mail in a row that the brain couldn't make. One can fail by chance; two are said. */
+  private missedChecks = 0
+
+  /** Asks whether any mail moved; the brain sends the feed again only if some did, or if a mailbox stops or starts answering. */
   checkMail() {
     const { connection, paused, apps } = this.state
     if (connection !== "online" || paused || !apps.some((app) => MAIL_APPS.has(app.slug) && app.status === "connected")) return
@@ -2050,6 +2053,11 @@ export class RemyClient {
           this.scanAsk = undefined
           return this.set({ scan: null })
         }
+        if (message.id?.startsWith(FEED_CHECK_PREFIX)) {
+          const missed = this.missedChecks
+          this.missedChecks = 0
+          return missed < 2 ? undefined : this.refreshFeed()
+        }
         const target = this.pending.get(message.id)
         this.pending.delete(message.id)
         if (target) this.set({ sent: { ...s.sent, [target]: Date.now() } })
@@ -2060,7 +2068,7 @@ export class RemyClient {
           this.retireGmailUnlink(message.id)
           this.appRemovals.delete(message.id)
         }
-        if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
+        if (message.id?.startsWith(FEED_CHECK_PREFIX)) return ++this.missedChecks < 2 ? undefined : this.fail("load-feed", message.error || "Couldn't check connected apps. Try again.")
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith(MAIL_SEARCH_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
