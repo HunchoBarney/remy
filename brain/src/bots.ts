@@ -147,13 +147,14 @@ export class Bots {
     this.stopNode();
   }
 
-  stopNode(node?: string, conn?: string) {
+  /** `his`: he pressed Stop, so the runs are not cut short by something else. Otherwise their Mac lost its sign-in. */
+  stopNode(node?: string, conn?: string, his = false) {
     for (const run of this.state.history) {
       if (!active(run)) continue;
       const owner = this.jobs.get(run.id)?.node ?? this.state.waitingNodes[run.id];
       const origin = this.jobs.get(run.id)?.conn ?? this.state.waitingConnections[run.id];
       if ((node === undefined || owner === node) && (conn === undefined || origin === undefined || origin === conn)) {
-        if (run.state === "running") this.report(run, "Your Mac disconnected while it was working.");
+        if (run.state === "running" && !his) this.report(run, "Your Mac was signed out of Remy while it was working.");
         this.stop(run);
       }
     }

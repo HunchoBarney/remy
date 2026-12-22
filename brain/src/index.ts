@@ -3359,7 +3359,7 @@ export class Home extends DurableObject<Env> {
             this.botSessions.delete(ws);
             const { revision } = this.bots.snapshot();
             this.releaseBots();
-            this.bots.stopNode(node, conn);
+            this.bots.stopNode(node, conn, true);
             const stopped = this.bots.snapshot().revision;
             const { home } = attached(ws);
             if (home && stopped !== revision) {

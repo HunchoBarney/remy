@@ -158,6 +158,19 @@ test("a run the restart cut short is recorded as not finished", async (t) => {
   assert.deepEqual([row.agent, row.state, row.why], ["writer", "failed", "Remy restarted while it was working."]);
 });
 
+test("a bot he stopped isn't a row, and one whose Mac was signed out says so", async (t) => {
+  for (const his of [true, false]) {
+    const { start } = home(t, [], { MODEL: "test", KEYS: { fetch: () => new Promise(() => {}) }, KEYS_TOKEN: "fixture", KEYS_URL: "https://keys.test" });
+    const { instance, open } = start();
+    instance.bots.change({ op: "run", bot: "writer", version: 1, request: "Plan the review" }, { node: "mac", zone: "UTC", taken: [], limit: 1, answer: (_bot: unknown, _request: string, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", reject)), wait: () => {}, resolve: () => {}, track: () => {} });
+    const window = open();
+    if (his) await window.say({ type: "stop" });
+    else instance.bots.stopNode("mac");
+    assert.deepEqual((await window.did()).map(({ state, why }) => [state, why]), his ? [] : [["failed", "Your Mac was signed out of Remy while it was working."]]);
+    assert.equal(instance.bots.snapshot().history[0].state, "stopped");
+  }
+});
+
 const log = (options: ConstructorParameters<typeof DidLog>[1] = {}) => {
   let now = 1_000 * DAY;
   const pushed: { items: Did[]; gone: string[] }[] = [];
