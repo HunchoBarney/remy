@@ -204,10 +204,10 @@ func messagesToARealTaskAreAddedQueuedTakenBackAndHeldByStop() async throws {
 @Test(.enabled(if: RealHelper.prepared != nil))
 func oneMoreRealTaskWaitsItsTurnAndGoesOnAfterRemyQuits() async throws {
     let trial = try await RealTrial(["--max-running", "1"]), sessions = trial.sessions
-    let one = try await trial.start(runsOn)
+    let before = trial.times("Run sleep 30"), one = try await trial.start(runsOn)
     try await sessions.until(seconds: 60) { $0.thread(one)?.status == .running }
     // One that Codex never got would run after all.
-    try await trial.reached("Run sleep 30")
+    try await trial.reached("Run sleep 30", before + 1)
     // Two sent at the same moment may wait in either order.
     let two = try await trial.start("Second.")
     try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 }
