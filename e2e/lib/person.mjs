@@ -1,7 +1,7 @@
 import { createRequire } from "node:module"
 import { existsSync, mkdirSync } from "node:fs"
 import { basename, join } from "node:path"
-import { afterEach } from "node:test"
+import { afterEach, beforeEach } from "node:test"
 import { repo } from "./cloud.mjs"
 
 const CHROMES = [process.env.REMY_RIG_CHROME, "/usr/bin/google-chrome", "/usr/local/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
@@ -14,10 +14,10 @@ const screen = async (me) => {
   return [text.trim().replace(/\s*\n\s*/g, " | ").slice(0, 4_000), ...me.errors.map((error) => "Page error: " + error)].join("\n")
 }
 /** A journey that fails says what was on screen, because on GitHub nobody can look. */
+if (process.env.NODE_TEST_CONTEXT) beforeEach(() => { left = [] })
 if (process.env.NODE_TEST_CONTEXT) afterEach(async (journey) => {
-  const seen = left
-  left = []
   if (journey.passed) return
+  const seen = left
   for (const me of here) if (!me.page.isClosed()) {
     const picture = await me.shot(basename(process.argv[1], ".test.mjs") + "-failed").catch(() => "no picture")
     seen.push(picture + "\n" + await screen(me))

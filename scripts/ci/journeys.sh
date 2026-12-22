@@ -2,16 +2,18 @@
 # Runs every journey in e2e/ except code.test.mjs, which first builds the Code engine, six at a time, each with its own Remy, and prints each one's output in one piece.
 set -euo pipefail
 cd "$(dirname "$0")/../../e2e"
+# This checks the code in this checkout as it ships, whatever the rig was last told to do by hand.
+for name in "${!REMY_RIG_@}"; do [ "$name" = REMY_RIG_CHROME ] || unset "$name"; done
 # scripts/check has installed these, so the rig needn't install them again under another check's feet.
 cp ../brain/pnpm-lock.yaml ../brain/node_modules/.rig-lock
 cp ../jarvis-keys/pnpm-lock.yaml ../jarvis-keys/node_modules/.rig-lock
 cp ../nodes/mac/Home/package-lock.json ../nodes/mac/Home/node_modules/.rig-lock
-REMY_RIG_NO_BUILD= node -e 'Promise.all([import("./rig.mjs"), import("./lib/cloud.mjs")]).then(([rig, cloud]) => { rig.buildHome(); cloud.bundle("brain"); cloud.bundle("jarvis-keys") })' build
+node -e 'Promise.all([import("./rig.mjs"), import("./lib/cloud.mjs")]).then(([rig, cloud]) => { rig.buildHome(); cloud.bundle("brain"); cloud.bundle("jarvis-keys") })' build
 # Each journey starts from the app just built, never one left from an earlier run.
 rm -rf .cache/journeys
 export REMY_RIG_NO_BUILD=1
 # The slowest first, so none of them starts when the others are nearly done.
-slow=(waiting-card limits chat next voice voice-receipts mail shell owner-limits)
+slow=(waiting-card chat phone next limits voice voice-receipts mail shell owner-limits phone-app)
 { printf 'journeys/%s.test.mjs\n' "${slow[@]}"; ls journeys/*.test.mjs; } | awk '!seen[$0]++' | grep -vxF journeys/code.test.mjs | xargs -P 6 -I{} bash -c '
   name=$(basename "$1" .test.mjs)
   export REMY_RIG_CACHE_LOCAL="$PWD/.cache/journeys/$name"
