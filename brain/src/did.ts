@@ -336,7 +336,7 @@ export const botRan = (bot: Bot | undefined, run: BotRun, cut?: string): Entry =
 };
 
 const coreWhy = (run: Run, store: Pick<CoreStore, "get">): string => {
-  if (!run.parent) return run.title === store.get("agent", run.agent)?.name ? "It ran on its schedule." : ASKED;
+  if (!run.parent) return run.title === store.get("agent", run.agent)?.name ? "It ran on its schedule." : run.title === "Run now" ? "You started it." : ASKED;
   const from = store.get("agent", store.get("run", run.parent)?.agent ?? "")?.name;
   return from ? `${from} asked for it.` : ASKED;
 };

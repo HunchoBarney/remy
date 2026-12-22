@@ -43,7 +43,7 @@ export function agent(a: CoreAgent, from: Lookup): Agent {
   return {
     id: a.id, name: a.name, face: kind === "lead" ? -1 : a.avatar % 6, kind, role: roleOf(kind, from.get("project", a.project)?.name), instructions: a.instructions,
     project: a.project, schedule: a.schedule, runner: a.runner && from.get("runner", a.runner)?.name, runner_id: a.runner, paused: a.paused,
-    asks: a.ask_always ? "always" : a.ask_first && "scheduled", read_only: a.read_only, ...((a.read_only || (a.tools !== "all" && !a.tools.includes("code"))) && { no_code: true as const }), sees: a.tools === "all" || a.tools.includes("tasks") || a.tools.includes("calendar") ? (a.glance ? "titles" : "all") : undefined,
+    ...(a.deleted && { deleted: true as const }), asks: a.ask_always ? "always" : a.ask_first && "scheduled", read_only: a.read_only, ...((a.read_only || (a.tools !== "all" && !a.tools.includes("code"))) && { no_code: true as const }), sees: a.tools === "all" || a.tools.includes("tasks") || a.tools.includes("calendar") ? (a.glance ? "titles" : "all") : undefined,
   }
 }
 

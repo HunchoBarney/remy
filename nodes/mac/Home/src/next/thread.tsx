@@ -15,7 +15,7 @@ import { NextStep, useHere } from "./code/here"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
-import { issuePlace, threadPlace, type Route } from "./route"
+import { issuePlace, type Route } from "./route"
 import { useStopThread } from "./stop"
 
 function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
@@ -35,7 +35,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   return (
     <div className="overflow-hidden rounded-card border bg-card">
       {threads.map((t) => (
-        <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors duration-100 not-first:border-t hover:bg-muted/60 focus-visible:bg-muted">
+        <button key={t.id} onClick={() => route.open(t)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors duration-100 not-first:border-t hover:bg-muted/60 focus-visible:bg-muted">
           <Face agent={agentOf(work, t.agent)} size={24} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-body font-medium">{t.title}</span>
@@ -147,10 +147,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
       <div className="talk-grid" data-pane={pane}>
         <section aria-label={thread.title} className="talk-main flex min-w-0 flex-col">
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
-            {parent && <button onClick={() => route.go(threadPlace(parent))} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
+            {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
             <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
             <div className="mt-0.5 -ml-2 flex flex-wrap items-center gap-0.5">
-              <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go({ area: "bots", id: thread.agent })}><Face agent={agent} size={15} /> {agent?.name}</button>
+              {agent?.deleted
+                ? <span className={chip}><Face agent={agent} size={15} /> {agent.name}</span>
+                : <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go({ area: "bots", id: thread.agent })}><Face agent={agent} size={15} /> {agent?.name}</button>}
               {issue && <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go(issuePlace(issue))}><IssueGlyph state={issue.state} size={13} /> {issue.key || "To-do"}</button>}
               {project && <span className={chip}><Folder className="size-3.5" /> {project.name}</span>}
               {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-meta">{thread.branch}</span></span>}

@@ -395,6 +395,25 @@ export class MockWork implements WorkSource {
       case "agent.update":
         this.set({ agents: this.work.agents.map((a) => (a.id === command.agent ? { ...a, ...command.patch } : a)) })
         return {}
+      case "agent.run": {
+        const agent = this.work.agents.find((a) => a.id === command.agent)!
+        if (agent.paused) throw new Error(agent.name + " is paused. Resume it first.")
+        const id = "thr_" + agent.id, there = this.work.threads.find((t) => t.id === id)
+        if (live(there?.state)) return { id }
+        const run = { at: clock(), state: "running" as const, step: "Run now", started_at: clock() }
+        this.set({ threads: there ? this.work.threads.map((t) => (t.id === id ? { ...t, ...run } : t)) : [{ id, title: agent.name, agent: agent.id, project: agent.project, ...run }, ...this.work.threads] })
+        return { id }
+      }
+      case "agent.delete": {
+        const agent = this.work.agents.find((a) => a.id === command.agent)!
+        this.set({
+          agents: this.work.agents.filter((a) => a.id !== agent.id),
+          gone: [...(this.work.gone ?? []), { ...agent, schedule: undefined, deleted: true }],
+          requests: this.work.requests.filter((r) => r.agent !== agent.id),
+          threads: this.work.threads.map((t) => (t.agent === agent.id && live(t.state) ? { ...t, state: "stopped", step: undefined } : t)),
+        })
+        return {}
+      }
       case "connection.allow":
         this.set({ connections: this.work.connections.map((c) => {
           if (c.id !== command.connection) return c

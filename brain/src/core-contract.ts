@@ -47,6 +47,8 @@ export interface Agent extends Row {
   /** Of his to-dos and calendars it sees only what is open and what is on until the end of tomorrow, and of those only titles and times. */
   glance?: true;
   paused?: true;
+  /** He deleted it. It stays only for its name on what it did: it can't run, be changed or be picked. */
+  deleted?: true;
   /** Its id in `bots.get`, where the runs it had before the core are. */
   old_bot?: string;
 }
@@ -316,6 +318,7 @@ export type CoreCommand =
   | { op: "agent.create"; agent: AgentDraft }
   | { op: "agent.update"; agent: string; expect?: number; set: Patch<AgentDraft & { paused: true }> }
   | { op: "agent.delete"; agent: string }
+  | { op: "agent.run"; agent: string }
   | { op: "project.create"; project: ProjectDraft }
   | { op: "project.update"; project: string; expect?: number; set: Patch<ProjectDraft & { archived: true }> }
   | { op: "project.delete"; project: string };

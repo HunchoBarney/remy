@@ -27,6 +27,9 @@ const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To 
 const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
+export const START = "start:";
+/** The open questions whether a bot may run at all, which no run waits behind. */
+export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
 
 /** The most folders one project has. */
 export const MAX_FOLDERS = 50;
@@ -93,6 +96,20 @@ export class Work {
     else if (brain.parallel !== BRAIN_PARALLEL) store.set("runner", brain, { parallel: BRAIN_PARALLEL });
   }
 
+  /** The agent, unless he deleted it. */
+  agent(name: string): Agent {
+    const agent = this.store.need("agent", name);
+    if (agent.deleted) throw new CoreError("refused", `${agent.name} was deleted.`);
+    return agent;
+  }
+
+  /** Refuses a run that has ended or been stopped, as when its bot is deleted: what it was doing can go on past an `await`. */
+  going(name: string): Run {
+    const run = this.store.need("run", name);
+    if (!isActive(run) || run.stopping) throw new CoreError("refused", "That run has ended.");
+    return run;
+  }
+
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
     const object = this.store.need(kind, name);
     if (expect !== undefined && object.revision > expect) {
@@ -110,7 +127,7 @@ export class Work {
 
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
-    store.need("agent", draft.agent ?? REMY_AGENT);
+    this.agent(draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
     if (draft.runner) store.need("runner", draft.runner);
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
@@ -126,7 +143,7 @@ export class Work {
   updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "runner" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
     const thread = this.current("thread", name, expect);
     const changed = cleared<Thread>(set);
-    if ("agent" in changed) this.store.need("agent", (changed.agent ??= REMY_AGENT));
+    if ("agent" in changed) this.agent((changed.agent ??= REMY_AGENT));
     if ("title" in changed) changed.title ||= "New thread";
     if (changed.project) this.store.need("project", changed.project);
     if (changed.runner) this.store.need("runner", changed.runner);
@@ -185,7 +202,7 @@ export class Work {
   startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, owed }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
-    const who = store.need("agent", agent ?? thread.agent);
+    const who = this.agent(agent ?? thread.agent);
     if (who.paused && !owed) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
     if (begun && who.ask_always && above?.agent !== who.id) throw new CoreError("refused", `${who.name} asks before each run. Start it in Remy.`);
@@ -392,8 +409,7 @@ export class Work {
   ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "mail" | "yes" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
     if ((request.kind === "question") !== Boolean(request.questions?.length)) throw new CoreError("invalid", "A question needs something to answer.");
-    const run = request.run ? store.need("run", request.run) : undefined;
-    if (run && (!isActive(run) || run.stopping)) throw new CoreError("refused", "That run has ended.");
+    const run = request.run ? this.going(request.run) : undefined;
     const asked = store.add("request", { id: id("req"), details: [], ...request, state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
     if (asked.thread) store.append(asked.thread, { type: "request", request: asked.id, state: "open" }, run?.id);
     if (run) this.moveRun(run.id, "needs_you", { reason: asked.title });
@@ -434,6 +450,11 @@ export class Work {
   /** Everything his yes before `run` is for, kept with the request. */
   private asksFor(run: Run, agent: Agent): string {
     return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
+  }
+
+  /** What a yes to starting `agent` counts for. */
+  reach(agent: Agent): string {
+    return JSON.stringify(REACH.map((key) => agent[key] ?? null));
   }
 
   private startDetails(run: Run, { instructions, tools, connections, read_only, glance }: Agent): Request["details"] {
@@ -592,7 +613,7 @@ export class Work {
   /** Work on an issue began, so it is in progress and someone has it. */
   private taken(name: string, agent: string): void {
     const issue = this.store.get("issue", name);
-    if (!issue || !(issue.state === "todo" || issue.state === "backlog" || (issue.state === "in_review" && !underReview(issue)))) return;
+    if (!issue || this.store.need("agent", agent).deleted || !(issue.state === "todo" || issue.state === "backlog" || (issue.state === "in_review" && !underReview(issue)))) return;
     this.updateIssue(name, { state: "in_progress", ...(issue.assignee ? {} : { assignee: { agent } }) });
   }
 
@@ -654,7 +675,7 @@ export class Work {
   }
 
   private checkAssignee(assignee?: Assignee | null): void {
-    if (assignee && assignee !== "me") this.store.need("agent", assignee.agent);
+    if (assignee && assignee !== "me") this.agent(assignee.agent);
   }
 
   private blockers(name: string, blockers: readonly string[]): string[] {
@@ -683,6 +704,7 @@ export class Work {
   }
 
   updateAgent(name: string, set: Cleared<AgentDraft & { paused: true }>, expect?: number): Agent {
+    this.agent(name);
     const agent = this.current("agent", name, expect);
     const changed = listed(cleared<Agent>(set), "tools", "connections");
     if (agent.kind === "remy" && Object.keys(changed).some((key) => key !== "instructions" && key !== "model" && key !== "effort")) {
@@ -693,6 +715,8 @@ export class Work {
     this.checkAgent(changed, name);
     if (changed.schedule) this.store.setFired(name, this.store.now);
     const now = this.store.set("agent", agent, changed);
+    // A question whether to run it was about the agent as it was.
+    if (now.paused || !now.ask_first || now.ask_always || this.reach(now) !== this.reach(agent)) for (const { id } of asksToRun(this.store, name)) this.withdraw(id);
     // What is going had his yes for the agent as it was.
     if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name && run.sent ? [run.id] : [])));
     return now;
@@ -701,18 +725,21 @@ export class Work {
   private checkAgent({ name, project, runner }: Partial<Agent>, self?: string): void {
     if (project) this.store.need("project", project);
     if (runner) this.store.need("runner", runner);
-    if (name && this.store.all("agent").some((agent) => agent.id !== self && agent.name.toLowerCase() === name.toLowerCase())) {
+    if (name && this.store.all("agent").some((agent) => agent.id !== self && !agent.deleted && agent.name.toLowerCase() === name.toLowerCase())) {
       throw new CoreError("invalid", "Choose a different name. That one is taken.");
     }
   }
 
   deleteAgent(name: string): void {
     const { store } = this;
-    if (store.need("agent", name).kind === "remy") throw new CoreError("refused", "Remy can't be deleted.");
-    if (store.list("run", { state: ACTIVE, agent: name, limit: 1 }).objects.length) throw new CoreError("refused", "Stop its work before deleting this bot.");
+    const agent = this.agent(name);
+    if (agent.kind === "remy") throw new CoreError("refused", "Remy can't be deleted.");
+    // Its finished runs too: what they started may still be going.
+    this.stopRuns(store.all("run", { agent: name }).map((run) => run.id));
+    // What it asks without a run, such as whether to run at all.
+    for (const request of store.all("request", { state: ["open"], agent: name })) this.withdraw(request.id);
     for (const issue of store.all("issue", { agent: name })) store.set("issue", issue, { assignee: undefined });
-    for (const thread of store.all("thread", { agent: name })) store.set("thread", thread, { agent: REMY_AGENT });
-    store.remove("agent", name);
+    store.set("agent", agent, { deleted: true, schedule: undefined, project: undefined });
   }
 
   /** A folder `runner` lists for the first time joins the project with its repository, or gets a project of its own. */

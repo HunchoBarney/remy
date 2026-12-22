@@ -7,7 +7,7 @@ import type { Question, Request } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
 import { agentOf, Face, useMinute } from "./bits"
 import { RequestMail } from "./request-mail"
-import { threadPlace, type Route } from "./route"
+import { type Route } from "./route"
 
 const field = "h-7 min-w-32 flex-1 rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
@@ -52,13 +52,13 @@ export function RequestCard({ request, route, inThread }: { request: Request; ro
   const agent = agentOf(work, request.agent)
   const thread = work.threads.find((t) => t.id === request.thread)
   const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
-  const open: ReactNode = !inThread && thread && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.go(threadPlace(thread))}>Open</Button>
+  const open: ReactNode = !inThread && thread && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.open(thread)}>Open</Button>
   return (
     <article aria-label={request.title} className="rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
       <div className="flex items-center gap-2 text-small text-muted-foreground">
         <Face agent={agent} size={18} />
         <span className="font-medium text-foreground">{agent?.name}</span>
-        {!inThread && thread && <button className="min-w-0 truncate rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.go(threadPlace(thread))}>{thread.title}</button>}
+        {!inThread && thread && <button className="min-w-0 truncate rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.open(thread)}>{thread.title}</button>}
         <span className="ml-auto shrink-0 tabular">{ago(request.at, now)}</span>
       </div>
       <p className="mt-1.5 text-body font-medium text-pretty">{request.title}</p>

@@ -117,7 +117,15 @@ export class WorkStore {
   /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
   failure = (command: Command) => this.failed.get(command)
 
-  run = async (command: Command): Promise<Answer | undefined> => {
+  /** A change to a bot carries what was on the screen when he pressed, so one made elsewhere while it waits its turn is seen. */
+  private seen(command: Command): Command {
+    if (command.type !== "agent.update") return command
+    const shown = this.read().agents.find((a) => a.id === command.agent)
+    return shown ? { ...command, was: { ...Object.fromEntries(Object.keys(command.patch).map((key) => [key, shown[key as keyof typeof shown]])), ...command.was } } : command
+  }
+
+  run = async (pressed: Command): Promise<Answer | undefined> => {
+    const command = this.seen(pressed)
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     this.pending.push(entry)
     this.base = undefined

@@ -58,9 +58,15 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
     const from = rig.mac.pageFrames.length, started = Date.now()
     await box.fill(text)
     await page.keyboard.press("Enter")
+    let pressed = Date.now()
     while (Date.now() - started < wait) {
       const frames = rig.mac.pageFrames.slice(from)
       const sent = frames.find(({ to, message }) => to === "mac" && message.type === "core.change" && message.command.text === text)?.message
+      // Enter does nothing until the app has heard who Remy is. The words stay in the box, so press it again.
+      if (!sent && Date.now() - pressed > 1_000 && await box.inputValue() === text) {
+        await box.press("Enter")
+        pressed = Date.now()
+      }
       const answer = sent && frames.find(({ to, message }) => to === "page" && message.id === sent.id)
       if (answer?.message.type === "error") return { text: answer.message.error, refused: true, ms: answer.at - started }
       const log = sent?.command.thread ?? answer?.message.made

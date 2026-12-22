@@ -26,7 +26,7 @@ export function onScreen(place: Place, work: Work, mail?: Omit<About, "kind">): 
   if (place.area === "mail" && mail) return { kind: "mail", ...mail }
   if (place.page === "chat" && place.id) { const t = work.threads.find((x) => x.id === place.id); return t && { kind: "thread", id: t.id, label: t.title } }
   if ((place.page === "issues" || place.page === "todos") && place.id) { const i = work.issues.find((x) => x.id === place.id); return i && { kind: "issue", id: i.id, label: i.title } }
-  if (place.area === "bots" && place.id) { const a = agentOf(work, place.id); return a && { kind: "agent", id: a.id, label: a.name } }
+  if (place.area === "bots" && place.id) { const a = work.agents.find((x) => x.id === place.id); return a && { kind: "agent", id: a.id, label: a.name } }
   return undefined
 }
 

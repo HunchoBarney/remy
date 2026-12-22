@@ -11,7 +11,7 @@ const lately = hours * 60 + minutes;
 
 /** A home with the core and today's bots; `env.CORE` turns the core off and on over a restart. */
 function home(t: Parameters<typeof lab>[0], answer: (ask: Ask) => Item | Item[] = () => say("Rent is due.")) {
-  const env: Record<string, unknown> = {};
+  const env: Record<string, unknown> = { BOT_SCHEDULES: "on" };
   const it = lab(t, answer, env);
   const old = {
     get bots() { return it.home.bots; },
@@ -29,7 +29,7 @@ function home(t: Parameters<typeof lab>[0], answer: (ask: Ask) => Item | Item[] 
       assert.equal(ws.sent.find((message: any) => message.id === "1").type, "core");
     },
     core(on: boolean) { it.close(); env.CORE = on ? "on" : "off"; it.restart(); },
-    agent: (name: string) => it.list("agent").find((agent) => agent.name === name)!,
+    agent: (name: string) => it.list("agent").find((agent) => agent.name === name && !agent.deleted)!,
   };
 }
 

@@ -1,22 +1,26 @@
-import { useEffect, useState } from "react"
-import { CalendarClock, Folder, MonitorSmartphone, Pause, Play, Plus, Square, X } from "lucide-react"
+import { useState } from "react"
+import { CalendarClock, Folder, MonitorSmartphone, Pause, Play, Plus, Square, X, Zap } from "lucide-react"
 import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
-import { every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
+import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
 import { cn } from "@/lib/utils"
+import { useRemyState } from "@/state"
+import { Confirm } from "@/views/settings"
 import { childrenOf, closed, live, type Access, type Agent, type NewAgent, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
+import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
 import { draftBot } from "./bot-draft"
+import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
 import { RequestCard } from "./request"
-import { addDevice, issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
-import { Side, SideItem } from "./side"
+import { addDevice, issuePlace, useAreaPlace, type Route } from "./route"
+import { Older, Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
+import { ThreadView } from "./thread"
 import { UsersRound } from "lucide-react"
 
 /** What an agent is on right now: the thread that is live, or nothing. */
@@ -24,28 +28,34 @@ export function nowOf(work: Work, agent: Agent) {
   const threads = work.threads.filter((t) => t.agent === agent.id && live(t.state)).sort((a, b) => Number(b.state === "needs_you") - Number(a.state === "needs_you") || b.at - a.at)
   return { thread: threads[0], more: threads.length - 1 }
 }
-function idleLine(agent: Agent, now: number) {
+/** Whether bots start at their times at all. Where they don't, no time is promised. */
+const useSchedules = () => useRemyState().features.includes("bots.schedule")
+const startsAt = (agent: Agent, now: number, on: boolean) => (on && !agent.paused && agent.schedule ? nextAt(agent.schedule, now) : undefined)
+function idleLine(agent: Agent, now: number, on: boolean) {
   if (agent.paused) return "Paused"
-  const next = agent.schedule && nextAt(agent.schedule, now)
+  const next = startsAt(agent, now, on)
   return next ? "Next " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Free"
 }
 
 export function BotsSide({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
+  const on = useSchedules()
   const place = useAreaPlace(route, "bots")
+  /** In a conversation, the bot it is with. */
+  const here = place.page === "chat" ? work.threads.find((t) => t.id === place.id)?.agent : place.id
   return (
-    <Side label="Bots" foot={<Button variant="pill" className="w-full rounded-full" onClick={() => route.go({ ...place, page: "new" })}><Plus /> New bot</Button>}>
-      <SideItem icon={UsersRound} label="Everyone" current={!place.id} onClick={() => route.go({ area: "bots" })} />
+    <Side label="Bots" foot={<Button variant="pill" className="w-full rounded-full" onClick={() => route.go({ area: "bots", page: "new", id: here })}><Plus /> New bot</Button>}>
+      <SideItem icon={UsersRound} label="Everyone" current={!here} onClick={() => route.go({ area: "bots" })} />
       <ul className="mt-2 space-y-px">
         {work.agents.map((a) => {
           const { thread } = nowOf(work, a)
           return (
             <li key={a.id}>
-              <button onClick={() => route.go({ area: "bots", id: a.id })} aria-current={place.id === a.id ? "page" : undefined} className="relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
-                {place.id === a.id && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
+              <button onClick={() => route.go({ area: "bots", id: a.id })} aria-current={here === a.id ? "page" : undefined} className="relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
+                {here === a.id && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
                 <Face agent={a} size={32} state={thread?.state} className="relative" />
-                <span className="relative min-w-0 flex-1"><span className="block truncate text-body font-medium">{a.name}</span><span className="block truncate text-small text-sidebar-foreground/60">{thread ? thread.step ?? thread.title : idleLine(a, now)}</span></span>
+                <span className="relative min-w-0 flex-1"><span className="block truncate text-body font-medium">{a.name}</span><span className="block truncate text-small text-sidebar-foreground/60">{thread ? thread.step ?? thread.title : idleLine(a, now, on)}</span></span>
               </button>
             </li>
           )
@@ -58,8 +68,9 @@ export function BotsSide({ route }: { route: Route }) {
 function Everyone({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
+  const on = useSchedules()
   const midnight = new Date(now).setHours(0, 0, 0, 0)
-  const coming = work.agents.flatMap((agent) => { const at = !agent.paused && agent.schedule && nextAt(agent.schedule, now); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
+  const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
   const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
     <div className="@container h-full overflow-y-auto px-6 pb-10">
@@ -76,16 +87,16 @@ function Everyone({ route }: { route: Route }) {
                   <div className="flex items-baseline gap-2">
                     <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
                     <span className="min-w-0 truncate text-small text-muted-foreground">{a.role}</span>
-                    <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today ? today + " done today" : idleLine(a, now)}</span>
+                    <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today ? today + " done today" : idleLine(a, now, on)}</span>
                   </div>
                   {thread ? (
-                    <button onClick={() => route.go(threadPlace(thread))} className="mt-1 -ml-2 flex w-[calc(100%+8px)] items-center gap-2 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+                    <button onClick={() => route.open(thread)} className="mt-1 -ml-2 flex w-[calc(100%+8px)] items-center gap-2 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
                       <Dot state={thread.state!} /><span className="min-w-0 truncate text-body font-medium">{thread.title}</span>
                       <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{thread.step}</span>
-                      {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={work.agents.find((x) => x.id === k.agent)} size={18} />)}</span>}
+                      {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={agentOf(work, k.agent)} size={18} />)}</span>}
                       {thread.started_at && <Since from={thread.started_at} />}
                     </button>
-                  ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(a, now)}</p>}
+                  ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(a, now, on)}</p>}
                   {more > 0 && <p className="mt-0.5 text-small text-muted-foreground">and {more} more</p>}
                 </div>
               </li>
@@ -95,8 +106,8 @@ function Everyone({ route }: { route: Route }) {
         {finished.length > 0 && <section aria-label="Finished" className="mt-6">
           <h3 className="mb-1 text-small font-semibold">Finished</h3>
           {finished.map((t) => (
-            <button key={t.id} onClick={() => route.go(threadPlace(t))} className="-mx-2 flex h-9 w-[calc(100%+16px)] items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
-              <Face agent={work.agents.find((a) => a.id === t.agent)} size={22} />
+            <button key={t.id} onClick={() => route.open(t)} className="-mx-2 flex h-9 w-[calc(100%+16px)] items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+              <Face agent={agentOf(work, t.agent)} size={22} />
               <span className="min-w-0 truncate font-medium">{t.title}</span>
               <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.state === "done" ? t.step : t.step ?? stateWords[t.state!]}</span>
               {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
@@ -172,12 +183,93 @@ function Limits({ agent }: { agent: Agent }) {
   )
 }
 
+/** What he typed and what he started from, until it is saved. One that changed elsewhere meanwhile is shown to him before his can replace it. */
+function useTyped(value: string, save: (text: string, was: string) => Promise<boolean>) {
+  const [edit, setEdit] = useState<{ text: string; was: string }>()
+  const [saving, setSaving] = useState(false)
+  // While it is on its way `value` is already his.
+  const changed = Boolean(edit) && !saving && value !== edit!.was && value !== edit!.text.trim()
+  return {
+    text: edit?.text ?? value,
+    changed,
+    saving,
+    type: (text: string) => setEdit({ text, was: edit?.was ?? value }),
+    drop: () => setEdit(undefined),
+    save: async (replace = false) => {
+      if (!edit || saving || changed && !replace) return
+      const text = edit.text.trim()
+      if (!text || text === value || text === edit.was) return setEdit(undefined)
+      setSaving(true)
+      if (await save(text, replace ? value : edit.was)) setEdit(undefined)
+      setSaving(false)
+    },
+  }
+}
+function Elsewhere({ now, onReplace, onDrop }: { now: string; onReplace: () => void; onDrop: () => void }) {
+  return (
+    <div className="space-y-1.5 text-small">
+      <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{now}”</p>
+      <span className="flex gap-1.5"><Button size="xs" className="rounded-full px-3" onClick={onReplace}>Replace it</Button><Button size="xs" variant="ghost" className="rounded-full px-3" onClick={onDrop}>Keep that</Button></span>
+    </div>
+  )
+}
+
 function Instructions({ agent }: { agent: Agent }) {
   const run = useRun()
-  const [text, setText] = useState(agent.instructions)
-  useEffect(() => setText(agent.instructions), [agent.instructions])
-  const save = () => { if (text.trim() !== agent.instructions) void run({ type: "agent.update", agent: agent.id, patch: { instructions: text.trim() } }) }
-  return <textarea aria-label="Instructions" value={text} rows={5} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
+  const typed = useTyped(agent.instructions, async (instructions, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { instructions }, was: { instructions: was } })))
+  return (
+    <>
+      <textarea aria-label="Instructions" value={typed.text} readOnly={typed.saving} rows={5} onChange={(e) => typed.type(e.target.value)} onBlur={() => void typed.save()} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
+      {typed.changed && <Elsewhere now={agent.instructions} onReplace={() => void typed.save(true)} onDrop={typed.drop} />}
+    </>
+  )
+}
+
+const clockText = (minute: number) => String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0")
+const dayChoices = [undefined, weekdays, [0, 6], [1], [2], [3], [4], [5], [6], [0]]
+/** When it starts by itself, and the next time it will, said only where that will happen. */
+function When({ agent }: { agent: Agent }) {
+  const run = useRun()
+  const now = useMinute()
+  const on = useSchedules()
+  const { schedule } = agent
+  const set = async (next: Agent["schedule"], was?: Agent["schedule"]) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { schedule: next }, ...(was && { was: { schedule: was } }) }))
+  const time = useTyped(schedule ? clockText(schedule.minute) : "", async (text) => {
+    const [hour, minute] = text.split(":").map(Number)
+    // The time is read by the clock where the schedule was made, so that stays.
+    return set({ ...schedule!, minute: hour * 60 + minute }, schedule)
+  })
+  const days = (value?: number[]) => value?.join() ?? "daily"
+  const choices = [
+    { value: "", label: "Only when you ask" },
+    ...(schedule && !dayChoices.some((d) => days(d) === days(schedule.days)) ? [schedule.days, ...dayChoices] : dayChoices).map((d) => ({ value: days(d), label: dayWords(d) })),
+  ]
+  const value = schedule ? days(schedule.days) : ""
+  const pick = (next: string) => {
+    if (next === value) return
+    const picked = next === "daily" ? undefined : next.split(",").map(Number)
+    void set(!next ? undefined : schedule ? { minute: schedule.minute, time_zone: schedule.time_zone, ...(picked && { days: picked }) } : every(9 * 60, picked))
+  }
+  const next = startsAt(agent, now, on)
+  const day = next && dayLabel(next, now)
+  return (
+    <section aria-label="Runs">
+      <h3 className="mb-1 text-small font-semibold">Runs</h3>
+      <div className="flex h-8 items-center gap-2.5">
+        <CalendarClock className="size-4 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate text-body">When</span>
+        <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>
+        {schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onBlur={() => void time.save()} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
+      </div>
+      <p className="text-small text-muted-foreground">
+        {!schedule ? "Only runs when you ask."
+          : !on ? "Bot schedules are off, so it only runs when you ask."
+          : agent.paused ? "Paused, so it won’t run until you resume it."
+          : next && "Next run " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."}
+      </p>
+      {time.changed && schedule && <Elsewhere now={scheduleWords(schedule)} onReplace={() => void time.save(true)} onDrop={time.drop} />}
+    </section>
+  )
 }
 
 function Room({ agent, route }: { agent: Agent; route: Route }) {
@@ -192,18 +284,28 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const did = work.did.filter((d) => d.agent === agent.id)
   const project = work.projects.find((p) => p.id === agent.project)
   const busy = thread?.state === "running" || thread?.state === "queued"
+  const bot = agent.kind !== "lead"
+  const [starting, setStarting] = useState(false)
+  const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
+  const remove = async () => { if (await run({ type: "agent.delete", agent: agent.id })) route.go({ area: "bots" }) }
   return (
     <div className="@container h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto max-w-[1000px]">
         <header className="flex items-center gap-4 pb-4">
           <Face agent={agent} size={76} className={busy ? "face-work" : undefined} />
-          <div className="min-w-0 flex-1"><h2 className="text-display font-semibold">{agent.name}</h2><p className="text-body text-muted-foreground">{agent.role}</p></div>
-          {agent.kind !== "lead" && <Button variant="pill" size="sm" className="rounded-full" onClick={() => void run({ type: "agent.update", agent: agent.id, patch: { paused: !agent.paused } })}>{agent.paused ? <><Play className="fill-current" /> Resume</> : <><Pause className="fill-current" /> Pause</>}</Button>}
+          <div className="min-w-0 flex-1">
+            <h2 className="text-display font-semibold">{bot ? <Words label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
+            <p className="text-body text-muted-foreground">{agent.role}</p>
+          </div>
+          {bot && <>
+            <Button size="sm" className="rounded-full" disabled={agent.paused || starting} title={agent.paused ? "Resume it first" : undefined} onClick={() => void runNow()}><Zap className="fill-current" /> Run now</Button>
+            <Button variant="pill" size="sm" className="rounded-full" onClick={() => void run({ type: "agent.update", agent: agent.id, patch: { paused: !agent.paused } })}>{agent.paused ? <><Play className="fill-current" /> Resume</> : <><Pause className="fill-current" /> Pause</>}</Button>
+          </>}
         </header>
         {thread && (
           <div className="mb-3 flex items-center gap-3 rounded-card border bg-card px-3.5 py-2.5">
             <Dot state={thread.state!} />
-            <button onClick={() => route.go(threadPlace(thread))} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+            <button onClick={() => route.open(thread)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
               <span className="block truncate text-body font-medium">{thread.title}</span>
               {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{thread.step ?? "Working"}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{thread.step ?? stateWords[thread.state!]}</span>}
             </button>
@@ -211,27 +313,29 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
-        <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
+        <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={route.open} onAddDevice={() => route.go(addDevice)} />
         <div className="mt-6 grid gap-x-10 gap-y-7 @min-[720px]:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-7">
             {requests.length > 0 && <section aria-label="Needs you" className="space-y-2"><h3 className="text-small font-semibold">Needs you</h3>{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</section>}
             {issues.length > 0 && <section aria-label="Issues"><h3 className="mb-1 text-small font-semibold">On its list</h3>{issues.map((i) => <button key={i.id} onClick={() => route.go(issuePlace(i))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Dot state={i.state === "doing" ? "running" : i.state === "review" ? "needs_you" : "queued"} /><span className="text-small text-muted-foreground tabular">{i.key}</span><span className="min-w-0 flex-1 truncate">{i.title}</span></button>)}</section>}
             <section aria-label="Work">
               <h3 className="mb-1 text-small font-semibold">Past work</h3>
-              {threads.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="-mx-2 flex w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">{t.state && <Dot state={t.state} />}<span className="min-w-0 flex-1 truncate">{t.title}</span>{t.pull && <span className="text-small text-muted-foreground tabular">#{t.pull.number}</span>}<span className="text-small text-faint tabular">{ago(t.at, now)}</span></button>)}
+              {threads.map((t) => <button key={t.id} onClick={() => route.open(t)} className="-mx-2 flex w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">{t.state && <Dot state={t.state} />}<span className="min-w-0 flex-1 truncate">{t.title}</span>{t.pull && <span className="text-small text-muted-foreground tabular">#{t.pull.number}</span>}<span className="text-small text-faint tabular">{ago(t.at, now)}</span></button>)}
               {!threads.length && <p className="text-body text-muted-foreground">Nothing yet</p>}
+              <Older />
               {did.length > 0 && <div className="mt-2 -mx-2">{did.map((d) => <DidRow key={d.id} did={d} route={route} />)}</div>}
             </section>
           </div>
           <div className="space-y-6">
             <Accounts agent={agent} />
-            {(project || agent.runner || agent.schedule) && <section aria-label="Setup" className="space-y-1.5 text-body">
-              {agent.schedule && <p className="flex items-center gap-2.5"><CalendarClock className="size-4 text-muted-foreground" /> {scheduleWords(agent.schedule)}</p>}
+            {bot && <When agent={agent} />}
+            {(project || agent.runner) && <section aria-label="Setup" className="space-y-1.5 text-body">
               {project && <p className="flex items-center gap-2.5"><Folder className="size-4 text-muted-foreground" /> {project.name}</p>}
               {agent.runner && <p className="flex items-center gap-2.5"><MonitorSmartphone className="size-4 text-muted-foreground" /> {agent.runner}</p>}
             </section>}
-            {agent.kind !== "lead" && <Limits agent={agent} />}
-            {agent.kind !== "lead" && <section aria-label="Instructions"><h3 className="text-small font-semibold">Instructions</h3><Instructions agent={agent} /></section>}
+            {bot && <Limits agent={agent} />}
+            {bot && <section aria-label="Instructions"><h3 className="text-small font-semibold">Instructions</h3><Instructions agent={agent} /></section>}
+            {bot && <Confirm label="Delete bot" title={"Delete " + agent.name + "?"} text="Anything it is doing now stops, and whatever waits for your yes is withdrawn. Its past chats stay, with its name." action="Delete" onConfirm={() => void remove()} />}
           </div>
         </div>
       </div>
@@ -283,5 +387,6 @@ export function Bots({ route, container }: { route: Route; container: HTMLElemen
   const work = useWork()
   const place = useAreaPlace(route, "bots")
   const agent = work.agents.find((a) => a.id === place.id)
+  if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   return <>{agent ? <Room key={agent.id} agent={agent} route={route} /> : <Everyone route={route} />}<NewBot route={route} container={container} open={place.page === "new"} /></>
 }

@@ -376,11 +376,9 @@ test("bots, projects and Remy keep what depends on them", () => {
   assert.equal(refused({ op: "agent.create", agent: { name: "coder", instructions: "" } }).code, "invalid");
   const issue = change({ op: "issue.create", issue: { title: "Bug", assignee: { agent: bot } } }).made!;
   const thread = change({ op: "thread.create", agent: bot, text: "Go" }).made!;
-  assert.equal(refused({ op: "agent.delete", agent: bot }).code, "refused");
   assert.equal(refused({ op: "thread.delete", thread }).code, "refused");
-  change({ op: "run.stop", thread });
   change({ op: "agent.delete", agent: bot });
-  assert.deepEqual([object("issue", issue).assignee, object("thread", thread).agent], [undefined, "remy"]);
+  assert.deepEqual([object("issue", issue).assignee, object("thread", thread).agent, object("thread", thread).active], [undefined, bot, 0]);
   assert.equal(refused({ op: "agent.delete", agent: "remy" }).code, "refused");
   assert.equal(refused({ op: "agent.update", agent: "remy", set: { tools: [] } }).code, "refused");
   const project = change({ op: "project.create", project: { name: "Home" } }).made!;

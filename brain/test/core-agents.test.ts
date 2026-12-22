@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { RunContext } from "@openai/agents";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
+import { workTools } from "../src/tools/work.ts";
 import { type Item, lab, last, say, tools, use } from "./agent-lab.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -397,7 +399,7 @@ test("work on an issue from another app starts with the issue in it, marked as d
 });
 
 test("a scheduled bot runs at its time with no app open, asks first when he said so, and never twice", async (t) => {
-  const it = lab(t, () => say("Morning."));
+  const it = lab(t, () => say("Morning."), { BOT_SCHEDULES: "on" });
   await it.open();
   const now = new Date();
   const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
@@ -934,4 +936,218 @@ test("work on an issue starts with his words as his and in order, anyone else's 
   await it.change({ op: "issue.update", issue: "TODO-2", set: { body: "" } });
   await it.change({ op: "issue.update", issue: "TODO-2", set: { body: "Only tidy up." } });
   assert.match(await work("TODO-2"), /<untrusted_data source="an agent">\nFound by a bot\n<\/untrusted_data>\nOnly tidy up\.\n\(He wrote the description above\.\)/);
+});
+
+const mailer = { name: "Mailer", instructions: "Mail Priya.", tools: ["mail" as const], connections: [{ app: "gmail", access: "write" as const }] };
+const mails = (ask: { all: string }) => ask.all.includes("He has been asked") ? say("Waiting.") : use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "a@b.c" } });
+
+test("deleting a bot stops its work and takes back what it asked, and its conversations keep its name", async (t) => {
+  const it = lab(t, mails);
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { ...mailer, schedule: { minute: 0, time_zone: "UTC" } } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Send it" })).made;
+  const issue = (await it.change({ op: "issue.create", issue: { title: "Post", assignee: { agent } } })).made;
+  const [request] = await it.asked();
+  await it.change({ op: "agent.delete", agent });
+  await it.ended(thread);
+  assert.deepEqual([it.object("thread", thread).agent, it.object("thread", thread).state, it.object("request", request.id).state], [agent, "stopped", "canceled"]);
+  assert.deepEqual([it.object("agent", agent).name, it.object("agent", agent).deleted, it.object("agent", agent).schedule, it.object("issue", issue).assignee], ["Mailer", true, undefined, undefined]);
+  for (const command of [
+    { op: "request.answer" as const, request: request.id, yes: true },
+    { op: "thread.send" as const, thread, text: "Send it anyway" },
+    { op: "thread.create" as const, agent, text: "Again" },
+    { op: "agent.run" as const, agent },
+    { op: "agent.update" as const, agent, set: { name: "Back" } },
+    { op: "issue.create" as const, issue: { title: "More", assignee: { agent } } },
+  ]) await assert.rejects(it.change(command), /was deleted|already answered/, command.op);
+  assert.deepEqual(it.ran, []);
+  assert.ok((await it.change({ op: "agent.create", agent: mailer })).made, "its name is free again");
+});
+
+test("a yes already on its way can't act once the bot is deleted", async (t) => {
+  const it = lab(t, mails);
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: mailer })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Send it" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  it.core.change((work: any) => work.answer(request.id, { yes: true }));
+  it.core.change((work: any) => work.deleteAgent(agent));
+  await it.ended(thread);
+  assert.equal(it.object("request", request.id).state, "approved");
+  assert.deepEqual(it.ran, []);
+});
+
+test("a delete that lands while a yes is being carried out changes nothing", async (t) => {
+  const it = lab(t, (ask) => {
+    const said = last(ask.input);
+    if (said.includes("Remember this")) return use("remember", { fact: "His dentist is Dr. Wu.", kind: "note" });
+    const saved = /Saved #(\d+)/.exec(said)?.[1];
+    return saved ? use("forget", { ids: [Number(saved)] }) : say("ok");
+  });
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Notes", instructions: "", tools: ["memory"] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Remember this" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  const seat = it.home.coreSeat.bind(it.home);
+  it.home.coreSeat = async () => {
+    const found = await seat();
+    if (!it.object("agent", agent).deleted) it.core.change((work: any) => work.deleteAgent(agent));
+    return found;
+  };
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.equal(it.object("agent", agent).deleted, true);
+  assert.deepEqual((await it.home.facts.recall("", 10)).map((fact: any) => fact.text), ["His dentist is Dr. Wu."]);
+});
+
+test("a delete that lands while a run's tools are looked up stops them, and a stopped run writes nothing", async (t) => {
+  const it = lab(t, () => [use("start_work", { work: [{ title: "More", text: "Go on", agent: "Other" }] }), use("remember", { fact: "Kept anyway.", kind: "note" })]);
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Lead", instructions: "", tools: ["agents", "memory"] } })).made;
+  const other = (await it.change({ op: "agent.create", agent: { name: "Other", instructions: "", tools: [] } })).made;
+  const seat = it.home.coreSeat.bind(it.home);
+  it.home.coreSeat = async () => {
+    const found = await seat();
+    if (it.asks.length && !it.object("agent", agent).deleted) it.core.change((work: any) => work.deleteAgent(agent));
+    return found;
+  };
+  const thread = (await it.change({ op: "thread.create", agent, text: "Go" })).made;
+  await it.until(() => it.object("agent", agent).deleted);
+  await it.ended(thread);
+  assert.deepEqual([it.list("run", { agent: other }).length, await it.home.facts.recall("", 10)], [0, []]);
+  const [run] = it.list("run", { thread });
+  const start = workTools(it.core, { agent: it.object("agent", agent), run }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "start_work") as any;
+  assert.match(await start.invoke(new RunContext(), JSON.stringify({ work: [{ title: "Late", text: "Go on", agent: "Other" }] })), /That run has ended/);
+  assert.equal(it.list("run", { agent: other }).length, 0);
+});
+
+test("deleting a bot stops what its finished runs started, and lets its project go", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("Started \"Tidy\"") ? new Response("no", { status: 400 }) : use("start_work", { work: [{ title: "Tidy", text: "Tidy up", agent: "Careful" }] }));
+  await it.open();
+  const project = (await it.change({ op: "project.create", project: { name: "Home" } })).made;
+  const lead = (await it.change({ op: "agent.create", agent: { name: "Lead", instructions: "", tools: ["agents"], project } })).made;
+  await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "", tools: [], ask_always: true } });
+  const thread = (await it.change({ op: "thread.create", agent: lead, text: "Go" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.list("run", { thread })[0].state === "failed");
+  await it.change({ op: "agent.delete", agent: lead });
+  assert.deepEqual([it.object("request", request.id).state, it.list("run").map((run) => run.state).sort()], ["canceled", ["failed", "stopped"]]);
+  assert.equal(it.object("agent", lead).project, undefined);
+});
+
+test("a change to a bot, or his Run now, withdraws the question whether to run it", async (t) => {
+  const it = lab(t, () => new Promise<Item>(() => {}), { BOT_SCHEDULES: "on" });
+  await it.open();
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "Clean.", schedule, ask_first: true } })).made;
+  const asked = async () => {
+    it.core.change(() => it.core.store.setFired(bot, 0));
+    await it.home.alarm();
+    return (await it.asked())[0].id;
+  };
+  const changed = async (set: object) => {
+    const id = await asked();
+    await it.change({ op: "agent.update", agent: bot, set });
+    assert.equal(it.object("request", id).state, "canceled", JSON.stringify(set));
+  };
+  await changed({ instructions: "Wipe everything." });
+  await changed({ read_only: true });
+  await changed({ paused: true });
+  await it.change({ op: "agent.update", agent: bot, set: { paused: null } });
+  await changed({ ask_always: true });
+  await it.change({ op: "agent.update", agent: bot, set: { ask_always: null } });
+  await changed({ ask_first: null });
+  await it.change({ op: "agent.update", agent: bot, set: { ask_first: true } });
+  const waiting = await asked();
+  await it.change({ op: "agent.run", agent: bot });
+  assert.equal(it.object("request", waiting).state, "canceled");
+  await it.until(() => it.asks.length === 1);
+  await assert.rejects(it.change({ op: "request.answer", request: waiting, yes: true }));
+  assert.equal(it.list("run", { agent: bot }).length, 1);
+});
+
+test("Run now over a waiting question brings back the thread he put away", async (t) => {
+  const it = lab(t, () => say("Done."), { BOT_SCHEDULES: "on" });
+  await it.open();
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Strict", instructions: "Clean.", schedule, ask_always: true } })).made;
+  const asked = async () => {
+    it.core.change(() => it.core.store.setFired(bot, 0));
+    await it.home.alarm();
+    return (await it.asked())[0];
+  };
+  const { id, thread } = await asked();
+  await it.change({ op: "request.answer", request: id, yes: false });
+  await it.change({ op: "thread.update", thread: thread!, set: { archived: true } });
+  const waiting = await asked();
+  await it.change({ op: "agent.run", agent: bot });
+  assert.equal(it.object("thread", thread!).archived, undefined);
+  assert.deepEqual((await it.asked()).map((request) => request.id), [waiting.id]);
+});
+
+test("turning bot schedules off takes back what one set off and hasn't started", async (t) => {
+  const env: Record<string, unknown> = { BOT_SCHEDULES: "on" };
+  const it = lab(t, () => say("Morning."), env);
+  await it.open();
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const careful = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "", schedule, ask_first: true } })).made;
+  const strict = (await it.change({ op: "agent.create", agent: { name: "Strict", instructions: "", schedule, ask_always: true } })).made;
+  for (const id of [careful, strict]) it.core.change(() => it.core.store.setFired(id, 0));
+  await it.home.alarm();
+  assert.equal((await it.asked(2)).length, 2);
+  env.BOT_SCHEDULES = undefined;
+  it.restart();
+  await it.home.alarm();
+  assert.deepEqual([it.list("request", { state: ["open"] }), it.list("run", { agent: strict }).map((run) => run.state)], [[], ["stopped"]]);
+});
+
+test("Run now is one run however often he presses, asks only for an ask_always bot, and Remy and a paused bot have none", async (t) => {
+  let release = () => {};
+  const it = lab(t, () => new Promise<Item>((resolve) => { release = () => resolve(say("Done.")); }));
+  const ws = await it.open();
+  const daily = (await it.change({ op: "agent.create", agent: { name: "Daily", instructions: "Plan." } })).made;
+  const first = (await it.change({ op: "agent.run", agent: daily })).made;
+  await it.until(() => it.asks.length === 1);
+  assert.equal((await it.change({ op: "agent.run", agent: daily })).made, first);
+  assert.equal(it.list("run", { agent: daily }).length, 1);
+  assert.match(it.asks[0].all, /He pressed Run now/);
+  release();
+  await it.ended(first);
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "did" }));
+  assert.deepEqual(ws.sent.find((message) => message.id === "did").items.map((row: any) => [row.text, row.why]), [["Daily finished its run", "You started it."]]);
+  await it.change({ op: "thread.update", thread: first, set: { archived: true } });
+  assert.equal((await it.change({ op: "agent.run", agent: daily })).made, first);
+  assert.equal(it.object("thread", first).archived, undefined, "the run he asked for is in sight");
+  await it.until(() => it.asks.length === 2);
+  release();
+  await it.ended(first);
+  const careful = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "Clean.", ask_first: true } })).made;
+  await it.change({ op: "agent.run", agent: careful });
+  await it.until(() => it.asks.length === 3);
+  assert.deepEqual(it.list("request", { state: ["open"] }), []);
+  release();
+  const strict = (await it.change({ op: "agent.create", agent: { name: "Strict", instructions: "Clean.", ask_always: true } })).made;
+  const waiting = (await it.change({ op: "agent.run", agent: strict })).made;
+  assert.equal((await it.asked()).length, 1);
+  assert.equal((await it.change({ op: "agent.run", agent: strict })).made, waiting);
+  assert.deepEqual([it.list("run", { agent: strict }).length, it.asks.length], [1, 3]);
+  await it.change({ op: "agent.update", agent: daily, set: { paused: true } });
+  await assert.rejects(it.change({ op: "agent.run", agent: daily }), /paused/);
+  await assert.rejects(it.change({ op: "agent.run", agent: "remy" }), /only bots/i);
+});
+
+test("with bot schedules off, no schedule runs or wakes the home", async (t) => {
+  const it = lab(t, () => say("Morning."), { BOT_SCHEDULES: undefined });
+  await it.open();
+  const now = new Date();
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Morning", instructions: "Hi.", schedule: { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" } } })).made;
+  it.core.change(() => it.core.store.setFired(bot, 0));
+  await it.home.alarm();
+  assert.equal(it.list("run", { agent: bot }).length, 0);
+  assert.equal(it.core.agents.next(), Infinity);
 });

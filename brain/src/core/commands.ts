@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
+import { runNow } from "./agents.ts";
 import { CoreError } from "./store.ts";
 import { MAX_FOLDERS, MAX_WORDS, type Work } from "./work.ts";
 
@@ -99,6 +100,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("agent.create"), agent }),
   z.strictObject({ op: z.literal("agent.update"), agent: id, expect, set: patch(agent.extend({ paused: on })) }),
   z.strictObject({ op: z.literal("agent.delete"), agent: id }),
+  z.strictObject({ op: z.literal("agent.run"), agent: id }),
   z.strictObject({ op: z.literal("project.create"), project }),
   z.strictObject({ op: z.literal("project.update"), project: id, expect, set: patch(project.extend({ archived: on })) }),
   z.strictObject({ op: z.literal("project.delete"), project: id }),
@@ -177,6 +179,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "agent.create": return { made: work.createAgent(command.agent).id };
     case "agent.update": return { made: work.updateAgent(command.agent, command.set, command.expect).id };
     case "agent.delete": work.deleteAgent(command.agent); return {};
+    case "agent.run": return { made: runNow(work, command.agent) };
     case "project.create": return { made: work.createProject(command.project).id };
     case "project.update": return { made: work.updateProject(command.project, command.set, command.expect).id };
     case "project.delete": work.deleteProject(command.project); return {};
