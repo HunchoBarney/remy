@@ -12,7 +12,7 @@ import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
 import { fileIcon } from "./file-icon"
-import { Recipients } from "./recipients"
+import { Recipients, type Settles } from "./recipients"
 import { useDesk, useMail } from "./use-mail"
 
 const AUTOSAVE = 1_500
@@ -60,6 +60,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const area = useRef<HTMLTextAreaElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  const to = useRef<Settles>(null)
+  const cc = useRef<Settles>(null)
+  const bcc = useRef<Settles>(null)
   const [over, setOver] = useState(false)
   const takes = composer.kind !== "forward" && !composer.kept
   const from = accounts.find((account) => account.key === composer.account)
@@ -108,7 +111,11 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     void desk.saveDraft(composeOf(now))
   }, [desk, key])
 
-  const send = () => { if (able) desk.submit(key) }
+  const send = () => {
+    if (![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
+    const now = desk.snapshot().composers[key]
+    if (now && online && ready(now)) desk.submit(key)
+  }
   const pickMailbox = (account: string) => {
     if (composer.draft) void desk.discardDraft(composer.account, composer.draft)
     edit({ account, draft: undefined })
@@ -129,12 +136,12 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false) }}
       onDrop={(e) => { if (!takes || !carriesFiles(e.dataTransfer)) return; e.preventDefault(); setOver(false); desk.attach(key, [...e.dataTransfer.files]) }}
       className={cn("flex flex-col", over && (card ? "rounded-xl shadow-[0_0_0_2px_var(--ring)]" : "ring-2 ring-ring"), !card && "rounded-2xl border bg-background/80 px-4 pt-2 pb-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-16px_rgb(0_0_0/0.18)] dark:bg-card/80")}>
-      <Recipients label="To" value={composer.to} onChange={(to) => edit({ to })} autoFocus={!composer.to.length}>
+      <Recipients ref={to} label="To" value={composer.to} onChange={(to) => edit({ to })} autoFocus={!composer.to.length}>
         {!copies && <button type="button" className="h-6 shrink-0 rounded px-1 text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => setCopies(true)}>Cc Bcc</button>}
         {!card && <Button size="icon-xs" variant="ghost" aria-label="Close reply" className="-mr-1.5 rounded-full text-muted-foreground" onClick={onClose}><X /></Button>}
       </Recipients>
-      {copies && <Recipients label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} />}
-      {copies && <Recipients label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} />}
+      {copies && <Recipients ref={cc} label="Cc" value={composer.cc} onChange={(cc) => edit({ cc })} />}
+      {copies && <Recipients ref={bcc} label="Bcc" value={composer.bcc} onChange={(bcc) => edit({ bcc })} />}
       {!reply && (
         <>
           {accounts.length > 1 && (

@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from "react"
+import { useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react"
 import { X } from "lucide-react"
 import { PersonAvatar } from "@/components/person"
 import { useDirectory } from "@/components/contact-search"
@@ -7,8 +7,11 @@ import { type Known, matchPeople, mailPeople } from "@/lib/mail-people"
 import { cn } from "@/lib/utils"
 import { useDesk, useMail } from "./use-mail"
 
+/** Takes in what is still being typed. False when it isn't an address: he is put back on it. */
+export interface Settles { settle(): boolean }
+
 /** One line of addresses, completed from his contacts and from who he's written with. */
-export function Recipients({ label, value, onChange, autoFocus, children }: { label: string; value: string[]; onChange: (value: string[]) => void; autoFocus?: boolean; children?: ReactNode }) {
+export function Recipients({ ref, label, value, onChange, autoFocus, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[]) => void; autoFocus?: boolean; children?: ReactNode }) {
   const desk = useDesk()
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
@@ -26,7 +29,8 @@ export function Recipients({ label, value, onChange, autoFocus, children }: { la
     setAt(0)
   }
   const take = (person: Known) => add([person.email])
-  const commit = () => { const { found, rest } = readAddresses(text); if (found.length) add(found, rest) }
+  const commit = () => { const { found, rest } = readAddresses(text); if (found.length) add(found, rest); return !rest }
+  useImperativeHandle(ref, () => ({ settle: () => { const all = commit(); if (!all) field.current?.focus(); return all } }))
   return (
     <div className="relative flex min-h-8 items-start gap-2 py-1" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); field.current?.focus() } }}>
       <label htmlFor={id} className="w-8 shrink-0 pt-[3px] text-small text-muted-foreground">{label}</label>

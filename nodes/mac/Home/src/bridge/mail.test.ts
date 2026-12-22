@@ -227,6 +227,23 @@ describe("changes", () => {
     expect(t.ids()).toEqual(["b"])
   })
 
+  it("changes more conversations than the brain takes at once, and loses only the part Gmail refused", async () => {
+    const t = setup(["work"])
+    await t.open(Array.from({ length: 230 }, (_, i) => row("r" + i, i)))
+    const done = t.desk.change(t.desk.snapshot().list.rows, "archive")
+    expect(t.ids()).toEqual([])
+    const sizes: number[] = []
+    for (let i = 0; i < 3; i++) {
+      await flush()
+      const { id, threads } = t.last("mail.change")
+      sizes.push(threads.length)
+      t.say(i === 1 ? { type: "error", id, error: "Busy" } : { type: "mail.changed", id, done: threads, failed: [] })
+    }
+    expect((await done).failed).toHaveLength(100)
+    expect(sizes).toEqual([100, 100, 30])
+    expect([t.ids().length, t.ids()[0], t.ids().at(-1)]).toEqual([100, "r100", "r199"])
+  })
+
   it("undoes in order, waiting for the change it undoes, and brings the conversation back where it was", async () => {
     const t = setup(["work"])
     await t.open([row("a", 1), row("b", 2), row("c", 3)])
@@ -710,6 +727,19 @@ describe("leaving", () => {
     t.desk.refresh()
     t.page(t.last("mail.list").id, "work", [row("w", 1)], 0)
     expect(t.ids()).toEqual(["h"])
+  })
+
+  it("can't bring a discarded message back once he has signed out", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    const key = "k1"
+    t.desk.composer(key, { key, kind: "new", account: "work", to: ["ana@example.com"], cc: [], bcc: [], subject: "", text: "Private", card: true })
+    t.desk.discard(key)
+    const { onClick } = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    t.desk.clear()
+    expect(toast.dismiss).toHaveBeenCalledWith("mail-draft-" + key)
+    onClick()
+    expect(t.desk.snapshot().composers).toEqual({})
   })
 
   it("forgets everything at sign-out and ignores answers that were still coming", async () => {

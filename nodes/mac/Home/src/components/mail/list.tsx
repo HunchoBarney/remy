@@ -318,10 +318,10 @@ export function ConversationList({ onLabel }: { onLabel: () => void }) {
               <Row key={line.key} row={line.row} top={line.top} now={now} accounts={known} view={list.view.label} both={both} desk={desk} current={open !== undefined && mailKey(open) === line.key} cursor={cursor === line.key} selected={selected.has(line.key)} picking={selected.size > 0} />
             ) : <h3 key={line.key} className="absolute inset-x-0 px-5.5 pt-2.5 text-meta font-medium text-muted-foreground" style={{ top: line.top, height: line.height }}>{line.heading}</h3>)}
           </div>
-        ) : <Blank list={list} />}
-        {lines.length > 0 && (list.loadingMore ? <div role="status" aria-label="Loading more" className="grid h-12 place-items-center text-muted-foreground"><Spinner /></div>
+        ) : !list.loadingMore && <Blank list={list} />}
+        {list.loadingMore ? <div role="status" aria-label="Loading more" className="grid h-12 place-items-center text-muted-foreground"><Spinner /></div>
           : held && list.more ? <div className="grid h-12 place-items-center"><Button size="xs" variant="ghost" className="rounded-full" onClick={() => { pages.current.count = 0; desk.more() }}>Older</Button></div>
-          : !list.more && !list.loading && <p className="pt-4 text-center text-meta text-muted-foreground tabular">{list.rows.length === 1 ? "1 conversation" : list.rows.length.toLocaleString() + " conversations"}</p>)}
+          : lines.length > 0 && !list.more && !list.loading && <p className="pt-4 text-center text-meta text-muted-foreground tabular">{list.rows.length === 1 ? "1 conversation" : list.rows.length.toLocaleString() + " conversations"}</p>}
       </div>
     </section>
   )
