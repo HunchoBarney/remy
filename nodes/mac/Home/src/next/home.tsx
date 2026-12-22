@@ -130,7 +130,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
         )) : null} /></div>
       {wide && <aside aria-label="Coming up and Remy’s work" className="flex min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-4 pb-6">
         <Fresh parts={["suggestions"]}><ComingUp /></Fresh>
-        <section aria-label="What Remy did">
+        <section aria-label="What Remy did" className="pl-1">
           <h3 className="mb-1 flex items-center justify-between pl-2 text-small font-semibold">What Remy did <Button size="xs" variant="ghost" className="font-normal text-muted-foreground" onClick={() => route.go({ area: "home", page: "did" })}>All <ArrowRight /></Button></h3>
           {work.did.slice(0, 8).map((d) => <DidRow key={d.id} did={d} route={route} />)}
           {!work.did.length && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}
