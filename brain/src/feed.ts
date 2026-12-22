@@ -1119,7 +1119,7 @@ export class Feed {
   /** The email behind a row of Home's mail list, which keeps what he marked done or snoozed; for reading only. */
   listed(id: string): Kept | undefined {
     const [app, key] = id.split(":");
-    const found = recentItem(this.sql, id);
+    const found = recentItem(this.sql, id, this.now());
     if (found || app !== "gmail") return found;
     const read = this.scannedMail(key);
     if (read?.name === feedKey("gmail", key) && this.hidden(id)) return undefined;

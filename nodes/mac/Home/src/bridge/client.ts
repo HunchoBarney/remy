@@ -16,9 +16,10 @@ export const DRAFT_BATCH = 10
 const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
 const FEED_CHECK_PREFIX = "feed-check-"
+const MAIL_SEARCH_PREFIX = "mail-search-"
 const MAIL_APPS = new Set(["gmail", "outlook"])
 /** Messages that carry mail, which a mailbox that was lost can no longer show. */
-const LOST_MAIL = new Set<Inbound["type"]>(["feed", "feed.detail", "suggestion", "suggestions"])
+const LOST_MAIL = new Set<Inbound["type"]>(["feed", "feed.detail", "feed.found", "suggestion", "suggestions"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -46,6 +47,10 @@ export interface RemyState {
   mail: MailRow[] | null
   /** His inbox holds more than `mail` lists. */
   mailMore: boolean
+  /** What searching Gmail for `query` found: rows in the order to show, or null until it answers. */
+  mailSearch: { query: string; rows: MailRow[] | null; failed?: true } | null
+  /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
+  foundMail: MailRow[]
   bots?: BotSnapshot
   waitingOn?: WaitingOn[]
   updates: string[]
@@ -126,6 +131,8 @@ const initial: RemyState = {
   feed: [],
   mail: null,
   mailMore: false,
+  mailSearch: null,
+  foundMail: [],
   updates: [],
   unavailableFeedDetails: {},
   partial: [],
@@ -445,7 +452,7 @@ export class RemyClient {
     this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
-    this.cancelReads("load-memory", "memory-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
+    this.cancelReads("load-memory", "memory-search", "mail-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
       if (confirmation) this.retiredConfirms.add(id)
@@ -463,7 +470,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, mailMore: false, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -534,10 +541,30 @@ export class RemyClient {
     this.send({ type: "suggestions.get", id: "suggestions-load-" + nextId(), shape: 2 }, "load-suggestions")
   }
 
-  loadFeedDetail(itemId: string) {
+  /** Searches every connected Gmail; an empty query ends the search. */
+  searchMail(query: string) {
+    const q = query.trim()
+    this.cancelReads("mail-search")
+    const { connection, features, apps } = this.state
+    if (!q || connection !== "online" || !features.includes("feed.find") || !apps.some((app) => app.slug === "gmail" && app.status === "connected")) {
+      if (this.state.mailSearch) this.set({ mailSearch: null })
+      return
+    }
+    this.set({ mailSearch: { query: q, rows: null } })
+    this.send({ type: "feed.find", id: MAIL_SEARCH_PREFIX + nextId(), query: q }, "mail-search")
+  }
+
+  /** Keeps a search result, so its card opens and stays open while the search changes. */
+  keepFound(row: MailRow) {
+    this.set({ foundMail: [row, ...this.state.foundMail.filter(({ id }) => id !== row.id)].slice(0, 20) })
+  }
+
+  /** `again`: read it once more, for a draft just written into it. */
+  loadFeedDetail(itemId: string, again = false) {
     const target = feedDetailTarget(itemId)
-    const item = this.state.feed.find((item) => item.id === itemId) ?? this.state.mail?.find((item) => item.id === itemId)
-    if (!item || item.thread || this.state.unavailableFeedDetails[itemId] || [...this.pending.values()].includes(target)) return
+    const { feed, mail, foundMail } = this.state
+    const item = [feed, mail ?? [], foundMail].flat().find((item) => item.id === itemId)
+    if (!item || (item.thread && !again) || this.state.unavailableFeedDetails[itemId] || [...this.pending.values()].includes(target)) return
     const id = FEED_DETAIL_PREFIX + nextId()
     if (item.app === "gmail") this.feedDetailPreviews.set(id, item)
     this.send({ type: "feed.detail", id, item: itemId }, target)
@@ -795,6 +822,7 @@ export class RemyClient {
     const s = this.state
     const feed = s.feed.filter(item => !belongsTo(item, removal))
     const mail = s.mail && s.mail.filter(item => !belongsTo(item, removal))
+    const foundMail = s.foundMail.filter(item => !belongsTo(item, removal))
     const suggestions = s.suggestions.filter(item => !belongsTo(item, removal)).map(item => cleanBrief(item, this.removed, slug))
     const ids = new Set(s.feed.filter(item => belongsTo(item, removal)).map(item => item.id))
     for (const [id, item] of this.feedDetailPreviews) {
@@ -825,7 +853,7 @@ export class RemyClient {
     const calendars = [mac, this.calParts.brain]
     const lists = [local, this.taskParts.brain]
     this.set({
-      feed, mail, suggestions,
+      feed, mail, foundMail, mailSearch: null, suggestions,
       checks: s.checks.filter(c => c.key ? c.key !== key : c.slug !== slug),
       partial: s.partial.filter(p => p !== slug),
       reading: s.reading.filter(p => p !== slug),
@@ -947,7 +975,8 @@ export class RemyClient {
     const suggestions = s.suggestions.filter(shown).map(item => cleanBrief(item, this.lost))
     this.set({
       ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
-      feed, mail, suggestions,
+      feed, mail, foundMail: s.foundMail.filter(shown), suggestions,
+      ...(s.mailSearch?.rows ? { mailSearch: { ...s.mailSearch, rows: s.mailSearch.rows.filter(shown) } } : {}),
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
       taught: s.taught.filter(({ box }) => visible(box)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
@@ -1168,6 +1197,7 @@ export class RemyClient {
 
   private fail(target: string, error: string) {
     const s = this.state
+    if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -1813,7 +1843,11 @@ export class RemyClient {
         if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
         this.pending.delete(message.id)
         this.feedDetailPreviews.delete(message.id)
-        return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)), mail: s.mail && s.mail.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
+        return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)), mail: s.mail && s.mail.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)), foundMail: s.foundMail.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
+      case "feed.found":
+        if (this.pending.get(message.id) !== "mail-search" || !s.mailSearch) return
+        this.pending.delete(message.id)
+        return this.set({ mailSearch: { query: s.mailSearch.query, rows: message.items.filter((row) => this.contacts.mailVisible(row.id)), ...(message.failed ? { failed: true } : {}) } })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
@@ -2063,6 +2097,7 @@ export class RemyClient {
         }
         if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
+        if (message.id?.startsWith(MAIL_SEARCH_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
