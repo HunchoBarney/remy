@@ -255,6 +255,28 @@ test("what he asked for goes before what a schedule started", async (t) => {
   assert.deepEqual(it.asks.slice(1).map((ask) => /Second|Third|scheduled/.exec(ask.all)?.[0]), ["Second", "Third", "scheduled"]);
 });
 
+test("the conversation he has open goes before other work he asked for, also when he opens it while it waits", async (t) => {
+  const release: (() => void)[] = [];
+  const it = lab(t, async () => {
+    await new Promise<void>((resolve) => release.push(resolve));
+    return Response.json({ id: "r", object: "response", status: "completed", output: [say("Done.")], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: { "x-remy-places": "1", "x-remy-per-minute": "1000" } });
+  });
+  const window = await it.open();
+  const start = async (text: string) => (await it.change({ op: "thread.create", text })).made;
+  const first = await start("Job 0");
+  await it.until(() => release.length === 1);
+  release[0]();
+  await it.ended(first);
+  const threads = [await start("Job 1")];
+  await it.until(() => release.length === 2);
+  threads.push(await start("Job 2"), await start("Question"));
+  await it.until(() => [...it.home.lines.values()][0].waiting.length === 2, "both to wait");
+  await it.home.webSocketMessage(window, JSON.stringify({ type: "core.watch", id: "watch", logs: [threads[2]] }));
+  for (let i = 1; i < 4; i++) { await it.until(() => release.length > i, "the next call"); release[i](); }
+  for (const thread of threads) await it.ended(thread);
+  assert.deepEqual(it.asks.slice(1).map((ask) => /Job \d|Question/.exec(ask.all)?.[0]), ["Job 1", "Question", "Job 2"]);
+});
+
 test("a follow-up sees the conversation, and what he adds to a run that is going reaches it", async (t) => {
   let release: (() => void) | undefined;
   const it = lab(t, async (ask) => {
