@@ -561,8 +561,8 @@ extension HarnessSessions {
         lives[id]?.answering = true
         defer { lives[id]?.answering = false }
         let accepted = await current.answer(turn: turn, approval: approval, allow: allow)
-        resolved(approval, turn: turn, on: id)
         guard accepted else { throw CodeError.unconfirmed }
+        resolved(approval, turn: turn, on: id)
     }
 
     private func answer(_ id: String, approval: String, answers: [String: [String]]) async throws {
@@ -574,8 +574,8 @@ extension HarnessSessions {
         lives[id]?.answering = true
         defer { lives[id]?.answering = false }
         let accepted = try await current.answer(turn: turn, approval: approval, answers: answers)
-        resolved(approval, turn: turn, on: id)
         guard accepted else { throw CodeError.stale }
+        resolved(approval, turn: turn, on: id)
     }
 
     private func resolved(_ approval: String, turn: String, on id: String) {

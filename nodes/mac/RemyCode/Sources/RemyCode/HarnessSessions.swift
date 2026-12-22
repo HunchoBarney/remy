@@ -47,6 +47,8 @@ public actor HarnessSessions: CodeServing {
     private var ended: [String] = []
     /// Events that arrived before the reply that says whose they are.
     private var early: [String: [HarnessEvent]] = [:]
+    /// A new helper's tasks are still being read: news of a turn waits until its task is known.
+    private var listing = false
     var checks: [String: String] = [:]
     private var earlyChecks: [String: [HarnessEvent]] = [:]
     /// Conversations in memory, the one opened last at the end.
@@ -192,7 +194,10 @@ public actor HarnessSessions: CodeServing {
         if let auth = await helper.auth { follow(auth) }
         await openProjects(on: helper)
         await loadModels(on: helper)
+        guard current === helper else { return }
+        listing = true
         await list(on: helper, fresh: true)
+        if current === helper { heard() }
         publish()
         await followGitHub(on: helper)
     }
@@ -346,6 +351,7 @@ public actor HarnessSessions: CodeServing {
         guard current === helper, !closed else { return }
         current = nil
         attaching = nil
+        listing = false
         early.removeAll()
         earlyChecks.removeAll()
         checks.removeAll()
@@ -391,9 +397,9 @@ public actor HarnessSessions: CodeServing {
     }
 
     private func route(_ event: HarnessEvent, turn: String) {
-        guard !ended.contains(turn) else { return }
-        if byTurn[turn] == nil, let thread = event.thread, let id = byThread[thread] { byTurn[turn] = id }
-        guard let id = byTurn[turn] else {
+        guard listing || !ended.contains(turn) else { return }
+        if !listing, byTurn[turn] == nil, let thread = event.thread, let id = byThread[thread] { byTurn[turn] = id }
+        guard !listing, let id = byTurn[turn] else {
             var held = early[turn] ?? []
             // Past the limit only what decides a turn is kept; its text can be read back.
             if held.count < Self.earlyLimit || !event.bulk { held.append(event) }
@@ -411,8 +417,18 @@ public actor HarnessSessions: CodeServing {
         for event in early.removeValue(forKey: turn) ?? [] { apply(event, turn: turn, to: id) }
     }
 
+    /// The list is in: what the helper said right after it counts now.
+    private func heard() {
+        listing = false
+        for (turn, events) in early {
+            early[turn] = nil
+            for event in events { route(event, turn: turn) }
+        }
+    }
+
     /// Turns the helper began by itself on tasks that are known by now.
     private func flushKnown() {
+        guard !listing else { return }
         for (turn, events) in early {
             if let id = events.lazy.compactMap(\.thread).first.flatMap({ byThread[$0] }) { link(turn: turn, to: id) }
         }

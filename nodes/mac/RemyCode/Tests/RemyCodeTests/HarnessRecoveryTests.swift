@@ -572,3 +572,73 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await again.close())
     #expect(try await trial.sessions().snapshot.threads.map(\.id) == [kept.id], "and it is not saved any more")
 }
+
+@Test func whatANewHelperSaysRightAfterItsListIsNeverLost() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let asks = try await trial.start(sessions, folder, "Publish it"), waits = try await trial.start(sessions, folder, "Second")
+    let turn = trial.world.list[0]["turnId"] as! String, queued = trial.world.list[1]["turnId"] as! String
+    trial.world.helper.event("turn.finished", ["turnId": queued, "outcome": "stopped"])
+    try await sessions.until { $0.thread(waits.id)?.status == .interrupted }
+    /// The news overtakes the reply on its way to the tasks.
+    @Sendable func overtaking(_ helper: FakeHarness) {
+        helper.on("thread.list") { [world = trial.world] helper, id, params in
+            helper.event("turn.approval", ["turnId": turn, "approvalId": "c\(world.spawned.count)", "kind": "command", "command": "npm publish", "cwd": "/w"])
+            helper.event("turn.thread", ["turnId": queued, "threadId": waits.thread])
+            helper.event("turn.delta", ["turnId": queued, "text": "On it"])
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                helper.reply(id, ["threads": Array(world.list.reversed()), "more": false])
+            }
+        }
+    }
+    func listed() {
+        trial.world.record(asks.thread, ["status": "waiting", "turnId": turn])
+        trial.world.record(waits.thread, ["status": "queued", "turnId": queued, "queue": [["turnId": queued, "text": "Second"]]])
+    }
+    #expect(await sessions.close())
+
+    // After the app restarts, and again after the helper dies under it.
+    listed()
+    let again = try trial.sessions(prepare: overtaking)
+    try await again.run(["type": "wake"])
+    for helper in 2...3 {
+        try await again.until { $0.thread(asks.id)?.approval?.id == "c\(helper)" && $0.thread(waits.id)?.status == .running }
+        #expect(await again.snapshot.thread(asks.id)?.status == .waiting)
+        guard helper == 2 else { break }
+        trial.world.helper.crash()
+        listed()
+    }
+    #expect(await again.close())
+}
+
+@Test func anAnswerTheHelperDoesNotTakeLeavesTheQuestionToAnswerAgain() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    let turn = trial.world.list[0]["turnId"]!
+    let question: Fields = ["id": "name", "header": "Name", "question": "Which?", "options": [Any](), "multiple": false, "freeText": true]
+    trial.world.helper.event("turn.approval", ["turnId": turn, "approvalId": "q", "kind": "question", "cwd": "/w", "questions": [question]])
+    trial.world.helper.event("turn.approval", ["turnId": turn, "approvalId": "c", "kind": "command", "command": "npm publish", "cwd": "/w"])
+    try await sessions.until { $0.thread(task.id)?.questions != nil }
+    let shown = try #require(await sessions.snapshot.thread(task.id)?.turnId)
+    for id in ["q", "c"] {
+        func answer() async throws {
+            let command: Fields = id == "q" ? ["type": "answerQuestion", "threadId": task.id, "approvalId": id, "answers": ["name": ["cart"]]]
+                : ["type": "answer", "threadId": task.id, "approvalId": id, "allow": true]
+            try await sessions.run(command, turnId: shown)
+        }
+        trial.world.helper.on("turn.answer") { helper, id, _ in helper.reply(id, ["accepted": false]) }
+        await #expect(throws: CodeError.self) { try await answer() }
+        #expect(await sessions.snapshot.thread(task.id)?.approval?.id == id, "it is still there")
+        #expect(await sessions.snapshot.thread(task.id)?.status == .waiting)
+        trial.world.helper.on("turn.answer", nil)
+        try await answer()
+        #expect(await sessions.snapshot.thread(task.id)?.approval?.id != id)
+    }
+    #expect(await sessions.snapshot.thread(task.id)?.status == .running)
+    #expect(await sessions.close())
+}
