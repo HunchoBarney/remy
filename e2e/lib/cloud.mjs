@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
 
@@ -11,10 +11,16 @@ const run = (command, args, cwd) => {
   if (done.status !== 0) throw new Error(`${command} ${args.join(" ")} failed in ${cwd}\n${(done.stdout + done.stderr).slice(-3000)}`)
 }
 
+/** Installs each part's packages, and again whenever its lockfile has changed since. */
 export function install() {
-  if (!existsSync(join(repo, "brain/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(repo, "brain"))
-  if (!existsSync(join(repo, "jarvis-keys/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(repo, "jarvis-keys"))
-  if (!existsSync(join(repo, "nodes/mac/Home/node_modules"))) run("npm", ["ci"], join(repo, "nodes/mac/Home"))
+  for (const [part, lockfile, command, ...args] of [["brain", "pnpm-lock.yaml", "corepack", "pnpm", "install", "--frozen-lockfile"],
+    ["jarvis-keys", "pnpm-lock.yaml", "corepack", "pnpm", "install", "--frozen-lockfile"], ["nodes/mac/Home", "package-lock.json", "npm", "ci"]]) {
+    const lock = readFileSync(join(repo, part, lockfile), "utf8")
+    const installed = join(repo, part, "node_modules/.rig-lock")
+    if (existsSync(installed) && readFileSync(installed, "utf8") === lock) continue
+    run(command, args, join(repo, part))
+    writeFileSync(installed, lock)
+  }
 }
 
 const wrangler = () => realpathSync(join(repo, "brain/node_modules/wrangler"))
