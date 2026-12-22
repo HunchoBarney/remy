@@ -30,7 +30,7 @@ export class CoreWire {
   /** Runs too old to list, with the last event the Brain said it has. */
   private unlisted: Record<string, number> = {};
   /** What he has on this computer, if it is his own. */
-  private folders?: Folder[];
+  private folders: Folder[] | undefined;
 
   constructor(options: CoreWireOptions) { this.options = options; }
 

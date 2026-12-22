@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
+import type { Folder } from "../../../../../runner/src/protocol.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
@@ -183,6 +184,11 @@ export class Harness {
     } finally {
       this.inFlight.delete(commandId);
     }
+  }
+
+  /** Whether this command's message is with its task, begun or not. */
+  had(commandId: string): boolean {
+    return (this.state.command(commandId) ?? this.unanswered(commandId)) !== undefined;
   }
 
   /** A message that was given to the engine and has no answer for him yet. */
@@ -567,6 +573,25 @@ export class Harness {
     this.projects.set(project.projectId, project);
     const { commonDir: _, ...shown } = project;
     return shown;
+  }
+
+  /** Open projects as the Brain may name them, each looked at now: another repository can be in its folder since. */
+  async offered(projectIds: readonly unknown[]): Promise<Folder[]> {
+    const looked = await Promise.all(
+      projectIds.map(async (projectId) => {
+        try {
+          return (await this.open({ path: this.project(projectId).root })) as unknown as Omit<ProjectInfo, "commonDir">;
+        } catch (error) {
+          this.log(`folder: ${error instanceof Error ? error.message : "error"}`);
+          return undefined;
+        }
+      }),
+    );
+    return looked.flatMap((project, at) => {
+      if (project?.projectId !== projectIds[at]) return [];
+      const { projectId, name, remote, branch } = project!;
+      return [{ folder: projectId, name, ...(remote?.host === "github.com" ? { repo: `${remote.owner}/${remote.name}` } : {}), ...(branch === undefined ? {} : { branch }) }];
+    });
   }
 
   private project(projectId: unknown): ProjectInfo {

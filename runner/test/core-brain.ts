@@ -16,9 +16,9 @@ const core = join(brain, "src", "core", "core.ts");
 /** The Brain's core and its own packages are here. */
 export const hasCore = existsSync(join(brain, "src", "core", "runners.ts")) && existsSync(join(brain, "node_modules", "zod"));
 
-/** The Brain's real core (brain/src/core) with SQLite in memory, and a WebSocket where a device would connect. */
-export async function coreBrain() {
-  const { Core } = await import(pathToFileURL(core).href);
+/** The Brain's real core (brain/src/core) with SQLite in memory, and a WebSocket where a device would connect. `from` is a bundle of it, for a Node that can't run its TypeScript. */
+export async function coreBrain(from = core) {
+  const { Core } = await import(pathToFileURL(from).href);
   const db = new DatabaseSync(":memory:");
   const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings); return { toArray: () => rows }; } };
   const transaction = (work: () => unknown) => {
@@ -27,10 +27,11 @@ export async function coreBrain() {
   };
   let socket: WebSocket | undefined;
   const heard: Json[] = [];
-  const it = new Core(sql, transaction, () => [], {
+  const open = () => new Core(sql, transaction, () => [], {
     online: () => (socket ? [RUNNER] : []),
     send: (_: string, message: object) => { socket?.send(JSON.stringify(message)); return socket !== undefined; },
   });
+  let it = open();
   let server: Server;
   const listen = async (port = 0) => {
     server = createServer();
@@ -72,6 +73,12 @@ export async function coreBrain() {
       server.close();
       socket?.terminate();
       await gone;
+    },
+    /** The Brain goes, and one that knows only what was stored comes back. */
+    async restart() {
+      await brainEnd.down();
+      it = open();
+      await listen(port);
     },
     get: (kind: string, id: string): Json => it.store.need(kind, id),
     runs: (thread: string): Json[] => it.store.all("run", { thread }).reverse(),

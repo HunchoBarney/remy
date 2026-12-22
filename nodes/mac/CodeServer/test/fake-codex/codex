@@ -151,7 +151,7 @@ const startTurn = (message) => {
 };
 
 // The recording goes on once the message it was given is in. One without a steer takes any message quietly, except that a
-// message can ask for a refusal, for the turn's end soon after, or for a Codex that hangs from then on.
+// message can ask to be read, for a refusal, for the turn's end soon after, or for a Codex that hangs from then on.
 const steerTurn = (message) => {
   const thread = threads.get(message.params.threadId);
   if (!thread) return send({ id: message.id, error: { code: -32600, message: "unknown thread" } });
@@ -159,11 +159,16 @@ const steerTurn = (message) => {
     const text = message.params.input.map((part) => part.text ?? "").join(" ");
     if (text.includes("[refused]")) return send({ id: message.id, error: { code: -32000, message: "refused" } });
     send({ id: message.id, result: { turnId: thread.turnId } });
+    const { clientUserMessageId: clientId } = message.params;
+    if (text.includes("[read]")) send({ method: "item/completed", params: { threadId: thread.id, turnId: thread.turnId, completedAtMs: Date.now(), item: { type: "userMessage", id: randomUUID(), clientId, content: [{ type: "text", text, text_elements: [] }] } } });
     if (text.includes("[last]")) setTimeout(() => finishTurn(thread, "completed"), 350);
     if (text.includes("[hangs]")) setTimeout(() => process.kill(process.pid, "SIGSTOP"), 360);
     return;
   }
   thread.cursor++;
+  // Codex names the message it read, and T3 sends one again that it never heard of.
+  const { clientUserMessageId } = message.params;
+  if (clientUserMessageId) thread.entries = thread.entries.map((entry, at) => (at < thread.cursor || !entry.frame.params?.item?.clientId ? entry : replace(entry, [[entry.frame.params.item.clientId, clientUserMessageId]])));
   void play(thread, message.id);
 };
 

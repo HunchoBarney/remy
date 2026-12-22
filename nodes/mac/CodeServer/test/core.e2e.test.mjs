@@ -1,0 +1,413 @@
+// The Brain's real core gives the built helper its runs, through a stand-in for Swift that only passes frames on.
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
+import { bundle } from "../build.mjs";
+import { codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
+import { git, plainRepo } from "./repos.mjs";
+
+const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions";
+const SIMPLE = "[replay:simple] Say it.";
+const LONG = "[replay:turn_interrupt] Run sleep 30, then answer.";
+const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
+const PROBE = ".codex-probe-write-action.txt";
+const skip = !hasCore && "the Brain's core isn't here: install brain's and runner's packages";
+
+const cleanup = [];
+let brainCore;
+before(async () => {
+  if (skip) return;
+  const folder = mkdtempSync(join(tmpdir(), "remy-core-"));
+  cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
+  brainCore = join(folder, "core.mjs");
+  await bundle("../../../brain/src/core/core.ts", brainCore);
+});
+after(async () => {
+  for (const run of cleanup.reverse()) await run();
+});
+
+/** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
+const link = (helper, url, folders) => {
+  const swift = { lose: () => false, up: [], down: [], open: true };
+  let socket;
+  let read = 0;
+  const connect = () => {
+    if (!swift.open) return;
+    const mine = new WebSocket(url);
+    socket = mine;
+    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders } });
+    mine.onmessage = ({ data }) => {
+      const frame = JSON.parse(data);
+      if (swift.lose(frame)) return;
+      swift.down.push(frame);
+      helper.send({ id: helper.nextId++, method: "runner.receive", params: { text: data } });
+    };
+    mine.onclose = () => {
+      if (socket !== mine) return;
+      helper.send({ id: helper.nextId++, method: "runner.disconnect", params: {} });
+      setTimeout(connect, 100);
+    };
+  };
+  const pass = () => {
+    for (; read < helper.lines.length; read++) {
+      const { event, params } = helper.lines[read];
+      if (event !== "runner.send" || socket?.readyState !== WebSocket.OPEN) continue;
+      const frame = JSON.parse(params.text);
+      if (swift.lose(frame)) continue;
+      swift.up.push(frame);
+      socket.send(params.text);
+    }
+  };
+  helper.waiters.add(pass);
+  swift.close = () => {
+    swift.open = false;
+    helper.waiters.delete(pass);
+    socket?.close();
+  };
+  connect();
+  return swift;
+};
+
+/** A Mac with one open project, on the Brain's list. */
+const setUp = async ({ env = {} } = {}) => {
+  const run = makeScratch();
+  const core = await coreBrain(brainCore);
+  run.worktrees = join(run.root, "worktrees");
+  run.repo = plainRepo(run.root, "app");
+  git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
+  const mac = { ...run, core };
+  mac.start = async (more = {}) => {
+    const helper = startHelper(run, { env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
+    await helper.ok("hello", { protocol: 1 }, 60_000);
+    const { projectId } = await helper.ok("project.open", { path: run.repo });
+    mac.folder = projectId;
+    mac.helper = helper;
+    mac.swift = link(helper, core.url, [projectId]);
+    return helper;
+  };
+  mac.kill = async () => {
+    mac.swift.close();
+    mac.helper.child.kill("SIGKILL");
+    await mac.helper.exited;
+  };
+  cleanup.push(async () => {
+    await mac.kill();
+    await core.down();
+    removeScratch(run);
+  });
+  await mac.start();
+  await core.online();
+  mac.project = core.change({ op: "project.create", project: { name: "App", repos: [{ repo: "owner/app" }], folders: [{ runner: "dev_test", folder: mac.folder, name: "app" }] } }).made;
+  mac.thread = (text, more = {}) => core.change({ op: "thread.create", project: mac.project, runner: "dev_test", title: "Fix the sum", text, ...more }).made;
+  mac.send = (thread, text) => core.change({ op: "thread.send", thread, text });
+  mac.first = (thread) => core.runs(thread)[0].id;
+  mac.running = (thread) => core.wait("it runs", () => core.runs(thread).at(-1).state === "running" && core.get("thread", thread).workspace);
+  mac.working = async (thread, count = 1) => {
+    await mac.running(thread);
+    await core.wait("Codex works on it", () => mac.given().length >= count);
+  };
+  mac.request = () => core.wait("a request", () => core.requests()[0]);
+  /** What Codex was given to do, each turn's and each steer's. */
+  mac.given = (method = /^turn\/(start|steer)$/) => codexFrames(run).filter(({ direction, frame }) => direction === "in" && method.test(frame.method)).map(({ frame }) => frame.params.input.map(({ text }) => text ?? "").join(" "));
+  mac.begun = () => mac.given(/^turn\/start$/);
+  mac.times = (text) => mac.given().filter((given) => given.includes(text)).length;
+  mac.said = (thread) => core.log(thread).filter(({ type, from }) => type === "message" && from === "agent").map(({ text }) => text);
+  mac.trees = () => (existsSync(run.worktrees) ? readdirSync(run.worktrees).flatMap((name) => readdirSync(join(run.worktrees, name))) : []);
+  mac.tasks = async () => (await mac.helper.ok("thread.list", {})).threads;
+  return mac;
+};
+const steady = async (read, ms = 1_500) => {
+  const before = JSON.stringify(read());
+  await sleep(ms);
+  assert.equal(JSON.stringify(read()), before);
+};
+
+describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
+  test("a task runs in the folder of its repository, and the next message goes on in the same place", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(SIMPLE);
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
+    assert.deepEqual(mac.said(thread), ["fixture simple ok"]);
+    const { workspace } = core.get("thread", thread);
+    assert.equal(workspace.repo, "owner/app");
+    assert.match(workspace.branch, /^remy\/replay-simple-say-it-[a-z]{4}$/);
+    const [task] = await mac.tasks();
+    assert.equal(task.branch, workspace.branch);
+
+    mac.send(thread, `${SIMPLE} Again.`);
+    await core.ended(core.runs(thread)[1].id);
+    assert.deepEqual(mac.said(thread), ["fixture simple ok", "fixture simple ok"]);
+    assert.equal((await mac.tasks()).length, 1);
+    assert.equal(mac.times("Again."), 1);
+    assert.equal(mac.given().length, 2);
+    assert.equal(core.get("thread", thread).workspace.branch, workspace.branch);
+  });
+
+  test("a yes, a no and a question's answer reach Codex", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const allowed = mac.thread(APPROVAL);
+    const request = await mac.request();
+    assert.equal(request.kind, "approval");
+    assert.match(request.details[0].value, /printf/);
+    assert.equal(core.get("run", request.run).state, "needs_you");
+    core.change({ op: "request.answer", request: request.id, yes: true });
+    assert.equal((await core.ended(request.run)).state, "done");
+    const [{ path }] = await mac.tasks();
+    assert.ok(existsSync(join(path, PROBE)));
+    assert.equal(existsSync(join(mac.repo, PROBE)), false);
+
+    const refused = mac.thread(APPROVAL);
+    const second = await mac.request();
+    core.change({ op: "request.answer", request: second.id, yes: false });
+    await core.ended(mac.first(refused));
+    assert.equal((await mac.tasks()).filter(({ path }) => existsSync(join(path, PROBE))).length, 1);
+
+    const asking = mac.thread("[replay:plan_questions] Ask me.");
+    const question = await mac.request();
+    assert.equal(question.kind, "question");
+    const [{ id, options }] = question.questions;
+    core.change({ op: "request.answer", request: question.id, answers: { [id]: [options[1]] } });
+    assert.equal((await core.ended(mac.first(asking))).state, "done");
+    const answers = codexFrames(mac).filter(({ direction, frame }) => direction === "in" && frame.result?.answers).map(({ frame }) => Object.values(frame.result.answers)[0].answers);
+    assert.deepEqual(answers, [[options[1]]]);
+    assert.equal((await core.ended(mac.first(allowed))).state, "done");
+  });
+
+  test("words to a run that works reach it once, and those its turn won't take go after it", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const steered = mac.thread("[replay:message_steering] Begin.");
+    await mac.working(steered);
+    await sleep(500);
+    mac.send(steered, "Say this instead.");
+    assert.equal((await core.ended(mac.first(steered))).state, "done");
+    assert.equal(mac.times("Say this instead."), 1);
+    assert.equal(core.runs(steered).length, 1);
+
+    const refusing = mac.thread(LONG);
+    await mac.working(refusing, 3);
+    await sleep(500);
+    mac.send(refusing, "[refused] Then this.");
+    await sleep(1_000);
+    mac.send(refusing, "[read] [last] And this.");
+    assert.equal((await core.ended(mac.first(refusing))).state, "done");
+    assert.equal(core.runs(refusing).length, 1);
+    assert.equal(mac.times("And this."), 1);
+    assert.equal(mac.begun().filter((text) => text.includes("Then this.")).length, 1);
+    assert.equal(core.log(refusing).filter(({ type, from }) => type === "message" && from !== "agent").length, 3);
+  });
+
+  test("a Stop ends a run wherever it is, and a later message goes on", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const early = mac.thread(LONG);
+    core.change({ op: "run.stop", run: mac.first(early) });
+    assert.equal((await core.ended(mac.first(early))).state, "stopped");
+
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+
+    const asking = mac.thread(APPROVAL);
+    await mac.request();
+    core.change({ op: "run.stop", run: mac.first(asking) });
+    assert.equal((await core.ended(mac.first(asking))).state, "stopped");
+    assert.deepEqual(core.requests(), []);
+
+    const here = mac.thread(LONG);
+    await mac.running(here);
+    const { branch } = core.get("thread", here).workspace;
+    const task = (await mac.tasks()).find((one) => one.branch === branch);
+    assert.deepEqual(await mac.helper.ok("thread.stop", { threadId: task.threadId }, 60_000), { stopped: true, unconfirmed: [] });
+    assert.equal((await core.ended(mac.first(here))).state, "stopped", "his Stop in Code ends the run");
+    await steady(() => mac.given().length);
+  });
+
+  test("the link goes while a run works, and what it did meanwhile arrives once", async () => {
+    const mac = await setUp({ env: { FAKE_CODEX_DELTA_MS: "400" } });
+    const { core } = mac;
+    const thread = mac.thread(SIMPLE);
+    await mac.running(thread);
+    await core.down();
+    await core.wait("it is marked lost", () => core.runs(thread)[0].lost);
+    await sleep(4_000);
+    await core.listen();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.deepEqual(mac.said(thread), ["fixture simple ok"]);
+    assert.equal(mac.given().length, 1);
+
+    // The news that it took his words is lost, and so is everything it says after that.
+    const second = mac.thread(LONG);
+    await mac.working(second, 2);
+    await sleep(500);
+    core.deaf = true;
+    mac.send(second, "[read] [last] One more thing.");
+    await sleep(2_500);
+    await core.down();
+    core.deaf = false;
+    await core.listen();
+    assert.equal((await core.ended(mac.first(second))).state, "done");
+    await sleep(500);
+    assert.equal(core.runs(second).length, 1);
+    assert.equal(mac.times("One more thing."), 1);
+  });
+
+  test("a command that comes twice does nothing twice", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    mac.swift.lose = ({ type }) => type === "runner.accept";
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    await core.down();
+    await core.listen();
+    await core.wait("the start came again", () => mac.swift.down.filter(({ type, commands }) => type === "runner.ready" && commands.some(({ op }) => op === "start")).length > 0);
+    mac.swift.lose = () => false;
+    await steady(() => mac.given().length);
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    assert.equal(mac.given().length, 1);
+    assert.equal((await mac.tasks()).length, 1);
+  });
+
+  test("a killed helper goes on with its runs, and first hears which ones he stopped", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const goes = mac.thread(LONG);
+    const stops = mac.thread(`${LONG} Not this one.`);
+    await mac.working(goes, 2);
+    await mac.running(stops);
+    const asking = mac.thread(APPROVAL);
+    const before = await mac.request();
+    await mac.kill();
+    core.change({ op: "run.stop", run: mac.first(stops) });
+    const helper = await mac.start();
+    assert.equal((await core.ended(mac.first(stops))).state, "stopped");
+    assert.equal(mac.times("Not this one."), 1);
+
+    const again = await core.wait("it asks again or ends", () => core.requests().find(({ id }) => id !== before.id) ?? ["done", "failed"].includes(core.runs(asking)[0].state));
+    if (again.id) core.change({ op: "request.answer", request: again.id, yes: true });
+    assert.equal((await core.ended(mac.first(asking))).state, "done");
+    assert.equal(core.get("request", before.id).state, "canceled");
+
+    await core.wait("Codex is told to go on", () => mac.given().some((text) => /Remy closed or lost its connection/.test(text)));
+    assert.equal(core.runs(goes)[0].state, "running");
+    mac.send(goes, "[read] [last] That's all.");
+    assert.equal((await core.ended(mac.first(goes))).state, "done", helper.stderr.slice(-2000));
+    assert.equal(mac.times("That's all."), 1);
+    assert.equal(core.runs(goes).length, 1);
+  });
+
+  test("a run that was only on disk when its helper was killed begins once", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(SIMPLE);
+    await core.wait("it is taken", () => mac.swift.up.some(({ type }) => type === "runner.accept"));
+    await mac.kill();
+    await mac.start();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.deepEqual(mac.said(thread), ["fixture simple ok"]);
+    assert.equal((await mac.tasks()).length, 1);
+  });
+
+  test("the Brain restarts while runs work, one ends and he stops another", async () => {
+    const mac = await setUp({ env: { FAKE_CODEX_DELTA_MS: "400" } });
+    const { core } = mac;
+    const ends = mac.thread(SIMPLE);
+    const stops = mac.thread(LONG);
+    await Promise.all([mac.running(ends), mac.running(stops)]);
+    await core.down();
+    core.change({ op: "run.stop", run: mac.first(stops) });
+    await sleep(3_000);
+    await core.restart();
+    assert.equal((await core.ended(mac.first(ends))).state, "done");
+    assert.equal((await core.ended(mac.first(stops))).state, "stopped");
+    assert.deepEqual(mac.said(ends), ["fixture simple ok"]);
+    mac.send(ends, SIMPLE);
+    assert.equal((await core.ended(core.runs(ends)[1].id)).state, "done");
+    assert.equal(mac.given().length, 3);
+  });
+
+  test("a run stopped before it came here never starts", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    mac.swift.lose = ({ type }) => type === "runner.command";
+    const thread = mac.thread(LONG);
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    await sleep(300);
+    mac.swift.lose = () => false;
+    await core.down();
+    await core.listen();
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    await steady(() => mac.given().length);
+    assert.equal(mac.given().length, 0);
+    assert.deepEqual(await mac.tasks(), []);
+  });
+
+  test("work for another repository than the folder's is refused, and nothing starts", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    git(mac.repo, "remote", "set-url", "origin", "https://github.com/owner/other.git");
+    const thread = mac.thread(SIMPLE);
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.equal(state, "failed");
+    assert.match(reason, /This work is for owner\/app, but app is owner\/other/);
+    assert.deepEqual(mac.trees(), []);
+    assert.equal(mac.given().length, 0);
+  });
+
+  test("a deleted thread's folder goes, unless something in it is only there", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const clean = mac.thread(SIMPLE);
+    await core.ended(mac.first(clean));
+    const kept = mac.thread(APPROVAL);
+    core.change({ op: "request.answer", request: (await mac.request()).id, yes: true });
+    await core.ended(mac.first(kept));
+    assert.equal(mac.trees().length, 2);
+    core.change({ op: "thread.delete", thread: clean });
+    await core.wait("its folder is gone", () => mac.trees().length === 1);
+    await core.wait("so is its task", () => core.heard.filter(({ type }) => type === "runner.accept").length === 4);
+    core.change({ op: "thread.delete", thread: kept });
+    await core.wait("it is refused", () => core.heard.some(({ type, error }) => type === "runner.accept" && error));
+    assert.equal(mac.trees().length, 1);
+    assert.equal((await mac.tasks()).length, 1);
+  });
+
+  test("the bot's instructions go ahead of his words, once", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const agent = core.change({ op: "agent.create", agent: { name: "Coder", instructions: "Keep it short.", tools: ["code"] } }).made;
+    const thread = mac.thread(SIMPLE, { agent });
+    await core.ended(mac.first(thread));
+    mac.send(thread, `${SIMPLE} Again.`);
+    await core.ended(core.runs(thread)[1].id);
+    const [first, second] = mac.given();
+    assert.match(first, /Keep it short\./);
+    assert.doesNotMatch(second, /Keep it short\./);
+    const { threads: [{ threadId }] } = await mac.helper.ok("thread.list", {});
+    const { items } = await mac.helper.ok("thread.read", { threadId });
+    assert.ok(items.every(({ text }) => !text?.includes("Keep it short.")), "the note isn't shown as his");
+  });
+
+  test("a run's files say what it is before the Brain hears that it was taken", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const seen = [];
+    mac.swift.lose = (frame) => {
+      if (frame.type === "runner.accept") seen.push(readdirSync(join(mac.base, "harness", "runs")).map((name) => JSON.parse(readFileSync(join(mac.base, "harness", "runs", name, "run.json"), "utf8")).spec.prompt));
+      return false;
+    };
+    const thread = mac.thread(SIMPLE);
+    await core.ended(mac.first(thread));
+    assert.deepEqual(seen, [[SIMPLE]]);
+  });
+});

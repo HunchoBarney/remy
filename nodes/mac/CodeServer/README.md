@@ -11,6 +11,7 @@
 - `src/t3server.ts`: starts and stops the T3 child (ephemeral loopback port, one-time bootstrap token on fd 3).
 - `src/t3client.ts`: the typed RPC socket.
 - `src/harness/`: the coding harness in [HARNESS.md](HARNESS.md), off without `--worktrees`. `harness.ts` is its front door, `projects.ts` opens repositories, `worktree.ts` makes and undoes a task's worktree, `state.ts` remembers tasks and commands across restarts, `git.ts` runs Git, and `tools.ts` finds the person's own tools without his shell.
+- `src/core/`: the runs that the Brain's core gives this Mac, in [HARNESS.md](HARNESS.md) under "The Brain's runs". `journal.ts` is a run on disk, `runs.ts` takes, drives and reports it. The wire itself is `runner/src/core-wire.ts`, shared with the PC runner and bundled in.
 - `src/jsonl.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
 - `test/`: unit tests, end-to-end tests, the idle measurement, `fake-codex/`, and `codex-turn.mjs`, which the build runs on the staged Codex.
 
@@ -123,6 +124,8 @@ Covered:
 - a SIGKILLed helper taking the whole tree down within 10 s;
 - T3 started without an inherited `CODEX_HOME` and with `REMY_EXIT_ON_STDIN_CLOSE=1`, which the adapter itself does not have (Linux, from `/proc/<pid>/environ`; the unit test covers the same rule everywhere);
 - `workspaceWrite` reaching Codex as `sandboxPolicy:{type:"workspaceWrite", writableRoots:[], networkAccess:false, excludeSlashTmp:true, excludeTmpdirEnvVar:true}` with `approvalPolicy:"on-request"`, and `readOnly` as `{type:"readOnly"}` with `approvalPolicy:"never"`.
+
+`test/core.e2e.test.mjs` gives the bundled adapter its runs from the Brain's real core (`brain/src/core`), through a stand-in for Swift that only passes frames on and can lose them. It needs brain's and runner's packages (`pnpm install --frozen-lockfile` in `brain`, `npm ci` in `runner`) and is skipped without them. CI installs both.
 
 The fake Codex gives every replayed turn a fresh turn id, since T3 refuses a turn id it has already seen on its shared app-server.
 

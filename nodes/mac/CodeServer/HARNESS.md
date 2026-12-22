@@ -97,6 +97,23 @@ The person's own shell in the task's worktree. It is his, not the agent's: it ru
 - `pr.*` also refuse with `noRemote`, `unsupportedHost`, and `offline` or `rateLimited` (`unavailable`).
 - Check logs, comments and pull request text are untrusted: they reach the agent marked as data.
 
+### The Brain's runs
+
+The new app's work for this Mac comes from the Brain's core as `runner.v1` ([core-protocol.md](../../../docs/core-protocol.md), "Runners"). The helper speaks it, and each run is a task here like any other. Swift only carries the frames: it saves, answers and repeats none, and drops one it can't pass on. Such a run never goes through Swift's own saved sends.
+
+- `runner.connect {name, folders:[projectId]}` → `{folders:[projectId]}` each time the link to the Brain is up, and again when his open projects change. `name` is what he calls this Mac, `folders` the projects the Brain may name; the reply has those that could be opened. The helper looks each one up in Git again and says hello to the Brain.
+- `runner.disconnect {}` once the link is down.
+- `runner.receive {text, more:Bool?}` for each frame from the Brain, as it came. One too long for a line comes in parts, in order, all but the last with `more:true`.
+- Event `runner.send {text}`: one frame for the Brain, in the order they come.
+
+A run is on disk in `<base-dir>/harness/runs/<run>/` before the Brain hears that it was taken: `run.json` holds the run, the words sent to it and how far it is, `events.jsonl` what it reports. A report is there before it is sent, and is sent again until the Brain has it. Nothing of a run goes on after a helper start until the first `runner.ready`, and the Stops in it go first. A turn that was cut off goes on with "Go on." and a note to the agent, at most five times. Without an answer to its hello the helper says it again after 20 seconds, then each time after twice as long, up to 320 seconds.
+
+- Stop in Code (`turn.stop`, `thread.stop`, `turn.revoke`) ends the whole run, and the Brain hears `stopped`.
+- `thread.list` doesn't start what waits in a run's task. The run does.
+- Work that names another repository than its project's folder now has is refused.
+- The helper stays while a run works or a report waits for the Brain, once `runner.connect` was called.
+- Not yet: live text, work begun on this Mac, commits and diffs as results, agents a run starts, the thread's own setup and checks. The Brain gets an error for a command the helper doesn't know.
+
 # Swift ↔ page
 
 Every field and command here is optional and additive to `nodes/mac/Home/src/bridge/code.ts`. The page shows harness controls only when `snapshot.harness` is true.
