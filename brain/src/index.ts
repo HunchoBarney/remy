@@ -25,7 +25,7 @@ import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { type Heard, said, takes, type Talk, watches } from "./core/said.ts";
+import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
@@ -2837,6 +2837,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       work.left = true;
       this.localWork.delete(work);
     }
+    for (const heard of this.hearing.values()) if (heard.waits && theirs(heard.node)) this.unhear(heard);
     for (const [key, kept] of this.unheard) if (theirs(kept.node)) this.unheard.delete(key);
   }
 
@@ -3520,7 +3521,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
       // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
-      if (run) await [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits)?.told;
+      const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits) : undefined;
+      if (heard) {
+        ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
+        await heard.told;
+      }
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
     const status = reserved?.state === "reserved" ? reserved
@@ -3564,8 +3569,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const watch = message.type === "core.watch" && this.usesCore(ws) ? watches(message) : undefined;
     if (watch) this.talksTo(ws, watch);
     // What he said before "stop everything" and hasn't started yet doesn't start.
-    if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true) && this.usesCore(ws)) {
-      for (const heard of this.hearing.values()) if (heard.waits) heard.abort.abort();
+    if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true)
+        && node && !this.wiped && this.usesCore(ws) && stopsOnce(this.core(), node, String(message.id).slice(0, 80).toLowerCase())) {
+      for (const heard of this.hearing.values()) if (heard.waits) this.unhear(heard);
     }
     const ingress: RequestContext = {
       heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
@@ -3602,8 +3608,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
         if (!ingress.started) {
           if (ingress.heard && ingress.heard.run === undefined) {
-            this.hearing.delete(ingress.heard.key);
-            ingress.heard.next();
+            const { key, turn, next } = ingress.heard;
+            this.hearing.delete(key);
+            void turn.then(next);
           }
           ingress.admission?.finish();
           ingress.withdrawal?.release?.();
@@ -3825,7 +3832,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
-        for (const heard of this.hearing.values()) if ((message.run === undefined || message.run === heard.run || (typeof message.run === "string" && message.run.toLowerCase() === heard.said)) && (heard.conn === conn || (installWide && heard.node === node))) heard.abort.abort();
+        for (const heard of this.hearing.values()) if ((message.run === undefined || message.run === heard.run || (typeof message.run === "string" && message.run.toLowerCase() === heard.said)) && (heard.conn === conn || (installWide && heard.node === node))) this.unhear(heard);
         if (message.run !== undefined && !run) break;
         const asked = (going: Run) => going.from === conn || (installWide && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
@@ -4002,8 +4009,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ingress.started = true;
           heard.run = id;
           this.hearing.set(heard.key, heard);
-          if (ingress.admission?.live() === false) heard.abort.abort();
-          this.ctx.waitUntil(heard.told = this.hears(ws, id, message.text, heard, start).finally(() => {
+          this.ctx.waitUntil(heard.told = this.hears(ws, id, message.text, heard, start, () => ingress.admission?.live() !== false).finally(() => {
             this.hearing.delete(heard.key);
             ingress.admission?.finish();
             if (work) this.finishReceiptWork(id, work);
@@ -4374,6 +4380,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return heard;
   }
 
+  /** Stops one spoken request: for good when its words haven't reached the thread, else the run that took them. */
+  private unhear(heard: Hearing): void {
+    heard.abort.abort();
+    if (heard.waits && !this.wiped) drops(this.core(), heard.node, heard.said);
+  }
+
   /** Where an install's window says his words go, also for what he says before it is back after a reconnect. */
   private talksTo(ws: WebSocket, talk: { to?: Talk }): void {
     const { node, appVoice } = attached(ws);
@@ -4382,7 +4394,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Puts what he said into its conversation, one after another as he said them, and answers so it can be read to him. */
-  private async hears(ws: WebSocket, id: string, text: string, hearing: Hearing, start: Promise<unknown>): Promise<void> {
+  private async hears(ws: WebSocket, id: string, text: string, hearing: Hearing, start: Promise<unknown>, live: () => boolean): Promise<void> {
     const started = Date.now(), { said: key, node, abort } = hearing;
     let heard: Heard | undefined;
     try {
@@ -4390,8 +4402,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       await start;
       await this.takeSeat(ws);
       if (this.wiped) return;
+      if (!live() || !this.receiptOpen(id) || !this.receiptDispatch(id)) this.unhear(hearing);
       hearing.waits = false;
-      if (!this.receiptOpen(id) || !this.receiptDispatch(id)) abort.abort();
       const answer = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } as const : said(this.core(), {
         id: key, text, node, aloud: this.aloud, stop: abort.signal, gone: () => this.wiped,
         shows: (thread) => {
