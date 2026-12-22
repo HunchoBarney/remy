@@ -1,0 +1,54 @@
+# One sandbox for one person: the runner, with no way out but the gateway. The gateway holds what the runner must not.
+services:
+  gateway:
+    image: ${REMY_IMAGE:-remy-runner}
+    command: [node, src/gateway-main.ts]
+    user: "10003:10003"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    networks: [inside, outside]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      REMY_GATEWAY:
+      REMY_GATEWAY_KEY_FILE: /secrets/key
+      REMY_BROKER_SECRET_FILE: /secrets/broker
+    volumes: ["${REMY_SECRETS:?}/gateway:/secrets:ro"]
+
+  runner:
+    image: ${REMY_IMAGE:-remy-runner}
+    depends_on: [gateway]
+    init: true
+    read_only: true
+    # Root here only starts work as other users, gives them their files, and ends their processes.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, KILL, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 4096
+    mem_limit: ${REMY_MEMORY:-8g}
+    cpus: ${REMY_CPUS:-4}
+    networks: [inside]
+    environment:
+      REMY_RUNNER:
+      REMY_TICKET_FILE: /secrets/ticket
+      REMY_GATEWAY_KEY_FILE: /secrets/key
+      NODE_USE_ENV_PROXY: "1"
+      HTTP_PROXY: http://gateway:8080
+      HTTPS_PROXY: http://gateway:8080
+      NO_PROXY: gateway
+    volumes: ["data:/data", "${REMY_SECRETS:?}/runner:/secrets:ro"]
+    tmpfs: ["/tmp:mode=1777,size=2g"]
+    stop_grace_period: 20s
+
+networks:
+  inside:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  outside: {}
+
+volumes:
+  data: {}

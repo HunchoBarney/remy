@@ -160,7 +160,7 @@ export const isHeld = (thread: CodeThread) => ["interrupted", "failed"].includes
 
 const ordinal = (n: number) => `${n}${["th", "st", "nd", "rd"][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] ?? "th"}`
 
-export type TaskState = { label: string; tone: "needsYou" | "active" | "queued" | "done" | "failed" | "stopped"; why?: string }
+export type TaskState = { label: string; tone: "needsYou" | "active" | "queued" | "done" | "read" | "failed" | "stopped"; why?: string }
 export function taskState(thread: CodeThread): TaskState {
   if (thread.status === "waiting") return { label: "Needs you", tone: "needsYou" }
   if (thread.waitingFor) {
@@ -175,6 +175,7 @@ export function taskState(thread: CodeThread): TaskState {
   if (thread.status === "running") return thread.fixing ? { label: "Fixing", tone: "active", why: thread.fixing.reason } : { label: "Running", tone: "active" }
   if (thread.status === "failed") return { label: "Failed", tone: "failed" }
   if (thread.status === "interrupted") return { label: "Stopped", tone: "stopped" }
+  if (thread.mode === "ask") return { label: "Done", tone: "read", why: "Read-only" }
   return { label: "Done", tone: "done" }
 }
 

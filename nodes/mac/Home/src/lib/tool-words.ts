@@ -64,3 +64,19 @@ export function stepTitle(title: string, state: "started" | "done" | "failed"): 
   const { app, say } = words(slug + " " + tool)
   return `${say[({ started: "doing", done: "done", failed: "failed" } as const)[state]]} ${app}`
 }
+
+const SIGNED_OUT = /not connected|no (?:active )?connected account|\b401\b|unauthori[sz]ed|invalid_grant|(?:token|connection) (?:has |is )?(?:expired|inactive|been revoked)/i
+const UNREACHED = /(?:n[’']t|not|no longer) (?:yet )?connected|\b(?:re)?connect (?:it|your|the)\b|signed (?:Remy |me )?out|sign in there/i
+
+/** The app an answer needed and couldn't reach: the one whose tool said so, or the one its words name. */
+export function missingApp({ text, actions = [] }: { text: string; actions?: { summary: string }[] }): { slug: string; name: string } | undefined {
+  for (const { summary } of actions) {
+    const [tool] = TOOL.exec(summary) ?? []
+    if (!tool || !SIGNED_OUT.test(summary.split(": failed")[1] ?? "")) continue
+    const slug = tool.split("_")[0].toLowerCase()
+    return { slug, name: apps[slug] ?? words(tool, summary.slice(0, summary.indexOf(tool)).trim()).app }
+  }
+  if (!UNREACHED.test(text)) return undefined
+  const found = Object.entries(apps).filter(([, name]) => new RegExp(`\\b${name}\\b`).test(text))
+  return found.length === 1 ? { slug: found[0][0], name: found[0][1] } : undefined
+}
