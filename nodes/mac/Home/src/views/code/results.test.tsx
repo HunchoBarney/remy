@@ -225,7 +225,7 @@ it("merges after one confirm that names the pull request and its commit", async 
   expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Merge #128 into main?")
   expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("91c2ade")
   await act(async () => { [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")].find(b => b.textContent === "Merge")!.click() })
-  expect(v.asked()).toEqual([{ type: "merge", threadId: "cart", number: 128, base: "main", expectedHead: pullRequest.headCommit }])
+  expect(v.asked()).toEqual([{ type: "merge", threadId: "cart", number: 128, url: pullRequest.url, base: "main", expectedHead: pullRequest.headCommit }])
 })
 
 it("won't merge a commit that arrived while the confirm was open", async () => {
@@ -236,7 +236,7 @@ it("won't merge a commit that arrived while the confirm was open", async () => {
   expect(v.asked()).toEqual([])
 })
 
-it.each([["base", { base: "release" }], ["number", { number: 129 }]])("won't merge when the pull request's %s changed while the confirm was open", async (_, patch) => {
+it.each([["base", { base: "release" }], ["number", { number: 129 }], ["address", { url: "https://github.com/example/shop/pull/128" }]])("won't merge when the pull request's %s changed while the confirm was open", async (_, patch) => {
   mount("NextStepBar", { changes: pushed, pullRequest: pr() })
   await v.click("Merge")
   const yes = [...document.querySelectorAll<HTMLButtonElement>("[role=alertdialog] button")].find(b => b.textContent === "Merge")!
@@ -262,7 +262,7 @@ it("shows where a pull request goes now when GitHub had moved it, and asks again
   await v.click("Merge")
   expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Merge #128 into release?")
   await confirm()
-  expect(v.asked().at(-1)).toEqual({ type: "merge", threadId: "cart", number: 128, base: "release", expectedHead: pullRequest.headCommit })
+  expect(v.asked().at(-1)).toEqual({ type: "merge", threadId: "cart", number: 128, url: pullRequest.url, base: "release", expectedHead: pullRequest.headCommit })
   expect(v.text()).not.toContain(reason)
 })
 

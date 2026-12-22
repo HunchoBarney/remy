@@ -24,7 +24,7 @@ function CheckMark({ state }: { state: string }) {
   return <CircleDashed className="size-4 shrink-0 text-muted-foreground" aria-label="Running" />
 }
 
-const sameToMerge = (a: CodePullRequest, b?: CodePullRequest) => a.number === b?.number && a.base === b.base && a.headCommit === b.headCommit
+const sameToMerge = (a: CodePullRequest, b?: CodePullRequest) => a.number === b?.number && a.url === b.url && a.base === b.base && a.headCommit === b.headCommit
 
 /** The page's one confirm: it names the pull request, where it goes and the commit, and merges only that. */
 export function MergeButton({ client, threadId, primary }: { client: CodeClient; threadId: string; primary?: boolean }) {
@@ -52,7 +52,7 @@ export function MergeButton({ client, threadId, primary }: { client: CodeClient;
           <AlertDialogAction disabled={moved || offline} onClick={e => {
             const now = client.getSnapshot().threads.find(t => t.id === threadId)?.pullRequest
             if (!asking?.headCommit || !sameToMerge(asking, now)) return e.preventDefault()
-            void actions.run(key, { type: "merge", threadId, number: asking.number, base: asking.base, expectedHead: asking.headCommit })
+            void actions.run(key, { type: "merge", threadId, number: asking.number, url: asking.url, base: asking.base, expectedHead: asking.headCommit })
           }}>Merge</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

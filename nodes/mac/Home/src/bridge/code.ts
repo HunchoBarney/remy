@@ -138,7 +138,7 @@ export type HarnessCommand =
   | { type: "commit"; threadId: string; message: string; paths?: string[] }
   | { type: "openPullRequest"; threadId: string; title: string; body: string; draft?: boolean }
   | { type: "watch"; threadId: string; autoFix: boolean }
-  | { type: "merge"; threadId: string; number: number; base: string; method?: "squash" | "merge" | "rebase"; expectedHead: string }
+  | { type: "merge"; threadId: string; number: number; url: string; base: string; method?: "squash" | "merge" | "rebase"; expectedHead: string }
   | { type: "removeWorkspace"; threadId: string; discard?: boolean }
   | { type: "saveSetup"; folderId: string; install?: string; test?: string }
   | { type: "branches"; folderId: string; query?: string }
