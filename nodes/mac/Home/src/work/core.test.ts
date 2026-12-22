@@ -20,6 +20,7 @@ interface Store {
   need<K extends keyof CoreObjects>(kind: K, id: string): CoreObjects[K]
   all<K extends keyof CoreObjects>(kind: K, filter?: object): CoreObjects[K][]
   add<K extends keyof CoreObjects>(kind: K, object: object): CoreObjects[K]
+  remove(kind: keyof CoreObjects, id: string): void
   append(log: string, body: object, run?: string): void
 }
 interface Core {
@@ -43,12 +44,13 @@ async function home() {
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
-  const mac = { online: false, deaf: false, sent: [] as CoreInbound[] }
+  const mac = { online: false, deaf: false, sent: [] as CoreInbound[], runners: [] as { type: string; id?: string; runner?: string }[] }
   const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false })
   const client = new RemyClient({
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound) => {
       const message = raw as unknown as CoreInbound
+      if (raw.type.startsWith("runners.")) return void mac.runners.push(raw)
       if (!message.type.startsWith("core.")) return
       mac.sent.push(message)
       if (!mac.online) return queueMicrotask(() => push({ type: "error", id: message.id, error: "offline" }))
@@ -243,6 +245,25 @@ it("changes who may use an account without undoing a change made a moment before
   expect(h.read().connections.map((c) => [c.id, c.allowed[bot], c.allowed.remy])).toEqual([["gmail:home", undefined, "act"], ["gmail:work", "read", "act"], ["slack", "act", "act"]])
 })
 
+it("shows and changes what holds a bot back, and asks for a run as a run", async () => {
+  const h = await open()
+  await h.connect()
+  const bot = h.elsewhere({ op: "agent.create", agent: { name: "Morning", instructions: "Say what is on", tools: ["tasks", "calendar"], read_only: true, glance: true, ask_always: true } }).made!
+  await settle()
+  const shown = () => h.read().agents.find((a) => a.id === bot)
+  expect(shown()).toMatchObject({ asks: "always", read_only: true, sees: "titles" })
+  const thread = await h.start("What is on today?", { agent: bot })
+  const run = h.runOf(thread)
+  h.core.change((work) => work.ask({ id: run.id + ":start", kind: "approval", title: "Run Morning now?", yes: "Run", run: run.id }))
+  await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ title: "Run Morning now?", yes: "Run", kind: "access" }]))
+  await h.store.run({ type: "agent.update", agent: bot, patch: { asks: "scheduled", read_only: false } })
+  expect(shown()).toMatchObject({ asks: "scheduled", read_only: undefined, sees: "titles" })
+  await h.store.run({ type: "agent.update", agent: bot, patch: { asks: undefined, sees: "all" } })
+  const { ask_always, ask_first, read_only, glance } = h.core.store.need("agent", bot)
+  expect([ask_always, ask_first, read_only, glance]).toEqual([undefined, undefined, undefined, undefined])
+  expect(shown()).toMatchObject({ asks: undefined, sees: "all" })
+})
+
 it("asks him again when someone else changed the same account first", async () => {
   const h = await open()
   await h.connect()
@@ -427,4 +448,103 @@ it("shows nothing of one home in the next", async () => {
   h.source.open(id)
   h.push({ type: "snapshot.clear" })
   expect(JSON.stringify([h.read(), h.source.entries(id)])).not.toContain("Private plan")
+})
+
+it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  const h = await open()
+  await h.connect()
+  expect(h.read().adds).toBeUndefined()
+  await h.connect([CORE, "runners"])
+  expect(h.read()).toMatchObject({ adds: "now", computers: [] })
+  const answer = (more: object) => h.push({ type: "runners.invite", id: h.mac.runners.at(-1)!.id, ...more })
+  const first = Promise.all([h.source.invite(), h.source.invite()])
+  expect(h.mac.runners, "one code however often he opens it").toHaveLength(1)
+  answer({ code: "AAAA-BBBB-CCCC", expires: 1, command: "irm https://brain/pc | iex" })
+  await first
+  expect(h.read().invite).toMatchObject({ code: "AAAA-BBBB-CCCC", command: "irm https://brain/pc | iex", until: Date.now() + 600_000 })
+  vi.advanceTimersByTime(300_000)
+  await h.source.invite()
+  expect(h.mac.runners).toHaveLength(1)
+  h.drop()
+  expect(h.read()).toMatchObject({ adds: "soon", invite: { code: "AAAA-BBBB-CCCC" } })
+  await h.connect([CORE, "runners"])
+  expect(h.read(), "a lost connection doesn't end a code").toMatchObject({ adds: "now", invite: { code: "AAAA-BBBB-CCCC" } })
+
+  h.core.change(() => {
+    h.core.store.add("runner", { id: "rnr_1", name: "KARANVIR-PC", kind: "pc", engines: ["codex"], parallel: 4, online: true })
+    h.core.store.add("runner", { id: "dev_1", name: "His own PC", kind: "pc", engines: ["codex"], parallel: 4, online: true })
+  })
+  await vi.waitFor(() => expect(h.read()).toMatchObject({ joined: "rnr_1", computers: [{ id: "rnr_1", name: "KARANVIR-PC", kind: "pc", online: true, parallel: 4 }] }))
+  expect(h.read().invite, "it was used").toBeUndefined()
+  h.core.change(() => h.core.store.remove("runner", "rnr_1"))
+  await vi.waitFor(() => expect(h.read().computers).toEqual([]))
+  const second = h.source.invite()
+  expect(h.mac.runners).toHaveLength(2)
+  answer({ error: "rate_limited" })
+  await expect(second).rejects.toThrow("Too many codes for now. Try again in an hour.")
+  const third = h.source.invite()
+  answer({ code: "DDDD-EEEE-FFFF", expires: 1, command: "irm https://brain/pc | iex" })
+  await third
+  expect(h.read().invite?.code).toBe("DDDD-EEEE-FFFF")
+  vi.advanceTimersByTime(545_000)
+  void h.source.invite().catch(() => {})
+  expect(h.mac.runners).toHaveLength(4)
+  answer({ code: "GGGG-HHHH-JJJJ", expires: 1, command: "irm https://brain/pc | iex" })
+  await vi.waitFor(() => expect(h.read().invite?.code).toBe("GGGG-HHHH-JJJJ"))
+  h.drop()
+  h.core.change(() => h.core.store.add("runner", { id: "rnr_2", name: "DEN-PC", kind: "cloud", engines: [], parallel: 1, online: false }))
+  await h.connect([CORE, "runners"])
+  expect(h.read()).toMatchObject({ joined: "rnr_2", computers: [{ kind: "cloud" }] })
+  expect(h.read().invite, "used while this Mac was away").toBeUndefined()
+
+  const last = h.source.invite()
+  answer({ code: "KKKK-LLLL-MMMM", expires: 1, command: "irm https://brain/pc | iex" })
+  await last
+  h.core.change(() => { h.core.store.add("runner", { id: "rnr_3", name: "X", kind: "pc", engines: [], parallel: 1, online: false }); h.core.store.remove("runner", "rnr_3") })
+  await vi.waitFor(() => expect(h.read().invite, "used by one that was taken away at once").toBeUndefined())
+  const late = h.source.invite()
+  answer({ code: "RRRR-SSSS-TTTT", expires: 1, command: "irm https://brain/pc | iex" })
+  await late
+  h.drop()
+  h.core.change(() => { for (let i = 0; i < 600; i++) h.core.store.add("runner", { id: "dev_" + i, name: "Mac", kind: "mac", engines: [], parallel: 1, online: false }) })
+  await h.connect([CORE, "runners"])
+  expect(h.read(), "away too long to know").toMatchObject({ adds: "now", invite: undefined })
+  const next = h.source.invite(true)
+  h.core.change(() => h.core.store.add("runner", { id: "rnr_4", name: "Y", kind: "pc", engines: [], parallel: 1, online: false }))
+  await vi.waitFor(() => expect(h.read().joined, "it used the last code as the next was asked for").toBe("rnr_4"))
+  answer({ error: "rate_limited" })
+  await expect(next).rejects.toThrow()
+  const more = h.source.invite()
+  answer({ code: "SSSS-TTTT-UUUU", expires: 1, command: "irm https://brain/pc | iex" })
+  await more
+  const refused = h.source.invite(true)
+  answer({ error: "rate_limited" })
+  await expect(refused).rejects.toThrow()
+  h.drop()
+  h.core.change(() => h.core.store.add("runner", { id: "rnr_5", name: "Z", kind: "pc", engines: [], parallel: 1, online: false }))
+  vi.advanceTimersByTime(700_000)
+  await h.connect([CORE, "runners"])
+  await vi.waitFor(() => expect(h.read().joined, "a refusal leaves the last code good").toBe("rnr_5"))
+  h.core.change(() => h.core.store.add("runner", { id: "rnr_6", name: "W", kind: "pc", engines: [], parallel: 1, online: false }))
+  await vi.waitFor(() => expect(h.read().computers.some((c) => c.id === "rnr_6")).toBe(true))
+  expect(h.read().joined, "a code works once").toBe("rnr_5")
+  const none = h.source.invite()
+  answer({ code: "NNNN-PPPP-QQQQ", expires: 1 })
+  await expect(none, "a code without its command is no use").rejects.toThrow("Couldn’t make a code. Try again.")
+})
+
+it("removes a computer once the brain says so, and never calls it done when the connection is lost", async () => {
+  const h = await open()
+  await h.connect([CORE, "runners"])
+  h.core.change(() => h.core.store.add("runner", { id: "rnr_1", name: "PC", kind: "pc", engines: [], parallel: 1, online: false }))
+  const lost = h.store.run({ type: "computer.remove", computer: "rnr_1" })
+  expect(h.mac.runners).toMatchObject([{ type: "runners.remove", runner: "rnr_1" }])
+  h.drop()
+  expect(await lost).toBeUndefined()
+  expect(h.error).toHaveBeenLastCalledWith("Remy didn’t confirm that. Check before you try again.")
+  await h.connect([CORE, "runners"])
+  const again = h.store.run({ type: "computer.remove", computer: "rnr_1" })
+  h.push({ type: "ok", id: h.mac.runners.at(-1)!.id })
+  expect(await again).toEqual({})
 })
