@@ -201,6 +201,8 @@ it("lists in Today his to-dos due today or overdue, to tick off and take back", 
   expect(list().querySelector('[aria-label="Complete Water the plants"]')!.getAttribute("aria-pressed")).toBe("true")
   await tick()
   expect(state()).toBe("todo")
+  await act(async () => { await work.run({ type: "issue.update", issue: work.read().issues.find((i) => i.title === "Water the plants")!.id, patch: { state: "canceled" } }); await new Promise((r) => setTimeout(r, 600)) })
+  expect(rows()).toEqual(["Return the drill, overdue"])
 })
 
 it("lets him give a to-do a day and a time, and take them off again", async () => {
@@ -224,6 +226,22 @@ it("lets him give a to-do a day and a time, and take them off again", async () =
   await type("Due time, optional", "16:30")
   await press("Save")
   expect(due()).toBe(new Date(2027, 2, 9, 16, 30).getTime())
+  // Left as he found it, Save writes nothing over a day that was changed somewhere else meanwhile.
+  await press("Change due date")
+  const moved = new Date(2027, 2, 11, 9, 0).getTime()
+  await act(async () => { await work.run({ type: "issue.update", issue: id, patch: { due: moved } }) })
+  await press("Save")
+  expect(due()).toBe(moved)
+  // A save that doesn't go through leaves what he typed, to try again.
+  await press("Change due date")
+  await type("Due date", "2027-03-20")
+  const refused = vi.spyOn(work, "run").mockRejectedValueOnce(new Error("Remy is offline."))
+  await press("Save")
+  expect(due()).toBe(moved)
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Due date"]')!.value).toBe("2027-03-20")
+  await press("Save")
+  expect(due()).toBe(new Date(2027, 2, 20, 9, 0).getTime())
+  refused.mockRestore()
   await press("Change due date")
   await press("Remove date")
   expect(due()).toBeUndefined()

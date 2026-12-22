@@ -145,7 +145,7 @@ function useDueToDos(route: Route): OwnToDo[] {
   const run = useRun()
   const tomorrow = new Date(useMinute()).setHours(24, 0, 0, 0)
   const [ticked, setTicked] = useState<Record<string, IssueState>>({})
-  const mine = [...matching(work.issues, "mine", undefined, true), ...work.issues.filter((i) => i.id in ticked && closed(i))]
+  const mine = [...matching(work.issues, "mine", undefined, true), ...work.issues.filter((i) => i.id in ticked && i.state === "done" && i.assignee === "me")]
   return mine.filter((i) => !i.id.startsWith(TASK) && i.due !== undefined && i.due < tomorrow).map((i) => ({
     id: i.id, title: i.title, due: i.due, due_all_day: !hasTime(i.due!), done: closed(i),
     onPress: () => route.go(issuePlace(i)),
