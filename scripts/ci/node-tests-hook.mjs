@@ -1,11 +1,13 @@
 // Loaded before each test file by node-tests.mjs. It stands in front of node:test's `test` to run one part of a file's
 // tests, mark quarantined ones, and stop a file whose tests are done but which won't exit.
+import { createHash } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import * as real from "node:test"
 import { registerHooks } from "node:module"
 
 const { part, parts, flaky, count, idleMs, stuckMs } = JSON.parse(process.env.REMY_TEST_RUN)
-const names = []
+/** Every test's name, and an identity that also tells apart two tests of one name by their code. */
+const names = [], identities = []
 let mine = 0, idle, finished = false
 const open = new Set()
 const timers = new Map()
@@ -42,6 +44,7 @@ const wrap = (register) => (...args) => {
   const options = args.slice(0, at < 0 ? args.length : at).find((a) => a && typeof a === "object") ?? {}
   const name = typeof args[0] === "string" ? args[0] : options.name ?? args[at]?.name
   names.push(name)
+  identities.push(createHash("sha256").update(`${name}\n${args[at]}`).digest("base64").slice(0, 12))
   if ((names.length - 1) % parts !== part) return Promise.resolve()
   mine++
   const key = `${name} (#${names.length})`
@@ -61,5 +64,5 @@ registerHooks({ resolve: (specifier, context, next) => specifier === "node:test"
 process.on("beforeExit", () => { finished = true })
 process.on("exit", (code) => {
   if (!finished && code === 0) { console.error("\nThe file called process.exit() before it was done."); process.exitCode = 98 }
-  writeFileSync(count, JSON.stringify({ names, mine }))
+  writeFileSync(count, JSON.stringify({ names, identities, mine }))
 })

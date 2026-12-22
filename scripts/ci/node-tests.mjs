@@ -66,9 +66,8 @@ export async function runNodeTests({ cwd, files, split = {}, flaky = [], jobs = 
     for (const file of files) {
       const own = results.filter((r) => r.file === file)
       if (own.some((r) => r.wrong)) continue
-      const names = JSON.stringify(own[0].names), ran = own.reduce((sum, r) => sum + r.mine, 0)
-      const fault = !own[0].names.length ? "It has no tests." : own.some((r) => JSON.stringify(r.names) !== names) ? "Its tests aren't the same, in the same order, each time it loads, so it can't be split."
-        : own.length > 1 && new Set(own[0].names).size < own[0].names.length ? "Two of its tests have the same name, so it can't be split."
+      const order = JSON.stringify(own[0].identities), ran = own.reduce((sum, r) => sum + r.mine, 0)
+      const fault = !own[0].names.length ? "It has no tests." : own.some((r) => JSON.stringify(r.identities) !== order) ? "Its tests aren't the same, in the same order, each time it loads, so it can't be split."
         : flaky.some((q) => q.file === file && own[0].names.filter((name) => name === q.test).length > 1) ? "Two of its tests have the quarantined name."
         : ran !== own[0].names.length ? `It has ${own[0].names.length} tests but its parts ran ${ran}.` : undefined
       if (fault) { own[0].wrong = true; log(`\n${file}\n  ${fault}`) }

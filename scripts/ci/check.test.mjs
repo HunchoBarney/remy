@@ -144,11 +144,11 @@ if (JSON.parse(process.env.REMY_TEST_RUN).part === 0) { good(); bad() } else { b
   const { ok, text } = await run({ "order.test.mjs": code }, { split: { "test/order.test.mjs": 2 } })
   assert.equal(ok, false)
   assert.match(text, /same order/)
+  assert.equal((await run({ "order.test.mjs": code.replace('"bad"', '"good"') }, { split: { "test/order.test.mjs": 2 } })).ok, false)
 })
 
-test("two tests of one name can't hide each other in a split file or behind a quarantine", async () => {
+test("a quarantine can't forgive two tests of one name", async () => {
   const files = { "same.test.mjs": "test('case', () => assert.fail('x')); test('case', () => assert.fail('y'))" }
-  assert.equal((await run({ "same.test.mjs": "test('case', () => {}); test('case', () => {})" }, { split: { "test/same.test.mjs": 2 } })).ok, false)
   assert.equal((await run(files, { flaky: [{ file: "test/same.test.mjs", test: "case", issue: "KAR-1" }] })).ok, false)
 })
 
