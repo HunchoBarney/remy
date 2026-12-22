@@ -78,6 +78,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         sendAttention(webView, now)
     }
 
+    var visible: Bool { window?.isVisible == true && window?.isMiniaturized == false }
+
     @objc private func appActivityChanged(_ notification: Notification) {
         updateAttention(appActive: notification.name == NSApplication.didBecomeActiveNotification)
     }
