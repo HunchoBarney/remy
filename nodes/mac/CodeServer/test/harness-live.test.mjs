@@ -137,7 +137,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       [() => helper.task("Launched.", { commandId: "launched" }), ({ tasks }) => Object.values(tasks).some(({ commandId, sent }) => commandId === "launched" && sent)],
       [() => helper.task("Making.", { commandId: "making" }), ({ tasks }) => Object.values(tasks).some(({ commandId }) => commandId === "making")],
       // T3 answers nothing more, so this one never has a reply noted.
-      [() => (process.kill(t3, "SIGSTOP"), helper.request("turn.message", { threadId, text: "Steer.", delivery: "steer", commandId: "steer" }, 60_000)), ({ tasks }) => tasks[threadId].sent.length === 2],
+      [() => (process.kill(t3, "SIGSTOP"), helper.request("turn.message", { threadId, text: "Steer.", delivery: "steer", commandId: "steer" }, 10_000)), ({ tasks }) => tasks[threadId].sent.length === 2],
     ];
     const t3 = t3Of(helper);
     for (const [send, noted] of sends) {
@@ -717,18 +717,21 @@ test("a helper started while a crashed one's engine still ends waits for that to
   const earlier = await start(run);
   const engine = descendants(earlier.pid).filter((pid) => pid !== earlier.pid);
   assert.ok(engine.length > 0);
-  engine.forEach((pid) => process.kill(pid, "SIGSTOP"));
+  // A short one may end by itself meanwhile.
+  const signal = (name) =>
+    engine.forEach((pid) => {
+      try {
+        process.kill(pid, name);
+      } catch {}
+    });
+  signal("SIGSTOP");
   earlier.child.kill("SIGKILL");
   await earlier.exited;
   const helper = startHelper(run, { args: ["--worktrees", run.worktrees] });
   helpers.push(helper);
   const greeting = helper.ok("hello", { protocol: 1 }, 60_000);
   await until(() => helper.stderr.includes("already owns"), "the engine to be refused");
-  for (const pid of engine) {
-    try {
-      process.kill(pid, "SIGCONT");
-    } catch {}
-  }
+  signal("SIGCONT");
   assert.equal((await greeting).protocol, 1);
 });
 
