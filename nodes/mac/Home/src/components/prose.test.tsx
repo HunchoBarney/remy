@@ -8,6 +8,8 @@ const html = (text: string) => renderToStaticMarkup(<Prose text={text} />).repla
 it("shows lists, code and links as what they are", () => {
   expect(html("Tomorrow **two** things:\n- 11 AM Lunch\n- 3 PM `sync`\n\n1. First\n2. Then")).toBe('<div><p>Tomorrow <strong>two</strong> things:</p><ul><li>11 AM Lunch</li><li>3 PM <code>sync</code></li></ul><ol start="1"><li>First</li><li>Then</li></ol></div>')
   expect(html("See https://sfmta.com/a, or [the form](https://x.com/f).")).toBe('<div><p>See <a href="https://sfmta.com/a">sfmta.com/a</a>, or <a href="https://x.com/f">the form</a>.</p></div>')
+  const paris = '<a href="https://en.wikipedia.org/wiki/Paris_(mythology)">'
+  expect(html("[Paris](https://en.wikipedia.org/wiki/Paris_(mythology)) (https://en.wikipedia.org/wiki/Paris_(mythology)).")).toBe(`<div><p>${paris}Paris</a> (${paris}en.wikipedia.org/wiki/Paris_(mythology)</a>).</p></div>`)
   expect(html("```ts\nconst a = 1\n\nb()\n```")).toBe("<div><pre>const a = 1\n\nb()</pre></div>")
 })
 

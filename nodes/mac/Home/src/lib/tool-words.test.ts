@@ -6,6 +6,8 @@ it.each([
   ["Gmail GMAIL_FETCH_EMAILS: read 40 (stopped early: limit), 12 matched", "Gmail", "Read 40 in Gmail"],
   ["GMAIL_SEND_EMAIL: done", "Gmail", "Sent from Gmail"],
   ["GMAIL_SEND_EMAIL: unconfirmed, it may have gone through", "Gmail", "Sending from Gmail: not confirmed"],
+  ["GMAIL_SEND_EMAIL: Stopped before the step was sent.", "Gmail", "Sending from Gmail: Stopped before the step was sent"],
+  ["GMAIL_TRASH_MESSAGES: I stopped after 1 of 3 emails.", "Gmail", "Removing from Gmail: I stopped after 1 of 3 emails"],
   ["GMAIL_CREATE_EMAIL_DRAFT: done", "Gmail", "Saved a draft in Gmail"],
   ["Slack SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL: failed (channel C0123 not_found)", "Slack", "Couldn’t send from Slack"],
   ["Gmail: asked to GMAIL_BATCH_MODIFY_MESSAGES 14 emails", "Gmail", "Updating Gmail: asked you first"],

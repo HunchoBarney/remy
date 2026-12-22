@@ -70,6 +70,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
   const client = useClient()
   const { turns, runs, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
   const working = runs.filter((run) => run.state === "running").reverse()
+  const empty = !turns.length && !working.length
   const progress = working.map((run) => run.id + (run.steps?.length ?? 0) + (run.stuck ?? run.step ?? "") + (run.partial?.length ?? 0)).join()
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
@@ -121,9 +122,9 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
         setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
       }}>
         <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-6">
-          {turns.length === 0 && connection === "offline" ? (
+          {empty && connection === "offline" ? (
             <div className="py-24 text-center text-[13px] text-muted-foreground">Offline</div>
-          ) : !loaded.history && turns.length === 0 ? (
+          ) : !loaded.history && empty ? (
             !errors["load-history"] && (
               <div className="space-y-5 py-4">
                 <Skeleton className="ml-auto h-9 w-56 rounded-2xl" />
@@ -132,14 +133,14 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                 <Skeleton className="h-8 w-72" />
               </div>
             )
-          ) : turns.length === 0 ? (
+          ) : empty ? (
             <div className="flex flex-col items-center py-24 text-center">
               <RemyCharacter state={character} level={voice.level} size={52} />
               <p className="mt-4 text-[13px] text-muted-foreground">No messages yet</p>
             </div>
           ) : (
             <>
-              {loaded.history && <div className="flex h-10 items-center justify-center">
+              {loaded.history && turns.length > 0 && <div className="flex h-10 items-center justify-center">
                 {moreHistory ? (
                   <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={earlier} disabled={loadingHistory}>
                     {loadingHistory ? <TextShimmer as="span" duration={1.4}>Loading earlier</TextShimmer> : "Load earlier"}
@@ -194,7 +195,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                     </Fragment>
                   )
                 })}
-                {working.map((run) => <Working key={run.id} run={run} named={working.length > 1} />)}
+                {working.map((run) => <Working key={run.id} run={run} named={working.length > 1 || !turns.length} />)}
                 <AnimatePresence initial={false}>
                   {voice.state === "thinking" && !working.length && (
                     <motion.li key="thinking" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12 } }} transition={spring} className="flex items-center gap-2.5">

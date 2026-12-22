@@ -14,7 +14,7 @@ delete (Element.prototype as Partial<Element>).animate
 let unmount = () => {}
 afterEach(() => unmount())
 
-function open() {
+function open(asked = true) {
   let receive: (message: Inbound) => void = () => {}
   const sent: Outbound[] = []
   const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (listener) => { receive = listener; return () => {} } })
@@ -25,8 +25,8 @@ function open() {
   act(() => root.render(<TooltipProvider><RemyProvider client={client}><Chat /></RemyProvider></TooltipProvider>))
   unmount = () => { act(() => root.unmount()); client.dispose(); el.remove() }
   const push = (message: object) => act(() => receive(message as Inbound))
-  push({ type: "turn", turn: { id: "1", conversation: "c", at: 1, who: "you", via: "typed", text: "Plan tomorrow" } })
-  return { sent, push, list: () => el.querySelector("ol")!, working: () => [...el.querySelectorAll('[aria-label="Remy is working"]')] }
+  if (asked) push({ type: "turn", turn: { id: "1", conversation: "c", at: 1, who: "you", via: "typed", text: "Plan tomorrow" } })
+  return { el, client, sent, push, list: () => el.querySelector("ol")!, working: () => [...el.querySelectorAll('[aria-label="Remy is working"]')] }
 }
 const run = { type: "run", id: "r1", title: "Plan tomorrow", app: "", device: "Mac", state: "running" }
 
@@ -76,4 +76,14 @@ it("shows an answer as it is written, then only the answer", () => {
   expect(list().textContent!.match(/Two things/g)).toHaveLength(1)
   push({ ...run, state: "done" })
   expect(working()).toEqual([])
+})
+
+it("shows the first question ever being worked on, before any message is saved", () => {
+  const { el, client, sent, push, working } = open(false)
+  act(() => client.loadHistory())
+  push({ type: "history", id: (sent.at(-1) as { id: string }).id, turns: [], more: false })
+  expect(el.textContent).toMatch(/No messages yet/)
+  push({ ...run, step: "googlecalendar events list" })
+  expect(working()[0].textContent).toMatch(/^Plan tomorrow.*Checking Google Calendar.*Stop$/)
+  expect(el.textContent).not.toMatch(/No messages yet|Start of your history/)
 })

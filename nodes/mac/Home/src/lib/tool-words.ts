@@ -25,7 +25,7 @@ function words(tool: string, name?: string): { app: string; say: Words } {
 
 const TOOL = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
 
-/** What Remy did, for the chip under an answer. */
+/** What Remy did, for the chip under an answer. Only a plain "done" reads as done: a step that stopped or got part of the way keeps the words that say so. */
 export function actionWords(summary: string): { app?: string; text: string } {
   const tool = TOOL.exec(summary)
   if (!tool) return { text: summary.replace(/: done$/, "") }
@@ -37,7 +37,9 @@ export function actionWords(summary: string): { app?: string; text: string } {
   if (read) return { app, text: `Read ${read[1]} in ${app}` }
   if (/^: failed/.test(after)) return { app, text: `${say.failed} ${app}` }
   if (/^: unconfirmed/.test(after)) return { app, text: `${say.doing} ${app}: not confirmed` }
-  return { app, text: `${say.done} ${app}` }
+  if (/^: done$/.test(after)) return { app, text: `${say.done} ${app}` }
+  const how = after.replace(/^[:\s]+|[.\s]+$/g, "")
+  return { app, text: `${say.doing} ${app}${how && `: ${how}`}` }
 }
 
 /** The step a run is on. The Brain names a connector's step by its tool, in lower case with spaces: "googlecalendar events list". */
