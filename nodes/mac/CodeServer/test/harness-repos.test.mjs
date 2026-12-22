@@ -377,6 +377,7 @@ describe("a task that never ran is undone only when its folder holds nothing els
       git(path, "add", "src/a.txt");
       write(path, { "src/a.txt": "his draft\n" });
     },
+    "a file taken out of the index": (path) => git(path, "rm", "-q", "--cached", "src/a.txt"),
     "a commit": (path) => git(path, "commit", "-q", "--allow-empty", "-m", "mine"),
     "another branch": (path) => git(path, "switch", "-qc", "mine"),
   };
