@@ -73,7 +73,7 @@ import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
-import { markdown, spoken, written } from "./tools/web-search.ts";
+import { markdown, spoken, unfinished, written } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { forecastSource, sourcesOf } from "./sources.ts";
@@ -86,7 +86,7 @@ import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } fro
 import { type GitHubEnv, gitHubRoute, gitHubStep } from "./github-pages.ts";
 import { type GitHubGuard, withGitHub } from "./github-tools.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
-import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
+import { CONTESTED_YES, checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
@@ -342,7 +342,7 @@ const TYPING_READBACK: Record<string, string> = {
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`; `line`: a phone call with Remy; `phoneWindow`: it asked about Remy's phone. */
-interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -705,10 +705,11 @@ const CALLS_REFUSED = {
   home: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC.",
   service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
 };
+/** A client that lists this in `hello` gets `reply.partial` frames: the answer to a request so far, replaced by its turn. */
+const PARTIALS = "reply.partial.v1";
+const PARTIAL_MS = 100;
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
-/** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
-export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
@@ -827,6 +828,9 @@ export class PhoneLine extends DurableObject<Env> {
     super(ctx, env);
     // An alarm set before a restart still stands, and a later one must not replace it.
     void ctx.blockConcurrencyWhile(async () => { this.alarmAt = await ctx.storage.getAlarm() ?? undefined; });
+    // Switched off or on again since: what was waiting to dial was asked for before that, so it's dropped.
+    const store = new PhoneStore(ctx.storage.sql);
+    if (store.switched(env.PHONE ?? "")) store.quiet(Date.now());
   }
 
   private get line(): PhoneCalls {
@@ -892,7 +896,6 @@ export class PhoneLine extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.alarmAt = undefined;
     if (phoneSetup(this.env)) await this.line.tick();
-    else new PhoneStore(this.ctx.storage.sql).quiet(Date.now());
   }
 
   message(message: PhoneMessage): Promise<Record<string, unknown>> {
@@ -910,10 +913,10 @@ export class PhoneLine extends DurableObject<Env> {
     }
   }
 
-  async callHim(brief: string, at?: number): Promise<{ refused?: string }> {
+  async callHim(brief: string, at?: number, request?: string): Promise<{ refused?: string }> {
     try {
-      if (at === undefined) await this.line.callHim(brief, true);
-      else this.line.ringAt(at, brief);
+      if (at === undefined) await this.line.callHim(brief, true, request && `him:${request}`);
+      else this.line.ringAt(at, brief, request && `him:${request}`);
       return {};
     } catch (error) {
       if (error instanceof PhoneError) return { refused: error.message };
@@ -2364,7 +2367,9 @@ export class Home extends DurableObject<Env> {
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
   private dropCalls(run?: string): void {
     const line = this.wiped ? undefined : this.phoneLine();
-    if (line) this.ctx.waitUntil(line.stopCalls(run === undefined ? { undialed: true } : { request: run }).catch(() => console.warn(JSON.stringify({ event: "phone_stop_failed" }))));
+    // The line is the owner's, and another home's run may carry the same id.
+    const stop = async () => { if ((await this.ctx.storage.get("homeName") ?? OWNER) === OWNER) await line!.stopCalls(run === undefined ? { undialed: true } : { request: run }); };
+    if (line) this.ctx.waitUntil(stop().catch(() => console.warn(JSON.stringify({ event: "phone_stop_failed" }))));
   }
 
   private async phoneMessage(ws: WebSocket, message: PhoneMessage): Promise<void> {
@@ -3392,6 +3397,7 @@ export class Home extends DurableObject<Env> {
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
+          partials: capabilities.includes(PARTIALS),
           core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
           runner: this.env.CORE === "on" && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
           github: device.kind === "mac" && capabilities.includes("github.v1"),
@@ -7805,8 +7811,8 @@ export class Home extends DurableObject<Env> {
     const line = attachment.home === OWNER && this.mayApprove(ws) && (via === "typed" || (via === "voice" && speechFinal)) ? this.phoneLine() : undefined;
     const mayCall = async () => this.mayApprove(ws) && await this.admitted(ws, true);
     if (line) turn.calls = {
-      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, heard: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
-      callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at, id) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       stop: async () => { await line.stopCalls({ request: id }); },
     };
     turn.local = (action) => this.local(action, here);
@@ -7838,8 +7844,19 @@ export class Home extends DurableObject<Env> {
         budget.charge(spent, hold, checkedAt, premium);
       },
     };
+    /** Sends the answer as it is written, at most ten times a second, while nothing could still change or hide what it says. */
+    const partial = { text: "", at: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
+    const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
+    const words = via !== "typed" || !attached(ws).partials || mailScope || passportPrivate ? undefined : (text: string) => {
+      partial.text = unfinished(text);
+      partial.timer ??= setTimeout(() => {
+        partial.timer = undefined;
+        partial.at = Date.now();
+        if (partial.text && shown()) ws.send(JSON.stringify({ type: "reply.partial", id, text: partial.text }));
+      }, Math.max(0, partial.at + PARTIAL_MS - Date.now()));
+    };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { family });
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { family, ...(family === "agent" ? { words } : {}) });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
@@ -8069,6 +8086,7 @@ export class Home extends DurableObject<Env> {
         state = "error";
       }
     } finally {
+      clearTimeout(partial.timer);
       link.close();
       for (const other of away) other.close();
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));

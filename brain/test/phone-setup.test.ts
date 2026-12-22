@@ -21,7 +21,7 @@ function world(options: { account?: Record<string, unknown>; numbers?: unknown[]
     return Response.json({ status: "active", type: "Full", ...options.account });
   };
   const run = (heard: (question: string) => void = () => {}) => setUp({
-    base: BASE, send, say: (line: string) => said.push(line), list: async () => options.secrets ?? [],
+    wait: 0, base: BASE, send, say: (line: string) => said.push(line), list: async () => options.secrets ?? [],
     put: async (folder: string, name: string, value: string) => { puts.push([folder, name, value]); },
     ask: async (question: string, valid: (text: string) => true | string) => { heard(question); const answer = answers.shift()!; assert.equal(valid(answer), true); return answer; },
   });
@@ -32,7 +32,8 @@ test("the setup saves what the Brain needs, points the number at Remy and switch
   const { said, puts, connected, run } = world();
   await run();
   assert.deepEqual(puts.map(([folder, name]) => `${folder} ${name}`), [". TWILIO_ACCOUNT_SID", ". TWILIO_AUTH_TOKEN", ". TWILIO_NUMBER", ". PHONE_SECRET", "../jarvis-keys PHONE_LIVE", ". PHONE"]);
-  assert.deepEqual(puts.slice(-2).map(([, , value]) => value), ["on", "on"]);
+  assert.equal(puts.at(-2)![2], "on");
+  assert.match(puts.at(-1)![2], /^on-\w+$/, "a new value each time, which drops what was waiting to dial from before");
   assert.ok(puts[3][2].length >= 32);
   assert.deepEqual(connected, [{ path: `/2010-04-01/Accounts/${SID}/IncomingPhoneNumbers/PN1.json`, VoiceUrl: `${BASE}/v1/phone/voice`, VoiceMethod: "POST", VoiceFallbackUrl: "", VoiceApplicationSid: "", TrunkSid: "", StatusCallback: `${BASE}/v1/phone/status`, StatusCallbackMethod: "POST" }]);
   assert.match(said.join("\n"), /\(415\) 555-0100 is ready[\s\S]*add your phone number, then choose a PIN/);
@@ -74,12 +75,17 @@ test("a number that already answers with something else is replaced only after a
 test("a phone that is being changed is off until everything fits, and stays off when a step fails", async () => {
   const again = world({ secrets: ["PHONE", "PHONE_SECRET"] });
   await again.run();
-  assert.deepEqual([again.puts[0], again.puts.at(-1)], [[".", "PHONE", "off"], [".", "PHONE", "on"]]);
+  assert.deepEqual([again.puts[0], again.puts.at(-1)!.slice(0, 2)], [[".", "PHONE", "off"], [".", "PHONE"]]);
+  assert.match(again.puts.at(-1)![2], /^on-/);
   const failed = world({ secrets: ["PHONE", "PHONE_SECRET"], refuses: true });
   await assert.rejects(() => failed.run(), /Twilio answered 500\..* The phone is off\./);
   assert.equal(failed.puts.some(([, , value]) => value === "on"), false);
   const last = new Map(failed.puts.map(([folder, name, value]) => [`${folder} ${name}`, value]));
   assert.deepEqual([last.get(". PHONE"), last.get("../jarvis-keys PHONE_LIVE")], ["off", "off"]);
+  const unready = world({ found: { ...READY, voice: "refused with 403" } });
+  await unready.run();
+  assert.deepEqual(unready.puts.slice(-2), [[".", "PHONE", "off"], ["../jarvis-keys", "PHONE_LIVE", "off"]]);
+  assert.match(unready.said.join("\n"), /refuses live voice[\s\S]*The phone is off/);
   const puts: string[] = [];
   await turnOff(async (folder: string, name: string, value: string) => { puts.push(`${folder} ${name} ${value}`); });
   assert.deepEqual(puts, [". PHONE off", "../jarvis-keys PHONE_LIVE off"]);

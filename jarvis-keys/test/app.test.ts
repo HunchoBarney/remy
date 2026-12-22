@@ -839,13 +839,13 @@ describe("Responses proxy", () => {
     expect(h.calls[0].body).toEqual({ ...terra, service_tier: "default", store: false, max_output_tokens: 500, safety_identifier: hashed(installID) });
   });
 
-  it("refuses other models, tools, streaming and stored state", async () => {
+  it("refuses other models, tools, malformed streaming and stored state", async () => {
     const h = harness();
     const { token } = await h.signedIn();
     for (const body of [
       { ...terra, model: "gpt-6.2-astra" },
       { ...terra, tools: [{ type: "file_search" }] },
-      { ...terra, stream: true },
+      { ...terra, stream: "yes" },
       { ...terra, previous_response_id: "resp_1" },
       { ...terra, service_tier: "flex" },
       { ...terra, include: ["file_search_call.results"] },
@@ -856,6 +856,50 @@ describe("Responses proxy", () => {
       expect((await h.request("/v1/responses", { token, body })).status).toBe(400);
     }
     expect(h.calls).toHaveLength(0);
+  });
+
+  it("streams an answer as it is written, and charges it like a whole one even when the reader leaves or it is cut off", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "1000" });
+    const event = (type: string, rest: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...rest })}\n\n`;
+    const usage = { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 200_000 }, output_tokens: 100_000 };
+    let finish = (_whole: boolean) => {};
+    h.setReply(() => new Response(new ReadableStream({
+      start(controller) {
+        const send = (text: string) => controller.enqueue(new TextEncoder().encode(text));
+        send(event("response.output_text.delta", { delta: "Hel" }));
+        finish = (whole) => { if (whole) send(event("response.completed", { response: { id: "resp_1", output: [], usage } })); controller.close(); };
+      },
+    }), { headers: { "content-type": "text/event-stream" } }));
+    const cents = async (installID: string) => (await body(await h.admin("/admin/usage", "GET"))).top.find((row: any) => row.installID === installID)?.cents;
+    const ask = async (token: string) => (await h.request("/v1/responses", { token, body: { ...terra, stream: true } }));
+
+    const reader = await h.signedIn();
+    const reply = await ask(reader.token);
+    expect(reply.headers.get("content-type")).toBe("text/event-stream");
+    expect(h.calls.at(-1)?.body.stream).toBe(true);
+    const words = reply.body!.getReader();
+    expect(new TextDecoder().decode((await words.read()).value)).toContain('"delta":"Hel"');
+    finish(true);
+    expect(new TextDecoder().decode((await words.read()).value)).toContain("response.completed");
+    await Promise.all(h.background);
+    expect(await cents(reader.installID)).toBe(237);
+
+    const leaver = await h.signedIn();
+    void (await ask(leaver.token)).body!.cancel();
+    finish(true);
+    await Promise.all(h.background);
+    expect(await cents(leaver.installID)).toBe(237);
+
+    const cut = await h.signedIn();
+    const partial = await ask(cut.token);
+    finish(false);
+    await partial.text();
+    await Promise.all(h.background);
+    expect(await cents(cut.installID)).toBeCloseTo(1000 * h.config.prices.responses[terra.model].output / 1e6, 6);
+
+    h.setReply(() => Response.json({ error: { message: "no" } }, { status: 400 }));
+    const refused = await ask(cut.token);
+    expect([refused.status, (await body(refused)).error.message]).toEqual([400, "no"]);
   });
 
   it("accepts the fields TerraClient sends", async () => {
@@ -934,7 +978,7 @@ describe("Responses proxy", () => {
       { ...sol, parallel_tool_calls: "yes" },
       { ...sol, include: "reasoning.encrypted_content" },
       { ...sol, include: ["reasoning.encrypted_content", "web_search_call.action.sources", "message.output_text.logprobs"] },
-      { ...sol, stream: true },
+      { ...sol, stream: "yes" },
     ]) {
       const response = await h.request("/v1/responses", { token, body: request });
       expect(response.status).toBe(400);

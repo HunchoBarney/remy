@@ -1,0 +1,300 @@
+import Foundation
+
+struct HarnessFolder: Sendable, Equatable, Encodable {
+    struct Problem: Sendable, Equatable, Encodable {
+        let reason, detail: String
+        var repositories: [String]?
+    }
+
+    let id: String
+    var name, path: String
+    var branch = ""
+    var mode: Permission
+    var project: HarnessProject?
+    var setup: HarnessSetup?
+    var problem: Problem?
+    var branches: [HarnessBranch]?
+}
+
+struct HarnessStep: Sendable, Equatable, Encodable {
+    /// The helper's item, once the conversation was read back.
+    var id: String?
+    let kind: CodeThread.Step.Kind
+    var text: String
+}
+
+struct HarnessApproval: Sendable, Equatable, Encodable {
+    let id: String
+    let kind: CodeThread.Approval.Kind
+    let detail: String
+
+    init(_ request: CodexApproval) {
+        id = request.id
+        kind = !request.allowable ? .question : request.command == nil ? .file : .command
+        detail = [request.kind == .question ? nil : request.scope, request.kind == .question ? nil : request.cwd,
+                  request.command, request.changes, request.reason].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+struct HarnessTests: Sendable, Equatable, Encodable {
+    var runId: String
+    var state: HarnessCheck.Outcome = .running
+    var command: String?
+    var output: String?
+    var ms: Int?
+    var scopeUsed: HarnessScope?
+    var why: String?
+}
+
+struct HarnessQueued: Sendable, Equatable, Encodable { let turnId, text: String }
+struct HarnessFixing: Sendable, Equatable, Encodable { let turnId, reason: String }
+struct HarnessTerminal: Sendable, Equatable, Encodable { let id: String; var running: Bool }
+
+/// One task as the page sees it.
+struct HarnessThread: Sendable {
+    static let stepLimit = 32_768
+    static let diffLimit = 4 << 20
+
+    let id: String
+    var folderId: String
+    var title: String
+    var branch = ""
+    var turnId = ""
+    var status: CodeThread.Status
+    var steps: [HarnessStep] = []
+    var approval: HarnessApproval?
+    var diff, baseline, context, error: String?
+    var parentId, createdAt, updatedAt, model, effort, base, path: String?
+    var mode: Permission?
+    var readOnly: Bool?
+    var loaded = false
+    var more = false
+    var waitingFor: HarnessWait?
+    var queue: [HarnessQueued]?
+    var setup: [HarnessStage]?
+    var questions: [HarnessQuestion]?
+    var changes: HarnessChanges?
+    var size: HarnessSize?
+    var diffs: [String: HarnessDiff]?
+    var pullRequest: HarnessPullRequest?
+    var comments: [HarnessComment]?
+    var watching: HarnessWatch?
+    var fixing: HarnessFixing?
+    var tests: HarnessTests?
+    var terminals: [HarnessTerminal]?
+    var workspaceMissing: Bool?
+    var kept: HarnessKept?
+    var busy: String?
+    /// How many steps stay in memory. Reading older ones makes room for them.
+    var room = 400
+
+    mutating func append(_ kind: CodeThread.Step.Kind, _ text: String, id: String? = nil, continuing: Bool = false) {
+        if continuing, steps.last?.kind == kind {
+            steps[steps.count - 1].text.append(text)
+        } else {
+            steps.append(HarnessStep(id: id, kind: kind, text: text))
+        }
+        let last = steps.count - 1
+        if steps[last].text.utf8.count > Self.stepLimit {
+            steps[last].text = "…" + String(decoding: steps[last].text.utf8.suffix(Self.stepLimit * 3 / 4), as: UTF8.self)
+        }
+        if steps.count > room {
+            steps.removeFirst(room / 4)
+            more = true
+        }
+    }
+
+    /// The helper's items as steps, command output joined to its command as it streams live.
+    static func steps(_ items: [HarnessItem]) -> [HarnessStep] {
+        var thread = HarnessThread(id: "", folderId: "", title: "", status: .completed, room: .max)
+        for item in items { thread.append(item.kind.page, item.text, id: item.id, continuing: item.kind == .output) }
+        return thread.steps
+    }
+
+    mutating func finish(_ outcome: CodexOutcome) {
+        approval = nil
+        questions = nil
+        context = nil
+        waitingFor = nil
+        fixing = nil
+        let stopping = status == .stopping
+        switch outcome {
+        case .completed: (status, error) = (.completed, nil)
+        case .stopped: (status, error) = (.interrupted, nil)
+        case .crashed: (status, error) = (.interrupted, "Code stopped while this task was running. Send a message to continue it.")
+        case .stopUnconfirmed: (status, error) = (.stopping, "Stop not confirmed.")
+        case .limitReached: (status, error) = (.failed, "Usage limit reached.")
+        case .authenticationRequired: (status, error) = (.failed, "Sign in again.")
+        case .unsupported: (status, error) = (.failed, "This version of Code can’t do that.")
+        case .failed: (status, error) = (.failed, "Codex failed. Check the changes.")
+        }
+        if stopping, outcome != .stopUnconfirmed { (status, error) = (.interrupted, nil) }
+    }
+
+    /// Adds a part of a diff, dropping other files' parts once they are too much to keep.
+    mutating func read(_ part: HarnessDiff, path: String, offset: Int?) {
+        var all = diffs ?? [:]
+        if let offset, offset > 0, let had = all[path], had.next == offset {
+            all[path] = HarnessDiff(diff: had.diff + part.diff, next: part.next)
+        } else {
+            all[path] = part
+        }
+        if all.values.reduce(0, { $0 + $1.diff.utf8.count }) > Self.diffLimit { all = [path: all[path]!] }
+        diffs = all
+    }
+}
+
+public struct HarnessSnapshot: CodePayload {
+    public var working: [String] { threads.filter(\.status.active).map(\.title) }
+
+    public internal(set) var revision = 0
+    var folders: [HarnessFolder] = []
+    var threads: [HarnessThread] = []
+    var codex: EngineState = .unavailable
+    var codexAccount: String?
+    var github: GitHubAccount
+    var models: [HarnessModel]?
+    var defaultModel: String?
+
+    public func encode(to encoder: Encoder) throws {
+        try HarnessUpdate(old: nil, new: self).encode(to: encoder)
+    }
+
+    public func payload(since old: (any CodePayload)?) throws -> Data {
+        try JSONEncoder().encode(HarnessUpdate(old: old as? HarnessSnapshot, new: self))
+    }
+}
+
+/// A whole snapshot, or what changed since the one the page has: threads that
+/// changed, each with only its changed fields and the steps after the last
+/// unchanged one. Null clears a field.
+struct HarnessUpdate: Encodable {
+    let old: HarnessSnapshot?
+    let new: HarnessSnapshot
+
+    func encode(to encoder: Encoder) throws {
+        var out = Fields(old: old, new: new, box: encoder.container(keyedBy: Name.self))
+        try out.always("revision", new.revision)
+        try out.put("folders", \.folders)
+        try out.put("codex", \.codex)
+        try out.put("codexAccount", \.codexAccount)
+        try out.put("github", \.github)
+        try out.put("models", \.models)
+        try out.put("defaultModel", \.defaultModel)
+        guard let old else {
+            try out.always("harness", true)
+            try out.always("claude", EngineState.unavailable)
+            try out.always("modes", [Permission.ask, .edit])
+            try out.always("offline", false)
+            return try out.always("threads", new.threads.map { ThreadUpdate(old: nil, new: $0) })
+        }
+        try out.always("since", old.revision)
+        let had = Dictionary(old.threads.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        let changed = new.threads.compactMap { thread -> ThreadUpdate? in
+            let update = ThreadUpdate(old: had[thread.id], new: thread)
+            return update.empty ? nil : update
+        }
+        if !changed.isEmpty { try out.always("threads", changed) }
+        let left = Set(new.threads.map(\.id))
+        let removed = old.threads.map(\.id).filter { !left.contains($0) }
+        if !removed.isEmpty { try out.always("removed", removed) }
+    }
+
+    struct Name: CodingKey, ExpressibleByStringLiteral {
+        let stringValue: String
+        let intValue: Int? = nil
+        init(stringLiteral value: String) { stringValue = value }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// Writes the fields that differ from `old`, or all of them without one.
+    struct Fields<Root> {
+        let old: Root?
+        let new: Root
+        var box: KeyedEncodingContainer<Name>?
+        var changed = false
+
+        mutating func always(_ name: Name, _ value: some Encodable) throws {
+            changed = true
+            try box?.encode(value, forKey: name)
+        }
+
+        mutating func put<Value: Encodable & Equatable>(_ name: Name, _ path: KeyPath<Root, Value>) throws {
+            if let old, old[keyPath: path] == new[keyPath: path] { return }
+            try always(name, new[keyPath: path])
+        }
+
+        mutating func put<Value: Encodable & Equatable>(_ name: Name, _ path: KeyPath<Root, Value?>) throws {
+            if let old, old[keyPath: path] == new[keyPath: path] { return }
+            if let value = new[keyPath: path] {
+                try always(name, value)
+            } else if old != nil {
+                changed = true
+                try box?.encodeNil(forKey: name)
+            }
+        }
+    }
+
+    struct ThreadUpdate: Encodable {
+        let old: HarnessThread?
+        let new: HarnessThread
+
+        var empty: Bool {
+            var out = Fields(old: old, new: new, box: nil)
+            try? Self.fields(&out)
+            return !out.changed
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var out = Fields(old: old, new: new, box: encoder.container(keyedBy: Name.self))
+            try out.always("id", new.id)
+            try Self.fields(&out)
+        }
+
+        private static func fields(_ out: inout Fields<HarnessThread>) throws {
+            try out.put("folderId", \.folderId)
+            try out.put("title", \.title)
+            try out.put("branch", \.branch)
+            try out.put("turnId", \.turnId)
+            try out.put("status", \.status)
+            try out.put("approval", \.approval)
+            try out.put("diff", \.diff)
+            try out.put("baseline", \.baseline)
+            try out.put("context", \.context)
+            try out.put("error", \.error)
+            try out.put("parentId", \.parentId)
+            try out.put("createdAt", \.createdAt)
+            try out.put("updatedAt", \.updatedAt)
+            try out.put("model", \.model)
+            try out.put("effort", \.effort)
+            try out.put("base", \.base)
+            try out.put("path", \.path)
+            try out.put("mode", \.mode)
+            try out.put("readOnly", \.readOnly)
+            try out.put("loaded", \.loaded)
+            try out.put("more", \.more)
+            try out.put("waitingFor", \.waitingFor)
+            try out.put("queue", \.queue)
+            try out.put("setup", \.setup)
+            try out.put("questions", \.questions)
+            try out.put("changes", \.changes)
+            try out.put("size", \.size)
+            try out.put("diffs", \.diffs)
+            try out.put("pullRequest", \.pullRequest)
+            try out.put("comments", \.comments)
+            try out.put("watching", \.watching)
+            try out.put("fixing", \.fixing)
+            try out.put("tests", \.tests)
+            try out.put("terminals", \.terminals)
+            try out.put("workspaceMissing", \.workspaceMissing)
+            try out.put("kept", \.kept)
+            try out.put("busy", \.busy)
+            guard let old = out.old else { return try out.always("steps", out.new.steps) }
+            guard old.steps != out.new.steps else { return }
+            let same = zip(old.steps, out.new.steps).prefix { $0 == $1 }.count
+            try out.always("stepsFrom", same)
+            try out.always("steps", Array(out.new.steps[same...]))
+        }
+    }
+}
