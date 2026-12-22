@@ -10,7 +10,7 @@ import { useClient, useRemyState } from "@/state"
 import { InlineError } from "./inline-error"
 
 /** Every drafted reply in one place, to change, leave out, or send together. */
-export default function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) {
+export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) {
   const client = useClient()
   const { errors, writing, replyEdits } = useRemyState()
   const [skip, setSkip] = useState<Record<string, boolean>>({})
