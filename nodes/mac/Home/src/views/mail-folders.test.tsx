@@ -68,4 +68,6 @@ test("with nothing open, every row beside the list opens its conversation or dra
     await vi.waitFor(() => act(async () => { expect(page.querySelector("[data-mail-reader] h2")?.textContent).toBe(title) }), 5_000)
     await press("Close")
   }
+  await act(async () => [...page.querySelectorAll<HTMLElement>("section li button")].find((one) => one.textContent!.includes("Re: Interview loop notes"))!.click())
+  await vi.waitFor(() => act(async () => { expect(page.querySelector<HTMLTextAreaElement>("[data-mail-writer] textarea")?.value).toMatch(/^In the Hiring folder/) }), 5_000)
 }, 30_000)
