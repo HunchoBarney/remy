@@ -21,11 +21,13 @@ With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in do
 | --- | --- |
 | `state queued` | `workspace`, with the task branch the runner chose |
 | other `state` | `state`. A question is what makes a run wait for him, so `needs_you` adds nothing |
-| `text` | `message` |
+| `text` | `message`, from him if he typed it on the device |
 | `step`, `check`, `push` | `step` |
-| `request`, `answered` | `request`, `request.closed` |
+| `request`, `answered` | `request`, `request.closed`. One with `questions` asks those, and `run.answer` brings `answers` in the same order |
 | `commit` | the result `changes`, with `stats`, whose diff the Brain reads with `runner.fetch` |
 | `usage` | `usage` |
+
+For a computer of his own, `hello` also has `folders`, the projects he chose there. A start then is a `FolderSpec`: it names one of those folders, may bring his uncommitted changes and lets the device choose the branch. One for another folder or repository is refused. A run that began on the device goes out as `begin`, until `seen` or a `run.stop` answers it. This runner has no folders and does none of that yet.
 
 A project's `setup` and `checks` come with each run. When he deletes a thread, `close` clears its clone, unless something in it was never pushed.
 
