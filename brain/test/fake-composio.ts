@@ -58,7 +58,9 @@ export function fakeComposio(accounts: FakeAccount[], user = "owner") {
   const row = (account: FakeAccount) => ({ id: account.id, user_id: user, status: "ACTIVE", toolkit: { slug: account.app },
     ...(account.name ? { state: { val: { displayName: account.name } } } : {}) });
   const gmail = (account: FakeAccount, tool: string, args: any) => {
-    const shape = (mail: FakeMail) => ({ messageId: mail.id, threadId: mail.thread ?? mail.id, sender: mail.from, to: mail.to ?? "me@example.test", subject: mail.subject,
+    /** Unless a test says, he wrote to whoever else is in the conversation. */
+    const sentTo = (mail: FakeMail) => account.mail?.find((one) => (one.thread ?? one.id) === mail.thread && !one.labels.includes("SENT"))?.from;
+    const shape = (mail: FakeMail) => ({ messageId: mail.id, threadId: mail.thread ?? mail.id, sender: mail.from, to: mail.to ?? (mail.labels.includes("SENT") && sentTo(mail) || "me@example.test"), subject: mail.subject,
       messageText: mail.text, preview: { subject: mail.subject, body: mail.text.slice(0, 200) }, labelIds: mail.labels, messageTimestamp: new Date(mail.at).toISOString(), attachmentList: [] });
     const all = [...account.mail ?? []].sort((a, b) => b.at - a.at);
     if (tool === "GMAIL_FETCH_EMAILS") {
