@@ -69,9 +69,21 @@ struct HomeLinkTests {
         })
         let tools = NodeTools(consent: LocalConsent(), driverHost: host)
         let own = JSONValue.number(Double(ProcessInfo.processInfo.processIdentifier))
-        let list = await tools.run("list_windows", ["app": .string("Remy")])
-        let read = await tools.run("get_window_state", ["pid": own])
-        #expect([list, read].allSatisfy { !$0.ok && $0.error == NodeTools.ownWindowRefusal })
+        let aimed: [(String, [String: JSONValue])] = [
+            ("list_windows", ["app": .string("Remy")]),
+            ("launch_app", ["name": .string("Remy")]),
+            ("get_window_state", ["pid": own]),
+            ("get_window_state", ["pid": .number(1), "window": .object(["pid": own])]),
+            ("run_steps", ["steps": .array([.object(["wait_for": .object(["pid": own])])])]),
+            ("run_steps", ["steps": .array([.object(["expect": .array([.object(["pid": own])])])])]),
+        ]
+        for (tool, args) in aimed {
+            let result = await tools.run(tool, args)
+            #expect(!result.ok && result.error == NodeTools.ownWindowRefusal, "\(tool) \(args)")
+        }
+        let loose = await tools.run("get_window_state", ["pid": .string(String(ProcessInfo.processInfo.processIdentifier))])
+        #expect(!loose.ok)
+        await tools.endRun()
         #expect(starts.withLock { $0 } == 0)
 
         let others = await tools.run("list_apps", [:])

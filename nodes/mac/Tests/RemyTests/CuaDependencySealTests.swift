@@ -107,5 +107,8 @@ struct CuaDependencySealTests {
         await #expect(throws: DriverConnectionError.self) { try await daemon.start() }
         #expect(!fileManager.fileExists(atPath: executable.path + ".started"))
         #expect(daemon.socketPath == nil)
+        #expect(throws: DriverConnectionError.self) { try CuaDependency.verify(executable, expectedSHA256: CuaDependency.executableSHA256) }
+        let actual = SHA256.hash(data: try Data(contentsOf: executable)).map { String(format: "%02x", $0) }.joined()
+        #expect(throws: Never.self) { try CuaDependency.verify(executable, expectedSHA256: actual) }
     }
 }

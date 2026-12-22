@@ -206,9 +206,12 @@ final class NodeTools {
         specs.contains { spec in
             let titled = spec["window"]?.string != nil || spec["title"] != nil
             let unnamed = ["pid", "app", "window_id"].allSatisfy { spec[$0] == nil || spec[$0] == .null }
-            let loose = ["pid", "window_id"].contains { key in spec[key].map { $0 != .null && $0.integer == nil } ?? false }
-            return titled && unnamed || loose
+            return titled && unnamed || hasLooseID(spec)
         }
+    }
+
+    private static func hasLooseID(_ spec: [String: JSONValue]) -> Bool {
+        ["pid", "window_id"].contains { key in spec[key].map { $0 != .null && $0.integer == nil } ?? false }
     }
 
     /// The item a delete his yes released is for, so the result names it.
@@ -260,7 +263,11 @@ final class NodeTools {
         let approval = args.removeValue(forKey: "approval")?.string
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
-        if ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
+        if Self.passthrough.contains(tool) {
+            if namesOwnWindow(tool, args) { return .failed(Self.ownWindowRefusal) }
+            if Self.windowSpecs(args).contains(where: Self.hasLooseID) { return .failed("Give pid and window_id as plain numbers.") }
+        }
+        if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approval: approval)
@@ -369,10 +376,7 @@ final class NodeTools {
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
             case _ where Self.passthrough.contains(tool):
-                return try await passthrough(tool, args, approval: approval) { tool, args in
-                    await showAgentCursor(agent)
-                    return try await callDriver(tool, args)
-                }
+                return try await passthrough(tool, args, approval: approval, dispatch: callDriver)
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {
@@ -797,6 +801,21 @@ final class NodeTools {
         return Self.checks(args).contains { apps(of: $0).contains(own) } || apps(of: args).contains(own) || (args["pid"] == nil && args["element_token"] == nil && args["window_id"] == nil && args["app"] == nil && workingPID == own)
     }
 
+    /// Whether a call, any step of its batch or any of their checks names Remy or one of its windows. It needs no
+    /// cua-driver, so a call refused for this never connects to it.
+    private func namesOwnWindow(_ tool: String, _ args: [String: JSONValue]) -> Bool {
+        if ["list_apps", "clipboard_read", "clipboard_write"].contains(tool) { return false }
+        if tool == "launch_app", Self.namesRemy(args["name"]?.string) || Self.namesRemy(args["bundle_id"]?.string) { return true }
+        if tool != "list_windows", touchesRemy(args) { return true }
+        let own = ProcessInfo.processInfo.processIdentifier
+        return Self.windowSpecs(args).contains { spec in
+            if Self.namesRemy(spec["app"]?.string) || apps(of: spec).contains(own) { return true }
+            guard ["pid", "app", "window_id"].allSatisfy({ spec[$0] == nil || spec[$0] == .null }),
+                  let title = spec["window"]?.string ?? spec["title"]?.string, !title.isEmpty else { return false }
+            return NSApp?.windows.contains { $0.isVisible && $0.title.localizedCaseInsensitiveContains(title) } ?? false
+        }
+    }
+
     /// A call's `wait_for`, `expect` and `observe` checks, which read their own targets.
     static func checks(_ args: [String: JSONValue]) -> [[String: JSONValue]] {
         [args["wait_for"], args["observe"]].compactMap { $0?.object } + (args["expect"]?.array ?? [args["expect"]].compactMap { $0 }).compactMap(\.object)
@@ -1121,7 +1140,8 @@ final class NodeTools {
     func endRun() async {
         guard scroller == nil else { return }
         let ended = advanceSession()
-        _ = try? await cua().callResult("end_session", arguments: ["session": .string(ended)])
+        guard let connection, await connection.connected else { return }
+        _ = try? await connection.callResult("end_session", arguments: ["session": .string(ended)])
     }
 
     private func advanceSession() -> String {
@@ -2188,13 +2208,13 @@ final class NodeTools {
             var batchRuns = false
             defer { if !batchRuns { (CodeSurfaces.typed, CodeSurfaces.unsure) = lines } }
             for (targets, (name, stepArgs, _)) in zip(stepTargets, actions) {
+                if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
                 try claimTargets(targets)
                 guard !name.isEmpty else { continue }
                 if let stop = Self.takesThePointer(stepArgs) { return stop }
                 if let foreign = foreignToken(stepArgs) { return foreign }
                 if let stop = tokenMismatch(stepArgs) { return stop }
                 let pid = target(stepArgs, args)
-                if touchesRemy(targets) { return .failed(Self.ownWindowRefusal) }
                 if let stop = Self.pixelFocusRefusal(name, stepArgs) { return stop }
                 if Self.isPasswordManager([pid].compactMap { $0 } + Self.checks(targets).flatMap(apps(of:))) { return .failed(Self.passwordManagerRefusal) }
                 let label = stepLabel(name, stepArgs, batch: args, pid: pid)
