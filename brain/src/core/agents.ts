@@ -261,7 +261,7 @@ export class Agents {
     const { store } = this.hub;
     const thread = kind === "thread" ? store.get("thread", id) : undefined;
     const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${body.from === "me" ? "He" : body.name ?? "Agent"}: ${short(body.text)}`] : [])).join("\n") : "";
-    const how = kind === "mail" ? `an email conversation. Read it with the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
+    const how = kind === "mail" ? `an email conversation. Read it with ${account ? "the gmail tool, as given:1. Without that tool, use " : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
       : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
     return `He has this open, so "this" means it: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
   }
