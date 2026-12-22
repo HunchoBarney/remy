@@ -110,6 +110,8 @@
 }
 @media (max-width: 740px) {
   [data-shell][data-collapsed="true"] > aside { display: none; }
+  [data-shell][data-collapsed="true"] > [data-mic-alone] { display: block; }
+  [data-shell][data-collapsed="true"]:has(> [data-mic-alone] > button) > main > :first-child { padding-left: 144px !important; }
   [data-shell][data-collapsed="false"] > aside { position: absolute; z-index: 15; inset: 0 auto 0 0; background: var(--background); overflow-y: auto; }
   [data-shell] > main > :first-child { height: 44px; padding: 0 8px 0 116px !important; }
   [data-shell] > main > :first-child kbd { display: none; }

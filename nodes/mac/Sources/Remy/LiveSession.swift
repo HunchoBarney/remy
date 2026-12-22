@@ -10,7 +10,13 @@ protocol LiveTransport: AnyObject, Sendable {
     func send(_ message: Data) throws
     /// Data-channel messages, then one .closed when the connection ends.
     var incoming: AsyncStream<LiveTransportEvent> { get }
+    /// Live's voice stops playing now, ahead of a close that still waits for the final usage.
+    func silence()
     func close()
+}
+
+extension LiveTransport {
+    func silence() {}
 }
 
 enum LiveTransportEvent: Sendable, Equatable {
@@ -142,6 +148,8 @@ final class LiveSession: LiveSessionSending {
             Self.log.notice("live_append_failed \(error.localizedDescription, privacy: .public)")
         }
     }
+
+    func silence() { transport.silence() }
 
     /// Asks Live to finish and waits for session.closed, so the reason and the
     /// final usage are confirmed. On timeout the connection is dropped and the
