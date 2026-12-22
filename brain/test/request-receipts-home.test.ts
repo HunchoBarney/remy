@@ -6246,8 +6246,12 @@ test("a short answer given while the Mac reconnects reaches the new connection, 
 });
 
 test("a late Stop everything reaches a send approved on its own connection before it goes out", async (t) => {
-  const { ws, frame, ask, mac, holdDispatch, drain, sent } = await mailFixture(t);
-  const card = await ask();
+  const { frame, connect, holdDispatch, drain, sent } = await mailFixture(t);
+  const mac = () => connect("mac-2", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const ws = await mac();
+  await frame(ws, "request", { id: "a", text: "Email Ada", via: "typed" });
+  await drain();
+  const card = ws.last("confirm")!.id;
   const hold = holdDispatch();
   const approved = frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
   await hold.preparing;
