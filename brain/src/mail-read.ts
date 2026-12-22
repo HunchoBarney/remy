@@ -106,6 +106,23 @@ export const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.fro
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
 const recipients = (raw: Raw, name: "to" | "cc" | "bcc" | "reply-to") => addresses(header(raw, name) ?? raw[name === "reply-to" ? "replyTo" : name]);
 
+/** Everyone a To-style field names. Unlike `addresses`, one it can't read is kept as it's written, so it never passes for nobody. */
+function named(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(named);
+  if (value && typeof value === "object") return named((value as Raw).email ?? JSON.stringify(value) + "@");
+  // A quoted name or a comment can look like an address or hold a comma.
+  return text(value).replace(/"(?:[^"\\]|\\.)*"\s*(?=<)/g, "").replace(/\([^()]*\)/g, "").split(/[,;]/).filter((part) => part.includes("@"))
+    .map((part) => (/^[^<>]*<([^<>]*)>\s*$/.exec(part)?.[1] ?? part.replace(/^[^":<>@]*:/, "")).trim().replace(/^'(.*)'$/, "$1"));
+}
+
+/** Everyone in a message's To, Cc or Bcc, from every place Gmail's answer names them. */
+function shown(raw: unknown, field: string): string[] {
+  return (Array.isArray(raw) ? raw : [raw]).flatMap((one) => !one || typeof one !== "object" ? [] : [
+    ...(text(one.name).toLowerCase() === field ? named(one.value) : []),
+    ...Object.entries(one).flatMap(([key, inner]) => key.toLowerCase() === field ? named(inner) : /^(?:payload|headers|data)$/i.test(key) ? shown(inner, field) : []),
+  ]);
+}
+
 /** How far before a send Gmail's copy may be stamped, for clocks that disagree. A copy that early may be the send or an older email. */
 const SLACK_MS = 2 * 60_000;
 
@@ -114,18 +131,20 @@ const SLACK_MS = 2 * 60_000;
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
  */
 export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "bcc">, since: number, after = 0, stamp = messageAt): Raw | undefined {
-  const near = copies.filter((raw) => stamp(raw) >= since - SLACK_MS);
+  /** When Gmail says it went, or 0: a time that hasn't come yet is one that was misread. */
+  const time = (raw: Raw) => stamp(raw) < Date.now() + 86_400_000 ? stamp(raw) : 0;
+  const near = copies.filter((raw) => {
+    const at = time(raw) || messageAt(raw);
+    return !at || at >= since - SLACK_MS;
+  });
   const lower = (all: string[] = []) => all.map((email) => email.toLowerCase());
   const meant = lower([...mail.to, ...mail.cc ?? [], ...mail.bcc ?? []]);
-  /** Every address in every place Gmail names one, however it's written. */
-  const shown = (raw: Raw, name: string) => lower([raw[name], ...[...list(raw.payload?.headers), ...list(raw.headers)].filter((one) => text(one.name).toLowerCase() === name).map(({ value }) => value)]
-    .flatMap((value) => String(value ?? "").match(/[^\s<>(),;:"]+@[^\s<>(),;:"]+/g) ?? []).map((email) => email.replace(/^'|'$/g, "")));
   const proof = near.find((raw) => {
-    const at = stamp(raw);
-    const to = shown(raw, "to");
+    const at = time(raw);
+    const to = lower(shown(raw, "to"));
     // Gmail stamps some mail to the second.
     return at >= (at % 1000 ? since : Math.floor(since / 1000) * 1000) && at >= after
-      && [...to, ...shown(raw, "cc"), ...shown(raw, "bcc")].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
+      && [...to, ...lower(shown(raw, "cc")), ...lower(shown(raw, "bcc"))].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
   });
   if (!proof && near.length) throw new Error("Nothing says which email that is");
   return proof;

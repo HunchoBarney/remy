@@ -183,6 +183,18 @@ test("a copy proves a send only when every address Gmail shows is one he sent to
     [{ to: "sam@example.test" }, false],
     [{ payload: { headers: [header("To", "dana.o'neil@example.test"), header("To", "other@example.test")] } }, false],
     [{ to: "dana.o'neil@example.test", payload: { headers: [] }, headers: [header("Cc", "other@example.test")] }, false],
+    [{ to: "\"Wu, \\\"D\\\" (home)\" <dana.o'neil@example.test>, =?utf-8?Q?Sam_=C3=98?= <sam@example.test>" }, true],
+    [{ to: "\"other@example.test\" <dana.o'neil@example.test>, dana.o'neil@example.test (Dana, other@example.test)" }, true],
+    [{ to: "Wu, Dana <dana.o'neil@example.test>", cc: "Team: sam@example.test;" }, true],
+    [{ to: [{ name: "Dana", email: "dana.o'neil@example.test" }], cc: "", bcc: null }, true],
+    [{ to: "\"dana.o'neil@example.test\" <sam@example.test>" }, false],
+    [{ to: "dana.o'neil@example.test <sam@example.test>" }, false],
+    [{ to: "Dana <'dana.o'neil@example.test>" }, false],
+    [{ to: "dana.o'neil@example.test, \"other person\"@example.test" }, false],
+    [{ to: [{ email: "other@example.test" }] }, false],
+    [{ to: [{ address: "dana.o'neil@example.test" }] }, false],
+    [{ to: "dana.o'neil@example.test", headers: { Cc: "other@example.test" } }, false],
+    [{ to: "dana.o'neil@example.test", payload: { data: { headers: [header("cc", "other@example.test")] } } }, false],
   ] as [Record<string, unknown>, boolean][]) {
     const raw = { messageId: "s1", messageTimestamp: new Date(since + 1000).toISOString(), ...copy };
     if (proves) assert.equal(sentProof([raw], mail, since), raw, JSON.stringify(copy));
