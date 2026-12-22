@@ -163,6 +163,7 @@ function openNeeds() {
   return {
     sent, gets, answer, host,
     push: (message: Inbound) => act(async () => push(message)),
+    reopen: () => act(async () => root.render(<RemyProvider client={client}><BotWork key="again" openBots={() => {}} /><BotApprovals openBots={() => {}} /></RemyProvider>)),
     show: () => act(async () => root.render(<RemyProvider client={client}><BotApprovals openBots={() => {}} /><BotWork openBots={() => {}} /></RemyProvider>)),
     allow: () => host.querySelector<HTMLButtonElement>('[aria-label="Allow Day planner once"]'),
     close: () => { act(() => root.unmount()); host.remove(); client.dispose() },
@@ -235,6 +236,7 @@ it("reads the bots again when they changed while a read was on its way", async (
     await home.push({ type: "connection", state: "offline" })
     await home.push({ type: "connection", state: "online" })
     await home.push({ type: "bots.changed", revision: 2 })
+    await home.reopen()
     expect(home.gets()).toHaveLength(2)
     await home.push({ type: "error", id: home.gets()[1].id!, error: "Reconnect this Mac to use bots." })
     expect(home.gets()).toHaveLength(3)

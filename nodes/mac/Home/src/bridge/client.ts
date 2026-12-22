@@ -855,6 +855,7 @@ export class RemyClient {
     if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
     const generation = this.state.homeGeneration
     const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
+    if (this.state.writing[target]) return
     const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
     const missed = !command && this.botsMissed > (reply?.revision ?? -1)
     if (!command) this.botsMissed = -1
