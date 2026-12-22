@@ -170,7 +170,7 @@ describe("Code workspace", () => {
     await act(async () => { answer() })
     expect(v.field().value).toBe("Fails late")
     await v.click("Engine")
-    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
     expect(document.body.textContent).toContain("Finish signing in in your browser.")
   })
 
@@ -205,7 +205,7 @@ describe("Code workspace", () => {
     await v.reopen()
     await v.click("Engine")
     expect(document.body.textContent).toContain("Finish signing in in your browser.")
-    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
     await v.click("Refresh")
     expect(v.button("Connect ChatGPT").disabled).toBe(false)
     await v.reopen()
@@ -439,11 +439,13 @@ describe("Code workspace", () => {
     expect(v.el.textContent).not.toContain("could only read")
   })
 
-  it("lets a sign-in abandoned in the browser start again after Refresh", async () => {
+  it("lets a sign-in abandoned in the browser start again at once, or be cleared with Refresh", async () => {
     const v = mount({ codex: "signedOut" })
     await v.click("Engine")
     await v.click("Connect ChatGPT")
-    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
+    await v.click("Connect ChatGPT")
+    expect(v.send.mock.calls.filter(([command]) => command.type === "connect")).toHaveLength(2)
     await v.click("Refresh")
     expect(document.body.textContent).not.toContain("Finish signing in")
     expect(v.button("Connect ChatGPT").disabled).toBe(false)

@@ -180,6 +180,8 @@ export class Turn {
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
   uncertain = false;
+  /** How many drafts this work has left in his Gmail. */
+  drafts = { count: 0 };
   /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
   scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
