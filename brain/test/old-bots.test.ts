@@ -232,6 +232,8 @@ test("where he changed the same thing in both, the new app's change stays", asyn
   assert.deepEqual([name, avatar, instructions, schedule?.minute], ["My bills", 5, "Mine.", 700]);
 });
 
+const LIMITS = "It can't change anything. Of to-dos and events it sees only titles and times.";
+
 test("his yes counts for exactly the work he was shown", async (t) => {
   const { it, old, load, agent } = home(t);
   old.save({ ...bot, name: "Bills", confirmRun: true });
@@ -239,15 +241,24 @@ test("his yes counts for exactly the work he was shown", async (t) => {
   const { id } = agent("Bills");
   const { made } = await it.change({ op: "thread.create", agent: id, text: "Say hello" });
   const [first] = await it.asked();
-  assert.deepEqual(first.details.map(({ value }) => value), ["Say what is due.", "Say hello", "Nothing"]);
+  assert.deepEqual(first.details.map(({ value }) => value), ["Say what is due.", "Say hello", "Nothing", LIMITS]);
   await it.change({ op: "agent.update", agent: id, set: { tools: ["tasks"] } });
   await it.change({ op: "thread.send", thread: made, text: "And my to-dos" });
   const open = await it.asked();
   assert.equal(open.length, 1);
-  assert.deepEqual(open[0].details.map(({ value }) => value), ["Say what is due.", "Say hello\n\nAnd my to-dos", "tasks"]);
+  assert.deepEqual(open[0].details.map(({ value }) => value), ["Say what is due.", "Say hello\n\nAnd my to-dos", "tasks", LIMITS]);
   assert.notEqual(open[0].id, first.id);
   assert.deepEqual([it.object("request", first.id).state, it.asks.length], ["canceled", 0]);
-  await it.change({ op: "request.answer", request: open[0].id, yes: true });
+  let { id: asked } = open[0];
+  for (const set of [{ glance: null }, { read_only: null }, { connections: [{ app: "gmail", key: "home", access: "read" }] }, { connections: [{ app: "gmail", key: "work", access: "read" }] }]) {
+    await it.change({ op: "agent.update", agent: id, set: set as any });
+    const [next, ...more] = await it.asked();
+    assert.deepEqual([more, next.id === asked], [[], false], JSON.stringify(set));
+    asked = next.id;
+  }
+  await it.change({ op: "agent.update", agent: id, set: { avatar: 1 } });
+  assert.equal((await it.asked())[0].id, asked);
+  await it.change({ op: "request.answer", request: asked, yes: true });
   await it.ended(made);
   assert.equal(it.asks.length, 1);
 });
