@@ -10,6 +10,7 @@ final class BrainLink {
     private static let disconnectedMessage = "Remy lost its connection before it could confirm the result. Check what happened before trying again."
     private static let notSentMessage = "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."
     private static let stoppedMessage = "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
+    private static let stopOwedMessage = "Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."
     static let receiptsCapability = "request.receipts.v1"
     /// Offered only by a link whose profile requires receipts; without its echo that link sends no request at all.
     static let requiredReceiptsCapability = "request.receipts.required.v1"
@@ -142,6 +143,8 @@ final class BrainLink {
     var dial: (() async throws -> Void)?
     /// Tests: takes each frame instead of the socket.
     var frames: (([String: Any]) -> Void)?
+    /// Tests: takes what a frame does when it can't go out, instead of the socket.
+    var unsent: ((@escaping () -> Void) -> Void)?
     /// How long a request waits on a live connection for `reserved` or `accepted` before asking for its status.
     var receiptFor: Duration = .seconds(15)
     /// The brain's run ids for finished receipt requests, newest last, so Home's Undo (`run.review`) still names the brain's run.
@@ -182,8 +185,18 @@ final class BrainLink {
         var stopping = false
     }
 
-    /// He stopped everything, or paused, while no connection could carry the Stop. The next one hears it before anything else.
-    private var owesStop = false
+    /// What he stopped while no connection could carry the Stop: everything (a pause too), or these runs. The next
+    /// connection hears it before anything else, however late it comes and whatever he was told meanwhile.
+    @MainActor private final class OwedStops {
+        var everything = false
+        var runs: [String] = []
+
+        func add(_ run: String?) {
+            guard let run else { return everything = true }
+            if !runs.contains(run) { runs.append(run) }
+        }
+    }
+    private var owed = OwedStops()
 
     private let requiresReceipts: Bool
 
@@ -263,7 +276,7 @@ final class BrainLink {
 
     func stop(pausing: Bool = false) {
         let wasActive = running || connected || socket != nil
-        owesStop = pausing && (owesStop || (running && !connected))
+        if !pausing { owed = OwedStops() } else if running, !connected { owed.add(nil) }
         let socket = self.socket
         let connecting = self.connecting
         running = false
@@ -278,7 +291,12 @@ final class BrainLink {
             connecting?.cancel()
             return
         }
-        Self.closeAfterStop(send: { frame, done in socket.send(.string(frame), completionHandler: done) }, close: {
+        Self.closeAfterStop(send: { [owed, weak self] frame, done in
+            socket.send(.string(frame)) { error in
+                if error != nil { Task { @MainActor in if self?.running == false { owed.add(nil) } } }
+                done(error)
+            }
+        }, close: {
             socket.cancel(with: .goingAway, reason: nil)
             connecting?.cancel()
         })
@@ -456,7 +474,7 @@ final class BrainLink {
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
             return send(message) { [weak self] in
-                guard let self, sentAt[id] == startedAt else { return }
+                guard let self, sentAt[id] == startedAt, missing[id] == nil else { return }
                 settle(id, "Remy can’t connect right now. Try again.")
             }
         }
@@ -552,7 +570,8 @@ final class BrainLink {
     }
 
     private func giveUp(_ id: String, _ missed: Missing) {
-        settle(id, missed.stopping ? Self.stoppedMessage : Self.disconnectedMessage)
+        let unsent = owed.everything || owed.runs.contains(id)
+        settle(id, !missed.stopping ? Self.disconnectedMessage : unsent ? Self.stopOwedMessage : Self.stoppedMessage)
     }
 
     /// Settles a receipt's request, or, when its reply already came (a held approval), only forgets the receipt.
@@ -564,19 +583,14 @@ final class BrainLink {
     /// and send the requests that never reached a socket. A pipelined request the brain hadn't accepted goes out again
     /// under the same UUID, which the brain runs at most once.
     private func resume(asking: Bool) {
-        if owesStop {
-            owesStop = false
-            send(["type": "stop"])
-        }
         for (id, missed) in missing {
             guard asking else {
                 giveUp(id, missed)
                 continue
             }
-            if missed.stopping { send(["type": "stop", "run": id]) }
             send(["type": "request.resume", "id": id])
         }
-        for (id, var receipt) in receiptOf where receipt.lost {
+        for (id, var receipt) in receiptOf.sorted(by: { $0.value.stopping && !$1.value.stopping }) where receipt.lost {
             guard receipts else {
                 close(id, Self.disconnectedMessage)
                 continue
@@ -720,8 +734,19 @@ final class BrainLink {
             Task { [weak self] in for id in local { self?.settle(id, "Okay, I stopped.", state: "done") } }
         }
         if let run, receiptOf[run] != nil || local.contains(run) { return }
-        if run == nil, !negotiated { owesStop = true }
-        send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 })
+        sendStop(run)
+    }
+
+    /// Sends a Stop, or keeps it for the next connection when this one can't carry it.
+    private func sendStop(_ run: String?) {
+        guard connected else { return owed.add(run) }
+        send(["type": "stop"].merging(run.map { ["run": $0] } ?? [:]) { $1 }) { [owed] in owed.add(run) }
+    }
+
+    private func sendOwedStops() {
+        let due = owed
+        owed = OwedStops()
+        for run in due.everything ? [nil] : due.runs.map(Optional.some) { sendStop(run) }
     }
 
     /// Whether a change to the shared core (docs/core-protocol.md) sets an agent going. Stop, a no and edits never do.
@@ -892,6 +917,7 @@ final class BrainLink {
         case "ready":
             backoff = 1
             connected = true
+            sendOwedStops()
             connections.connected()
             readsUnsure = message["reads_unsure"]?.bool == true
             onConnected?(true)
@@ -1090,6 +1116,7 @@ final class BrainLink {
             sentRequest(object)
             return frames(object)
         }
+        if let unsent { return unsent { failed?() } }
         guard let socket, let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else {
             failed?()

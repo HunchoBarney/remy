@@ -110,9 +110,11 @@ struct ConnectionLogTests {
         }
     }
 
-    private func log() -> (ConnectionLog, Lines) {
+    private final class Clock { var now = ContinuousClock.now }
+
+    private func log(_ clock: Clock = Clock()) -> (ConnectionLog, Lines) {
         let lines = Lines()
-        return (ConnectionLog(write: { lines.all.append(($0, $1)) }), lines)
+        return (ConnectionLog(write: { lines.all.append(($0, $1)) }, now: { clock.now }), lines)
     }
 
     private func http(_ status: Int, _ headers: [String: String] = [:]) -> HTTPURLResponse {
@@ -165,6 +167,8 @@ struct ConnectionLogTests {
                 "accounts": .array(keys.map { .object(["key": .string($0), "account": .string("person@example.test"), "status": .string("connected")]) })])])])
         }
         list(["old"])
+        hear(["type": .string("apps"), "apps": .array([.object(["slug": .string("github"), "status": .string("connected")])])])
+        #expect(!lines.text.contains("app app=github step=connected"))
         list(["old", "new"])
         list(["old", "new"])
         ask("2", "notion")
@@ -185,6 +189,20 @@ struct ConnectionLogTests {
         #expect(!lines.text.joined().contains("private") && !lines.text.joined().contains("example.test"))
     }
 
+    @Test func aSignInNobodyWaitsForAnyMoreIsClosed() {
+        let clock = Clock()
+        let (log, lines) = log(clock)
+        log.sending(["type": "apps.connect", "id": "1", "slug": "gmail"])
+        log.sending(["type": "apps.connect", "id": "2", "slug": "slack"])
+        log.heard(.object(["type": .string("apps.connect"), "id": .string("2"), "url": .string("https://example.test")]))
+        clock.now += .seconds(91)
+        log.heard(.object(["type": .string("apps.connect"), "id": .string("1"), "url": .string("https://example.test")]))
+        clock.now += .seconds(15 * 60)
+        log.heard(.object(["type": .string("ready")]))
+        log.heard(.object(["type": .string("apps"), "apps": .array([.object(["slug": .string("slack"), "status": .string("connected")])])]))
+        #expect(lines.text.suffix(2) == ["app app=gmail step=page_failed why=timed_out", "app app=slack step=not_finished"])
+    }
+
     /// Whatever an error, a server or a message carries, only fixed words and numbers are written.
     @Test func neverHoldsATokenAnAddressOrText() {
         let secret = "jv1_SECRET person@example.test https://brain.example.test/?k=1"
@@ -196,6 +214,10 @@ struct ConnectionLogTests {
         log.sending(["type": "apps.connect", "id": "2", "slug": "gmail"])
         log.heard(.object(["type": .string("error"), "id": .string("2"), "error": .string(secret), "code": .string(secret)]))
         #expect(lines.all.count == 5)
+        #expect(LinkFailure(step: .open, response: http(503, ["x-remy-refused": "fixture_private_token_123"])).why == "other")
+        log.sending(["type": "apps.connect", "id": "3", "slug": "notion"])
+        log.heard(.object(["type": .string("apps.connect"), "id": .string("3"), "error": .string("fictional_account_23")]))
+        #expect(lines.text.last == "app app=notion step=page_failed why=other")
         for word in ["SECRET", "person", "example", "https"] { #expect(!lines.text.joined().contains(word)) }
     }
 

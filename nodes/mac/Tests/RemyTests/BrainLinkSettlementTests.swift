@@ -146,7 +146,7 @@ struct BrainLinkSettlementTests {
     @Test func stoppingEverythingWhileOfflineIsTheFirstThingTheNextConnectionHears() {
         let mac = dropped()
         mac.link.stopRun()
-        #expect(returned(mac) == ["stop", "stop typed", "request.resume"])
+        #expect(returned(mac) == ["stop", "request.resume"])
         mac.link.disconnect(message: "lost", reconnecting: true)
         #expect(!returned(mac).contains("stop"))
     }
@@ -171,10 +171,80 @@ struct BrainLinkSettlementTests {
         mac.link.stopRun("typed")
         connect(mac.link)
         let sent = mac.sent().filter { $0["run"] as? String == "typed" || $0["id"] as? String == "typed" }.compactMap { $0["type"] as? String }
-        #expect(sent.suffix(2) == ["stop", "request.resume"])
+        #expect(sent == ["stop", "request.resume"])
         mac.link.handle(resumed("running"))
         #expect(mac.replies().isEmpty)
         mac.link.handle(.object(["type": .string("reply"), "id": .string("typed"), "text": .string("Okay, I stopped."), "state": .string("done")]))
         #expect(mac.replies() == ["typed:done:Okay, I stopped."])
+    }
+
+    @Test func aStopHeOwesOutlastsTheWaitForTheAnswer() {
+        let mac = dropped()
+        mac.link.stopRun("typed")
+        #expect(mac.timer.fire(after: mac.link.reconcileFor) == 1)
+        #expect(mac.replies() == ["typed:error:Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."])
+        #expect(returned(mac) == ["stop typed"])
+    }
+
+    @Test func aStopReachesABrainThatCannotResume() {
+        let mac = dropped()
+        mac.link.stopRun("typed")
+        connect(mac.link, resumes: false)
+        #expect(mac.sent().map { $0["type"] as? String } == ["stop"])
+        #expect(mac.replies() == ["typed:error:Remy stopped anything more from happening, but a step may already have gone out. Check what happened."])
+    }
+
+    @Test func everyStopGoesBeforeAnythingElse() {
+        let mac = dropped()
+        connect(mac.link)
+        mac.link.request(id: "second", text: "Read my notes")
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.link.stopRun("second")
+        var sentWhenOnline: [String] = []
+        let before = mac.sent().count
+        mac.link.onConnected = { _ in sentWhenOnline = mac.sent().dropFirst(before).compactMap { $0["type"] as? String } }
+        #expect(returned(mac) == ["stop second", "request.resume", "request.resume"])
+        #expect(sentWhenOnline == ["stop"])
+    }
+
+    /// With no socket, every frame fails to go out.
+    @Test func aStopWhoseConnectionFailedAsItWentOutIsSentAgain() {
+        for run in [nil, "typed"] {
+            let mac = dropped()
+            mac.link.stopRun(run)
+            let frames = mac.link.frames
+            mac.link.frames = nil
+            connect(mac.link)
+            mac.link.disconnect(message: "lost", reconnecting: true)
+            mac.link.frames = frames
+            #expect(returned(mac).first == (run == nil ? "stop" : "stop typed"))
+        }
+    }
+
+    @Test func stoppingARunThatWaitsForHisYesReachesTheNextConnection() {
+        let mac = dropped()
+        connect(mac.link)
+        mac.link.handle(.object(["type": .string("reply"), "id": .string("typed"), "text": .string("Send it?"), "state": .string("confirm")]))
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.link.stopRun("typed")
+        #expect(returned(mac) == ["stop typed"])
+    }
+
+    @Test func aRequestCutOffAsItWentOutIsStillAskedAbout() async {
+        let link = BrainLink(scheduleReceiptTimer: { _, _ in })
+        var replies = 0
+        link.onReply = { _, _, _, _, _, _ in replies += 1 }
+        connect(link)
+        var failed: (() -> Void)?
+        link.unsent = { failed = $0 }
+        link.request(id: "typed", text: "Plan tomorrow")
+        link.disconnect(message: "lost", reconnecting: true)
+        failed?()
+        #expect(replies == 0)
+        var sent: [String] = []
+        link.frames = { sent.append($0["type"] as? String ?? "") }
+        connect(link)
+        #expect(failed != nil)
+        #expect(sent == ["request.resume"])
     }
 }

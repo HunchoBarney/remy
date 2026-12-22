@@ -143,6 +143,15 @@ describe("RemyClient", () => {
     expect(client.state.retryAt).toBe(Date.now())
   })
 
+  it("keeps an answer given again after a reconnect in its place", () => {
+    const { client, push } = harness()
+    const turn = (id: string, at: number) => ({ id, who: "remy" as const, text: id, conversation: "mac", at })
+    push({ type: "turn", turn: turn("first", 1) })
+    push({ type: "turn", turn: turn("second", 2) })
+    push({ type: "turn", turn: { ...turn("first", 1), text: "First, again" } })
+    expect(client.state.turns.map((t) => t.text)).toEqual(["First, again", "second"])
+  })
+
   it("says Connecting, not Offline, through a slow first connection that hasn't failed", () => {
     const { client, push } = harness()
     push({ type: "connection", state: "connecting" })
