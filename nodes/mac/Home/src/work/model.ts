@@ -43,6 +43,8 @@ export interface Pull {
   checks: Check[]
   comments?: { by: string; text: string; file?: string }[]
 }
+/** The input and output `tokens` its runs reported, of the `runs` that started and the ones of those that `reported`. */
+export interface Spent { tokens: number; runs: number; reported: number }
 export interface Thread {
   id: string
   title: string
@@ -53,7 +55,8 @@ export interface Thread {
   /** What it is doing this second, in a few words. */
   step?: string
   started_at?: number
-  tokens?: number
+  /** Left out until every one of its runs is here. */
+  spent?: Spent
   detached?: boolean
   stopping?: boolean
   diff?: { revision: number; full: boolean; files?: number }

@@ -36,7 +36,7 @@ const reports = z.discriminatedUnion("type", [
     }),
   }),
   z.object({ type: z.literal("workspace"), id: line, repo: line.optional(), branch: line.optional(), base: line.optional() }),
-  z.object({ type: z.literal("usage"), usage: z.object({ input: count, output: count, cached: count.optional(), cents: count.optional() }) }),
+  z.object({ type: z.literal("usage"), usage: z.object({ input: count, output: count, cached: count.optional(), cents: count.optional(), session: name.optional() }) }),
 ]) satisfies z.ZodType<RunnerReport>;
 
 const inbound = z.discriminatedUnion("type", [

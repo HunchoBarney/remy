@@ -2,7 +2,7 @@ import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from
 import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Spent, Thread } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -54,7 +54,26 @@ function pull(result: Result): Pull {
 }
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
-export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean): Thread {
+/** What one task's runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
+export function spent(runs: Run[]): Spent {
+  const totals = new Map<string, number>()
+  let started = 0, reported = 0
+  for (const { id, usage, runner, started_at } of runs) {
+    // The brain writes zeros when a model didn't say, and no run that worked used none.
+    const all = usage ? usage.input + usage.output : 0
+    if (all || started_at) started++
+    // A computer that doesn't name the conversation may have counted earlier runs too.
+    const tokens = usage?.session || runner === "brain" ? all : 0
+    if (!tokens) continue
+    reported++
+    const of = usage!.session ?? id
+    totals.set(of, Math.max(totals.get(of) ?? 0, tokens))
+  }
+  return { tokens: [...totals.values()].reduce((sum, n) => sum + n, 0), runs: started, reported }
+}
+
+/** `whole`: `runs` are all it has. */
+export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean): Thread {
   const run = newest(runs.filter(active)) ?? runs.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const going = run && active(run)
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
@@ -66,7 +85,7 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, files: diff.stats?.files },
     detached: !!t.parent && !!run && (!run.parent || (from.get("run", run.parent)?.thread ?? t.parent) !== t.parent),
-    stopping: run?.stopping, tokens: run?.usage && (run.usage.input + run.usage.output || undefined),
+    stopping: run?.stopping, spent: whole ? spent(runs) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
   }

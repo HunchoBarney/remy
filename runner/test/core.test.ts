@@ -353,6 +353,7 @@ test("the core's messages are translated without the core", () => {
   assert.deepEqual(event("state", { state: "needs_you" }), { type: "state", state: "running" });
   assert.deepEqual(event("request", { requestId: "run_1.7", title: "Write outside", detail: "echo" }), { type: "request", key: "q7", kind: "approval", title: "Write outside", details: [{ label: "What", value: "echo" }] });
   assert.deepEqual(event("answered", { requestId: "run_1.5", allow: true }), { type: "request.closed", key: "q5" });
+  assert.deepEqual(event("usage", { input: 30, cached: 10, output: 15, session: "talk" }), { type: "usage", usage: { input: 30, cached: 10, output: 15, session: "talk" } });
   assert.equal(event("push", { branch: "remy/x", ok: false }).state, "failed");
   const runs = Array.from({ length: 1_200 }, (_, i) => ({ runId: `r${i}`, state: i ? "done" : "running", seq: 4, seen: i === 1 ? 2 : 4 }) as const);
   const hello = wire.up({ type: "hello", protocol: 1, runner: { id: "x", kind: "cloud", name: "Cloud", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 2, engines: ["codex"] }, runs: [...runs] })[0] as any;
