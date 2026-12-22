@@ -208,6 +208,46 @@ it("stops offering a yes once a late answer or Stop everything has settled the b
   }
 })
 
+it("takes an answer to Allow once that comes after the bots were read again", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] })
+  const home = openNeeds()
+  try {
+    await home.show()
+    await home.answer(home.gets()[0].id!, "waiting", 1)
+    await act(async () => home.allow()!.click())
+    const approval = home.sent.filter((m) => m.type === "bots.change").at(-1)!.id!
+    await act(async () => { vi.advanceTimersByTime(15_000) })
+    await home.answer(home.gets()[1].id!, "waiting", 1)
+    expect(home.allow()).not.toBeNull()
+    await home.answer(approval, "running", 2)
+    expect(home.allow()).toBeNull()
+  } finally {
+    home.close()
+    vi.useRealTimers()
+  }
+})
+
+it("reads the bots again when they changed while a read was on its way", async () => {
+  const home = openNeeds()
+  try {
+    await home.show()
+    await home.answer(home.gets()[0].id!, "waiting", 1)
+    await home.push({ type: "connection", state: "offline" })
+    await home.push({ type: "connection", state: "online" })
+    await home.push({ type: "bots.changed", revision: 2 })
+    expect(home.gets()).toHaveLength(2)
+    await home.push({ type: "error", id: home.gets()[1].id!, error: "Reconnect this Mac to use bots." })
+    expect(home.gets()).toHaveLength(3)
+    await home.push({ type: "error", id: home.gets()[2].id!, error: "Reconnect this Mac to use bots." })
+    expect(home.gets()).toHaveLength(3)
+    await home.push({ type: "bots.changed", revision: 2 })
+    await home.answer(home.gets()[3].id!, "stopped", 2)
+    expect(home.allow()).toBeNull()
+  } finally {
+    home.close()
+  }
+})
+
 it("leaves a bot that only another Mac can allow out of Needs you", async () => {
   const home = openNeeds()
   try {

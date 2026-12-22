@@ -197,7 +197,12 @@ test("another Mac in the home sees a bot it can't approve as waiting elsewhere, 
   f.attachment.conn = "second";
   assert.equal((await seen("mac")).elsewhere, undefined);
   assert.equal((await seen("other-mac")).elsewhere, true);
+  const owner: { type: string; revision?: number }[] = [];
+  f.sockets.push({ ...f.ws, deserializeAttachment: () => ({ ...f.attachment, node: "mac", conn: "2" }),
+    send: (data: string) => owner.push(JSON.parse(data)) });
   await f.send({ type: "bots.change", command: { op: "stop", run } });
+  assert.deepEqual(owner, [{ type: "bots.changed", revision: f.internals.bots.snapshot().revision }]);
+  assert.ok(!f.sent.some((m) => (m as { type: string }).type === "bots.changed"), "the Mac that asked has its own reply");
   assert.deepEqual(await seen("other-mac"), await seen("mac"));
   assert.equal(f.internals.bots.snapshot().history[0].state, "stopped");
   assert.equal(f.calls(), 0);

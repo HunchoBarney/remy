@@ -15,7 +15,7 @@ after(async () => { await me?.close(); await rig?.stop() })
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const conversation = () => me.page.getByRole("main").innerText()
 
-test("a list in an answer is shown as a list", { todo: "The Brain folds every answer onto one line, as if it were spoken, and Chat shows it as one paragraph" }, async () => {
+test("a list in an answer is shown as a list", async () => {
   rig.model.override = () => "Two things tomorrow:\n\n- Lunch with Jordan\n- Investor update"
   try {
     await me.ask("What matters tomorrow?")
@@ -24,13 +24,13 @@ test("a list in an answer is shown as a list", { todo: "The Brain folds every an
   } finally { rig.model.override = undefined }
 })
 
-test("what Remy used is named in plain words", { todo: "The chips under an answer show tool ids such as GMAIL_FETCH_EMAILS" }, async () => {
+test("what Remy used is named in plain words", async () => {
   await me.ask("What's on my calendar tomorrow?")
   await settle(500)
   assert.doesNotMatch(await conversation(), /[A-Z]{4,}_[A-Z_]{4,}/)
 })
 
-test("while Remy works, the conversation shows it and offers Stop", { todo: "Only a small Working label in the sidebar's corner changes" }, async () => {
+test("while Remy works, the conversation shows it and offers Stop", async () => {
   rig.model.thinks = 6_000
   try {
     const answer = me.ask("Plan tomorrow", { wait: 60_000 })
