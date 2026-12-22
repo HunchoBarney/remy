@@ -1,6 +1,6 @@
 // Tasks while they run: adding to one, answering its questions, waiting for a place, and the agents it starts.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -169,6 +169,21 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
     assert.equal(await helper.ended(two.turnId), "completed");
     assert.equal(helper.events("turn.queued", two.turnId).at(-1).params.position, 0);
     assert.deepEqual(inputs(run), [RUNS_ON, "Second.\n\nAnd this."]);
+  });
+
+  test("a task whose folder was replaced while it waited never starts", async () => {
+    const run = scratch();
+    const helper = await start(run, ["--max-running", "1"]);
+    const one = await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const two = await helper.task("Second.");
+    await helper.event("turn.queued", ({ turnId }) => turnId === two.turnId, 60_000);
+    const { path } = await helper.thread(two.threadId);
+    renameSync(path, `${path}-moved`);
+    symlinkSync(run.repo, path);
+    await helper.ok("turn.stop", { turnId: one.turnId }, 60_000);
+    assert.equal(await helper.ended(two.turnId), "failed");
+    assert.deepEqual(inputs(run), [RUNS_ON]);
   });
 
   test("a turn waiting for an answer gives its place away", async () => {
