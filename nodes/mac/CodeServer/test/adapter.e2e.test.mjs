@@ -67,7 +67,7 @@ describe("an answer as it is written", { timeout: 120_000 }, () => {
   test("an answer Codex begins again after losing its connection replaces its draft", async () => {
     const run = scratch();
     const recorded = readFileSync(join(fixtures, "command_output_streaming", "codex_transcript.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    const at = recorded.findIndex(({ frame }) => frame.method === "item/started" && frame.params.item.phase === "final_answer");
+    const at = recorded.findIndex(({ frame }) => frame?.method === "item/started" && frame.params.item.phase === "final_answer");
     const { item, threadId, turnId: codexTurn } = recorded[at].frame.params;
     const draft = recorded.slice(at, at + 4).map((entry) => JSON.parse(JSON.stringify(entry).replaceAll(item.id, "msg_draft")));
     const lost = { type: "emit_inbound", label: "error", frame: { method: "error", params: { threadId, turnId: codexTurn, willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: null, additionalDetails: null } } } };
