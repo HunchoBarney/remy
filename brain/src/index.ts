@@ -5,7 +5,7 @@ import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -764,6 +764,13 @@ const PARTIAL_MS = 100;
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
+/** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for and leaving his window as it was. */
+function pcSetup(env: Env): { command: string; script: string } | undefined {
+  if (!env.BRAIN_URL || !URL.canParse(env.BRAIN_URL)) return undefined;
+  const { origin, protocol } = new URL(env.BRAIN_URL);
+  if (protocol !== "https:" && protocol !== "http:") return undefined;
+  return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
+}
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
@@ -823,6 +830,11 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (pathname === "/pc" && runnerGate(env)) {
+      if (request.method !== "GET" && request.method !== "HEAD") return new Response("GET only\n", { status: 405, headers: { allow: "GET, HEAD" } });
+      const setup = pcSetup(env);
+      if (setup) return new Response(setup.script, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
@@ -5513,9 +5525,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return this.pushDevices();
       }
       case "runners.invite": {
-        const gate = runnerGate(this.env);
-        if (!gate || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
-        return send({ type: "runners.invite", id: message.id, ...(await gate.invite(home)) });
+        const gate = runnerGate(this.env), setup = pcSetup(this.env);
+        if (!gate || !setup || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
+        const invited = await gate.invite(home);
+        return send({ type: "runners.invite", id: message.id, ...invited, ...("code" in invited && { command: setup.command }) });
       }
       case "runners.remove": {
         const gate = runnerGate(this.env);
@@ -8428,6 +8441,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const listing = turn.openItem && !turn.openItem.app && !lane && !mailScope && link.tools.some((tool) => tool.name === "list_windows")
       ? turn.call("list_windows", {}, "Looking for the requested item") : undefined;
     listing?.catch(() => {});
+    const hint = !turn.openItem && !view && !lane && !mailScope && !remoteCloud && !picked && !replay && !approvedCleanup
+      && !chosenRecipient && !turn.pending && !passportPrivate && !windowNote(text) ? windowHint(turn).catch(() => "") : "";
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -8650,7 +8665,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "",
-        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
+        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), await hint, gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
