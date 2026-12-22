@@ -3,9 +3,15 @@ import { test } from "node:test";
 import OpenAI from "openai";
 import { buildAgent, instructions, Turn } from "../src/agent.ts";
 import { SqlMemory } from "../src/memory.ts";
-import { ERRAND_GUIDE, spoken, WEB_SEARCH_GUIDE, webSearch } from "../src/tools/web-search.ts";
+import { ERRAND_GUIDE, spoken, WEB_SEARCH_GUIDE, webSearch, written } from "../src/tools/web-search.ts";
 import { MEMORY_GUIDE } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
+
+test("an answer he reads keeps its lines and loses the same marks", () => {
+  const answer = "Two things **tomorrow** ([x.com](https://x.com)):\r\n\r\n\r\n- Lunch   with Jordan \n- [Investor update](https://y.com) .\n";
+  assert.equal(written(answer), "Two things tomorrow:\n\n- Lunch with Jordan\n- Investor update.");
+  assert.equal(spoken(answer), "Two things tomorrow: - Lunch with Jordan - Investor update.");
+});
 
 test("spoken strips citations, links and markdown from a search answer", () => {
   assert.equal(

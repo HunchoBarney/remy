@@ -174,6 +174,31 @@ describe("RemyClient", () => {
     expect(client.state.composerDraft).toBe("")
   })
 
+  it("names the one card waiting from the first letter of a typed yes until it was sent, and no other", async () => {
+    const { client, push, outbound } = harness()
+    const card = (id: string) => push({ type: "confirm", id, prompt: id, kind: "send", expires_at: Date.now() + 60_000 })
+    const yes = async () => {
+      const pending = client.submitDraft()
+      const request = outbound.filter((m) => m.type === "request").at(-1) as { id: string; card?: string }
+      push({ type: "ok", id: request.id })
+      await pending
+      return request.card
+    }
+    client.setComposerDraft("Y")
+    card("lunch")
+    client.setComposerDraft("Yes")
+    expect(await yes()).toBeUndefined()
+    client.setComposerDraft("Yes")
+    expect(await yes()).toBe("lunch")
+    client.setComposerDraft("Yes")
+    push({ type: "confirm.cleared", id: "lunch", outcome: "no" })
+    card("dinner")
+    expect(await yes()).toBeUndefined()
+    card("drinks")
+    client.setComposerDraft("Yes")
+    expect(await yes()).toBeUndefined()
+  })
+
   it("preserves an Ask Remy draft edited back to the submitted value", async () => {
     const { client, push, outbound } = harness()
     client.setComposerDraft("First")

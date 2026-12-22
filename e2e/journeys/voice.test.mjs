@@ -9,7 +9,7 @@ let rig, me
 const mic = () => me.page.getByRole("button", { name: "Talk to Remy" })
 const off = () => me.page.getByRole("button", { name: "Stop talking" })
 const until = async (check, wait = 10_000) => { for (const from = Date.now(); Date.now() - from < wait;) { if (await check()) return true; await new Promise((done) => setTimeout(done, 30)) } return false }
-before(async () => { rig = await startRig({ connected: ["gmail", "googlecalendar"], talk: true, brainVars: receipts ? { PC_SIGN_IN: "on" } : {} }); me = await person(rig); await me.go("Chat") })
+before(async () => { rig = await startRig({ connected: ["gmail", "googlecalendar"], talk: true, brainVars: receipts ? { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } : {} }); me = await person(rig); await me.go("Chat") })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("he presses the button, asks out loud, and the answer is read out and lands in the same chat", async () => {
@@ -34,13 +34,18 @@ test("asking for an email out loud puts up a card; a spoken yes sends nothing an
   assert.deepEqual(rig.services.outbox.map(({ to }) => to), ["dana@acme.co"])
 })
 
-test("when a second spoken email takes the card's place, a typed yes sends neither", async () => {
+test("a typed yes begun for one card doesn't send the one that took its place; begun again, it sends what he sees", async () => {
   const before = rig.services.outbox.length
-  for (const words of ["Lunch works", "Dinner works"]) assert.equal((await rig.mac.speak(`Reply to Dana saying ${words}, please send it`)).state, "confirm")
-  const answered = await me.ask("yes")
-  assert.match(answered.text, /Two questions were waiting/)
+  const email = async (words) => assert.equal((await rig.mac.speak(`Reply to Dana saying ${words}, please send it`)).state, "confirm")
+  await email("Lunch works")
+  await me.page.getByRole("textbox", { name: "Ask Remy" }).or(me.page.getByPlaceholder("Ask Remy")).first().fill("ye")
+  await email("Dinner works")
+  assert.match((await me.ask("yes")).text, /needs a tap/)
   await new Promise((done) => setTimeout(done, 1000))
   assert.equal(rig.services.outbox.length, before)
+  await me.ask("yes")
+  assert.ok(await until(() => rig.services.outbox.length > before))
+  assert.deepEqual(rig.services.outbox.slice(before).map(({ body }) => /Dinner works/.test(body)), [true])
 })
 
 test("closing the microphone leaves the work going, and its answer lands in the chat unread", async () => {

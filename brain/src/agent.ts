@@ -142,7 +142,8 @@ export const macAction = (tool: string, args: Record<string, unknown>, step: str
 export { RESERVED_ARGS } from "./untrusted.ts";
 
 /** Facts and a topic the person is asked to confirm forgetting. */
-export interface ForgetTarget { ids: number[]; about?: string }
+/** `contested`: asked while an earlier question about something else still waited, so a yes could mean either. */
+export interface ForgetTarget { ids: number[]; about?: string; contested?: true }
 
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {

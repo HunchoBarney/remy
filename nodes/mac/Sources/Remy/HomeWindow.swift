@@ -19,6 +19,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     var onMessage: (([String: Any]) -> Void)?
+    /// The page he sees went away: the window closed, or its page crashed and loads again.
     var onClose: (() -> Void)?
     let notes = NotesBridge()
     private var window: NSWindow?
@@ -36,6 +37,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     init(appOnly: Bool = false) {
         surface = appOnly ? AppSurface() : nil
         super.init()
+        codeHost.signedIn = { [weak self] in
+            guard let self, window != nil else { return }
+            show()
+        }
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(appActivityChanged), name: name, object: nil)
         }
@@ -331,8 +336,18 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
 
     /// Stops every Code session, offering Try Again until it's confirmed or declined.
     private func stopCodeForExit() async -> Bool {
+        await confirmed { [codeHost] in await codeHost.shutdown() && !codeHost.installed }
+    }
+
+    /// Stops every coding task and leaves Code open, offering Try Again until it's confirmed or declined.
+    @discardableResult
+    func stopCode() async -> Bool {
+        await confirmed { [codeHost] in await codeHost.stopTasks() }
+    }
+
+    private func confirmed(_ stop: @MainActor () async -> Bool) async -> Bool {
         while true {
-            if await codeHost.shutdown(), !codeHost.installed { return true }
+            if await stop() { return true }
             let again = if let retryStop { await retryStop() } else { await askToRetryStop() }
             guard again else { return false }
         }
@@ -607,9 +622,15 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         return .cancel
     }
 
+    func pageCrashed() {
+        onClose?()
+        page += 1
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === self.webView else { return }
         Self.log.error("home_web_process_terminated")
+        pageCrashed()
         cancelClose()
         pageReady = false
         renderedView = nil

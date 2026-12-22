@@ -72,10 +72,7 @@ async function brainConfig(file, vars) {
   return file;
 }
 
-// workerd takes every export of the main module as an entrypoint and refuses src/index.ts's CONTESTED_YES string, so the
-// bench boots a module that re-exports only the Worker, its Durable Objects and its entrypoints.
-const entry = join(state, "entry.ts");
-await writeFile(entry, "export { default, Home, Directory, BrainAdmin, BillingSite } from " + toml(join(brain, "src", "index.ts")) + ";\n");
+const entry = join(brain, "src", "index.ts");
 const cf = join(state, "cf.json");
 await writeFile(cf, JSON.stringify({ colo: "LAX", country: "US", continent: "NA", timezone: "America/Los_Angeles", httpProtocol: "HTTP/1.1", asn: 0, clientTcpRtt: 0 }));
 const persist = join(state, "persist");

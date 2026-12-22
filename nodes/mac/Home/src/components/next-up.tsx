@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import NumberFlow from "@number-flow/react"
 import { Car, MapPin, Video } from "lucide-react"
+import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -64,17 +64,23 @@ function Starts({ e, now, leave }: { e: CalEvent; now: number; leave?: number })
   if (leave !== undefined && e.start > now) {
     const go = Math.ceil((leave - now) / MIN)
     if (go <= 0) return <span className="text-coral">Leave now</span>
-    if (go < 60) return <span className="text-blue">Leave in <NumberFlow value={go} /> min</span>
+    if (go < 60) return <span className="text-blue">Leave in <Rolling value={go} /> min</span>
   }
   const minutes = Math.ceil((e.start - now) / MIN)
   if (minutes <= 0) return <span className="text-coral">Now</span>
   if (minutes >= 60) return <span>{timeOf(e.start)}</span>
-  return <span className="text-blue">in <NumberFlow value={minutes} /> min</span>
+  return <span className="text-blue">in <Rolling value={minutes} /> min</span>
+}
+
+/** A guest's first name; a calendar that knows only an address gives "Priya" for priya.shah@example.com. */
+const firstName = (name: string) => {
+  if (!name.includes("@")) return name.split(/\s+/)[0] || name
+  return /^[a-z]{2,}(?=[._@-])/i.exec(name)?.[0].replace(/^./, (c) => c.toUpperCase()) ?? name
 }
 
 /** "Priya, Sam and 3 others": the people on the invite besides him, by first name. */
 export function withWhom(people: { name: string }[]) {
-  const first = people.map((p) => p.name.split(/\s+/)[0] || p.name)
+  const first = people.map((p) => firstName(p.name))
   if (first.length <= 2) return first.join(" and ")
   const rest = first.length - 2
   return `${first[0]}, ${first[1]} and ${rest} ${rest === 1 ? "other" : "others"}`
@@ -148,7 +154,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
             ) : null}
             <div className="mt-2.5 flex w-full min-w-0 items-center gap-2">
               {others.length > 0 && (
-                <RowActions className="min-w-0">
+                <RowActions className="min-w-0 shrink">
                   <HoverCard openDelay={250} closeDelay={80}>
                     <HoverCardTrigger asChild>
                       <button aria-label={`With ${withWhom(others)}`} className="flex min-w-0 items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
