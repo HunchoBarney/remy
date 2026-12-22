@@ -19,12 +19,12 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "feed.find", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
 
     let window: HomeWindow
     var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?

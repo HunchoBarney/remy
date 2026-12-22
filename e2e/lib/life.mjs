@@ -22,6 +22,7 @@ const MAIL = [
   [46, "City of San Francisco", "noreply@sfgov.org", "Residential parking permit expires January 15", "Your permit S-20418 expires on January 15, 2027. Renew online to avoid a citation. You need proof of address and your plate number.", "CATEGORY_UPDATES"],
   [51, "Marcus Bell", "marcus@northwindlabs.io", "Northwind and Acme", "Hi Sam, we met at the infrastructure meetup. We're building something that would fit well next to billing-service. Open to a short call?", "READ"],
   [70, "Dr. Amari's office", "frontdesk@amaridental.com", "Appointment confirmed: December 29, 8:30 AM", "Your cleaning with Dr. Amari is confirmed for Tuesday, December 29 at 8:30 AM. 2100 Webster St, Suite 310. Please arrive 10 minutes early.", "CATEGORY_UPDATES"],
+  [1900, "Lena Ortiz", "lena.ortiz@gmail.com", "Cabin keys", "The keys for the Truckee cabin are in the lockbox by the side door. The code is on the fridge magnet. Can you bring firewood?"],
 ]
 
 const SENT = [

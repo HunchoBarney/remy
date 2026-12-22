@@ -20,6 +20,12 @@ test("opening an email shows all of it", async () => {
   await me.page.keyboard.press("Escape")
 })
 
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+})
+
 test("an email that asks for an answer can be answered where it is read", async () => {
   await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
   try {
@@ -35,17 +41,22 @@ test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
 })
 
-test("someone who needs an answer comes before someone who only shared photos", async () => {
-  const text = await me.text()
-  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
-  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
-})
-
-test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
+test("search finds an email", async () => {
   await me.page.getByRole("button", { name: /^Search/ }).first().click()
   try {
     await me.page.getByPlaceholder("Search or ask Remy…").fill("seattle")
     await me.page.getByRole("dialog").getByText(/Your trip to Seattle/).first().waitFor({ timeout: 5_000 })
+  } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
+})
+
+test("search finds an old email, and it opens in full with a reply box", async () => {
+  await me.page.getByRole("button", { name: /^Search/ }).first().click()
+  try {
+    await me.page.getByPlaceholder("Search or ask Remy…").fill("truckee")
+    await me.page.getByRole("option", { name: /Cabin keys/ }).click({ timeout: 5_000 })
+    const card = me.page.getByRole("dialog")
+    await card.getByText(/bring firewood/).first().waitFor()
+    await card.getByRole("textbox").first().waitFor()
   } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
 })
 

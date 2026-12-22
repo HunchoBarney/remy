@@ -445,3 +445,48 @@ test("the preview line is the message's own first words", () => {
   assert.equal(gist("\u034f\u200c\u00ad\u034f View in browser | Sale ends soon"), "Sale ends soon");
   assert.ok(gist("word ".repeat(200)).length <= 161);
 });
+
+test("searching finds mail of any age in every Gmail, and what it finds opens and can be answered", async (t) => {
+  const accounts: FakeAccount[] = [
+    { app: "gmail", id: "ca_mail", mail: [ask(), mail("trip", "Alaska Airlines <no-reply@alaskaair.test>", "Your trip to Seattle", "Confirmation HKQWTR", 200 * DAY, []),
+      { ...mail("wrote", "me@example.test", "Seattle plans", "I land at ten.", 90 * DAY, ["SENT"]), to: "Omar <omar@studio.test>" }] },
+    { app: "gmail", id: "ca_work", mail: [mail("old", "Lena <lena@studio.test>", "Office move", "We're moving to Seattle, can you come?", 100 * DAY, [])] },
+  ];
+  const { say, settle, sent, feeds, calls, mail: rows, inside } = await digest(t, accounts);
+  const find = async (id: string, query: string) => { await say({ type: "feed.find", id, query }); await settle(); return sent.find((frame) => frame.type === "feed.found" && frame.id === id); };
+  const listed = rows().length;
+  const found = await find("find", " seattle ");
+  assert.deepEqual(found.items.map((row: any) => [row.title, row.from.name, row.can_reply === true && !row.answered]),
+    [["Seattle plans", "omar@studio.test", false], ["Office move", "Lena", true], ["Your trip to Seattle", "Alaska Airlines", false]]);
+  assert.ok(!found.failed && found.items.every((row: any) => !("ref" in row) && !("first" in row) && !("text" in row) && !("gmailAccount" in row)));
+  await say({ type: "feed.get", id: "again", mail: true });
+  await settle();
+  assert.equal(feeds().at(-1).mail.length, listed, "what he searched for doesn't join the list");
+  const { id } = found.items[1];
+  await find("other", "contract");
+  await say({ type: "feed.detail", id: "open", item: id });
+  await settle();
+  assert.equal(sent.find((frame) => frame.type === "feed.detail" && frame.id === "open").item.thread[0].text, "We're moving to Seattle, can you come?");
+  await say({ type: "feed.send", id: "reply", replies: [{ item: id, text: "Yes, I'll be there." }] });
+  await settle();
+  const reply = calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD");
+  assert.deepEqual(reply.map((call) => [call.account, call.arguments.thread_id]), [["ca_work", "old"]]);
+  const asked = calls.length;
+  assert.deepEqual((await find("empty", "  ")).items, []);
+  assert.ok(calls.slice(asked).every(({ tool }) => tool !== "GMAIL_FETCH_EMAILS"));
+  accounts.pop();
+  await inside.connectionRemoved("gmail", "ca_work");
+  await say({ type: "feed.get", id: "gone", mail: true });
+  await settle();
+  assert.equal(inside.feed.item(id), undefined);
+});
+
+test("a mailbox that can't be searched says so, and the others still answer", async (t) => {
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }, { app: "gmail", id: "ca_work", mail: [ask()] }];
+  const { say, settle, sent } = await digest(t, accounts);
+  accounts[1].fail = 503;
+  await say({ type: "feed.find", id: "find", query: "contract" });
+  await settle();
+  const found = sent.find((frame) => frame.type === "feed.found");
+  assert.deepEqual([found.items.map((row: any) => row.title), found.failed], [["Contract question"], true]);
+});

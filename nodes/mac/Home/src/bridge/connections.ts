@@ -110,6 +110,7 @@ export function withoutRemoved(message: Inbound, keys: Set<string>, noGmail = fa
     case "suggestion": return keep(message.suggestion) ? { ...message, suggestion: cleanBrief(message.suggestion, keys) } : undefined
     case "scan": return keep(message) ? message : undefined
     case "feed.detail": return keep(message.item) ? message : undefined
+    case "feed.found": return { ...message, items: message.items.filter(keep) }
     case "suggestions": return { ...message, suggestions: message.suggestions?.filter(keep).map(s => cleanBrief(s, keys)) }
     case "feed": return { ...message, items: message.items?.filter(keep), ...(message.mail ? { mail: message.mail.filter(keep) } : {}), checks: message.checks?.filter(c => !c.key || !keys.has(c.key)) }
     case "calendar": {

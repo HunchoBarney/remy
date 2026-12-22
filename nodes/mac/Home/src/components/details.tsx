@@ -108,7 +108,7 @@ function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
 function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale } = useRemyState()
+  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
   const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
@@ -133,7 +133,10 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
     const result = await client.sendReplies([{ item: item.id, text: text.trim() }], target)
     if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
-  const draft = () => client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
+  const draft = async () => {
+    const written = await client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
+    if (written && foundMail.some((row) => row.id === item.id)) client.loadFeedDetail(item.id, true)
+  }
   const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   return (
@@ -530,12 +533,12 @@ function TvCard({ container, open }: CardProps) {
 
 export function DetailHost({ container, go }: { container: HTMLElement | null; go: (view: View) => void }) {
   const current = useDetail()
-  const { feed, mail, suggestions, tasks, unavailableFeedDetails } = useRemyState()
+  const { feed, mail, foundMail, suggestions, tasks, unavailableFeedDetails } = useRemyState()
   const [last, setLast] = useState(current)
   useEffect(() => { if (current) setLast(current) }, [current])
   const detail = current ?? last
   const found = !detail ? undefined
-    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? mail?.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
+    : detail.kind === "feed" ? feed.find((f) => f.id === detail.id) ?? mail?.find((f) => f.id === detail.id) ?? foundMail.find((f) => f.id === detail.id) ?? unavailableFeedDetails[detail.id]?.item
     : detail.kind === "suggestion" ? suggestions.find((x) => x.id === detail.id)
     : detail.kind === "task" ? tasks?.tasks.find((x) => x.id === detail.id)
     : undefined

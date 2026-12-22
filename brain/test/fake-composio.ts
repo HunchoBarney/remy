@@ -26,7 +26,7 @@ export function gmailMatches(query: string, mail: FakeMail, now: number): boolea
       case "from": return value === "me" ? labels.has("SENT") : mail.from.toLowerCase().includes(value);
       case "to": return value === "me" ? !labels.has("SENT") : (mail.to ?? "").toLowerCase().includes(value);
       case "subject": return text.includes(value);
-      default: return text.includes(token.toLowerCase());
+      default: return [text, mail.text.toLowerCase(), mail.from.toLowerCase()].some((part) => part.includes(token.toLowerCase()));
     }
   };
   let at = 0;

@@ -6,6 +6,7 @@ import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House
 import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { ContactSearch } from "@/components/contact-search"
+import { MailSearch } from "@/components/mail-search"
 import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
@@ -345,7 +346,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       if (matches(turn.text)) conversations.set(turn.conversation, turn)
     }
   }
-  const threads = needle && stale.feed === undefined ? feed.filter((item) =>
+  const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
     matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
   ) : []
   const openCode = () => setView("code")
@@ -407,12 +408,13 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
-      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search memory, conversations and Inbox, or run an action">
+      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search mail, memory, conversations and Inbox, or run an action">
         <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
         <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
         <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
           {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
+          {palette && <MailSearch query={query} run={run} />}
           <PaletteGroup heading="Memory" items={memories}>
             {(fact) => (
               <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>

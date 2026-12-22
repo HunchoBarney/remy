@@ -26,3 +26,6 @@ export const mockRecentMail = (now: number): MailRow[] => rows.map(([hours, name
   id: `gmail:recent-${i}`, app: "gmail", kind: "reply", reply_expected: mail_kind === "person" ? undefined : false, from: { name, id: name }, title, snippet, at: now - hours * HOUR, url: "https://mail.google.com",
   mail_kind, matters: !flags.includes("a") && !["newsletter", "promotion", "notification", "outreach"].includes(mail_kind), ...(flags.includes("u") ? { unread: true as const } : {}), ...(flags.includes("a") ? { answered: true as const } : {}),
 }))
+
+/** Mail too old for the list, which only a search of Gmail finds. */
+export const mockOldMail = (now: number): MailRow => ({ id: "gmail:old-trip", app: "gmail", kind: "reply", from: { name: "Alaska Airlines", id: "Alaska Airlines" }, title: "Your trip to Seattle", snippet: "Confirmation HKQWTR", at: now - 400 * 24 * HOUR, url: "https://mail.google.com", mail_kind: "travel", matters: false })
