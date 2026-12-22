@@ -82,7 +82,7 @@ With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on. 
 
 With `core`, `rig.mac.runner = new Runner(rig.mac)` (`lib/runner.mjs`) makes the Mac a device that takes coding runs, before it connects.
 
-With `startRig({ phone: true })` Remy has a phone number: he is signed in as the owner, the phone and its storage are there for that run, and Twilio and the voice are stand-ins (`lib/phone.mjs`). `rig.phone.twilio.dial(number)` calls Remy, `rig.phone.live.next()` is the voice that answers, and `storeModel(rig, steps)` scripts a call to a store. Journeys that call a store skip themselves outside 9 to 8 in San Francisco, because Remy does too.
+With `startRig({ phone: true })` Remy has a phone number: he is signed in as the owner, the phone and its storage are there for that run, and Twilio and the voice are stand-ins (`lib/phone.mjs`). `rig.phone.twilio.dial(number)` calls Remy, `rig.phone.live.next()` is the voice that answers, and `storeModel(rig, steps)` scripts a call to a store. Remy calls stores only from 9 to 8 where they are, so with a phone the rig, both Workers, their alarms and the browser all start at 11 on the same Tuesday morning in San Francisco (`lib/clock.mjs`), whenever it really runs.
 
 Code options (`editing`, `slowSeconds`, `idleExitSeconds`, `folder`...) and the words that steer its fake Codex are in `code/README.md`. The first run with `code` takes a few minutes to build it; without `code` nothing of it is built or started.
 

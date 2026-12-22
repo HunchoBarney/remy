@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startGitHub } from "./code/github.mjs"
+import { setClock } from "./lib/clock.mjs"
 import { cache, from, install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
 import { Mac } from "./lib/mac.mjs"
@@ -54,6 +55,8 @@ const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
 export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, phone: phoneOptions, brainVars, keysVars, owner = Boolean(phoneOptions) } = {}) {
+  // Remy calls stores only while they're open, so with a phone every part starts at the same hour of the same day.
+  if (phoneOptions) setClock()
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())

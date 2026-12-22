@@ -49,15 +49,15 @@ flowchart LR
 
 ## Calls for him
 
-His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. So does a call he asks for out loud in the app, where only a tap approves anything. On a phone call with Remy, Remy tells him instead, and the 8 seconds start once Remy has said who it calls and why. If it doesn't, or the call drops before he has heard it, it waits for his tap. One request makes at most one call.
+His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. So does a call he asks for out loud in the app, where only a tap approves anything. On a phone call with Remy, Remy tells him instead, and the 8 seconds start once Remy has said who it calls and why. If it doesn't, or the call drops before he has heard it, it waits for his tap. Anything more he writes in the thread before it dials, "wait" included, has it wait for his tap too. One request makes at most one call for him, and one to him if he also asks for that.
 
 - The line itself says first: "Hi, I'm Remy, an AI assistant calling for (name). This call is being transcribed. I'm calling to (purpose). Is it okay to continue?" It ends with his callback number.
 - The voice on such a call has no connection to his Home, so nothing said to it can reach his accounts. It can press menu keys, ask him a question in the app, or finish.
 - If they say no, what they said is deleted and Remy never calls that number again. Until Remy has worked out how a call ended, it doesn't call that number again either, even if he deletes the call.
-- Cell phones, toll-free numbers, numbers with no source page, a name that isn't the one he said, and anything about him that he didn't say in the request wait for his tap. A person also needs his word that they agreed to calls from his AI assistant.
-- Never: emergency and other three-digit lines, premium numbers, numbers outside the 50 states and DC, lists of places, selling, or voicemail messages.
+- Cell phones, toll-free numbers, numbers with no source page, a name that isn't the one he said, and anything about him that he didn't say in the request wait for his tap. So does a request in a thread that is more than a day old when Remy gets to it. A person also needs his word that they agreed to calls from his AI assistant.
+- Never: emergency and other three-digit lines, premium numbers, numbers outside the 50 states and DC, or voicemail messages. Remy is also told to refuse lists of places, selling, raising money, politics, surveys, chasing money, and hospital or hotel rooms; no check in the code backs that up, so his look at the card does.
 - Limits: 9 to 8 where the number is, one at a time, 10 minutes each, 10 a day, and 2 a day or 3 a month to the same number (1 a day to a cell phone or a person). They are checked again right before dialing.
-- To stop one: Cancel or Hang up on the card, Stop on the request, or "stop", "hang up" or "stop everything" in Chat. "Cancel the call" also drops a call to him that was set for later.
+- To stop one: Cancel or Hang up on the card, Stop on the request, or "stop", "hang up" or "stop everything" in Chat. Stop on a thread ends every call its work asked for, those to him included. Later in the thread, he can tell Remy not to call. Words count only when they are the whole message, and a name only for the call that has it. "The store" is the one he asked for in those words, or the business Remy is calling when he asked for none. When nothing matches, Remy says which call is still on, and it says a call is hung up only once Twilio has confirmed it. While Remy has a phone, such words never stop other work. "Cancel all calls" and "don't call me" also drop the calls to him that were set for later. After either, how a call goes that he had already asked for only shows in the app. After "don't call me", that includes what he asks for in the next hour, unless he then says just "call me with the result" before Remy dials.
 
 These follow an engineer's reading of the US rules, not legal advice. Two points are unsettled in California. A transcript may count as a recording, so the opening says there is one and asks. An automatic-dialer law wants a live person to announce such calls, and whether it reaches a live AI voice hasn't been decided; the opening doesn't solve that one.
 
@@ -65,7 +65,7 @@ These follow an engineer's reading of the US rules, not legal advice. Two points
 
 ## Messages
 
-Once his home uses the shared threads, each call for him is also one of them (docs/core-protocol.md, "Phone calls"). Deleting the call deletes its thread; deleting only the thread leaves the call in Settings, under Phone.
+Once his home uses the shared threads, each call for him is also one of them (docs/core-protocol.md, "Phone calls"). He can ask for one in any thread with Remy itself, where the result comes back; one that a bot, a schedule or a helper would start isn't possible, and one Remy wrote down for itself waits for his yes. Deleting the call deletes its thread; deleting only the thread leaves the call in Settings, under Phone.
 
 `features.types` includes `phone.v1` in the owner's home while the phone is on. Types are in `brain/src/phone/store.ts`.
 
