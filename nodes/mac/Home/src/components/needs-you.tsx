@@ -316,7 +316,7 @@ export function Approvals() {
   )
 }
 
-type NeedsYouProps = { title?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
+type NeedsYouProps = { title?: string; seeAll?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
 
 export function NeedsYou(props: NeedsYouProps) {
   const { updates } = useRemyState()
@@ -339,7 +339,7 @@ export function NeedsYou(props: NeedsYouProps) {
   )
 }
 
-function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
+function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
@@ -405,7 +405,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConne
             </ToggleGroup>
           ) : !stream && loaded.feed && count > 0 && <span className="tabular"><Rolling value={count} /></span>}
           {onSeeAll && inboxCount > 0 && <span className="tabular">{inboxCount} total</span>}
-          {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
+          {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>{seeAll}</Button>}
         </span>
       }
     >
@@ -422,7 +422,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConne
               <p className="text-small text-muted-foreground">No connected apps</p>
               <Button size="xs" variant="outline" className="rounded-full" onClick={onConnect}>Connect an app</Button>
             </div>
-          ) : tab === "you" && inboxCount ? null : !full && feed.length && onSeeAll ? (
+          ) : tab === "you" && (inboxCount || decisions) ? null : !full && feed.length && onSeeAll ? (
             <Button size="xs" variant="ghost" onClick={onSeeAll}>View in Inbox</Button>
           ) : <Empty>{paused || checked ? emptyReason({ apps, connection, paused }) : "No items to show"}</Empty>
         ) : (

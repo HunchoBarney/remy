@@ -54,13 +54,13 @@ function Checks() {
   })}</>
 }
 
-function WaitingOn({ go }: { go: Navigate }) {
+function WaitingOn({ go, seeAll = "Inbox" }: { go: Navigate; seeAll?: string }) {
   const { feed, apps, waitingOn = [] }: RemyState & { waitingOn?: Tracked[] } = useRemyState()
   const tracked = new Set(waitingOn.map(w => w.item))
   const rows = feed.filter(item => (item.kind === "waiting" || item.kind === "promised") && !tracked.has(item.id)).sort((a, b) => a.at - b.at)
   if (!waitingOn.length && !rows.length) return null
   return (
-    <Section title="Waiting on" action={<Button size="xs" variant="ghost" onClick={() => go("inbox")}>Inbox <ChevronRight /></Button>}>
+    <Section title="Waiting on" action={<Button size="xs" variant="ghost" onClick={() => go("inbox")}>{seeAll} <ChevronRight /></Button>}>
       {waitingOn.map(w => (
         <PressRow key={w.id} label={w.title} onPress={() => go("bots")} className="items-center">
           <Clock3 className="size-4 shrink-0 text-muted-foreground" />
@@ -100,7 +100,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         <Fresh parts={["suggestions"]}><ComingUp /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
@@ -119,7 +119,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         )}
         <StaleLine parts={["suggestions"]} />
         <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={dated} limit={1} onChat={() => go("chat")} /></Fresh>
-        <Fresh parts={["feed"]}><WaitingOn go={go} /></Fresh>
+        <Fresh parts={["feed"]}><WaitingOn go={go} seeAll={own ? "See all" : undefined} /></Fresh>
       </div>
     </>
   )

@@ -8,7 +8,9 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { inboxItems } from "@/lib/inbox"
 import { Devices } from "./device"
+import { HomeArea, HomeSide } from "./home"
 import { People } from "./person"
 import { Route } from "./route"
 
@@ -46,4 +48,21 @@ it("lists under a computer only the projects and work that are on it", async () 
   await act(async () => [...el.querySelectorAll("nav button")].find((b) => b.textContent!.includes("PC"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })))
   await vi.waitFor(() => expect(part("Projects")).toBe("ProjectsremyC:\\Code\\remymain"))
   expect(part("Coding")).toBeUndefined()
+})
+
+it("lists on the Needs you page everything Home counts, under what is stopped until he answers", async () => {
+  location.hash = "#/home/needs"
+  const reply = (n: number) => ({ id: "f" + n, app: "gmail", kind: "reply", from: { name: "Person " + n }, title: "Question " + n, at: Date.now() - n })
+  const Page = ({ route }: { route: Route }) => <><HomeSide route={route} /><main><HomeArea route={route} container={null} /></main></>
+  const feed = { type: "feed", items: [reply(1), reply(2)] }
+  const { el, client } = await open(Page, { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }, feed)
+  const requests = source.read().requests.length
+  const main = el.querySelector("main")!
+  expect(requests).toBeGreaterThan(0)
+  expect(main.querySelectorAll("article")).toHaveLength(requests)
+  expect(main.textContent!.indexOf("Question 1")).toBeGreaterThan(main.textContent!.lastIndexOf(main.querySelector("article:last-of-type")!.textContent!))
+  expect(main.textContent).toContain("Question 2")
+  const row = [...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!
+  expect(row.textContent).toBe("Needs you" + (requests + inboxItems(client.state).count))
+  expect(inboxItems(client.state).count).toBe(2)
 })
