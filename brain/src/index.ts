@@ -72,6 +72,7 @@ import { askHimTool } from "./tools/ask-him.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
+import { copied, copyBots } from "./core/old-bots.ts";
 import { REMY_AGENT } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
@@ -1494,7 +1495,7 @@ export class Home extends DurableObject<Env> {
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
-  private readonly bots = new Bots(this.ctx.storage.sql);
+  private readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store));
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
   /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
@@ -4140,6 +4141,7 @@ export class Home extends DurableObject<Env> {
           if (set === null || set > at) await this.ctx.storage.setAlarm(at);
         })());
       },
+      due: ({ old_bot, schedule }) => { if (old_bot && schedule) this.bots.ran(old_bot, schedule.time_zone); },
     };
   }
 
@@ -4192,6 +4194,7 @@ export class Home extends DurableObject<Env> {
     const started = Date.now();
     let reply: CoreOutbound;
     try {
+      if (message.type === "core.get" && message.query?.op === "open") this.core().change((work) => copyBots(work, this.bots.snapshot().bots, this.seat?.timeZone ?? "America/Los_Angeles"));
       reply = message.type === "core.fetch" ? await this.core().fetch(message) : this.core().handle(message, node);
     } catch (error) {
       console.error(JSON.stringify({ event: "core_failed", type: message.type, error: error instanceof Error ? error.name : "error" }));

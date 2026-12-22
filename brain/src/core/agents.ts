@@ -25,7 +25,7 @@ export interface Ask {
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
-/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread may change nothing. `scheduled`: a schedule started it, or the run it helps. */
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. */
 export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort }
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
@@ -45,6 +45,8 @@ export interface Body {
   failure(error: unknown): { reason: string; again: boolean };
   /** Keeps the home awake until `work` ends. */
   wait(work: Promise<void>): void;
+  /** `agent`'s schedule came due, and it runs or asks to. */
+  due(agent: Agent): void;
   /** A run ended: what was kept in memory for it can go. */
   over(run: string): void;
   /** Calls `tick` at this time or before. */
@@ -143,7 +145,7 @@ export class Agents {
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
       const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), scheduled: store.body(run.root) === SCHEDULED, readOnly: Boolean(thread.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
+      const job: Job = { run, agent, text: store.body(id), scheduled: store.body(run.root) === SCHEDULED, readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
       if (!this.notes(id)) this.takeIn(job);
       const calls = this.calls(id).filter((call) => this.settled(call));
       if (calls.length) {
@@ -368,6 +370,7 @@ export class Agents {
       this.hub.change((work) => {
         store.setFired(agent.id, due);
         if (now - due > CATCHUP_MS) return;
+        this.body.due(agent);
         if (!agent.ask_first) return void this.scheduled(work, agent);
         for (const old of store.all("request", { state: ["open"], agent: agent.id })) if (old.id.startsWith(START)) work.withdraw(old.id);
         work.ask({ id: `${START}${agent.id}:${due}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });

@@ -114,6 +114,8 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
 - **At once:** 16 runs. One that waits for him or its helpers gives up its place.
 - **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+- **`read_only`** on an agent keeps it from changing anything, whatever its tools and connections. Work it starts is read only too.
+- **Bots from before the core** (`bots.*`) are copied in when a client first sends `open` (`brain/src/core/old-bots.ts`), with their instructions, daily time, pause and read-only access to Remy's own tasks and calendar. `old_bot` is the bot a copy came from: its earlier runs stay in `bots.get`. A daily bot that had no time asks at 8:00. From then on the core runs their schedules. With `CORE` off the old ones run them again, as they were, and nothing runs twice in a day. Opening again copies only new bots and what he changed in the old ones since; a copy he changed or deleted stays that way.
 
 ## Work that starts other work
 

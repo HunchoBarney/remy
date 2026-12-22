@@ -72,7 +72,8 @@ export class Bots {
   private jobs = new Map<string, { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string }>();
   private wiped = false;
 
-  constructor(private sql: Sql) {
+  /** `moved`: whether the core runs these bots' schedules now. They stay here for when it's switched off. */
+  constructor(private sql: Sql, private moved: () => boolean = () => false) {
     sql.exec("CREATE TABLE IF NOT EXISTS bot_work (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
     const row = sql.exec("SELECT data FROM bot_work WHERE id=1").toArray()[0];
     this.state = row ? JSON.parse(String(row.data)) : {
@@ -117,6 +118,7 @@ export class Bots {
    * time is due all day, but only on a visit to Bots; `scheduled` asks for the timed ones the alarm may start.
    */
   due(now: number, zone: string, scheduled = false): Bot[] {
+    if (this.moved()) return [];
     const today = localDay(now, zone);
     return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
       && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now
@@ -128,6 +130,7 @@ export class Bots {
    * tomorrow's. A bot whose run waits for approval has none until someone approves or stops it.
    */
   nextDue(now: number, zone: string): number | undefined {
+    if (this.moved()) return undefined;
     const today = localDay(now, zone);
     let next: number | undefined;
     for (const bot of this.state.bots) {
@@ -137,6 +140,12 @@ export class Bots {
       if (next === undefined || at < next) next = at;
     }
     return next;
+  }
+
+  /** The core ran `bot`'s schedule, so it isn't due here again today. */
+  ran(bot: string, zone: string) {
+    this.state.visits[bot] = localDay(Date.now(), zone);
+    this.save();
   }
 
   wipe() {

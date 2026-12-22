@@ -128,7 +128,7 @@ export class Work {
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const run = begun ?? id("run");
-    const may = access ?? (thread.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
+    const may = access ?? (thread.read_only || who.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
     const started = store.add("run", {
       id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, access: may, sent: begun ? true : undefined,
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
@@ -466,9 +466,9 @@ export class Work {
     }
   }
 
-  createAgent(draft: AgentDraft): Agent {
+  createAgent(draft: AgentDraft, old_bot?: string): Agent {
     this.checkAgent(draft);
-    return this.store.add("agent", { avatar: 0, tools: [], connections: [], ...draft, id: id("agt"), kind: "bot" });
+    return this.store.add("agent", { avatar: 0, tools: [], connections: [], ...draft, id: id("agt"), kind: "bot", old_bot });
   }
 
   updateAgent(name: string, set: Cleared<AgentDraft & { paused: true }>, expect?: number): Agent {
