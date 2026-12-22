@@ -23,7 +23,7 @@ async function setup(repo = "octo-owner/first", report: object | undefined = { b
   const it = runnerHome(Home, { GITHUB_APP: "on", BRAIN_URL: BASE }, "owner");
   const hub = new StandInGitHub();
   hub.now = Date.now();
-  const github = new GitHubApp({ sql: it.sql, base: BASE, key: "k".repeat(40), changed: () => it.home.runnerTokens.clear(), defer: () => {}, fetch: hub.fetch, now: () => hub.now, timeout: 20 } as never);
+  const github = new GitHubApp({ sql: it.sql, base: BASE, key: "k".repeat(40), changed: () => {}, defer: () => {}, fetch: hub.fetch, now: () => hub.now, timeout: 20 } as never);
   const browser = "b".repeat(43);
   const step = await github.start(new URL(await github.connect()).searchParams.get("ticket")!, browser) as any;
   const { go } = await github.created(hub.create(JSON.parse(step.create.manifest)), step.create.state, browser) as any;
@@ -101,6 +101,71 @@ test("removing the computer or disconnecting GitHub ends the tokens", async () =
   await left.ask();
   await left.github.disconnect();
   assert.equal((await left.ask()).status, 403);
+});
+
+test("a token opens no more than the run may: one repository, Git only, and only reading for a run that reads", async () => {
+  const { ask, tell, begin, hub, minted, run } = await setup();
+  const { token } = await ask();
+  assert.deepEqual(hub.tokens.get(token)?.permissions, { metadata: "read", contents: "write" });
+  await tell(run, 2, { type: "state", state: "running" }, { type: "state", state: "done" });
+  const reading = begin({ read_only: true });
+  await tell(reading, 1, { type: "workspace", id: "w2", repo: "octo-owner/first", branch: "remy/look", base: "main" });
+  const read = await ask(reading);
+  assert.notEqual(read.token, token);
+  assert.deepEqual(hub.tokens.get(read.token)?.permissions, { metadata: "read", contents: "read" });
+  assert.equal(minted(), 2);
+});
+
+test("a run stays where it began, whatever its computer says later, and the project has the last word", async () => {
+  const { ask, tell, begin, run, change, core, hub } = await setup();
+  await tell(run, 2, { type: "workspace", id: "w1", repo: "octo-owner/second", branch: "remy/other", base: "main" });
+  const grant = await ask();
+  assert.deepEqual([grant.repo, grant.branch], ["octo-owner/first", "remy/fix"]);
+  const release = begin({ base: "release" });
+  await tell(release, 1, { type: "workspace", id: "w3", repo: "octo-owner/first", branch: "release", base: "main" });
+  assert.equal((await ask(release)).status, 403, "the branch he chose to start from");
+
+  const { promise, resolve } = Promise.withResolvers<void>();
+  hub.hold = (path) => (path.endsWith("/token/scoped") ? promise : undefined);
+  const asked = ask(run, true);
+  const project = core().store.all("project")[0];
+  change((work) => work.updateProject(project.id, { repos: [{ repo: "octo-owner/second" }] }));
+  resolve();
+  assert.equal((await asked).status, 403, "he took the repository out while GitHub answered");
+});
+
+test("a token GitHub refused is never given again, also when there is no new one yet", async () => {
+  const { ask, run, hub, github } = await setup();
+  const { token } = await ask();
+  hub.fault = (_, path) => (path.endsWith("/token/scoped") ? { status: 500 } : undefined);
+  assert.equal((await ask(run, true)).status, 503);
+  assert.equal((await ask()).status, 503);
+  hub.fault = () => undefined;
+  const next = (await ask()).token;
+  assert.ok(next && next !== token);
+  // He changed which repositories Remy may use.
+  const body = JSON.stringify({ action: "removed", installation: { id: hub.installations[0]!.id } });
+  assert.equal(await github.event({ event: "installation_repositories", delivery: "delivery-1", signature: hub.signed(body) }, body), 202);
+  assert.notEqual((await ask()).token, next);
+});
+
+test("removing the computer ends its tokens with GitHub's switch off, and once GitHub is back if it was away", async () => {
+  for (const trouble of ["off", "away"]) {
+    const it = await setup();
+    const { token } = await it.ask();
+    if (trouble === "off") it.it.home.env = { ...it.it.home.env, GITHUB_APP: undefined, GITHUB_APP_KEY: "k".repeat(40) };
+    else it.hub.fault = (method) => (method === "DELETE" ? { status: 500 } : undefined);
+    await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
+    if (trouble === "away") {
+      assert.equal(it.hub.tokens.has(token), true);
+      assert.ok(it.github.nextSweep(), "it is still owed");
+      it.hub.fault = () => undefined;
+      it.hub.now += 10 * 60_000;
+      await it.github.sweep();
+    }
+    assert.equal(it.hub.tokens.has(token), false, trouble);
+    assert.equal(it.github.nextSweep(), undefined);
+  }
 });
 
 test("the gateway has a sign-in of its own, which opens nothing else", async () => {

@@ -19,7 +19,8 @@ export interface RunnerHome {
   runnerGit(runner: string, run: string, refused: boolean): Promise<RunnerGrant>;
 }
 /** What one run may do with Git, or why not. 503 is worth asking again. */
-export type RunnerGrant = { repo: string; branch: string; access: "read" | "write"; token: string; expiresAt: number } | { status: 403 | 404 | 503; detail: string };
+export type RunnerGrant = { repo: string; branch: string; access: "read" | "write"; token: string; expiresAt: number } | RunnerRefusal;
+export type RunnerRefusal = { status: 403 | 404 | 503; detail: string };
 interface Env { HOME: { idFromName(name: string): unknown; get(id: any): any } }
 
 export const CODE_MS = 10 * 60 * 1000;

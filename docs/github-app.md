@@ -73,6 +73,10 @@ acts as him, so commits and pull requests are his. Installation tokens aren't us
 them for a new token. Each ask is noted with the install's first 12 characters, the repository and the outcome, never the
 token. When a Mac signs out or is removed, its tokens are revoked.
 
+A computer that only runs work (docs/core-protocol.md, "Adding a computer that only runs work") gets a token for Git
+alone: `contents`, to read or to write as its run may, and nothing on issues or pull requests. Being given the same one
+again isn't counted, because it asks before every push. Its tokens are revoked when he removes it, also with the switch off.
+
 **Webhooks.** The signature is checked before anything is read. A delivery counts once, by its id and by its signature,
 because the signature doesn't cover the id. An event only says that something changed: the Mac reads the pull request
 again, the feed reads reviews again, and access is checked with GitHub again.
