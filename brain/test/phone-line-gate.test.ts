@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CALL_WINDOW_MS, CALLS_PER_WINDOW, checkPin, Gate, hashPin, LOCK_MS, TRIES_BEFORE_LOCK, TRY_WINDOW_MS, weakPin } from "../src/phone/gate.ts";
-import { clockMinute, dialable, localDay, quietAt, shown, usNumber } from "../src/phone/numbers.ts";
+import { decentHour, clockMinute, dialable, localDay, quietAt, shown, usNumber } from "../src/phone/numbers.ts";
 import { connect, hangup, same, signature, signed, Twilio, type TwilioAccount, TwilioError } from "../src/phone/twilio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -164,4 +164,9 @@ test("one number can't keep calling, and a lock can't make his phone ring all da
     now += 16 * 60_000;
   }
   assert.equal(rings.filter(Boolean).length, 3);
+});
+
+test("part of Alaska keeps an earlier clock, so 8:15 there is too early", () => {
+  assert.equal(decentHour("+19075550142", Date.UTC(2026, 0, 15, 18, 15), "America/Los_Angeles"), false);
+  assert.equal(decentHour("+19075550142", Date.UTC(2026, 0, 15, 19, 15), "America/Los_Angeles"), true);
 });

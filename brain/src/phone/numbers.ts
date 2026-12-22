@@ -67,7 +67,7 @@ const ZONES: [string, string[]][] = [
   ["448 850 812 930 270 364 906", ["America/New_York", "America/Chicago"]],
   ["308 605 701", ["America/Chicago", "America/Denver"]],
   ["208 986", ["America/Denver", "America/Los_Angeles"]],
-  ["907", ["America/Anchorage"]],
+  ["907", ["America/Anchorage", "America/Adak"]],
   ["808", ["Pacific/Honolulu"]],
 ];
 const EVERYWHERE = ["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles"];

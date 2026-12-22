@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
+import type { Seen } from "./pulls.ts";
 import type { SavedSetup } from "./setup.ts";
 
 export interface Task {
@@ -33,6 +34,8 @@ export interface Task {
   readonly copied?: string;
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
+  /** Its pull request is being watched. */
+  readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
 }
