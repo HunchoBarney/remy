@@ -1857,6 +1857,7 @@ export class RemyClient {
       case "feed.found":
         if (this.pending.get(message.id) !== "mail-search" || !s.mailSearch) return
         this.pending.delete(message.id)
+        this.noteMailboxes(message.items)
         return this.set({ mailSearch: { query: s.mailSearch.query, rows: message.items.filter((row) => this.contacts.mailVisible(row.id)), ...(message.failed ? { failed: true } : {}) } })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
