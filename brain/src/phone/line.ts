@@ -679,7 +679,7 @@ export class Line {
     const row: Row = {
       id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, find_out: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined, ...(source ? { source_url: source } : {}), ...(errand.run ? { run: errand.run } : {}),
       state: starts ? "starting" : "asking", at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
-      action: crypto.randomUUID(), inner: { daily, ...(called ? { called } : {}), ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
+      action: crypto.randomUUID(), inner: { daily, ...(called ? { called } : {}), ...(errand.request && this.store.stopped(`him:${errand.request}`) ? { quiet: true as const } : {}), ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
     };
     for (const other of this.store.waiting()) this.cancel(other);
     this.store.add(row);
@@ -830,6 +830,7 @@ export class Line {
       if (one.request) this.store.askOnce(`call:${one.request}`, "", now);
     }
     const rows = going.filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : covered.has(row) && (!request || only.includes(row.id)));
+    if (later) for (const row of this.underWay()) this.update(row.id, (now) => { now.inner.quiet = true; }, true);
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
     const stopped = await Promise.all(rows.map((row) => this.stop(row).then((over) => (over ? {} : { unsure: true as const }), () => {
       this.log("phone_stop_failed");
@@ -838,11 +839,17 @@ export class Line {
     return [...looked.map(({ who }) => ({ who, dialed: false })), ...rows.map(({ kind, who, state }, n) => ({ who: kind === "you" ? "you" : who, dialed: OPEN.includes(state), ...stopped[n] })), ...rings.map((at) => ({ who: "you", dialed: false, at }))];
   }
 
+  /** Calls for him whose result he hasn't been told yet. */
+  private underWay(): Row[] {
+    const writing = [...this.writing].flatMap((id) => this.store.get(id) ?? []);
+    return [...this.store.waiting(), ...this.store.open(), ...this.store.unsettled(), ...writing].filter((row) => row.kind !== "you");
+  }
+
   /** What there is after a stop that ended no call, so nobody says one is off while it can go on. `never`: the requests it covers. `all`: every request for a call that is still being worked on. */
   outcome(never: string[], { who, mine, later }: CallStop, all: string[] = []): Left {
     const made = never.flatMap((one) => (mine ? ["him"] : later ? ["call", "him"] : ["call"]).map((kind) => this.store.asked(`${kind}:${one}`)));
     const going = [...this.store.waiting(), ...this.store.open()].filter((row) => row.kind !== "you");
-    const off = made.some((id) => id === "" || (id !== undefined && this.store.get(id)?.state === "cancelled"));
+    const off = (later && this.underWay().some((row) => row.inner.quiet)) || made.some((id) => id === "" || (id !== undefined && this.store.get(id)?.state === "cancelled"));
     const on = going.find((row) => made.includes(row.id)) ?? (who !== undefined && (!off || onlyKind(who)) ? going[0] : undefined);
     const yet = who === undefined || off || on ? undefined : all.find((one) => this.store.asked(`call:${one}`) === undefined);
     return { never: off, ...(on ? { going: on.who } : {}), ...(yet ? { yet } : {}) };
@@ -996,7 +1003,7 @@ export class Line {
     if (!await this.record(told, lines)) return;
     if (told.kind === "you" || told.inner.stopped) return;
     if (this.beside(`The call to ${told.who} is finished. Tell him: ${told.summary}`)) return;
-    if (this.store.settings().call_me && await this.deps.home.away().catch(() => false)) await this.callHim(`The call to ${told.who} is finished. ${told.summary}`, false).catch(() => {});
+    if (this.store.settings().call_me && await this.deps.home.away().catch(() => false) && !this.store.get(id)?.inner.quiet) await this.callHim(`The call to ${told.who} is finished. ${told.summary}`, false).catch(() => {});
   }
 
   /** Tells his home how a call stands. False when it couldn't, and then `tick` does it again. */

@@ -62,6 +62,8 @@ export interface Inner {
   verified?: boolean;
   /** What he called them, when the call's own name says it otherwise. */
   called?: string;
+  /** He said not to call him, so how it went only shows in the app. */
+  quiet?: true;
   /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
   see_by?: number;
   /** He asked for it on a call with Remy, so Remy has to tell him about it there. */
@@ -241,6 +243,10 @@ export class PhoneStore {
     return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => ({ brief: String(row.brief), ...(row.key ? { key: String(row.key) } : {}) }));
   }
   /** Drops the calls to him that were set for later: all of them, or those of a request and of every one under it. */
+  /** Whether `key` was stopped before it called him, rather than set for later. */
+  stopped(key: string): boolean {
+    return this.asked(key) === "" && !this.sql.exec("SELECT at FROM phone_rings WHERE key = ?", key).toArray().length;
+  }
   dropRings(key?: string): number[] {
     const [mine, values] = key ? ["key = ? OR substr(key, 1, ?) = ?", [key, key.length + 1, `${key}:`]] as const : ["1", []] as const;
     const at = this.sql.exec(`SELECT at FROM phone_rings WHERE ${mine} ORDER BY at`, ...values).toArray().map((row) => Number(row.at));

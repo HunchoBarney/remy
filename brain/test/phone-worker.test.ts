@@ -192,6 +192,7 @@ test("which unplaced call a stop reaches", () => {
   for (const [request, stop, covers] of [
     ["Call Dana about lunch", { who: "Dana" }, true], ["Can you call the hardware store and ask for a charger", { who: "the hardware store" }, true], ["Call the store", {}, true], ["Call me at five", { mine: true, later: true }, true],
     ["Call Main Street Hardware and see if they have a charger for Dana", { who: "Dana" }, false], ["Call this project Dana and write a short brief", { who: "Dana" }, false], ["Call the store", { who: "Dana" }, false],
+    ["Call Mom", { who: "Mom's office" }, false], ["Call Main Street Hardware", { who: "Main Avenue Hardware" }, false], ["Call Main Street Hardware", { who: "the Main St Hardware store" }, true],
     ["Research bikes", {}, false], ["Write about conference calls", {}, false], ["Call Dana", { mine: true, later: true }, false], ["Call me at five", {}, false],
   ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
 });

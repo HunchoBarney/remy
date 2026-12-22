@@ -35,6 +35,8 @@ const PLAIN = new Set("this that these those the them him her it a an any my our
 const own = (request: string) => request.replace(/https?:\/\/\S+/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
 
 const names = (value: string) => wordsOf(value).filter((word) => !PLAIN.has(word));
+/** Words that alone don't say who, but tell two names apart: "Mom" and "Mom's office". */
+const APART = new Set(["street", "avenue", "road", "office"]);
 /** What he calls who he asks Remy to call now; undefined when he doesn't. */
 function target(request: string): string | undefined {
   const said = own(request);
@@ -84,7 +86,7 @@ export function leadsToCall(request: string, { who, mine, later }: CallStop): bo
   const named = mine ? undefined : callee(request);
   if (!named) return false;
   if (who !== undefined && onlyKind(who)) return namesCall(target(request)!, who);
-  return who === undefined || (named.length > 0 && namesCall(who, named.join(" ")) && namesCall(named.join(" "), names(who).join(" ")));
+  return who === undefined || (named.length > 0 && namesCall(who, named.join(" ")) && wordsOf(who).every((word) => (PLAIN.has(word) && !APART.has(word)) || wordsOf(target(request)!).includes(word)));
 }
 
 const field = (description: string) => ({ type: "string" as const, description });

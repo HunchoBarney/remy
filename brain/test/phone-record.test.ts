@@ -15,12 +15,12 @@ const NOON = (() => { const off = new Date().getUTCHours() - 12; return off === 
 function phone(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1] = () => say("ok")) {
   const it = lab(t, answer);
   const placed: string[] = [], ended: string[] = [];
-  let missed: "quiet" | boolean = false, kind = "tollFree", looking: Promise<void> | undefined, placing: Promise<void> | undefined, jammed = false;
+  let missed: "quiet" | boolean = false, kind = "tollFree", looking: Promise<void> | undefined, placing: Promise<void> | undefined, jammed = false, gone = false;
   const line = new Line({
     sql: memorySql(), account: ACCOUNT, base: "https://brain.test", secret: "server secret",
     twilio: { place: async () => { await placing; placed.push("CA" + String(placed.length + 1).padStart(32, "f")); return placed.at(-1)!; }, end: async (sid) => { if (jammed) throw new Error("Twilio away"); ended.push(sid); }, call: async () => undefined, lineType: async () => { await looking; return kind; } },
     live: async () => { throw new Error("not here"); }, remy: async () => { throw new Error("not here"); },
-    home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (missed === true) throw new Error("home away"); if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => false, gone: async (id) => { if (missed) throw new Error("home away"); return it.home.phoneGone(id); } },
+    home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (missed === true) throw new Error("home away"); if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => gone, gone: async (id) => { if (missed) throw new Error("home away"); return it.home.phoneGone(id); } },
     next: async () => ({ do: "wait" }), report: async () => ({ summary: "They have two chargers at $79.", follow_ups: ["Pick one up before 6"] }), alarm: () => {}, wait: (work) => void work.catch(() => {}), log: () => {},
   });
   line.store.set({ owner_number: HIM, callback_number: HIM, owner_name: "Sam Rivera", calls_for_you: true, time_zone: NOON });
@@ -30,7 +30,7 @@ function phone(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1] =
   plug();
   const runs = (thread: string) => it.list("run", { thread });
   return {
-    it, line, placed, ended, runs, miss: (on: "quiet" | boolean) => { missed = on; }, stuck: (on: boolean) => { jammed = on; }, slow: (until: Promise<void>) => { looking = until; }, dials: (next: string) => { kind = next; }, placing: (until: Promise<void>) => { placing = until; }, restart: () => { it.restart(); plug(); },
+    it, line, placed, ended, runs, miss: (on: "quiet" | boolean) => { missed = on; }, stuck: (on: boolean) => { jammed = on; }, slow: (until: Promise<void>) => { looking = until; }, dials: (next: string) => { kind = next; }, placing: (until: Promise<void>) => { placing = until; }, away: (on: boolean) => { gone = on; }, restart: () => { it.restart(); plug(); },
     async called(errand = ERRAND) {
       const call = await line.propose(errand);
       await it.until(() => it.list("thread").some(({ id }) => id === `thr_call_${call.id}`), "the call's thread");
@@ -640,6 +640,32 @@ test("\"the store\" or \"the restaurant\" is the one he asked for in those words
   await it.change({ op: "thread.create", text: "Call the store and see if they have a charger" });
   await it.until(() => line.store.waiting().length === 1, "the call");
   assert.match(await tell(it, ws, "Chat", "Don't call the store"), /won't call Main Street Hardware/);
+});
+
+test("once he says not to call him, how a call for him went only shows in the app", async (t) => {
+  for (const where of ["Chat", "a thread"]) for (const when of ["never", "before it is placed", "while it rings"]) {
+    const held = gate();
+    const { it, line, placed, dials, talk, hook, away } = phone(t, stopsOr(async (ask) => { await held.until; return callThem(ask); }));
+    dials("landline");
+    line.store.set({ pin: { salt: "s", hash: "h" } as never, call_me: true, quiet: { from: "00:00", to: "00:00" } });
+    away(true);
+    const ws = await it.open(), name = `${where}, ${when}`;
+    await it.change({ op: "thread.create", text: "Call Main Street Hardware and ask about chargers, then call me with the result" });
+    await it.until(() => it.asks.length === 1, "Remy to think");
+    if (when === "before it is placed") assert.match(await tell(it, ws, where, "Don't call me"), /won't make that call/, name);
+    held.go();
+    await it.until(() => line.store.waiting().length === 1, "the call");
+    const { id, action } = line.store.waiting()[0];
+    await line.message({ type: "phone.call.answer", id: "a", call: id, yes: true, action });
+    await it.until(() => placed.length === 1, "it to dial");
+    if (when === "while it rings") assert.match(await tell(it, ws, where, "Don't call me"), /won't make that call/, name);
+    talk(id);
+    await hook("status", id, { CallStatus: "completed", CallDuration: "60" });
+    await it.until(() => line.store.get(id)!.summary && (when !== "never" || placed.length === 2), "the result");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(placed.length, when === "never" ? 2 : 1, name);
+    it.close();
+  }
 });
 
 test("a hang-up is confirmed only once Twilio has the call to hang up", async (t) => {

@@ -2592,12 +2592,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The requests still being worked on, in Chat and in threads, that ask for a call `which` covers. */
   private yetToCall(which: CallStop): string[] {
-    return this.askedToCall(which).map(({ id }) => id);
+    // Remy may also call him with how a call for him went.
+    return [...new Set([which, ...(which.mine ? [{}] : [])].flatMap((one) => this.askedToCall(one).map(({ id }) => id)))];
   }
 
   /** What is left after a stop that ended no call. */
   private async leftOf(line: NonNullable<ReturnType<Home["phoneLine"]>>, which: CallStop, never: string[]): Promise<Left | undefined> {
-    if (!never.length && which.who === undefined) return undefined;
+    if (!never.length && which.who === undefined && !which.later) return undefined;
     const all = which.who === undefined ? [] : this.askedToCall({});
     const left = await line.outcome(never, which, all.map(({ id }) => id));
     const yet = all.find(({ id }) => id === left.yet)?.text;
