@@ -17,6 +17,7 @@ import { RemyMark } from "@/components/remy-mark"
 import { useCharacterState } from "@/components/status-line"
 import { InlineError } from "@/components/inline-error"
 import { SourceChips } from "@/components/source-chips"
+import { AskAgain } from "@/components/ask-again"
 import { ConnectHere } from "@/components/connect-here"
 import { Prose } from "@/components/prose"
 import { StuckRunActions } from "@/components/cards"
@@ -197,6 +198,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                               <SourceChips sources={turn.sources} className="mt-2" />
                               {openCode && <UseInCode text={turn.text} openCode={openCode} />}
                               <Actions actions={turn.actions} />
+                              <AskAgain turn={turn} turns={turns} />
                               {i === turns.length - 1 && !working.length && <ConnectHere turn={turn} asked={turns.filter((one) => one.who === "you" && one.conversation === turn.conversation).at(-1)?.text} />}
                             </div>
                           </div>

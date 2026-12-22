@@ -16,6 +16,8 @@ export interface Turn {
   actions?: { summary: string; device_id?: string }[];
   /** The web pages a Remy answer took its facts from. */
   sources?: Source[];
+  /** The turn whose question went unanswered, when he can ask it again as it was. */
+  again?: string;
 }
 
 /** A gap longer than this starts a new conversation, the same hour after which the model forgets the chat. */
@@ -31,14 +33,14 @@ export class Transcript {
   constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
     sql.exec(`CREATE TABLE IF NOT EXISTS transcript (seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, at INTEGER NOT NULL,
       who TEXT NOT NULL, via TEXT, text TEXT NOT NULL, actions TEXT, exchange TEXT)`);
-    for (const column of ["sources", "markdown"]) try {
+    for (const column of ["sources", "markdown", "again"]) try {
       sql.exec(`ALTER TABLE transcript ADD COLUMN ${column} TEXT`);
     } catch (error) {
       if (!/duplicate column/i.test(String(error))) throw error;
     }
   }
 
-  add(turn: { who: Turn["who"]; via?: Turn["via"]; text: string; markdown?: string; actions?: string[]; ranOn?: ReadonlyMap<number, string>; sources?: Source[] }): Turn {
+  add(turn: { who: Turn["who"]; via?: Turn["via"]; text: string; markdown?: string; actions?: string[]; ranOn?: ReadonlyMap<number, string>; sources?: Source[]; again?: string }): Turn {
     const at = this.now();
     const last = this.sql.exec("SELECT conversation, at FROM transcript ORDER BY seq DESC LIMIT 1").toArray()[0];
     const conversation = last && at - Number(last.at) <= CONVERSATION_GAP_MS ? String(last.conversation) : `c${at}`;
@@ -46,8 +48,8 @@ export class Transcript {
       const device = turn.ranOn?.get(n);
       return device ? { summary, device_id: device } : { summary };
     })) : null;
-    const seq = this.sql.exec("INSERT INTO transcript (conversation, at, who, via, text, actions, sources, markdown) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-      conversation, at, turn.who, turn.via ?? "", turn.text, actions ?? "", turn.sources?.length ? JSON.stringify(turn.sources) : "", turn.markdown ?? "").toArray()[0].seq;
+    const seq = this.sql.exec("INSERT INTO transcript (conversation, at, who, via, text, actions, sources, markdown, again) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+      conversation, at, turn.who, turn.via ?? "", turn.text, actions ?? "", turn.sources?.length ? JSON.stringify(turn.sources) : "", turn.markdown ?? "", turn.again ?? "").toArray()[0].seq;
     return this.get(String(seq))!;
   }
 
@@ -104,5 +106,6 @@ function toTurn(row: Record<string, unknown>): Turn {
   if (row.actions) turn.actions = JSON.parse(String(row.actions));
   if (row.markdown) turn.markdown = String(row.markdown);
   if (row.sources) turn.sources = JSON.parse(String(row.sources));
+  if (row.again) turn.again = String(row.again);
   return turn;
 }
