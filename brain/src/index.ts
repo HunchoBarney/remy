@@ -5006,7 +5006,7 @@ export class Home extends DurableObject<Env> {
         const approved = this.pendingRun;
         this.approvedCards.add(message.id);
         this.clearConfirm(true);
-        if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, state: "changing", at: Date.now() });
+        if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, state: "changing", at: Date.now(), card: message.id });
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
         const canDispatch = cloud || receiptRun
           ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : localWrite?.live;

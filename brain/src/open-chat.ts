@@ -11,7 +11,7 @@ export interface OpenChat {
   repeats: boolean;
   state: OpenState;
   at: number;
-  /** The id of the card waiting for his yes. */
+  /** The id of the card waiting for his yes, or the one he said yes to. */
   card?: string;
 }
 

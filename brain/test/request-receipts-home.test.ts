@@ -11053,6 +11053,9 @@ for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how
   assert.deepEqual(f.sent, ["Ada@example.test"]);
   kill(t, f);
   assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Email Ada”. A change may already have gone through, so check before asking again.", again: questionOf(f, "Email Ada") }]);
+  if (how === "a yes") return;
+  await f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  assert.equal(f.access().transcript.page({ limit: 20 }).turns.some((turn: any) => /did nothing/.test(turn.text)), false, "a second press isn't told it did nothing");
 });
 
 test("a card he declined or that ran leaves nothing for a restart to say", async (t) => {
