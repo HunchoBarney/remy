@@ -103,9 +103,13 @@ export type CodeSnapshot = {
   harness?: boolean
   models?: CodeModel[]
   defaultModel?: string
-  github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string }
+  /** `unconfirmed`: GitHub never confirmed a sign-out, and Remy can't check it. `unconfirmedId` comes with it and says which one. */
+  github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string; unconfirmed?: boolean; unconfirmedId?: string }
   open?: { threadId?: string; draft?: string; nonce: number }
 }
+/** Whether a task finished in a sandbox that let Codex read and nothing more, so it can't have changed a file. */
+export const onlyRead = (thread: CodeThread, state: Pick<CodeSnapshot, "harness" | "modes">) =>
+  thread.status === "completed" && !thread.diff && (state.harness ? thread.mode === "ask" : state.modes.length > 0 && !state.modes.includes("edit"))
 export type CodeCommand =
   | { type: "chooseFolder" }
   | { type: "mode"; folderId: string; mode: Permission }
@@ -134,13 +138,13 @@ export type HarnessCommand =
   | { type: "commit"; threadId: string; message: string; paths?: string[] }
   | { type: "openPullRequest"; threadId: string; title: string; body: string; draft?: boolean }
   | { type: "watch"; threadId: string; autoFix: boolean }
-  | { type: "merge"; threadId: string; method?: "squash" | "merge" | "rebase"; expectedHead: string }
+  | { type: "merge"; threadId: string; number: number; url: string; base: string; method?: "squash" | "merge" | "rebase"; expectedHead: string }
   | { type: "removeWorkspace"; threadId: string; discard?: boolean }
   | { type: "saveSetup"; folderId: string; install?: string; test?: string }
   | { type: "branches"; folderId: string; query?: string }
   | { type: "openRepository"; folderId: string; path: string }
   | { type: "removeFolder"; folderId: string }
-  | { type: "connectGitHub" }
+  | { type: "connectGitHub" } | { type: "gitHubRemoved"; unconfirmedId: string }
   | { type: "terminalOpen"; threadId: string; cols: number; rows: number; terminalId?: string }
   | { type: "terminalWrite"; terminalId: string; data: string }
   | { type: "terminalResize"; terminalId: string; cols: number; rows: number }

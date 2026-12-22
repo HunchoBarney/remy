@@ -6,7 +6,7 @@ import { Counts } from "./changes-pane"
 import { count, isActive, nextStep, useActions, useCode, useFolder, useKeepFocus, useOffline, useRequest, useThread, type Pane } from "./parts"
 import { MergeButton } from "./pull-request-pane"
 import { useCleanUp } from "./task-menu"
-import { testWords } from "./tests-pane"
+import { partlyPassed, testWords } from "./tests-pane"
 import "./harness.css"
 
 const busyWords: Record<string, string> = {
@@ -60,7 +60,7 @@ export function NextStepBar({ client, threadId, pane, show }: {
       <div className="flex min-h-8 flex-wrap items-center gap-x-0.5 gap-y-1">
         {chip("Changes", <FileDiff />, size?.files ? <>{count(size.files, "file")} <Counts {...size} /></> : "Changes")}
         {!thread.readOnly && <>
-          {chip("Tests", <FlaskConical />, tests ? testWords[tests.state] : "Tests", tests?.state === "failed")}
+          {chip("Tests", <FlaskConical />, tests ? `${testWords[tests.state]}${partlyPassed(tests) ? " · What changed" : ""}` : "Tests", tests?.state === "failed")}
           {chip("Pull request", <GitPullRequest />, pr ? `#${pr.number}${pr.state === "merged" ? " · Merged" : pr.state === "closed" ? " · Closed" : checkWords[pr.checks.state]}` : "Pull request",
             pr?.checks.state === "failing" && pr.state === "open")}
           {chip("Terminal", <SquareTerminal />, "Terminal")}

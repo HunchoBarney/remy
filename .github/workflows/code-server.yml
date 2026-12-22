@@ -123,6 +123,23 @@ jobs:
           SMOKE_IDLE_SECONDS: '30'
           SMOKE_REPORT: ${{ runner.temp }}/helper/idle.json
         run: node ../scripts/smoke-ws.mjs "$RUNNER_TEMP/helper/remy-code-server"
+      # The Mac release can take this instead of building the helper again: a build needs several GB, and build-code-server.sh
+      # accepts it only for the same tracked inputs. Packed first, because an artifact drops executable bits and links.
+      - name: Pack the Mac helper
+        if: runner.os == 'macOS'
+        working-directory: nodes/mac/build/vendor
+        run: |
+          tar -czf "$RUNNER_TEMP/remy-code-server-mac.tgz" code-server
+          shasum -a 256 "$RUNNER_TEMP/remy-code-server-mac.tgz" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the Mac helper
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remy-code-server-mac
+          path: ${{ runner.temp }}/remy-code-server-mac.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
       - name: Report
         if: always()
         run: |
