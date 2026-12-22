@@ -2,21 +2,21 @@ import { useMemo, useSyncExternalStore, type ReactNode } from "react"
 import { UserRound } from "lucide-react"
 import { CommandItem, CommandShortcut } from "@/components/ui/command"
 import { PaletteGroup } from "@/components/palette-group"
-import { directory, findContacts } from "@/lib/contacts"
+import { findContacts } from "@/lib/contacts"
 import { useClient, useRemyState } from "@/state"
 
 export function useDirectory() {
   const { contacts } = useClient()
   const { apps } = useRemyState()
   const data = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
-  const people = useMemo(() => directory(data.mac, data.work ?? [], apps), [data.mac, data.work, apps])
-  return { ...data, people, contacts }
+  const { all, events } = contacts.people(apps)
+  return { ...data, people: all, events, contacts }
 }
 
 export function ContactSearch({ query, openContacts, fallback }: { query: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
   const { people } = useDirectory()
+  const matches = useMemo(() => query.trim() ? findContacts(people, query) : [], [people, query])
   if (!query.trim()) return null
-  const matches = findContacts(people, query)
   if (!openContacts || !matches.length) return fallback ?? null
   return (<>
     <PaletteGroup heading="Contacts" items={matches}>
