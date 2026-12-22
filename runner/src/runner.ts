@@ -414,14 +414,15 @@ export class Runner {
         }
         journal.update({ from });
       }
-      const earlier = this.earlier(spec);
+      const { session, gave } = this.conversation(journal);
       const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
         spec, cwd, env, as, signal,
-        session: journal.saved.session ?? earlier?.session,
-        ...(spec.context !== earlier?.spec.context && { context: spec.context }),
+        session,
+        ...(spec.context !== gave && { context: spec.context }),
         again: journal.saved.session !== undefined,
         said: live.said,
         saveSession: (session) => journal.update({ session }),
+        gaveContext: () => { if (spec.context !== undefined) journal.update({ gave: spec.context }); },
         emit: (kind, data) => this.emit(journal, kind, data),
         ask: (question) => this.ask(live, question),
         onSay: (heard) => {
@@ -452,9 +453,12 @@ export class Runner {
     }
   }
 
-  /** The last run before this one in its workspace whose conversation it goes on in. */
-  private earlier(spec: RunSpec): Journal["saved"] | undefined {
-    return this.sharing(spec).findLast((run) => run.id !== spec.runId && run.saved.session && run.saved.spec.engine === spec.engine)?.saved;
+  /** The conversation a run goes on in, its own or the last one in its workspace, and the context that was given there last. A run that ended early may not have given its own. */
+  private conversation(run: Journal): { session?: string; gave?: string } {
+    const { spec } = run.saved;
+    const all = [...this.sharing(spec).filter((one) => one !== run && one.saved.spec.engine === spec.engine), run].map(({ saved }) => saved);
+    const session = all.findLast((saved) => saved.session)?.session;
+    return { session, gave: all.findLast((saved) => saved.session === session && saved.gave !== undefined)?.gave };
   }
 
   private async deliver(live: Live, from: string, summary: string): Promise<void> {

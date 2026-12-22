@@ -140,7 +140,14 @@ test("a repository's setup runs first, and deleting a thread clears its copy unl
 test("the issue comes with the first message of a conversation, and again only when it changed", { skip }, async (t) => {
   const { core, start } = await withCore(t);
   const given: (string | undefined)[] = [];
-  const engine: Engine = { run: async ({ context, saveSession }) => { given.push(context); saveSession("s1"); return { summary: "Did it" }; } };
+  let fail = false;
+  const engine: Engine = { run: async ({ context, saveSession, gaveContext }) => {
+    given.push(context);
+    saveSession("s1");
+    if (fail) throw new Error("The engine didn't start.");
+    gaveContext();
+    return { summary: "Did it" };
+  } };
   start({ engines: { scripted: engine } });
   await core.online();
   const issue: string = core.change({ op: "issue.create", issue: { title: "The sum is wrong", body: "It takes away." } }).made;
@@ -153,9 +160,12 @@ test("the issue comes with the first message of a conversation, and again only w
   assert.match(given[0]!, /The sum is wrong\nIt takes away\./);
   await next("Go on");
   core.change({ op: "issue.update", issue, set: { body: "It takes away, and slowly." } });
+  fail = true;
   await next("And now?");
+  fail = false;
+  await next("Try again");
   await next("Anything else?");
-  assert.deepEqual(given.slice(1).map((context) => context?.includes("and slowly")), [undefined, true, undefined]);
+  assert.deepEqual(given.slice(1).map((context) => context?.includes("and slowly")), [undefined, true, true, undefined], "one that never reached the conversation is given again");
   assert.ok(!core.log(thread).some((body) => body.type === "message" && /takes away/.test(body.text)), "it isn't shown as something anyone said");
 });
 

@@ -239,6 +239,7 @@ export class Codex implements Engine {
         if (signal.aborted) interrupt();
       }, () => {});
       await Promise.race([starting, done.promise]);
+      run.gaveContext();
       run.onSay((words) => {
         talk.unsaid.push(words);
         talk.saying.push(server.request("turn/steer", { threadId, expectedTurnId: turnId, input: say(words) }).then(() => {}, () => {}));
