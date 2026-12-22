@@ -53,10 +53,10 @@ export class MailNews {
     this.sql.exec("DELETE FROM feed_cache WHERE key = ?", cacheKey(source));
   }
 
-  /** The mailboxes of `app` it has looked at that aren't among `kept` any more, such as when a sign-in ended; each is told once. */
+  /** The mailboxes of `app` it has looked at, or tried to, that aren't among `kept` any more, such as when a sign-in ended; each is told once. */
   lost(app: MailProvider, kept: ReadonlySet<string>): string[] {
-    const keys = this.sql.exec("SELECT key FROM feed_cache WHERE key LIKE ?", app + ":%:newest:v1").toArray().map(({ key }) => String(key).split(":")[1]);
-    const gone = keys.filter((key) => !kept.has(key));
+    const keys = this.sql.exec("SELECT key FROM feed_cache WHERE key LIKE ? OR key LIKE ?", app + ":%:newest:v1", app + ":%:look:v1").toArray().map(({ key }) => String(key).split(":")[1]);
+    const gone = [...new Set(keys)].filter((key) => !kept.has(key));
     for (const key of gone) {
       this.forget({ app, key });
       this.sql.exec("DELETE FROM feed_cache WHERE key = ?", lookKey({ app, key }));
