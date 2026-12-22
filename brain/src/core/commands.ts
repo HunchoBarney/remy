@@ -8,6 +8,7 @@ const line = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}
 const words = z.string().trim().min(1).max(32_000);
 const expect = z.number().int().nonnegative().optional();
 const on = z.literal(true);
+const when = z.number().int().nonnegative().optional();
 const url = z.url({ protocol: /^https?$/ }).max(2000);
 const repo = z.string().max(140).regex(/^[\w.-]+\/[\w.-]+$/);
 
@@ -34,6 +35,14 @@ const issue = z.strictObject({
   blocked_by: z.array(id).max(50).optional(),
   links: z.array(link).max(100).optional(),
   due: z.number().int().nonnegative().optional(),
+});
+const imported = issue.omit({ parent: true, blocked_by: true }).extend({
+  source: z.strictObject({ app: line(80), id: line(200), url: url.optional() }),
+  key: z.string().regex(/^[A-Z][A-Z0-9]{1,9}-[1-9]\d{0,8}$/).optional(),
+  parent: line(200).optional(),
+  blocked_by: z.array(line(200)).max(50).optional(),
+  created_at: when, updated_at: when, closed_at: when,
+  comments: z.array(z.strictObject({ from: z.enum(["me", "agent", "other"]), name: line(80).optional(), text: words, at: z.number().int().nonnegative() })).max(200).optional(),
 });
 const agent = z.strictObject({
   name: line(48),
@@ -81,6 +90,7 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 
 const command = z.union([
   changes,
+  z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
@@ -108,7 +118,7 @@ export const inbound = z.discriminatedUnion("type", [
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
-export interface Outcome { made?: string; unconfirmed?: string[] }
+export interface Outcome { made?: string; unconfirmed?: string[]; imported?: { issue: string; new: boolean }[] }
 
 /** `run`: the agent's run that asks, when it isn't him. */
 export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | "agent" = "me"): Outcome {
@@ -138,6 +148,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "issue.create": return { made: work.createIssue(command.issue).id };
     case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect).id };
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
+    case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };
     case "issue.delete": work.deleteIssue(command.issue); return {};
     case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };

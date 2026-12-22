@@ -74,6 +74,9 @@ import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
+import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
+import { type GitHubEnv, gitHubRoute, gitHubStep } from "./github-pages.ts";
+import { type GitHubGuard, withGitHub } from "./github-tools.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
@@ -91,7 +94,7 @@ import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAIL
 
 setTracingDisabled(true);
 
-interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
+interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, GitHubEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
@@ -229,6 +232,7 @@ const RECEIPT_FRAMES = new Set<string>(["request.reserve", "request.status", "re
 
 type Inbound =
   | ReceiptMessage
+  | GitHubMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; appOnly?: boolean; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "clarification.retire"; clarification: unknown }
@@ -325,7 +329,7 @@ const TYPING_READBACK: Record<string, string> = {
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`. */
-interface Attachment { device: string; bots?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; bots?: boolean; github?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -585,7 +589,7 @@ const OPEN_WINDOW = new Set<string>([
   "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
-const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
+const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open", "github.status", "github.connect", "github.disconnect", "github.token"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 const BACKGROUND_TIER = /\bagents?\b|\bin the background\b/i;
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -742,6 +746,7 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
       let result: ConnectResult;
@@ -1317,6 +1322,7 @@ export class Home extends DurableObject<Env> {
   private readonly removals = new ConnectionRemovals(this.ctx.storage.sql);
   private removingConnection?: string;
   private connectionRevision = 0;
+  private gitHubApp?: GitHubApp;
   private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
@@ -1410,7 +1416,7 @@ export class Home extends DurableObject<Env> {
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
     const callback = this.env.BRAIN_URL ? `${this.env.BRAIN_URL}/v1/apps/connected?home=${encodeURIComponent(home)}&key=${key}` : undefined;
-    return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
+    const apps = new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
       worked: { get: () => this.ctx.storage.get<string[]>("composioWorkedAccounts"), put: (ids) => this.ctx.storage.put("composioWorkedAccounts", ids) },
@@ -1420,6 +1426,83 @@ export class Home extends DurableObject<Env> {
       },
       suspended: () => this.removals.unresolved(home),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
+    const github = this.gitHub(home);
+    return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
+  }
+
+  /** What metered() checks before Composio runs an action, for one GitHub runs itself: a stopped, withdrawn or spent approval sends nothing. */
+  private gitHubGuard(canDispatch?: () => boolean, approval?: SendApproval): GitHubGuard {
+    return (tool, args) => {
+      let sent = false;
+      return () => {
+        if (approval?.checks.size) return Promise.all(approval.checks);
+        if (approval?.withdrawn) throw new Refusal("That approval is no longer available.");
+        if (canDispatch?.() === false) throw new Refusal("Stopped before the step was sent.");
+        if (!approval || sent || tool !== connectorTool(approval.action)) return undefined;
+        if (approval.batches && approval.batch?.args !== JSON.stringify(args)) throw new Refusal("That batch is no longer approved.");
+        if (approval.batches ? approval.batch?.used : approval.dispatched) throw new Refusal("That approval is no longer available.");
+        checkRecipients(approval);
+        if (approval.batch) approval.batch.used = true;
+        approval.dispatched = sent = true;
+        return undefined;
+      };
+    };
+  }
+
+  /** The owner's GitHub App (src/github.ts), or undefined while its switch is off, so GitHub stays with Composio. */
+  private gitHub(home: string | undefined): GitHubApp | undefined {
+    if (this.env.GITHUB_APP !== "on" || home !== OWNER || !this.env.BRAIN_URL) return undefined;
+    return this.gitHubApp ??= new GitHubApp({
+      sql: this.ctx.storage.sql, base: this.env.BRAIN_URL, key: this.env.GITHUB_APP_KEY,
+      changed: (status) => this.ctx.waitUntil(this.gitHubChanged(home, status).catch((error) => console.error(JSON.stringify({ event: "github_push_failed", error: error instanceof Error ? error.name : "error" })))),
+      hint: (changes, reviews) => {
+        if (reviews) this.feed.invalidate("github");
+        for (const change of changes) this.pushGitHub({ type: "github.changed", ...change });
+      },
+      defer: (work) => this.ctx.waitUntil(work),
+      schedule: () => this.ctx.waitUntil(this.schedule()),
+    });
+  }
+
+  /** Whether `ws` is the owner's Mac, on a proven device key and still signed in here. */
+  private gitHubMac(ws: WebSocket): boolean {
+    const { home, kind, keyed, node, appOnly } = attached(ws);
+    return this.gitHub(home) !== undefined && kind === "mac" && keyed === true && !!node && !appOnly && !this.wiped && !(ws.readyState >= 2)
+      && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
+  }
+
+  private pushGitHub(frame: Record<string, unknown>): void {
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).github && this.gitHubMac(ws)) this.pushToSocket(ws, JSON.stringify(frame));
+  }
+
+  /** The GitHub connection changed: his Macs hear it, its cached reads go, and open windows get the fresh app list. */
+  private async gitHubChanged(home: string, status: GitHubStatus): Promise<void> {
+    this.pushGitHub({ type: "github", ...status });
+    this.feed.invalidate("github");
+    const revision = ++this.connectionRevision;
+    const [listed, outlook] = await Promise.all([this.apps(home).then((apps) => apps?.list("accounts")), this.outlookAccounts(home)]);
+    if (!listed || this.wiped || revision !== this.connectionRevision) return;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
+    }
+    this.offerResumes(listed);
+  }
+
+  /** A page of the GitHub sign-in, from the Worker. */
+  async githubPage(name: string, query: Record<string, string>, cookie?: string): Promise<GitHubStep> {
+    const github = this.wiped ? undefined : this.gitHub(OWNER);
+    return github ? gitHubStep(github, name, query, cookie) : { say: "GitHub isn't ready yet." };
+  }
+
+  /** A webhook from GitHub, from the Worker; its answer is the HTTP status. */
+  async githubEvent(headers: { event: string | null; delivery: string | null; signature: string | null }, body: string): Promise<number> {
+    return this.wiped ? 404 : await this.gitHub(OWNER)?.event(headers, body) ?? 404;
+  }
+
+  /** `node` left this home, so the GitHub tokens it was given stop working. */
+  private gitHubMacGone(node: string | undefined, home: string | undefined): void {
+    const gone = node && this.gitHub(home)?.macGone(node);
+    if (gone) this.ctx.waitUntil(gone.catch((error) => console.error(JSON.stringify({ event: "github_mac_gone_failed", error: error instanceof Error ? error.name : "error" }))));
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -2327,6 +2410,7 @@ export class Home extends DurableObject<Env> {
     this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     await this.ctx.storage.put(`retiredNode:${node}`, true);
+    this.gitHubMacGone(node, await this.ctx.storage.get<string>("homeName"));
     await this.invalidateGoogleScans(node);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -2345,6 +2429,7 @@ export class Home extends DurableObject<Env> {
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
     if (node) this.bots.stopNode(node, conn);
+    this.gitHubMacGone(node, attached(ws).home);
     this.revokedScanSockets.add(ws);
     if (node) await this.invalidateGoogleScans(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
@@ -2366,6 +2451,7 @@ export class Home extends DurableObject<Env> {
     this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
+    this.gitHubMacGone(node, await this.ctx.storage.get<string>("homeName"));
     await this.invalidateGoogleScans(node);
     if (node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
@@ -2394,6 +2480,9 @@ export class Home extends DurableObject<Env> {
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
+    const github = this.gitHub(home);
+    await github?.disconnect();
+    if (github?.nextSweep() !== undefined) throw new Error("GitHub sign-in not revoked yet");
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
         || await this.ctx.storage.get<string>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
     this.memory = undefined;
@@ -2475,6 +2564,7 @@ export class Home extends DurableObject<Env> {
       await this.coreSeat().catch(() => undefined);
       this.core().agents!.tick();
     }
+    await this.gitHub(await this.ctx.storage.get<string>("homeName"))?.sweep();
     await this.schedule();
   }
 
@@ -2578,7 +2668,8 @@ export class Home extends DurableObject<Env> {
     const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
+      this.gitHub(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -3087,6 +3178,7 @@ export class Home extends DurableObject<Env> {
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
           core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
           runner: this.env.CORE === "on" && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
+          github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           localSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY),
@@ -3127,6 +3219,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1"] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
+        if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -3458,6 +3551,10 @@ export class Home extends DurableObject<Env> {
       case "scan.retry":
       case "bots.get":
       case "bots.change":
+      case "github.status":
+      case "github.connect":
+      case "github.disconnect":
+      case "github.token":
       case "feed.get":
       case "feed.act":
       case "feed.draft":
@@ -3499,6 +3596,7 @@ export class Home extends DurableObject<Env> {
       case "devices.list":
       case "device.remove":
       case "devices.join.answer":
+        if (message.type.startsWith("github.") && !this.gitHub(attached(ws).home)) break;
         if (!(await this.allow("window"))) {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
@@ -3744,6 +3842,19 @@ export class Home extends DurableObject<Env> {
         const snapshot = this.bots.snapshot(node);
         return send({ type: "bots", id: message.id, ...snapshot, waitingOn: snapshot.tracking ? waitingOn : [] });
       }
+      case "github.status":
+      case "github.connect":
+      case "github.disconnect":
+      case "github.token": {
+        const github = this.gitHub(home);
+        const live = () => attached(ws).node === node && attached(ws).home === home && this.gitHubMac(ws);
+        if (!github || !node || !live() || (message.type !== "github.status" && !(await this.admitted(ws, true))) || !live()) throw new Refusal("Reconnect this Mac to use GitHub.");
+        if (message.type === "github.disconnect") {
+          await this.apps(home, false).then((apps) => apps?.disconnect("github", connectorRemoval("home.mac.github.disconnect")))
+            .catch((error) => console.error(JSON.stringify({ event: "github_old_connection_kept", error: error instanceof ComposioError ? error.summary : "error" })));
+        }
+        return send(await github.answer(message, { node, live }));
+      }
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
       case "history.delete": {
@@ -3784,6 +3895,7 @@ export class Home extends DurableObject<Env> {
       case "apps.connect": {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
+        if (message.slug === "github" && this.gitHubMac(ws)) return send({ type: "apps.connect", id: message.id, url: await this.gitHub(home)!.connect() });
         if (message.slug === "outlook" && attached(ws).scanProgress && !this.outlookMailEnabled()) {
           return send({ type: "apps.connect", id: message.id, error: "unavailable" });
         }
@@ -4753,6 +4865,7 @@ export class Home extends DurableObject<Env> {
         const removed = await this.directory().deviceRemove(home, message.device).catch(() => "unavailable" as const);
         if (removed !== "removed") return send({ type: "error", id: message.id, error: removed });
         this.bots.stopNode(message.device);
+        this.gitHubMacGone(message.device, home);
         for (const other of this.ctx.getWebSockets()) {
           if (attached(other).node !== message.device) continue;
           this.revokedScanSockets.add(other);

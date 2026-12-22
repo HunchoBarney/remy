@@ -94,6 +94,38 @@ test("a client catches up from its revision, hears deletions, and is told to ope
   assert.equal(get({ op: "sync", revision: 0 }).reset, true);
 });
 
+test("importing issues again, whole, in part or after his own changes, never makes a copy or undoes what he did", () => {
+  const data = database();
+  const { change, get, object, core } = harness(data);
+  const project = change({ op: "project.create", project: { name: "Remy", prefix: "REMY" } }).made!;
+  const from = (id: string) => ({ app: "capy", id, url: `https://capy.ai/${id}` });
+  const issues = [
+    { source: from("a"), key: "REMY-7", title: "Parent", project, created_at: 1000, updated_at: 2000, state: "done" as const, closed_at: 1500,
+      comments: [{ from: "other" as const, name: "Dana", text: "Looks good", at: 1400 }] },
+    { source: from("b"), key: "REMY-9", title: "Child", body: "All of it", project, parent: "a", blocked_by: ["a"], created_at: 1100 },
+  ];
+  assert.deepEqual(change({ op: "issue.import", issues }).imported, [{ issue: "REMY-7", new: true }, { issue: "REMY-9", new: true }]);
+  const [parent, child] = [object("issue", "REMY-7"), object("issue", "REMY-9")];
+  assert.deepEqual([parent.created_at, parent.updated_at, parent.closed_at, child.parent, child.blocked_by, child.ready, child.updated_at, child.source], [1000, 2000, 1500, "REMY-7", ["REMY-7"], true, 1100, from("b")]);
+  assert.equal(core.store.body("REMY-9"), "All of it");
+  assert.deepEqual(core.store.events("REMY-7").events.map(({ at, body }) => [at, body]), [[1000, { type: "changed", what: "Created" }], [1400, { type: "message", from: "other", name: "Dana", text: "Looks good" }]]);
+  assert.equal(change({ op: "issue.create", issue: { title: "New here", project } }).made, "REMY-10", "new ones go on after the imported numbers");
+
+  change({ op: "issue.update", issue: "REMY-9", set: { title: "Child, renamed" } });
+  const { revision } = core.store;
+  const again = harness(data);
+  assert.deepEqual(again.change({ op: "issue.import", issues }).imported, [{ issue: "REMY-7", new: false }, { issue: "REMY-9", new: false }]);
+  assert.deepEqual([again.object("issue", "REMY-9").title, again.core.store.revision], ["Child, renamed", revision]);
+
+  assert.equal(again.refused({ op: "issue.import", issues: [{ source: from("c"), title: "Fine" }, { source: from("d"), title: "Lost", parent: "missing" }] }).code, "not_found");
+  assert.equal(again.get({ op: "list", kind: "issue", text: "Fine" }).changes!.length, 0, "all or none");
+  assert.deepEqual(again.change({ op: "issue.import", issues: [{ source: from("e"), key: "REMY-10", title: "Same key", project }, { source: { app: "linear", id: "a" }, title: "Same id elsewhere" }] }).imported,
+    [{ issue: "REMY-11", new: true }, { issue: "TODO-1", new: true }]);
+  again.change({ op: "issue.delete", issue: "REMY-9" });
+  assert.deepEqual(again.change({ op: "issue.import", issues: [issues[1]] }).imported, [{ issue: "REMY-9", new: true }]);
+  assert.equal(get({ op: "list", kind: "run" }).changes!.length, 0);
+});
+
 test("an edit over a newer copy is refused with that copy, and null clears a field", () => {
   const { change, refused, object } = harness();
   const { made, revision } = change({ op: "issue.create", issue: { title: "Pay rent", due: 5, body: "By Friday" } });

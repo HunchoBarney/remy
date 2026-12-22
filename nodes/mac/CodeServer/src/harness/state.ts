@@ -26,6 +26,9 @@ export interface Task {
   readonly model: string;
   readonly effort?: string;
   readonly outcome?: TurnOutcome;
+  readonly lfs?: boolean;
+  /** Where its branch was when its folder was removed. */
+  readonly tip?: string;
 }
 
 interface Command {

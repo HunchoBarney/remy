@@ -30,6 +30,8 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_agent_runs (run TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID",
   "CREATE TABLE core_agent_items (run TEXT NOT NULL, n INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY (run, n)) WITHOUT ROWID",
   "CREATE TABLE core_agent_calls (run TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run, id))",
+], [
+  "CREATE INDEX core_objects_source ON core_objects (json_extract(data, '$.source.id'), json_extract(data, '$.source.app')) WHERE json_extract(data, '$.source.id') IS NOT NULL",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -111,6 +113,17 @@ export class CoreStore {
     const found = this.get(kind, id);
     if (!found) throw new CoreError("not_found", `That ${kind} is gone.`);
     return found;
+  }
+
+  /** The issue imported from `app`'s `source`, unless it was deleted here. */
+  importedFrom(app: string, source: string): CoreObjects["issue"] | undefined {
+    const [row] = this.sql.exec("SELECT data FROM core_objects WHERE json_extract(data, '$.source.id') = ? AND json_extract(data, '$.source.app') = ? AND kind = 'issue'", source, app).toArray();
+    return row && JSON.parse(String(row.data));
+  }
+
+  /** Gives an imported object the times it has where it came from. */
+  dated<K extends CoreKind>(kind: K, object: CoreObjects[K], times: Partial<Pick<CoreObjects[K], "created_at" | "updated_at">>): CoreObjects[K] {
+    return this.write(kind, { ...object, ...times });
   }
 
   /** No two get the same `created_at`, so what was asked for first is always first in line. */
@@ -200,8 +213,8 @@ export class CoreStore {
     return Number(this.sql.exec("SELECT max(seq) AS top FROM core_events WHERE log = ?", log).toArray()[0]?.top ?? 0);
   }
 
-  append(log: string, body: EventBody, run?: string): CoreEvent {
-    const { now, events } = this.open;
+  append(log: string, body: EventBody, run?: string, now = this.now): CoreEvent {
+    const { events } = this.open;
     const event: CoreEvent = { log, seq: this.head(log) + 1, at: now, ...(run ? { run } : {}), body };
     this.sql.exec("INSERT INTO core_events (log, seq, at, run, body) VALUES (?, ?, ?, ?, ?)", log, event.seq, now, run ?? null, JSON.stringify(body));
     events.push(event);
