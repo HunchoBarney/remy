@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { ComposioError } from "../src/apps.ts";
+import { type AccountRoute, ComposioError } from "../src/apps.ts";
 import { activity, Refusal } from "../src/calendar.ts";
 import { Core } from "../src/core/core.ts";
 import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
@@ -19,6 +19,7 @@ registerHooks({
 const { Home } = await import("../src/index.ts");
 
 const HOUR = 3_600_000;
+const BOX: AccountRoute = { app: "gmail", id: "box" };
 const DAY = 24 * HOUR;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -148,7 +149,7 @@ test("a reply Gmail confirms after its account was removed says nothing of whom 
 });
 
 /** Everything the record keeps, in every column of every table of it. */
-const kept = (sql: ReturnType<typeof memorySql>) => ["did", "did_by", "did_removed"].flatMap((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
+const kept = (sql: ReturnType<typeof memorySql>) => ["did", "did_by", "did_connections"].flatMap((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
 
 test("an add whose calendar or list couldn't even be looked up leaves none of its words, in any column", async (t) => {
   const { instance } = home(t, []).start();
@@ -156,7 +157,7 @@ test("an add whose calendar or list couldn't even be looked up leaves none of it
   const run = async (tool: string) => { looked.push(tool); throw new ComposioError(400, "/tools/execute", "marzipan"); };
   const tools = planTools({
     calendar: instance.calendar, tasks: instance.tasks, timeZone: "UTC", cloud: async () => ({ apps: ["todoist", "googlecalendar"], run }), changed: () => assert.fail(),
-    failed: (...failure: Parameters<typeof notPlanned>) => instance.did(notPlanned(...failure), { began: Date.now() }),
+    failed: (...failure: Parameters<typeof notPlanned>) => instance.did(notPlanned(...failure), { gone: instance.gone() }),
   } as never, { abort: new AbortController(), actions: [], node: {} } as never) as any[];
   const words = "marzipan, door code 4821, $950";
   for (const { name, invoke, parameters } of tools) {
@@ -164,7 +165,7 @@ test("an add whose calendar or list couldn't even be looked up leaves none of it
     await invoke(undefined, JSON.stringify({ ...args, ...(name === "add_event" ? { start: "2026-12-24T10:00:00Z", end: "2026-12-24T11:00:00Z" } : { due: "2026-12-24" }), final: false }));
   }
   assert.deepEqual([...new Set(looked)].sort(), ["GOOGLECALENDAR_LIST_CALENDARS", "TODOIST_GET_ALL_PROJECTS"]);
-  const table = kept(instance.record.sql);
+  const table = instance.record.sql.exec("SELECT * FROM did").toArray();
   assert.deepEqual(table.map(({ data }) => JSON.parse(String(data)).text).sort(), ["Couldn't add a to-do", "Couldn't add an event"]);
   assert.doesNotMatch(JSON.stringify(table), /marzipan|4821|950/);
 });
@@ -173,11 +174,11 @@ test("a key names a thing without a readable word of it, and one an earlier buil
   const db = memorySql();
   const record = new DidLog(db);
   const item = { id: `slack:C1:1`, app: "slack", kind: "reply", from: { name: "Dana Wu" }, title: "launch", at: 1 };
-  const began = Date.now();
-  record.record({ ...notWritten({ type: "tasks.create", id: "a", task: { list: "todoist:l", title: "Marzipan code 4821" } }, false)!, began });
-  record.record({ ...replied("b", item, "failed"), began });
-  record.record({ ...onDevice("r", "messages_send", { chat: "Dana Wu" }, { ok: false })!, began });
-  record.account({ ...connected("gmail", "k", "h", "me@example.test"), began });
+  record.connected([BOX, { app: "todoist", id: "list" }, { app: "slack", id: "team" }]);
+  record.record(notWritten({ type: "tasks.create", id: "a", task: { list: "todoist:l", title: "Marzipan code 4821" } }, false)!);
+  record.record(replied("b", item, "Marzipan", "failed"));
+  record.record(onDevice("r", "messages_send", { chat: "Dana Wu" }, { ok: false })!);
+  record.account(connected("gmail", "k", hash("box"), "me@example.test"));
   const keys = () => db.exec("SELECT key FROM did").toArray().map(({ key }) => key);
   assert.equal(keys().length, 4);
   for (const key of keys()) assert.match(String(key), /^[0-9a-f]{64}$/);
@@ -260,6 +261,7 @@ test("an invite he accepts from its row is recorded by how it ended", async (t) 
   const id = `googlecalendar:${hash("cal")}:p:e1`;
   const said = async (accept: () => Promise<unknown>) => {
     const { instance, open } = home(t, []).start();
+    instance.record.connected([{ app: "googlecalendar", id: "cal" }]);
     const invite = { id, app: "googlecalendar", kind: "invite", title: "Design review", ref: { event: "e1" } };
     instance.feed.item = () => invite;
     instance.acceptShown = accept;
@@ -334,6 +336,7 @@ const log = (options: ConstructorParameters<typeof DidLog>[1] = {}) => {
   let now = 1_000 * DAY;
   const pushed: { items: Did[]; gone: string[] }[] = [];
   const record = new DidLog(memorySql(), { now: () => now, changed: (items, gone) => pushed.push({ items, gone }), ...options });
+  record.connected([BOX, { app: "todoist", id: "lists" }, { app: "googlecalendar", id: "cal" }, { app: "asana", id: "work" }, { app: "slack", id: "team" }]);
   return { record, pushed, tick: (ms: number) => { now += ms; }, rows: () => record.page().items };
 };
 
@@ -386,54 +389,91 @@ test("windows hear which rows went for their age or their number", () => {
 
 test("nothing in the table can be read for an account that was removed, and nothing that ends later brings it back", () => {
   const db = memorySql();
-  let now = 1_000 * DAY;
-  const record = new DidLog(db, { now: () => now });
+  const record = new DidLog(db);
   const task = { list: "todoist:l", title: "SyntheticTitle" };
   const message = { type: "tasks.create", id: "a", task };
-  record.record(written(message, { ...activity({ app: "todoist", text: 'Added "SyntheticTitle" to your tasks', undoable: false }) }));
-  record.record(notWritten({ ...message, id: "b", task: { ...task, list: "todoist:other" } }, false)!);
-  const began = now;
-  now += 1;
-  record.forgetAccount("todoist");
+  record.connected([{ app: "todoist", id: "one" }]);
+  const gone = record.gone();
+  record.record({ ...written(message, { ...activity({ app: "todoist", text: 'Added "SyntheticTitle" to your tasks', undoable: false }) }), gone });
+  record.record({ ...notWritten({ ...message, id: "b", task: { ...task, list: "todoist:other" } }, false)!, gone });
   const table = () => JSON.stringify(db.exec("SELECT * FROM did").toArray());
-  assert.doesNotMatch(table(), /SyntheticTitle/);
-  record.record({ ...notWritten({ ...message, id: "c" }, false)!, began });
-  assert.doesNotMatch(table(), /SyntheticTitle/);
-  now += 1;
-  record.record({ ...notWritten({ ...message, id: "d" }, false)!, began: now });
   assert.match(table(), /SyntheticTitle/);
-  record.forgetAccount("gmail", "h", "k");
-  record.account(connected("gmail", "k", "h", "me@example.test"));
-  assert.match(table(), /me@example\.test/);
+  record.forgetAccount("todoist");
+  assert.doesNotMatch(table(), /SyntheticTitle/);
+  record.connected([{ app: "todoist", id: "one" }, { app: "todoist", id: "two" }]);
+  record.record({ ...notWritten({ ...message, id: "c" }, false)!, gone });
+  assert.doesNotMatch(table(), /SyntheticTitle/, "it may be from the one that was removed");
+  record.record({ ...notWritten({ ...message, id: "d" }, false)!, gone: record.gone() });
+  assert.match(table(), /SyntheticTitle/);
 });
 
-test("work under way when its account was removed stays without a name after the same account is connected again, and new work doesn't", () => {
+test("an account added again is a new one: its rows have names, and what the old one began stays without", () => {
   const { record, tick, rows } = log();
-  const now = () => 1_000 * DAY;
-  const item = { id: `gmail:${hash("box")}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Kitchen quote", at: 1 };
-  tick(HOUR);
-  record.forgetAccount("gmail", hash("box"), "k");
+  const item = (id: string) => ({ id: `gmail:${hash(id)}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Kitchen quote", at: 1 });
+  const send = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "dana@example.test", subject: "Kitchen quote" }, from: record.connections("gmail") };
+  const sent = (id: string, action: Parameters<typeof acted>[1]) => { tick(1); record.record(acted(id, action, { slug: "gmail", name: "Gmail" }, { ok: true })!); };
+  record.forgetAccount("gmail", "box");
+  tick(1);
   record.account(removed("gmail", "k"));
-  tick(HOUR);
-  record.account({ ...connected("gmail", "k", hash("box"), "me@example.test"), began: now() + 2 * HOUR });
-  tick(HOUR);
-  record.record({ ...replied("late", item, "done"), began: now() });
-  tick(HOUR);
-  record.record({ ...replied("new", item, "done"), began: now() + 3 * HOUR });
-  assert.deepEqual(rows().map(({ text, about }) => [text, about]), [["Sent your reply to Dana Wu", "Kitchen quote"], ["Sent a reply", undefined], ["Connected Gmail", "me@example.test"], ["Removed Gmail", undefined]]);
+  record.connected([BOX, { app: "gmail", id: "again" }]);
+  tick(1);
+  record.account(connected("gmail", "k2", hash("again"), "me@example.test"));
+  tick(1);
+  record.record(replied("late", item("box"), "Yes", "done"));
+  sent("waited", send);
+  tick(1);
+  record.record(replied("new", item("again"), "Yes", "done"));
+  sent("now", { ...send, from: record.connections("gmail") });
+  assert.deepEqual(rows().map(({ text, about }) => [text, about]), [["Sent an email to dana@example.test", "Kitchen quote"], ["Sent your reply to Dana Wu", "Kitchen quote"], ["Sent an email", undefined], ["Sent a reply", undefined],
+    ["Connected Gmail", "me@example.test"], ["Removed Gmail", undefined]]);
+});
+
+test("an action prepared before any of its app's connections was known has its name unless one of them was removed since", () => {
+  const { record, tick, rows } = log();
+  const add = (id: string, tool: string) => { tick(1); record.record(acted(id, { tool, arguments: { summary: "Marzipan", content: "Marzipan" }, from: [] }, undefined, { ok: true })!); };
+  add("known", "TODOIST_CREATE_TASK");
+  add("nobody knows", "OUTLOOK_CREATE_EVENT");
+  record.connected([{ app: "googlecalendar", id: "other" }]);
+  record.forgetAccount("googlecalendar", "cal");
+  add("removed", "GOOGLECALENDAR_CREATE_EVENT");
+  assert.deepEqual(rows().map((row) => [row.id, JSON.stringify(row).includes("Marzipan"), /removed/.test(row.why ?? "")]), [["removed", false, true], ["nobody knows", false, false], ["known", true, false]]);
+});
+
+test("GitHub's own sign-in and an Outlook mailbox count as connections too, each new one apart from the last", async (t) => {
+  const { instance, open } = home(t, []).start();
+  const issue = async (id: string, from?: string[]) => instance.didAct(id, { tool: "GITHUB_CREATE_AN_ISSUE", arguments: { owner: "o", repo: "r", title: "Marzipan" }, from, account: from && { app: "github", id: "github-app" } }, { slug: "github", name: "GitHub" }, { ok: true }, { gone: instance.gone() });
+  const mail = (link: string) => instance.did(replied(link, { id: `outlook:${hash(link)}:m1`, app: "outlook", kind: "reply", from: { name: "Dana Wu" }, title: "Marzipan" }, "Yes", "done"), { gone: instance.gone() });
+  const link = (id: string) => { instance.outlookLinks.list = () => [{ id }]; };
+  instance.gitHubApp = { signIn: "one" };
+  link("first");
+  const from = instance.record.connections(undefined, "GITHUB_CREATE_AN_ISSUE");
+  await issue("before", from);
+  mail("first");
+  assert.equal(JSON.stringify(instance.record.page()).match(/Marzipan”|"about":"Marzipan"/g)?.length, 2);
+  await instance.connectionRemoved("github", "github-app");
+  await instance.connectionRemoved("outlook", "first");
+  assert.doesNotMatch(JSON.stringify(instance.record.page()), /Marzipan/);
+  instance.gitHubApp = { signIn: "two" };
+  link("second");
+  await issue("waited", from);
+  await issue("after");
+  mail("second");
+  const named = (await open().did()).filter((row) => JSON.stringify(row).includes("Marzipan")).map(({ id }) => id);
+  assert.deepEqual(named.sort(), ["after", "second"]);
 });
 
 test("removing an account takes its names, titles and links out, and leaves the other account's", () => {
   const { record, tick, rows } = log();
   const item = (account: string) => ({ id: `gmail:${hash(account)}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Kitchen quote", url: "https://mail.google.com/x", at: 1 });
-  record.record(replied("one", item("gone"), "done"));
+  record.connected([{ app: "gmail", id: "gone" }, { app: "gmail", id: "kept" }]);
+  record.record(replied("one", item("gone"), "Yes", "done"));
   tick(1);
-  record.record(replied("two", item("kept"), "done"));
+  record.record(replied("two", item("kept"), "Yes", "done"));
   tick(1);
   record.record(drafted(item("gone"), false));
   tick(1);
   record.record(acted("three", { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "dana@example.test", subject: "Kitchen quote" } }, { slug: "gmail", name: "Gmail" }, { ok: true })!);
-  record.forgetAccount("gmail", hash("gone"));
+  record.forgetAccount("gmail", "gone");
   record.account(removed("gmail", "gone"));
   const text = JSON.stringify(rows().filter(({ id }) => id !== "two"));
   assert.doesNotMatch(text, /Dana|dana|Kitchen|https:/);
@@ -442,24 +482,24 @@ test("removing an account takes its names, titles and links out, and leaves the 
 
 test("a message from the Mail view is a row once Gmail has it, refused it or never said, and a send that then works corrects it", () => {
   const { record, rows } = log();
-  const mail = { key: "k", account: "box", to: ["Dana Wu <dana@example.test>", "sam@example.test"], subject: "Kitchen quote", at: 1 };
+  const mail = { key: "k", account: hash(JSON.stringify(["gmail", "box"])), to: ["Dana Wu <dana@example.test>", "sam@example.test"], subject: "Kitchen quote", at: 1 };
   assert.deepEqual([mailed({ ...mail, state: "held" }), mailed({ ...mail, state: "sending" })], [undefined, undefined]);
   for (const [state, text] of [["failed", "Couldn't send an email to Dana Wu and 1 other"], ["unsure", "Tried to send an email to Dana Wu and 1 other, but couldn't confirm it"], ["sent", "Sent an email to Dana Wu and 1 other"]] as const) {
     record.record(mailed({ ...mail, state })!);
     assert.deepEqual(rows().map((row) => [row.text, row.about]), [[text, "Kitchen quote"]]);
   }
-  record.forgetAccount("gmail", hash("box"), "box");
+  record.forgetAccount("gmail", "box");
   assert.deepEqual(rows().map((row) => [row.text, row.about, row.item]), [["Sent an email", undefined, undefined]]);
 });
 
 test("an account that comes, goes and comes back has a row for each", () => {
   const { record, tick, rows } = log();
   const hear = (entry: Parameters<DidLog["account"]>[0]) => { tick(1); record.account(entry); };
-  hear(connected("gmail", "k", "h", "me@example.test"));
-  hear(connected("gmail", "k", "h"));
+  hear(connected("gmail", "k", hash("box"), "me@example.test"));
+  hear(connected("gmail", "k", hash("box")));
   hear(removed("gmail"));
   hear(removed("gmail"));
-  hear(connected("gmail", "k", "h"));
+  hear(connected("gmail", "k", hash("box")));
   assert.deepEqual(rows().map(({ text, about }) => [text, about]), [["Connected Gmail", undefined], ["Removed Gmail", undefined], ["Connected Gmail", "me@example.test"]]);
 });
 
@@ -467,7 +507,7 @@ test("ticking off or changing a to-do is a row by how it ended, and one that the
   const { record, rows } = log();
   let fail: Error | undefined;
   const written = (text: string) => async () => { if (fail) throw fail; return activity({ app: "todoist", text, undoable: false }); };
-  const task = { id: `todoist:${hash("box")}:t1`, list: "todoist:l", title: "Buy stamps", notes: "private words" };
+  const task = { id: `todoist:${hash("lists")}:t1`, list: "todoist:l", title: "Buy stamps", notes: "private words" };
   const [toDos] = planReads({
     calendar: {}, tasks: { get: async () => ({ lists: [], tasks: [task] }), complete: written('Checked off "Buy stamps"'), update: written('Updated "Buy stamps"') }, timeZone: "UTC",
     cloud: async () => ({ apps: [] }), changed: (item: any, what: any, thing: any) => record.record(planned(what, item, undefined, thing)!), failed: (...failure: Parameters<typeof notPlanned>) => record.record(notPlanned(...failure)!),
@@ -495,10 +535,10 @@ test("an add the app refused in Chat keeps which app and account it was for, so 
   await addTask.invoke(undefined, JSON.stringify({ title: "SyntheticTitle" }));
   await addEvent.invoke(undefined, JSON.stringify({ title: "SyntheticEvent", start: "2026-12-24T10:00:00Z" }));
   assert.deepEqual(rows().map(({ text, app }) => [text, app]).sort(), [["Couldn't add “SyntheticEvent”", "googlecalendar"], ["Couldn't add “SyntheticTitle”", "todoist"]]);
-  record.forgetAccount("googlecalendar", hash("another"));
+  record.forgetAccount("googlecalendar", "another");
   assert.match(JSON.stringify(rows()), /SyntheticEvent/);
   record.forgetAccount("todoist");
-  record.forgetAccount("googlecalendar", hash("cal"));
+  record.forgetAccount("googlecalendar", "cal");
   assert.doesNotMatch(JSON.stringify(rows()), /Synthetic/);
   target = refuse;
   await addTask.invoke(undefined, JSON.stringify({ title: "SyntheticTitle" }));
@@ -508,6 +548,7 @@ test("an add the app refused in Chat keeps which app and account it was for, so 
 
 test("only the same thing done again replaces a try that failed", () => {
   const { record, tick, rows } = log();
+  record.connected(["one", "two"].map((id) => ({ app: "googlecalendar", id })));
   const add = (id: string, list: string, more: object = {}) => ({ type: "tasks.create", id, task: { list, title: "Call Sam", ...more } });
   const did = (message: ReturnType<typeof add>, app: string) => { tick(1); record.record(written(message, activity({ app, text: 'Added "Call Sam" to your tasks', undoable: false }))); };
   record.record(notWritten(add("a", "todoist:work"), false)!);
@@ -545,6 +586,32 @@ test("a failed action's answer leaves no id or link in its row, and one that wor
   assert.deepEqual(made("SLACK_SEND_MESSAGE", { message: { permalink: "https://acme.slack.com/archives/C0123ABCD/p1766000000000100?thread_ts=1.2&cid=C0123ABCD" } }), [undefined, "https://acme.slack.com/archives/C0123ABCD/p1766000000000100"]);
   assert.deepEqual(made("TODOIST_CREATE_TASK", { id: "6X7rM8997g3RQmvh", url: "https://app.todoist.com/app/task/buy-stamps-6X7rM8997g3RQmvh" }), ["todoist:6X7rM8997g3RQmvh", "https://app.todoist.com/app/task/6X7rM8997g3RQmvh"]);
   assert.equal(made("GMAIL_SEND_EMAIL", { threadId: "19b4f0c2d3e4a5b6" })[1], "https://mail.google.com/mail/u/0/#all/19b4f0c2d3e4a5b6");
+});
+
+test("a try that failed is gone only once the very same thing is done, whatever else is done to it", async (t) => {
+  const { instance, open } = home(t, []).start();
+  const id = `googlecalendar:${hash("cal")}:p:e1`, start = Date.now() + DAY;
+  instance.record.connected([{ app: "googlecalendar", id: "cal" }]);
+  const event = { id, calendar: `googlecalendar:${hash("cal")}:p`, title: "Design review", start, end: start + HOUR, place: "Room 1" };
+  let works = false;
+  const answer = (text: string) => async () => { if (!works) throw new ComposioError(400, "/tools/execute", "no"); return activity({ app: "googlecalendar", text, undoable: false, verified: true }); };
+  instance.calendar.update = answer('Updated "Design review"');
+  instance.acceptShown = answer('Accepted "Design review"');
+  instance.feed.item = () => ({ id, app: "googlecalendar", kind: "invite", title: "Design review", ref: { event: "e1" } });
+  const window = open();
+  const change = async (more: object, ok: boolean) => { works = ok; await window.say({ type: "calendar.update", id: crypto.randomUUID(), event: { ...event, ...more } }); };
+  const reply = async (said: string, ok: boolean) => { works = ok; await window.say({ type: "feed.act", id: crypto.randomUUID(), item: id, action: "rsvp", answer: said, shown: { title: "Design review" } }); };
+  const failed = async () => (await window.did()).filter(({ state }) => state === "failed").map(({ text }) => text);
+  await change({ end: start + 2 * HOUR }, false);
+  await change({ place: "Room 2" }, true);
+  assert.deepEqual(await failed(), ["Couldn't update “Design review”"]);
+  await change({ end: start + 2 * HOUR }, true);
+  assert.deepEqual(await failed(), []);
+  await reply("yes", false);
+  await reply("no", true);
+  assert.deepEqual(await failed(), ["Couldn't set your answer to an invite"]);
+  await reply("yes", true);
+  assert.deepEqual(await failed(), []);
 });
 
 test("a link in a receipt is kept without the title some apps put in it", () => {

@@ -800,3 +800,52 @@ test("a call he asked for is one row in the record, answered or not", async (t) 
       [[`call:${id}`, answered ? "Called Main Street Hardware" : "Called Main Street Hardware, but nobody answered", answered ? "done" : "failed", thread]]);
   }
 });
+
+test("a call he said yes to that isn't made, or that Remy loses track of, is one row that says so", async (t) => {
+  type Setup = ReturnType<typeof phone>;
+  const yes = ({ it }: Setup) => it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  const other = ({ line }: Setup, call: string) => line.store.save({ ...line.store.get(call)!, id: "other", who: "Luigi's", state: "live", inner: {} });
+  const FAILED = "Couldn't call Main Street Hardware", LOST = "Tried to call Main Street Hardware, but couldn't confirm it";
+  const cases: [string, string | undefined, (setup: Setup, call: string, ws: any) => Promise<unknown>][] = [
+    ["calls are off by then", FAILED, async (setup) => { setup.line.store.set({ calls_for_you: false }); await yes(setup); }],
+    ["another call is on, and he said yes in the thread", FAILED, async (setup, call) => { other(setup, call); await yes(setup); }],
+    ["another call is on, and he said yes on the phone card", FAILED, async (setup, call, ws) => {
+      other(setup, call);
+      await setup.it.home.webSocketMessage(ws, JSON.stringify({ type: "phone.call.answer", id: "a", call, yes: true, action: setup.line.store.get(call)!.action }));
+    }],
+    ["his yes came too late", FAILED, async ({ line }, call) => {
+      line.store.save({ ...line.store.get(call)!, at: Date.now() - 86_400_000 });
+      await line.message({ type: "phone.call.answer", id: "a", call, yes: true, action: line.store.get(call)!.action });
+    }],
+    ["Remy wasn't running when it was time to call", FAILED, async ({ line }, call) => {
+      line.store.save({ ...line.store.get(call)!, state: "starting", starts_at: Date.now() - 120_000 });
+      await line.tick();
+    }],
+    ["the line forgot it while the home was away", LOST, async (setup, call) => {
+      await yes(setup);
+      await setup.it.until(() => setup.placed.length === 1, "the call to dial");
+      setup.line.store.remove(call);
+      setup.restart();
+      setup.it.home.core();
+    }],
+    ["he stopped it, and the line had forgotten it", LOST, async (setup, call) => {
+      await yes(setup);
+      await setup.it.until(() => setup.placed.length === 1, "the call to dial");
+      setup.line.store.remove(call);
+      await setup.it.change({ op: "run.stop", all: true });
+    }],
+    ["he said no", undefined, async ({ it }) => { await it.change({ op: "request.answer", request: open(it)[0].id, yes: false }); }],
+    ["the line forgot it before he answered", undefined, async (setup, call) => { setup.line.store.remove(call); setup.restart(); setup.it.home.core(); }],
+  ];
+  for (const [what, text, happens] of cases) {
+    const setup = phone(t);
+    const ws = await setup.it.open();
+    setup.it.home.core();
+    const { call, thread } = await setup.called();
+    await happens(setup, call.id, ws);
+    await (text ? setup.it.until(() => setup.it.home.record.page().items.length, `the row when ${what}`) : setup.it.ended(thread.id));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(setup.it.home.record.page().items.map((row: any) => [row.id, row.text, row.state, row.thread]),
+      text ? [[`call:${call.id}`, text, text === LOST ? "unconfirmed" : "failed", thread.id]] : [], what);
+  }
+});

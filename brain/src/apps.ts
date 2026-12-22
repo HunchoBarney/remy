@@ -115,7 +115,11 @@ export interface AppStatus extends App {
 }
 
 /** One app tool call, as the model asked for it. */
-export interface AppAction { tool: string; arguments: Record<string, unknown>; account?: AccountRoute }
+export interface AppAction {
+  tool: string; arguments: Record<string, unknown>; account?: AccountRoute;
+  /** The connections its words may have come from, as the record names them (src/did.ts). It never chooses where the action goes. */
+  from?: string[];
+}
 
 /** One thing Remy did, as the Home window's Activity shows it; a later push with the same id updates it. */
 export interface ActivityItem {
@@ -493,6 +497,8 @@ export interface SessionStore {
   accounts?: { get(key: string): Promise<string | undefined>; put(key: string, id: string | undefined): Promise<void> };
   /** Accounts whose removal isn't resolved, and their apps: never read, routed or offered as connected, and no unscoped call reaches those apps. */
   suspended?: () => { accounts: Set<string>; apps: Set<string> };
+  /** Hears of the accounts that work, whenever any are read. */
+  working?: (accounts: AccountRoute[]) => void;
 }
 
 /** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
@@ -706,7 +712,9 @@ export class ComposioApps implements Apps {
 
   async connected(): Promise<App[]> {
     const items = await this.connectedToolkits();
-    return items.filter((item) => item.connected_account && !this.suspended(item.connected_account.id)).map(({ slug, name }) => ({ slug, name }));
+    const working = items.filter((item) => item.connected_account && !this.suspended(item.connected_account.id));
+    this.store.working?.(working.flatMap(({ slug, connected_account }) => connected_account?.id ? [{ app: slug, id: connected_account.id }] : []));
+    return working.map(({ slug, name }) => ({ slug, name }));
   }
 
   async connectedAccount(slug: string, signal?: AbortSignal): Promise<string | undefined> {
@@ -751,7 +759,10 @@ export class ComposioApps implements Apps {
         }
       }
       rows.push(...items.filter((row) => row && (strict || row.user_id === undefined || row.user_id === this.user)));
-      if (last) return rows;
+      if (last) {
+        this.store.working?.(this.active(rows));
+        return rows;
+      }
       if (typeof next_cursor !== "string" || cursors.has(next_cursor)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
       cursors.add(next_cursor);
       cursor = next_cursor;

@@ -6,8 +6,8 @@ import type { Call, Line as Said } from "./store.ts";
 
 /** What the record asks of the phone line. Each may be repeated, and one for a call that has moved on changes nothing. */
 export interface RecordLine {
-  /** Undefined when it's done, otherwise why not. */
-  answer(call: string, yes: boolean, action: string): Promise<string | undefined>;
+  /** Undefined when it's done, otherwise why not; `unsure` when the line never said. */
+  answer(call: string, yes: boolean, action: string): Promise<{ why: string; unsure: boolean } | undefined>;
   reply(call: string, question: string, text: string): Promise<void>;
   stop(call: string): Promise<void>;
   /** Stops every call `run` asked for, those to him included, and keeps it from making more. */
@@ -35,7 +35,8 @@ const FROM: Partial<Record<Said["who"], "me" | "agent" | "other">> = { them: "ot
  * or stops anywhere in the app.
  */
 export class CallRecord implements Listener {
-  constructor(private readonly core: Core, private readonly line: RecordLine, private readonly wait: (work: Promise<unknown>) => void) {
+  /** `missed` hears of a call he said yes to that wasn't made, or that may have been (`unsure`). */
+  constructor(private readonly core: Core, private readonly line: RecordLine, private readonly missed: (call: string, who: string, unsure: boolean) => void, private readonly wait: (work: Promise<unknown>) => void) {
     core.listeners.add(this);
   }
 
@@ -129,8 +130,9 @@ export class CallRecord implements Listener {
     } else if (id.startsWith(`${APPROVAL}${call}_`) && (state === "approved" || state === "declined")) {
       this.wait(this.line.answer(call, state === "approved", id.slice(APPROVAL.length + call.length + 1)).then(async (refused) => {
         if (refused === undefined) return;
+        if (state === "approved") this.missed(call, this.who(thread), refused.unsure);
         await this.line.stop(call);
-        this.end(thread, "failed", refused);
+        this.end(thread, "failed", refused.why);
       }));
     }
   }
@@ -149,7 +151,19 @@ export class CallRecord implements Listener {
   private async stop(thread: string): Promise<void> {
     const call = thread.slice(THREAD.length);
     await this.line.stop(call);
-    if (!(await this.line.look(call))) this.end(thread, "stopped");
+    if (!(await this.line.look(call))) this.lose(thread, "stopped");
+  }
+
+  private who(thread: string): string {
+    return (this.run(thread)?.title ?? "").replace(/^Call /, "");
+  }
+
+  /** The line doesn't know this call any more. One he hadn't said yes to was never made. */
+  private lose(thread: string, state: "failed" | "stopped", reason?: string): void {
+    const call = thread.slice(THREAD.length), run = this.run(thread);
+    const asked = this.core.store.all("request", { thread }).filter(({ id }) => id.startsWith(`${APPROVAL}${call}_`));
+    if (run && isActive(run) && (!asked.length || asked.some((request) => request.state === "approved"))) this.missed(call, this.who(thread), true);
+    this.end(thread, state, reason);
   }
 
   private end(thread: string, state: "failed" | "stopped", reason?: string): void {
@@ -173,7 +187,7 @@ export class CallRecord implements Listener {
       if (run.stopping) await this.stop(run.thread);
       const now = await this.line.look(run.thread.slice(THREAD.length));
       if (!now) {
-        this.end(run.thread, "failed", "Remy lost track of this call.");
+        this.lose(run.thread, "failed", "Remy lost track of this call.");
         continue;
       }
       this.moved(now.call, now.lines);

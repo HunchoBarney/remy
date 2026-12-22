@@ -541,6 +541,97 @@ test("an agent's email Gmail refused, or never answered for, says so under the a
   }
 });
 
+/** Every way he is asked before something is done: the card is put up, `account` can be removed while it waits, and his yes comes after. */
+const APPROVALS: Record<string, { account: [string, string]; shows?: RegExp; ask(t: Parameters<typeof lab>[0]): Promise<{ it: ReturnType<typeof lab>; ws: any; yes(): Promise<unknown> }> }> = (() => {
+  const answered = (tool: string, data: unknown) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : data, successful: true } }));
+  const byAgent = (call: Item, setup: { tools: string[]; connections: object[] }) => async (t: Parameters<typeof lab>[0]) => {
+    const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Done.") : ask.all.includes("He has been asked") ? say("Waiting.") : call, { MAIL_VIEW: "on" });
+    it.onApp((tool) => answered(tool, { id: "18b", threadId: "18t" }));
+    const ws = await it.open();
+    const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", ...setup } } as never)).made;
+    const thread = (await it.change({ op: "thread.create", agent, text: "Go on" })).made;
+    const [request] = await it.asked();
+    return { it, ws, yes: async () => { await it.change({ op: "request.answer", request: request.id, yes: true }); await it.ended(thread); } };
+  };
+  const gmail = { tools: ["mail"], connections: [{ app: "gmail", access: "write" }] };
+  const mail = { recipient_email: "marzipan@b.c", subject: "Marzipan", body: "Marzipan" };
+  const card = async (it: ReturnType<typeof lab>, ws: any) => {
+    await it.until(() => ws.sent.some(({ type }: any) => type === "confirm"), "the card");
+    const { id } = ws.sent.find(({ type }: any) => type === "confirm");
+    return { it, ws, yes: () => it.home.webSocketMessage(ws, JSON.stringify({ type: "confirm.answer", id, yes: true, source: "tap" })) };
+  };
+  return {
+    "an event he deletes": { account: ["googlecalendar", "ca_cal"], shows: /Deleted “Marzipan”/, async ask(t) {
+      const start = Date.now() + 3_600_000;
+      const it = lab(t, () => say("ok"));
+      it.onApp((tool) => answered(tool, tool === "GOOGLECALENDAR_LIST_CALENDARS" ? { items: [{ id: "me@home.com", primary: true, accessRole: "owner" }] }
+        : tool === "GOOGLECALENDAR_EVENTS_LIST" ? { items: [{ id: "e1", status: "confirmed", summary: "Marzipan", start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + 3_600_000).toISOString() } }] } : {}));
+      const ws = await it.open();
+      const send = (message: object) => it.home.webSocketMessage(ws, JSON.stringify(message));
+      await send({ type: "calendar.get", id: "get", from: start - 3_600_000, to: start + 7_200_000 });
+      const events = () => ws.sent.find(({ id, events }) => id === "get" && events)?.events;
+      await it.until(events, "his calendar");
+      await send({ type: "calendar.delete", id: "delete", event: events()[0] });
+      return card(it, ws);
+    } },
+    "an app action in Chat": { account: ["gmail", "ca_home"], shows: /Sent an email to marzipan@b\.c/, async ask(t) {
+      const it = lab(t, () => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: mail }));
+      const ws = await it.open([]);
+      void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "chat", text: "Email them", via: "typed" }));
+      return card(it, ws);
+    } },
+    "an agent's app action": { account: ["googlecalendar", "ca_cal"], shows: /the event “Marzipan”/, ask: byAgent(use("apps", { action: "run", tool: "GOOGLECALENDAR_CREATE_EVENT", arguments: { summary: "Marzipan", attendees: ["marzipan@b.c"], start_datetime: "2026-12-24T10:00:00" } }), { tools: ["calendar"], connections: [{ app: "googlecalendar", access: "write" }] }) },
+    "an agent's reply": { account: ["gmail", "ca_home"], shows: /Sent a reply to marzipan@b\.c/, ask: byAgent(use("apps", { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { ...mail, thread_id: "18t", message_body: "Marzipan" } }), gmail) },
+    "an agent's email": { account: ["gmail", "ca_work"], shows: /Sent an email to marzipan@b\.c/, async ask(t) {
+      const key = await connectionKey("gmail", "ca_work");
+      return byAgent(use("gmail", { action: "send", to: "marzipan@b.c", subject: "Marzipan", body: "Marzipan" }), { tools: ["mail"], connections: [{ app: "gmail", key, access: "write" }] })(t);
+    } },
+    "a change to many": { account: ["gmail", "ca_home"], async ask(t) {
+      const it = lab(t, (ask) => {
+        const scan = /pass scan (\d+)/.exec(last(ask.input))?.[1];
+        return scan ? use("apps", { action: "bulk", tool: "GMAIL_ADD_LABEL_TO_EMAIL", id_arg: "message_id", scan: Number(scan), noun: "Marzipan", verb: "marzipan", plan: "Marzipan?", arguments: { user_id: "me", add_label_ids: ["Marzipan"] } })
+          : !last(ask.input).includes("Label them") ? say("ok") : use("apps", { action: "scan", tool: "GMAIL_FETCH_EMAILS", arguments: {}, id_field: "messageId" });
+      });
+      it.onApp((tool) => answered(tool, { messages: [1, 2, 3].map((n) => ({ messageId: `m${n}`, from: "Marzipan" })) }));
+      const ws = await it.open();
+      const thread = (await it.change({ op: "thread.create", text: "Label them" })).made;
+      const [request] = await it.asked();
+      return { it, ws, yes: async () => { await it.change({ op: "request.answer", request: request.id, yes: true }); await it.ended(thread); } };
+    } },
+    "a call": { account: ["gmail", "ca_home"], async ask(t) {
+      const it = lab(t, () => say("ok"));
+      const ws = await it.open();
+      it.home.core();
+      const call = { id: "c1", direction: "out", kind: "contact", who: "Luigi's", number: "+14155550100", purpose: "ask about Marzipan", may_share: "Marzipan", state: "asking", action: "a1", at: Date.now() };
+      await it.home.phoneCall(call);
+      const [request] = await it.asked();
+      return { it, ws, yes: async () => {
+        await it.change({ op: "request.answer", request: request.id, yes: true });
+        await it.home.phoneCall({ ...call, state: "done", answered_at: Date.now(), outcome: "answered", summary: "Marzipan" }, [{ who: "them", text: "Marzipan", at: 1 }]);
+      } };
+    } },
+  };
+})();
+
+test("an account removed while something waits for his yes leaves none of its words, whatever he was asked about", async (t) => {
+  const leaked: string[] = [];
+  for (const [kind, { account, shows, ask }] of Object.entries(APPROVALS)) for (const removed of [false, true]) {
+    const { it, ws, yes } = await ask(t);
+    if (removed) await it.home.connectionRemoved(...account);
+    await yes();
+    const { sql } = it.home.record;
+    const texts = () => sql.exec("SELECT data FROM did WHERE id NOT LIKE 'removed:%' AND id NOT LIKE 'core:%'").toArray().map(({ data }: any) => JSON.parse(data).text);
+    await it.until(() => texts().length, `the row for ${kind}`);
+    const rows = texts();
+    assert.equal(rows.length, 1, `${kind}: ${rows.join(", ")}`);
+    const table = JSON.stringify(sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'did*'").toArray().flatMap(({ name }: any) => sql.exec(`SELECT * FROM ${name}`).toArray()));
+    if (!removed && shows) assert.match(table, shows, kind);
+    if ((removed || !shows) && /marzipan/i.test(table)) leaked.push(kind);
+    ws.readyState = 3;
+  }
+  assert.deepEqual(leaked, []);
+});
+
 test("no row holds what he asked an agent for, and once its thread is deleted its rows lead nowhere", async (t) => {
   const it = lab(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say("Done.") : use("add_task", { title: "Buy stamps" }));
   const ws = await it.open();

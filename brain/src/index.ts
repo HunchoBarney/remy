@@ -96,7 +96,7 @@ import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQU
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
 import { type GitHubEnv, gitHubRoute, gitHubStep } from "./github-pages.ts";
-import { type GitHubGuard, withGitHub } from "./github-tools.ts";
+import { ACCOUNT as GITHUB_ACCOUNT, type GitHubGuard, withGitHub } from "./github-tools.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
 import { CONTESTED_YES, checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
@@ -1618,10 +1618,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private coreWakeAt = 0;
   private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
-  /** When he asked for each change a window sent, and whether how it ended is recorded: what fails after that isn't about the change. */
-  private readonly pressed = new WeakMap<object, { began: number; ended?: true }>();
+  /** The connections already removed when he asked for each change a window sent, and whether how it ended is recorded: what fails after that isn't about the change. */
+  private readonly pressed = new WeakMap<object, { gone: ReadonlySet<string>; ended?: true }>();
   /** What Remy and its bots did, kept for good (src/did.ts). */
   private readonly record = new rows.DidLog(this.ctx.storage.sql, {
+    kept: () => [...this.outlookLinks.list().map(({ id }) => ({ app: "outlook", id })), ...(this.gitHubApp?.signIn ? [{ app: "github", id: this.gitHubApp.signIn }] : [])],
     undo: (id) => this.undos.way(id, (action, made) => action.tool === REMY_DELETE_TASK ? this.tasks.unchanged(String(action.arguments.id), made) : this.calendar.unchanged(action, made)),
     changed: (items, gone) => {
       const frame = JSON.stringify({ type: "did", items, ...(gone.length ? { gone } : {}) });
@@ -1729,6 +1730,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         put: (account, id) => id ? this.ctx.storage.put(ACCOUNT_SESSION + account, id) : this.ctx.storage.delete(ACCOUNT_SESSION + account).then(() => {}),
       },
       suspended: () => this.removals.unresolved(home),
+      working: (accounts) => this.recorded((record) => record.connected(accounts)),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
     const github = this.gitHub(home);
     return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
@@ -1845,7 +1847,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const outlook = await this.outlookAccounts(home);
     if (this.wiped || revision !== this.connectionRevision) return;
     const hash = verified && await sha256(callback!.account!);
-    if (verified) this.recorded((record) => record.account({ ...rows.connected(app!, expected, hash, verified.account), began }));
+    if (verified) this.recorded((record) => record.account(rows.connected(app!, expected, hash, verified.account)));
     let mail: WebSocket | undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const link = attached(ws);
@@ -1927,7 +1929,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.mailDesk = { home, desk: new MailDesk({
         storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
         push: (items, ended) => {
-          if (ended) this.did(rows.mailed(ended), { began: ended.began });
+          if (ended) this.did(rows.mailed(ended));
           const frame = JSON.stringify({ type: "mail.outbox", items });
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
@@ -1969,7 +1971,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
-    this.recorded((record) => record.forgetAccount(slug, hash, key));
+    this.recorded((record) => record.forgetAccount(slug, account === GITHUB_ACCOUNT ? undefined : account));
     this.recorded((record) => record.account(rows.removed(slug, key)));
     if (slug === "gmail") await (await this.homeMailDesk())?.removed(key);
     this.feed.removeConnection(slug, hash);
@@ -2035,7 +2037,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       this.offerResumes(listed);
     }
-    this.recorded((record) => record.account({ ...rows.connected(source, key, hash, listed?.find(({ slug }) => slug === source)?.accounts?.find((row) => row.key === key)?.account), began: connectedAt }));
+    this.recorded((record) => record.account(rows.connected(source, key, hash, listed?.find(({ slug }) => slug === source)?.accounts?.find((row) => row.key === key)?.account)));
     return await this.ownsConnectScan(source, owner) && live() && revision === this.connectionRevision ? "verified" : undefined;
   }
 
@@ -2371,7 +2373,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (connected && linked && key) {
       const hash = await sha256(linked.id);
-      this.recorded((record) => record.account({ ...rows.connected("outlook", key, hash, accounts.find((account) => account.key === key)?.account), began: connectedAt }));
+      this.recorded((record) => record.account(rows.connected("outlook", key, hash, accounts.find((account) => account.key === key)?.account)));
     }
     if (connected && !this.wiped) this.startOutlookScan(home, connectedAt);
     return connected ? "verified" : callback.status === "failed" ? "failed" : undefined;
@@ -2563,7 +2565,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.core();
       this.callRecord?.moved(call, lines);
     }
-    if (lines && call.kind !== "you") this.did({ ...rows.called(call), thread: this.shared?.store.get("thread", callThread(call.id))?.id });
+    if (call.kind !== "you" && (lines || (call.state === "cancelled" && call.summary))) this.didCall(lines ? rows.called(call) : rows.notCalled(call.id, call.who), call.id);
     if (!lines || this.wiped || !call.summary || (call.kind === "you" && !call.answered_at)) return;
     const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
     const title = call.kind === "you" ? `Phone call, ${minutes} min` : `Called ${call.who}${call.answered_at ? `, ${minutes} min` : ""}`;
@@ -2675,9 +2677,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!(await this.admitted(ws, message.type !== "phone.get" && message.type !== "phone.call.get"))) return;
     let reply: Record<string, unknown>;
     try { reply = await line.message(message); } catch { reply = { type: "error", id: message.id, error: "phone_failed" }; }
+    const { call, yes } = message as { call?: unknown; yes?: unknown };
+    if (message.type === "phone.call.answer" && typeof call === "string" && yes === true && ["busy", "changed", "phone_failed"].includes(String(reply.error))) {
+      const known = await Promise.resolve(line.look(call)).catch(() => undefined);
+      this.didCall(rows.notCalled(call, known?.call.who ?? "", reply.error === "phone_failed"), call);
+    }
     if (ws.readyState >= 2) return;
     if (!attached(ws).phoneWindow) ws.serializeAttachment({ ...attached(ws), phoneWindow: true });
     ws.send(JSON.stringify(reply));
+  }
+
+  /** A call's one row, in the thread that keeps the call. */
+  private didCall(entry: rows.Entry, call: string): void {
+    this.did({ ...entry, thread: this.shared?.store.get("thread", callThread(call))?.id });
   }
 
   /** Finds his promises in what he sent, billed like his requests to the connected Mac's install; none while no Mac is connected. */
@@ -2914,17 +2926,32 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     try { write(this.record); } catch (error) { console.error(JSON.stringify({ event: "did_failed", error: error instanceof Error ? error.name : "error" })); }
   }
 
-  /** A row that doesn't say when what it tells of began is only taken with it. */
+  /** A row that doesn't say where it is from is only taken with what was gone when its work began. */
   private did(entry: rows.Entry | undefined): void;
   private did(entry: rows.Row | undefined, by: rows.By): void;
   private did(entry: rows.Row | undefined, by?: rows.By): void {
     if (entry) this.recorded((record) => record.record({ ...entry, ...by } as rows.Entry));
   }
 
+  /** The connections already removed, for work that begins now. */
+  private gone(): ReadonlySet<string> {
+    let gone: ReadonlySet<string> = new Set();
+    this.recorded((record) => { gone = record.gone(); });
+    return gone;
+  }
+
+  /** Where an action's words are from, as it was when it was prepared. */
+  private async from({ account, from }: AppAction): Promise<string[] | undefined> {
+    return account && account.id !== GITHUB_ACCOUNT ? [await sha256(account.id)] : from;
+  }
+
   /** An app action that ran, unless it was stopped before it was sent. */
   private async didAct(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: rows.By): Promise<void> {
     if (/^Stopped before/.test(result.text)) return;
-    this.did(rows.acted(id, action, app, result), { ...by, ...(action.account ? { account: await sha256(action.account.id) } : {}) });
+    const from = await this.from(action);
+    if (!from?.length && !this.record.connections(undefined, action.tool).length) await (await this.apps(await this.ctx.storage.get<string>("homeName")))?.connected().catch(() => {});
+    const entry = rows.acted(id, { ...action, from }, app, result);
+    this.did(entry, by);
   }
 
   /** A security notice for every device connected here, in its Activity. */
@@ -4326,12 +4353,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
         }
-        const pressed: { began: number; ended?: true } = { began: Date.now() };
+        const pressed: { gone: ReadonlySet<string>; ended?: true } = { gone: this.gone() };
         this.pressed.set(message, pressed);
         const handled = this.window(ws, message, ingress, inventoryRequest).catch((error) => {
           const checks = error instanceof ReadFailure ? error.checks : undefined;
           if (error instanceof ReadFailure) error = error.cause;
-          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item } : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { began: pressed.began });
+          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item, answer: message.answer ?? "yes" } : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { gone: pressed.gone });
           const status = (error as { status?: unknown } | null | undefined)?.status;
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" || message.type === "apps.remove" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
@@ -4373,7 +4400,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     // What came due while it was made was asked before that.
     this.tellWaiting();
     // Also with the phone off, so a call that was going when it was switched off doesn't stay open for good.
-    this.callRecord = new CallRecord(core, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
+    this.callRecord = new CallRecord(core, this.recordLine(), (call, who, unsure) => this.didCall(rows.notCalled(call, who, unsure), call), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
     this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
     return core;
   }
@@ -4409,7 +4436,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       answer: async (call, yes, action) => {
         const error = await send({ type: "phone.call.answer", call, yes, action, consent: yes });
         if (error === undefined || error === "gone" || error === "not_found") return undefined;
-        return error === "busy" ? "Remy was already on another call, so it didn't make this one." : error === "changed" ? "This call's details changed, so Remy didn't make it." : "Remy couldn't make this call. Try again in a minute.";
+        return { unsure: error === "phone_failed", why: error === "busy" ? "Remy was already on another call, so it didn't make this one." : error === "changed" ? "This call's details changed, so Remy didn't make it." : "Remy couldn't make this call. Try again in a minute." };
       },
       reply: async (call, question, text) => { await send({ type: "phone.call.reply", call, question, text }); },
       stop: (call) => surely(() => send({ type: "phone.call.stop", call })),
@@ -4490,7 +4517,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { home, timeZone } = await this.coreSeat();
         turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
         const apps = await appsFor(job);
-        const by = rows.coreBy(agent, job.run, this.core().store);
+        const by = { ...rows.coreBy(agent, job.run, this.core().store), gone: this.gone() };
+        turn.reaches = (tool) => this.record.connections(undefined, tool);
         turn.acted = (action, app, result, id = crypto.randomUUID()) => { if (app) this.agentDid(id, action, app, result, by); };
         const plans: Plans = {
           ...this.plansFor(agent), timeZone,
@@ -4504,7 +4532,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
         const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
-          drafted: ({ account, to, subject }) => this.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, account }) });
+          drafted: ({ account, to, subject }) => this.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, from: [account] }) });
         return [
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
@@ -4532,7 +4560,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const by = rows.coreBy(job.agent, job.run, this.core().store);
           this.recorded((record) => record.claim(`mail:${key}`, by));
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
-          if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), by);
+          if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), { ...by, gone: this.gone() });
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
             text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
           if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
@@ -4541,7 +4569,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
-        const by = rows.coreBy(job.agent, job.run, this.core().store);
+        const by = { ...rows.coreBy(job.agent, job.run, this.core().store), gone: this.gone() };
         const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by), did: (entry) => this.did(entry, by) }) ?? apps.run(action, signal));
         const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);
         if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
@@ -4680,7 +4708,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** An agent's change in one of his apps, done or not, for What Remy did. */
-  private agentDid(id: string, action: AppAction, app: App, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: ReturnType<typeof rows.coreBy>): void {
+  private agentDid(id: string, action: AppAction, app: App, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: ReturnType<typeof rows.coreBy> & rows.By): void {
     this.ctx.waitUntil(this.didAct(id, action, app, result, by));
     this.agentActivity({ id, at: Date.now(), ...receipt(action, app, result) }, by);
   }
@@ -5213,7 +5241,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
           if (message.shown && message.answer === "yes") {
             const accepted = await this.acceptShown(ws, home, item, message.shown, timeZone, admission?.live);
-            const answer = { type: "event.rsvp", id: message.id, event: item.id };
+            const answer = { type: "event.rsvp", id: message.id, event: item.id, answer: message.answer ?? "yes" };
             this.didChange(message, accepted.verified ? rows.written(answer, accepted, this.undos.peek(accepted.id)) : { ...rows.notWritten(answer, true)!, id: accepted.id, about: rows.plain(item.title) });
             this.inviteAnswered(home, item.id, accepted.verified ? undefined : UNCONFIRMED_HIDE_MS);
             send({ type: "feed", id: message.id, accepted: item.id, ...(accepted.verified ? {} : { unconfirmed: true }) });
@@ -5304,7 +5332,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const batch = Array.isArray(message.replies) ? message.replies : [];
         if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
         if (!batch.length) throw new Refusal("Choose a reply to send.");
-        const began = Date.now();
+        const gone = this.gone();
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const replies = batch
@@ -5330,7 +5358,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             this.feed.hide(item.id);
             sent.push(item.id);
             if (recorded && attached(ws).did) return;
-            if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, "done", proof.proof?.url), { began });
+            if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, text, "done", proof.proof?.url), { gone });
             const quoted = text.replace(/\s+/g, " ");
             this.activity(ws, {
               id: `${message.id}:${item.id}`, at: Date.now(), app: item.app, undoable: false, afterYes: true,
@@ -5366,14 +5394,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               if (!proof) {
                 console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
                 failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
-                this.did(rows.replied(`${message.id}:${item.id}`, item, "unconfirmed"), { began });
+                this.did(rows.replied(`${message.id}:${item.id}`, item, reply.text, "unconfirmed"), { gone });
                 continue;
               }
             }
             answered(proof, reply.text);
           } catch (error) {
             console.error(JSON.stringify({ event: "feed_send_failed", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
-            this.did(rows.replied(`${message.id}:${item.id}`, item, "failed"), { began });
+            this.did(rows.replied(`${message.id}:${item.id}`, item, reply.text, "failed"), { gone });
             failed.push({ item: item.id, error: `That didn't send: ${error instanceof ComposioError ? error.refusedRemy ? REMY_FAULT : "the app refused it." : error instanceof Error ? error.message : "the app refused it."}` });
           } finally {
             const release = () => this.sending.delete(item.id);
@@ -5550,7 +5578,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const localWrite = cloud ? undefined : this.trackLocal(node, this.pendingRun?.id, conn);
         const approval = this.pendingSend(ws);
         const asker = this.pendingRun?.id;
-        const by = { why: rows.YES, began: Date.now() };
+        const by = { why: rows.YES, gone: this.gone() };
         if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
         const approved = this.pendingRun;
@@ -5603,7 +5631,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         await this.schedule();
         send({ type: "turn", turn });
         if (await this.plan(home)) await this.planned(home!, false, install);
-        return this.approved(ws, home, timeZone, actions, { action, began: by.began });
+        return this.approved(ws, home, timeZone, actions, action);
       }
       case "memory.list":
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home, String(message.query ?? ""), Number(message.limit) || MEMORY_PAGE)) });
@@ -6239,7 +6267,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private didChange(message: object, entry: rows.Row | undefined): void {
     const pressed = this.pressed.get(message)!;
     pressed.ended = true;
-    this.did(entry, { began: pressed.began });
+    this.did(entry, { gone: pressed.gone });
   }
 
   /** A change the window didn't ask for: its receipt, then the brain's half of the calendar or the tasks, without an id. */
@@ -6561,6 +6589,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   private ask(ws: WebSocket, ask: Ask): void {
+    ask.action.from ??= this.record.connections(undefined, ask.action.tool);
     const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now() };
     this.noteQuestion(attached(ws).node, confirm);
     const contested = this.waiting(ws);
@@ -6808,8 +6837,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** After actions ran: the receipt for the delete the window asked about, and a fresh calendar or task list for each app a write touched. */
-  private async approved(ws: WebSocket, home: string | undefined, timeZone: string, actions: string[], yes?: { action: AppAction; began: number }): Promise<void> {
-    const asked = yes?.action;
+  private async approved(ws: WebSocket, home: string | undefined, timeZone: string, actions: string[], asked?: AppAction): Promise<void> {
     const what = new Set<"calendar" | "tasks">();
     let mailed = false;
     for (const line of actions) {
@@ -6829,7 +6857,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const item = kept && activity(kept);
     const ended = asked && actions.find((line) => line.startsWith(`${asked.tool}: `))?.slice(asked.tool.length + 2);
     const state = approved ? "done" as const : ended?.startsWith("failed") ? "failed" as const : ended?.startsWith("unconfirmed") ? "unconfirmed" as const : undefined;
-    if (item && state) this.did(rows.fromReceipt(item, "event", { state, account: asked!.account && await sha256(asked!.account.id), why: rows.YES }), { began: yes!.began });
+    if (item && state) this.did({ ...rows.fromReceipt(item, "event", { state, from: undefined, why: rows.YES }), from: item.app === "remy" ? null : await this.from(asked!) ?? [] });
     const receipt = approved && kept;
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
       this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
@@ -7041,7 +7069,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[], rank: Rank, explicit = false): Promise<number> {
-    const began = Date.now();
+    const gone = this.gone();
     const current = this.feed.current();
     const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
@@ -7056,7 +7084,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {
         this.feed.keepDraft(wanted[i], draft);
-        this.did(rows.drafted(wanted[i], explicit), { began });
+        this.did(rows.drafted(wanted[i], explicit), { gone });
         kept++;
       }
       return kept;
@@ -8916,11 +8944,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy"), () => this.openChats.changing(id)) : [];
     const goalText = replay?.mac?.request ?? text;
     const quietly = () => !!mailScope || passportPrivate || turn.private || !this.transcript.get(said.id);
-    const by = () => ({ began: started, turn: quietly() ? undefined : said.id, why: affirmative(goalText) ? rows.YES : rows.ASKED });
+    const gone = this.gone();
+    turn.reaches = (tool) => this.record.connections(undefined, tool);
+    const by = () => ({ gone, turn: quietly() ? undefined : said.id, why: affirmative(goalText) ? rows.YES : rows.ASKED });
     let steps = 0;
     turn.acted = (action, app, result, did = crypto.randomUUID()) => this.ctx.waitUntil(this.didAct(did, action, app, result, by()));
     turn.stepped = (tool, args, result) => {
-      if (rows.ownRow(tool)) this.did(rows.onDevice(id, tool, tool === "mail_send" ? { to: admittedCard?.display ?? admittedCard?.mailbox } : args, result), by());
+      if (rows.ownRow(tool)) this.did(rows.onDevice(id, tool, tool === "mail_send" ? { to: admittedCard?.display ?? admittedCard?.mailbox } : args, result, args), by());
       else if ((result.ok || result.unsure) && tool !== REMY_SHOW_VIEW && !nodeRead(tool, args)) steps++;
     };
     const spent = mailScope?.offer;
@@ -9593,7 +9623,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
     if (state !== "confirm" && (steps >= TASK_STEPS || (background && turn.actions.length))) {
-      this.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { began: started, turn: by().turn });
+      this.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { gone, turn: by().turn });
     }
     if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && this.transcript.get(said.id)) {
       await this.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);
@@ -9701,7 +9731,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
     this.replyKept(ws, id, { text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }, said.id, sentTurn);
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
-    await this.approved(ws, attachment.home, timeZone, turn.actions, asked && { action: asked, began: started });
+    await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return passportExchange ? undefined : { state, deleted };
   }

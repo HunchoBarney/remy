@@ -233,6 +233,11 @@ export class GitHubApp {
     return this.grant() !== undefined;
   }
 
+  /** Which sign-in it is: every new one has another. */
+  get signIn(): string | undefined {
+    return this.grant()?.generation;
+  }
+
   private read<Open>(name: string): { sealed: string; open: Open } | undefined {
     const row = this.sql.exec("SELECT sealed, open FROM github_state WHERE name = ?", name).toArray()[0];
     return row ? { sealed: String(row.sealed), open: JSON.parse(String(row.open)) as Open } : undefined;

@@ -1035,7 +1035,7 @@ export class Line {
     for (const row of this.store.waiting()) {
       if (row.state === "starting" && (row.starts_at ?? row.inner.see_by ?? 0) <= now) {
         if (!row.starts_at) this.wait(row.id);
-        else if (row.starts_at < now - 60_000) this.cancel(row);
+        else if (row.starts_at < now - 60_000) this.cancel(row, "Remy couldn't call in time, so it didn't.");
         else await this.dial(row.id);
       } else if (row.state === "asking" && row.at + ASK_MS <= now) this.cancel(row);
     }
@@ -1183,7 +1183,7 @@ export class Line {
           }
           if (state !== "asking" && state !== "starting") throw new PhoneError("gone");
           if (need().at + ASK_MS <= this.now()) {
-            this.cancel(need());
+            this.cancel(need(), message.yes === true ? "Your yes came too late, so Remy didn't call." : undefined);
             throw new PhoneError("gone");
           }
           if (message.yes !== true) this.cancel(need());
