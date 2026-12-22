@@ -162,7 +162,13 @@ test("Chat starts work and tracks an issue, and a client without the core gets t
 });
 
 test("a restart after Chat started work says a change may have gone through, not that nothing did", async (t) => {
-  const it = lab(t, (ask) => ask.all.includes("Started") || last(ask.input).includes("Find flights") ? new Promise(() => {}) : start({ title: "Flights", text: "Find flights" }));
+  const held = Promise.withResolvers<void>();
+  t.after(() => held.resolve());
+  const it = lab(t, async (ask) => {
+    if (!ask.all.includes("Started") && !last(ask.input).includes("Find flights")) return start({ title: "Flights", text: "Find flights" });
+    await held.promise;
+    return say("Done.");
+  });
   const ws = await it.open();
   await it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "r1", text: "Sort out my trip to Rome", via: "typed" }));
   await it.until(() => it.list("thread").length === 1, "the thread");
