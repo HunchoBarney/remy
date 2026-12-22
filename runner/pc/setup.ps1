@@ -8,7 +8,7 @@ param(
     [ValidateSet('setup', 'check', 'remove')][string]$Do = 'setup',
     [string]$Brain = 'https://remy-brain.gokayakusa.workers.dev',
     [string]$Name = [Environment]::MachineName,
-    [string]$Folder = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Remy/Runner'),
+    [string]$Folder = $(if ($env:REMY_FOLDER) { $env:REMY_FOLDER } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Remy/Runner' }),
     [int]$DockerWait = 180
 )
 Set-StrictMode -Version 2
@@ -100,9 +100,9 @@ function Build-Image {
 function Join-Remy {
     Invoke-Once setup node src/setup.ts known
     if ($LASTEXITCODE -eq 0) { Write-Host 'This PC is already in Remy.'; return }
-    Write-Host 'In Remy, choose Add a computer. It shows a code that works for ten minutes.'
+    Write-Host 'The code is in Remy: open Devices, then Add a device. It works for ten minutes.'
     for (;;) {
-        $code = Read-Host 'Code (empty to stop)'
+        $code = Read-Host 'Code, like ABCD-EFGH-JKLM (empty to stop)'
         if (-not "$code".Trim()) { Quit 'Nothing was added. Run this again when you have a code.' }
         Invoke-Once setup node src/setup.ts join $Brain $Name "$code"
         if ($LASTEXITCODE -eq 0) { break }

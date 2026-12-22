@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -63,7 +64,7 @@ function pc(t: TestContext, state: object = {}) {
     const code = await new Promise<number | null>((done) => child.once("close", done));
     return { code, said, calls: calls() };
   };
-  return { root, folder, set, run };
+  return { root, bin, folder, set, run };
 }
 
 test("a PC is set up step by step, and a second time asks for nothing", { skip }, async (t) => {
@@ -83,6 +84,38 @@ test("a PC is set up step by step, and a second time asks for nothing", { skip }
   assert.equal(again.code, 0, again.said);
   assert.match(again.said, /already in Remy[\s\S]*already signed in[\s\S]*Ready/);
   assert.ok(!again.calls.some((line) => /join|device-auth|stop/.test(line)), again.calls.join("\n"));
+});
+
+test("one command fetches the setup and starts it, and leaves nothing else behind", { skip }, async (t) => {
+  const { root, bin, folder } = pc(t);
+  const repo = fileURLToPath(new URL("../..", import.meta.url));
+  const zip = spawnSync("git", ["-C", repo, "archive", "--format=zip", "--prefix=remy-main/", "HEAD", "runner", "e2e"], { maxBuffer: 64 * 1024 * 1024 }).stdout;
+  const get = readFileSync(new URL("../pc/get.ps1", import.meta.url));
+  let whole = false;
+  const server = createServer((req, res) => {
+    if (req.url === "/pc") return void res.writeHead(302, { location: "/get.ps1" }).end();
+    if (req.url === "/get.ps1") return void res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(get);
+    if (whole) res.end(zip);
+    else res.writeHead(200, { "content-length": zip.length }).write(zip.subarray(0, 1000), () => res.destroy());
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const temp = join(root, "temp");
+  mkdirSync(temp);
+  const run = async (typed = "") => {
+    const child = spawn(shell, ["-NoProfile", "-Command", `irm ${at}/pc | iex`], { env: { ...env, ...own, HOME: root, REMY_FOLDER: folder, TEMP: temp, TMP: temp, TMPDIR: temp, REMY_ZIP: `${at}/zip`, PATH: `${bin}${WINDOWS ? ";" : ":"}${env.PATH}` } });
+    let said = "";
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text: string) => (said += text));
+    child.stdin.end(typed);
+    await new Promise((done) => child.once("close", done));
+    return said;
+  };
+  assert.match(await run(), /Remy couldn't be downloaded\. Check this PC's connection/);
+  whole = true;
+  assert.match(await run("GOOD-CODE-0001\n"), /Getting Remy[\s\S]*Added[\s\S]*Ready\. This PC now does coding work/);
+  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("remy-")), []);
+  assert.ok(existsSync(join(folder, "pc", "Check Remy.cmd")));
 });
 
 test("whatever is wrong with Docker is said in words, before anything is changed", { skip }, async (t) => {
