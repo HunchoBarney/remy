@@ -192,10 +192,10 @@ struct ChatToolsTests {
         #expect(mail.sources.filter { $0 == MailTool.sendScript }.count == 1)
     }
 
-    /// The brain can send a card again after a drop that it already has the yes to, until that step's answer is in. This
-    /// Mac knows whether the step went ahead here.
+    /// The brain can send this card again after a drop while it already has the yes, so it stays closed, and the one yes
+    /// still lets the step run once.
     @Test(arguments: [false, true], [false, true])
-    func aStepTappedAgainAfterADropRunsAtMostOnce(_ receipt: Bool, _ started: Bool) async throws {
+    func aStepAnsweredBeforeADropStaysClosedAndRunsAtMostOnce(_ receipt: Bool, _ started: Bool) async throws {
         let mail = Mail()
         let describe = MailTool.describeScript, send = MailTool.sendScript, draft = Self.draft
         let tools = tools(mail: mail) { source in
@@ -228,8 +228,7 @@ struct ChatToolsTests {
         connect(link, ["app-only.v1", ChatTools.capability])
         link.handle(.object(card))
         home.window.onMessage?(["type": "confirm.answer", "id": "card", "yes": true])
-        #expect(taps.count == (started ? 1 : 2))
-        #expect(taps.last?["request"] as? String == taps.first?["request"] as? String, "the same yes, so a step the first tap started still finds it")
+        #expect(taps.count == 1)
         for id in ["again", "once more"] {
             call(link, id, "mail_send", approved, run: run)
             await wait { wire.result(id) != nil }
