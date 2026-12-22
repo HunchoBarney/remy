@@ -21,6 +21,10 @@ struct HarnessStep: Sendable, Equatable, Encodable {
     var id: String?
     let kind: CodeThread.Step.Kind
     var text: String
+    /// The helper's item while it streams. The page doesn't need it.
+    var item: String?
+
+    private enum CodingKeys: CodingKey { case id, kind, text }
 }
 
 struct HarnessApproval: Sendable, Equatable, Encodable {
@@ -94,14 +98,41 @@ struct HarnessThread: Sendable {
         } else {
             steps.append(HarnessStep(id: id, kind: kind, text: text))
         }
-        let last = steps.count - 1
-        if steps[last].text.utf8.count > Self.stepLimit {
-            steps[last].text = "…" + String(decoding: steps[last].text.utf8.suffix(Self.stepLimit * 3 / 4), as: UTF8.self)
-        }
+        shorten(steps.count - 1)
         if steps.count > room {
             steps.removeFirst(room / 4)
             more = true
         }
+    }
+
+    /// Adds to the message this text belongs to, even when something came after it.
+    mutating func say(_ text: String, item: String?) {
+        guard let item else { return append(.assistant, text, continuing: true) }
+        if let i = message(item) {
+            steps[i].text.append(text)
+            shorten(i)
+        } else {
+            append(.assistant, text)
+            steps[steps.count - 1].item = item
+        }
+    }
+
+    /// What a message says in the end. An empty one was written anew under another id.
+    mutating func correct(_ item: String, _ text: String) {
+        guard let i = message(item) else { return }
+        guard !text.isEmpty else { return _ = steps.remove(at: i) }
+        steps[i].text = text
+        shorten(i)
+    }
+
+    /// A message is known by the same id while it streams and once it was read back.
+    private func message(_ item: String) -> Int? {
+        steps.lastIndex { $0.kind == .assistant && ($0.item == item || $0.id == item) }
+    }
+
+    private mutating func shorten(_ i: Int) {
+        guard steps[i].text.utf8.count > Self.stepLimit else { return }
+        steps[i].text = "…" + String(decoding: steps[i].text.utf8.suffix(Self.stepLimit * 3 / 4), as: UTF8.self)
     }
 
     /// The helper's items as steps, command output joined to its command as it streams live.
