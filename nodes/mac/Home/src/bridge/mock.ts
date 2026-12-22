@@ -1192,6 +1192,7 @@ export class MockBrain implements Bridge {
         if (item && message.action === "rsvp" && message.shown) {
           this.hidden.add(item.id)
           this.addActivity({ id: `a-${item.id}`, at: clock(), app: "googlecalendar", text: `Accepted "${item.title}"`, undoable: false, verified: true })
+          return this.emit({ type: "feed", id: message.id, accepted: item.id }, 220)
         } else if (item && message.action === "rsvp") {
           const confirm: Confirm = { id: `c-${item.id}`, prompt: `Tell ${item.from?.name ?? "them"} you'll attend “Quarterly planning”?`, app: "Google Calendar", kind: "send", expires_at: clock() + 5 * MIN }
           d.confirms.push(confirm)

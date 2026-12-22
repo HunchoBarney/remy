@@ -21,8 +21,8 @@ export async function acceptInvite(client: RemyClient, item: FeedItem) {
   const now = performance.now()
   if (now - pressed < DOUBLE_PRESS_MS) return false
   pressed = now
-  const result = await client.write({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes", ...(item.due_at === undefined ? {} : { shown: { title: item.title, start: item.due_at } }) }, `feed-${item.id}`, "feed")
-  const accepted = result?.items !== undefined && !result.items.some((row) => row.id === item.id)
-  if (accepted) toast(`Accepted “${item.title}”`)
+  const result = await client.write({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes", ...(item.due_at === undefined ? {} : { shown: { title: item.title, start: item.due_at, end: item.end_at, all_day: item.all_day, from: item.from?.id } }) }, `feed-${item.id}`, "feed")
+  const accepted = result?.accepted === item.id
+  if (accepted) toast(result.unconfirmed ? `Sent your yes to “${item.title}”. Google Calendar hasn’t confirmed it.` : `Accepted “${item.title}”`)
   return accepted
 }

@@ -12,7 +12,7 @@ import { NeedsYou } from "./needs-you"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const start = new Date(2026, 11, 24, 15).getTime()
-const invite: FeedItem = { id: "googlecalendar:board", app: "googlecalendar", kind: "invite", title: "Board prep", from: { name: "Dana Wu" }, at: start - 86_400_000, due_at: start, end_at: start + 3_600_000, clash: "Design review" }
+const invite: FeedItem = { id: "googlecalendar:board", app: "googlecalendar", kind: "invite", title: "Board prep", from: { name: "Dana Wu", id: "dana@example.test" }, at: start - 86_400_000, due_at: start, end_at: start + 3_600_000, clash: "Design review" }
 
 let dispose = () => {}
 let now = 0
@@ -38,9 +38,9 @@ it("says the whole invite, then sends it and drops the row on one press", async 
   const { el, accept, sent, receive } = inbox()
   expect(el.textContent).toMatch(/Dana Wu.*Board prep.*Thu, Dec 24, 3:00.*4:00.PM.*Overlaps Design review/)
   await act(async () => accept()!.click())
-  expect(sent()).toEqual([{ type: "feed.act", id: expect.any(String), item: invite.id, action: "rsvp", answer: "yes", shown: { title: "Board prep", start } }])
+  expect(sent()).toEqual([{ type: "feed.act", id: expect.any(String), item: invite.id, action: "rsvp", answer: "yes", shown: { title: "Board prep", start, end: start + 3_600_000, all_day: undefined, from: "dana@example.test" } }])
   expect(accept()).toBeUndefined()
-  await receive({ type: "feed", id: sent()[0].id, items: [] })
+  await receive({ type: "feed", id: sent()[0].id, accepted: invite.id })
   expect(el.textContent).not.toContain("Board prep")
 })
 

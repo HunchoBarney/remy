@@ -153,7 +153,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; checks?: SourceCheck[]; id?: string; items?: FeedItem[]; mail?: MailRow[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite Google just recorded his yes to. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -213,7 +213,7 @@ export type BrainOut =
   | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number } }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }

@@ -1,6 +1,6 @@
-import { type AccountRoute, type ActivityItem, type AppAction, connectionKey } from "./apps.ts";
+import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, line, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -422,8 +422,8 @@ export const CALENDAR_APPS: Record<string, {
   },
 };
 
-/** An event's guest list, at most MAX_ATTENDEES, or nothing when it has none. */
-const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.slice(0, MAX_ATTENDEES) } : {});
+/** An event's guest list, at most MAX_ATTENDEES besides him and its organizer, or nothing when it has none. */
+const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer) } : {});
 
 /**
  * An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive).
@@ -654,13 +654,6 @@ export class Calendar {
     return this.cachedEvent(id, eventKey(id.split(":")[0], google)) !== undefined;
   }
 
-  /** Whether the calendar still has this invite with the title and start its row shows. */
-  shows(invite: Kept, timeZone: string, google?: GoogleCalendarRoute): boolean {
-    const event = this.cachedEvent(invite.id, eventKey("googlecalendar", google))?.cached;
-    if (!event || invite.due_at === undefined || line(event.title, 200) !== invite.title || Boolean(event.all_day) !== Boolean(invite.all_day)) return false;
-    return event.all_day ? localDay(event.start, timeZone) === new Date(invite.due_at).toISOString().slice(0, 10) : event.start === invite.due_at;
-  }
-
   private cachedEvent(id: string, prefix: string, calendar?: string): { cached: CalEvent; calendar: string } | undefined {
     for (const [key, page] of this.cache.entries<CachedPage<CalEvent>>(prefix)) {
       const events = Array.isArray(page) ? page : page.rows;
@@ -721,6 +714,32 @@ export class Calendar {
     this.cache.drop(prefix);
     console.log(JSON.stringify({ event: "calendar_write", app, op: "rsvp" }));
     return activity({ app, text: `${said} ${title}`, undoable: false, ...shown });
+  }
+
+  /**
+   * Accepts a Google invite just read from his main calendar, which tells its organizer. The receipt is `verified` only when
+   * Google's answer, or `waiting` reading it again after no answer, shows it landed: otherwise it was sent, not confirmed.
+   */
+  async accept(google: GoogleCalendarRoute, invite: Kept, timeZone: string, waiting: () => Promise<boolean>): Promise<ActivityItem> {
+    if (!google.writable) throw new Refusal("Refresh the calendar first.");
+    if (this.answering.has(invite.id)) throw new Refusal("That invite is already being answered.");
+    this.answering.add(invite.id);
+    try {
+      const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: invite.ref!.event, rsvp_response: "accepted" }).catch(async (error) => {
+        if (!unknownOutcome(error)) throw error;
+        return await waiting().catch(() => true) ? undefined : { attendees: [{ self: true, responseStatus: "accepted" }] };
+      }) as any;
+      const written = data?.response_data ?? data;
+      const mine = list(written?.attendees).find((attendee) => attendee.self)?.responseStatus;
+      if (mine !== undefined && mine !== "accepted") throw new Refusal("Google Calendar didn't record your answer. Try again.");
+      const start = invite.all_day ? startOfDay(new Date(invite.due_at!).toISOString().slice(0, 10), timeZone) : invite.due_at!;
+      console.log(JSON.stringify({ event: "calendar_write", app: "googlecalendar", op: "rsvp" }));
+      const what = `"${invite.title}" on ${when(start, timeZone, invite.all_day, this.now())}`;
+      return activity({ app: "googlecalendar", text: mine ? `Accepted ${what}` : `Sent your yes to ${what}, not confirmed`, undoable: false, ...(mine ? { ...proof(written?.htmlLink), verified: true } : { verified: false }) });
+    } finally {
+      this.answering.delete(invite.id);
+      this.cache.drop(eventKey("googlecalendar", google));
+    }
   }
 
   private own(from: number, to: number): CalEvent[] {

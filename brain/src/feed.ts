@@ -399,6 +399,7 @@ export function arrange(items: FeedItem[], now: number, timeZone: string): FeedI
       : item.kind === "mention" ? (item.title === "Direct message" ? 2 : 3) : item.kind === "reply" ? replyTier(item) : money ? 5 : 6;
     const chip = money ?? (item.kind === "due" && item.due_at !== undefined
       ? (item.due_at < now ? `overdue ${span(now - item.due_at)}` : day(item.due_at) === day(now) ? "due today" : day(item.due_at) === day(now + DAY) ? "due tomorrow" : `due ${weekday(item.due_at)}`)
+      : item.kind === "invite" && item.all_day && item.due_at !== undefined ? utcDay(item.due_at)
       : item.kind === "invite" && item.due_at !== undefined ? (soon ? `starts in ${span(item.due_at - now)}` : clock(item.due_at))
       : item.kind === "waiting" ? `no reply ${span(now - (item.sent_at ?? item.at))}`
       : item.kind === "promised" && item.due_at !== undefined ? (day(item.due_at) === day(now) ? "said today" : `overdue ${span(now - item.due_at)}`)
@@ -411,6 +412,9 @@ export function arrange(items: FeedItem[], now: number, timeZone: string): FeedI
   const rank = new Map(order.map((entry, n) => [entry, n]));
   return placed.map((entry) => ({ ...entry.item, rank: rank.get(entry)! }));
 }
+
+/** The weekday an all-day invite starts on, whose dates are kept at midnight UTC. */
+const utcDay = (at: number) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short" }).format(at);
 
 /** The one-line reason an item is in the feed, said from its rule, in the home's time zone. */
 export function why(item: FeedItem, now: number, timeZone: string): string | undefined {
@@ -429,7 +433,7 @@ export function why(item: FeedItem, now: number, timeZone: string): string | und
       if (item.due_at < now) return "Overdue";
       return day(item.due_at) === day(now) ? "Due today" : day(item.due_at) === day(now + DAY) ? "Due tomorrow" : `Due ${clock(item.due_at).split(",")[0]}`;
     }
-    case "invite": return item.due_at === undefined ? "Invite not answered" : `Invite for ${clock(item.due_at)}, not answered`;
+    case "invite": return item.due_at === undefined ? "Invite not answered" : `Invite for ${item.all_day ? utcDay(item.due_at) : clock(item.due_at)}, not answered`;
     case "promised": {
       if (item.due_at === undefined) return "You said you would";
       return day(item.due_at) === day(now) ? "You said you would today" : `You said you'd do it by ${new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(item.due_at)}`;
@@ -1079,6 +1083,22 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_hidden WHERE until <= ?", this.now());
     this.sql.exec("INSERT OR REPLACE INTO feed_hidden (id, until) VALUES (?, ?)", id, until);
     this.sql.exec("DELETE FROM feed_drafts WHERE item = ?", id);
+  }
+
+  /** An invite he answered leaves now. It isn't hidden for good: if its organizer moves it and asks again, it comes back. */
+  answered(id: string, hideMs = FEED_CACHE_MS): void {
+    this.hide(id, this.now() + hideMs);
+    const key = feedKey("googlecalendar", id.split(":")[1]);
+    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", key).toArray()[0];
+    if (!row) return;
+    const read = JSON.parse(String(row.value)) as AppRead, items = readItems(read).filter((item) => item.id !== id);
+    this.sql.exec("UPDATE feed_cache SET value = ? WHERE key = ?", JSON.stringify(Array.isArray(read) ? items : { ...read, items }), key);
+  }
+
+  /** The invite as Google has it this moment, if it still waits for his answer. */
+  async invite(run: Execute, item: Kept, timeZone: string): Promise<Kept | undefined> {
+    const read = await SOURCES.googlecalendar.read(run, this.now(), (_key, find) => find(), timeZone);
+    return readItems(read).find((one) => one.ref?.event === item.ref?.event);
   }
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
