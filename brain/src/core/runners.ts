@@ -134,11 +134,12 @@ export class Runners {
         if (run.runner !== runner || !run.sent) continue;
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
-        } else if (work.unanswered(run)) {
-          // It goes out again below, as it was, unless it may not start any more.
-          const no = this.barred(run);
-          if (no?.off) work.revoke(run, no.wait);
-          else if (no || (run.access === "write" && !work.mayWrite(store.need("thread", run.thread), store.need("agent", run.agent)))) work.again(run);
+          continue;
+        }
+        const start = work.unanswered(run);
+        if (start) {
+          // It goes out again below, as it was, unless that may not start any more.
+          if (this.barred(run) || work.outdated(run, start)) work.again(run);
         } else if (!store.ordersFor(run.id).some((command) => command.op === "stop")) {
           work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }

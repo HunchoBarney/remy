@@ -767,6 +767,99 @@ test("a helper that waits for the Mac needs his yes again when the bot it works 
   }
 });
 
+test("a yes to a changed bot's next scheduled run never sends out the start that was lost before it", () => {
+  const it = botPair();
+  it.due();
+  it.drop();
+  it.update({ ask_first: true, instructions: "Sweep." });
+  it.due();
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.back();
+  assert.deepEqual([it.mac.started.map(({ agent }) => agent.instructions), it.only().state, it.open()], [["Sweep."], "running", []]);
+});
+
+test("a yes to each run doesn't cover what he added while his bot didn't ask", () => {
+  const it = botPair({ ask_always: true });
+  it.drop();
+  it.change({ op: "agent.run", agent: it.bot });
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.update({ ask_always: null });
+  it.core.change((work) => work.steer(it.only(), "And the attic."));
+  it.update({ ask_always: true });
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
+});
+
+test("work the Mac finished before the stop reached it isn't done again, and what replaces a run waits until it has stopped", () => {
+  for (const finishes of [true, false]) {
+    const it = botPair();
+    it.change({ op: "agent.run", agent: it.bot });
+    it.update({ read_only: true });
+    const { act } = it.mac;
+    it.mac.act = (command) => {
+      if (command.op !== "stop") act(command);
+      if (command.op === "start" && finishes) it.mac.report(command.run, { type: "state", state: "done" });
+    };
+    it.mac.hello();
+    it.wire.unshift(it.wire.pop()!);
+    it.run();
+    const first = it.mac.started[0].run;
+    assert.deepEqual([it.mac.started.length, it.only().state], [1, finishes ? "done" : "running"]);
+    if (finishes) continue;
+    it.mac.report(first, { type: "state", state: "stopped" });
+    it.run();
+    assert.deepEqual([it.mac.started.map(({ access }) => access), it.only().state], [["write", "read"], "running"]);
+  }
+});
+
+test("a run the Mac said is running has started, also when that came before its answer", () => {
+  const it = botPair();
+  it.mac.act = () => {};
+  it.change({ op: "agent.run", agent: it.bot });
+  const { id } = it.only();
+  it.core.runners.handle(MAC, "mac", { type: "runner.report", run: id, seq: 1, reports: [{ type: "state", state: "running" }] });
+  it.drop();
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.only().state, it.only().reason], [0, "failed", "Studio Mac no longer has this work."]);
+});
+
+test("a run that is queued again keeps its place, and Stop on the first one stops it for good", () => {
+  const go = () => {
+    const it = botPair();
+    it.change({ op: "agent.run", agent: it.bot });
+    const { id, thread } = it.only();
+    it.change({ op: "thread.send", thread, text: "Second", queue: true } as CoreCommand);
+    it.drop();
+    it.update({ paused: true });
+    return { it, id };
+  };
+  const { it } = go();
+  it.back();
+  it.update({ paused: null });
+  it.run();
+  assert.match(it.mac.started[0].text, /Run now/);
+  const stopped = go();
+  stopped.it.connect();
+  stopped.it.step();
+  stopped.it.change({ op: "run.stop", run: stopped.id });
+  stopped.it.update({ paused: null });
+  stopped.it.run();
+  assert.deepEqual(stopped.it.mac.started.map(({ text }) => text), ["Second"]);
+});
+
+test("a helper takes the yes that the run it helps was given again", () => {
+  const it = botPair({ ask_first: true });
+  it.drop();
+  it.change({ op: "agent.run", agent: it.bot });
+  it.update({ instructions: "Sweep." });
+  it.back();
+  it.yes(it.open()[0].id);
+  const lead = it.only().id;
+  const help = it.core.change((work) => work.startRun(work.createThread({ title: "Part", agent: it.bot, runner: MAC }).id, { text: "Part", parent: lead })).value.id;
+  it.run();
+  assert.deepEqual([it.open().length, it.mac.started.at(-1)!.run], [0, help]);
+});
+
 /** How a run can be waiting for the Mac: never sent, or sent on a link that broke before it arrived. */
 const WAITS = { queued: (it: Pick<Pair, "drop">, go: () => void) => { it.drop(); go(); }, lost: (it: Pick<Pair, "drop">, go: () => void) => { go(); it.drop(); } };
 
