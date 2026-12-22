@@ -1,0 +1,75 @@
+// @vitest-environment happy-dom
+import { act, useState } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { Inbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { HomeArea, HomeSide } from "./home"
+import { Route } from "./route"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => value }))
+delete (Element.prototype as Partial<Element>).animate
+let root: Root | undefined
+const source = new MockWork("live")
+const close = () => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear() }
+afterEach(close)
+
+async function open(page: string | undefined, work: MockWork, ...messages: object[]) {
+  let push: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { push = l; return () => {} } })
+  client.start()
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  function Page() {
+    const [route] = useState(() => new Route({ area: "home", page }))
+    return <><HomeSide route={route} /><main><HomeArea route={route} container={null} /></main></>
+  }
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(work)}><Page /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => { for (const message of [{ type: "connection", state: "online" }, ...messages]) push(message as Inbound) })
+  return el
+}
+
+const gmail = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] }
+const mail = (n: number, more = {}) => ({ id: "f" + n, app: "gmail", kind: "reply", from: { name: "Person " + n }, title: "Question " + n, at: Date.now() - n, ...more })
+
+it("counts what waits on him the same in the sidebar, on Home and on the Needs you page, and shows Remy's draft on both", async () => {
+  const feed = { type: "feed", items: [mail(1, { draft: "Yes, Tuesday works." }), mail(2, { kind: "promised", reply_expected: false }), mail(3, { kind: "waiting" }), mail(4, { app: "github", kind: "review", bundle: "github" })] }
+  const requests = source.read().requests.length
+  expect(requests).toBeGreaterThan(0)
+  for (const page of [undefined, "needs"]) {
+    const el = await open(page, source, gmail, feed)
+    const main = el.querySelector("main")!
+    const counted = [...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!
+    expect(counted.textContent).toBe("Needs you" + (requests + 2))
+    if (!page) expect(main.textContent).toContain(requests + 2 + " total")
+    else {
+      expect(main.querySelector('[aria-label="Direction"]')?.textContent).toBe(`For you ${requests + 2}Waiting on others 1`)
+      const cards = [...main.querySelectorAll("article")]
+      expect(cards).toHaveLength(requests)
+      expect(cards.at(-1)!.compareDocumentPosition(main.querySelector("[data-item]")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      expect(main.querySelectorAll("[data-item]")).toHaveLength(2)
+    }
+    const row = main.querySelector('[data-item="f1"]')!
+    expect(row.textContent).toContain("↳ Draft Yes, Tuesday works.")
+    expect(row.textContent).toContain("Review")
+    close()
+  }
+})
+
+it("says nothing needs him only once everything was read and no card waits", async () => {
+  const says = async (from: MockWork, ...messages: object[]) => {
+    const text = (await open("needs", from, ...messages)).querySelector("main")!.textContent!
+    close()
+    return /Nothing needs you|No items to show/.test(text)
+  }
+  const none = new MockWork("empty")
+  expect(await says(none, gmail)).toBe(false)
+  expect(await says(none, gmail, { type: "feed", items: [], partial: ["gmail"] })).toBe(false)
+  expect(await says(source, gmail, { type: "feed", items: [] })).toBe(false)
+  expect(await says(none, gmail, { type: "feed", items: [] })).toBe(true)
+})
