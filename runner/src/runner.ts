@@ -41,7 +41,8 @@ interface Live {
   finished: Promise<void>;
   settle: () => void;
   questions: Map<string, (allow: boolean) => void>;
-  heard?: (text: string) => void;
+  /** `done` once the engine takes no more messages. */
+  heard?: ((text: string) => void) | "done";
   /** Messages that came before the engine could take them. */
   waiting: string[];
   /** The last runner process left it unfinished, so its processes may have outlived that one. */
@@ -153,7 +154,7 @@ export class Runner {
       case "run.stop": return this.stop(checkRunId(command.params.runId));
       case "run.say": {
         const live = this.live.get(this.find(command.params.runId).id);
-        if (!live || typeof command.params.text !== "string" || !command.params.text) return { accepted: false };
+        if (!live || live.heard === "done" || typeof command.params.text !== "string" || !command.params.text) return { accepted: false };
         if (live.heard) live.heard(command.params.text);
         else live.waiting.push(command.params.text);
         return { accepted: true };
@@ -338,10 +339,11 @@ export class Runner {
         emit: (kind, data) => this.emit(journal, kind, data),
         ask: (question) => this.ask(live, question),
         onSay: (heard) => {
-          live.heard = heard;
-          for (const text of live.waiting.splice(0)) heard(text);
+          live.heard = heard ?? "done";
+          if (heard) for (const text of live.waiting.splice(0)) heard(text);
         },
       });
+      live.heard = "done";
       signal.throwIfAborted();
       const checks = await Promise.all((spec.checks ?? []).map(async (check) => {
         const ran = await run(check.command, { cwd, env, signal, as: this.options.as, log: journal.log(check.name) });

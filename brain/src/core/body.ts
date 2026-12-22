@@ -75,16 +75,16 @@ export function body(home: Home): Body {
     const abort = new AbortController();
     if (signal?.aborted) abort.abort(); else signal?.addEventListener("abort", () => abort.abort(), { once: true });
     const turn = new Turn(node, job.text, abort);
-    turn.scans = keptFor(job).scans;
+    ({ scans: turn.scans, drafts: turn.drafts } = keptFor(job));
     return turn;
   };
   /**
    * What a run's calls share, until it ends or the Brain restarts. A scan's number is never given out twice, so one from
    * before a restart is read again instead of being taken for another.
    */
-  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"] }>();
+  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"]; drafts: Turn["drafts"] }>();
   const keptFor = ({ run }: Job) => {
-    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] } };
+    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] }, drafts: { count: 0 } };
     kept.set(run.id, mine);
     return mine;
   };
@@ -135,6 +135,7 @@ export function body(home: Home): Body {
     repeatable({ name, args }: ToolCall) {
       if (REPEATABLE.has(name)) return true;
       const { action, tool, arguments: given } = parsed(args);
+      if (name === "gmail") return action === "search" || action === "read";
       return name === "apps" && (["find", "scan", "connected"].includes(action) || (action === "run" && appRead(String(tool), given ?? {})));
     },
 
@@ -146,6 +147,7 @@ export function body(home: Home): Body {
         if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
         return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
       }
+      if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Saved a draft in Gmail", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
       if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part: any) => part?.title).join(", ")}`; }
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";
