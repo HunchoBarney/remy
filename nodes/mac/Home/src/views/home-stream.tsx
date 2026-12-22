@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
 import { ago } from "@/lib/format"
+import { theirs } from "@/lib/inbox"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { BotApprovals, BotWork, CodeHome, type CodeSlot } from "./home-slots"
@@ -57,7 +58,7 @@ function Checks() {
 function WaitingOn({ go, seeAll = "Inbox" }: { go: Navigate; seeAll?: string }) {
   const { feed, apps, waitingOn = [] }: RemyState & { waitingOn?: Tracked[] } = useRemyState()
   const tracked = new Set(waitingOn.map(w => w.item))
-  const rows = feed.filter(item => (item.kind === "waiting" || item.kind === "promised") && !tracked.has(item.id)).sort((a, b) => a.at - b.at)
+  const rows = feed.filter(item => theirs(item) && !tracked.has(item.id)).sort((a, b) => a.at - b.at)
   if (!waitingOn.length && !rows.length) return null
   return (
     <Section title="Waiting on" action={<Button size="xs" variant="ghost" onClick={() => go("inbox")}>{seeAll} <ChevronRight /></Button>}>

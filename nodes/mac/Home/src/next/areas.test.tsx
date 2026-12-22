@@ -63,7 +63,7 @@ const gmail = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "co
 const mail = (n: number, more = {}) => ({ id: "f" + n, app: "gmail", kind: "reply", from: { name: "Person " + n }, title: "Question " + n, at: Date.now() - n, ...more })
 
 it("counts what waits on him the same in the sidebar, on Home and on the Needs you page, and shows Remy's draft on both", async () => {
-  const feed = { type: "feed", items: [mail(1, { draft: "Yes, Tuesday works." }), mail(2, { reply_expected: false }), mail(3, { kind: "waiting" }), mail(4, { app: "github", kind: "review", bundle: "github" })] }
+  const feed = { type: "feed", items: [mail(1, { draft: "Yes, Tuesday works." }), mail(2, { kind: "promised", reply_expected: false }), mail(3, { kind: "waiting" }), mail(4, { app: "github", kind: "review", bundle: "github" })] }
   const requests = source.read().requests.length
   expect(requests).toBeGreaterThan(0)
   for (const page of [undefined, "needs"]) {

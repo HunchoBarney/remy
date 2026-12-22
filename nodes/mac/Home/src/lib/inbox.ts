@@ -11,7 +11,8 @@ export const answerable = (item: FeedItem | MailRow) => item.kind === "reply" &&
 /** An invite leaves on the press, and comes back only if its answer didn't go. */
 const answering = (item: FeedItem, { writing }: RemyState) => item.kind === "invite" && Boolean(writing[`feed-${item.id}`])
 
-export const theirs = (item: FeedItem) => item.kind === "waiting" || item.kind === "promised"
+/** Someone else owes the next step. What he promised is his own to do. */
+export const theirs = (item: FeedItem) => item.kind === "waiting"
 
 export function inboxItems(state: RemyState) {
   const suggestions = state.proactive?.on === false ? [] : state.suggestions.filter((s) =>
