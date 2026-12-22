@@ -65,7 +65,7 @@ export interface RemyState {
   connection: Connection
   /** When the Mac next tries Remy's servers, while it can't reach them. */
   retryAt: number | null
-  voice: { state: VoiceState; level: number; partial: string }
+  voice: { state: VoiceState; level: number; partial: string; said?: string[] }
   turns: Turn[]
   moreHistory: boolean
   loadingHistory: boolean
@@ -1707,7 +1707,7 @@ export class RemyClient {
       case "voice":
         if (s.appOnly && !s.settings?.talk) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
         return this.set({
-          voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" },
+          voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "", ...(message.said && { said: message.said }) },
           ...(message.error ? { errors: { ...s.errors, composer: message.error } } : {}),
         })
       case "history": {

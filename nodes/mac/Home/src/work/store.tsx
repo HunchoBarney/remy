@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
-import { emptyWork, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
+import { emptyWork, type About, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -10,6 +10,8 @@ export interface WorkSource {
   entries(thread: string): Entry[] | undefined
   /** The thread is on screen: load it and keep it current until the returned call. */
   open(thread: string): () => void
+  /** Where what he says out loud goes: the conversation in front of him, a new one about what he has open, or null for a new one. */
+  talk?(to: string | About | null): void
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string): Promise<Workspace>

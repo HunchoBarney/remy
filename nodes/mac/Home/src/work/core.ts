@@ -4,7 +4,7 @@ import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, R
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { emptyWork, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
+import { emptyWork, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
@@ -78,6 +78,9 @@ export class CoreSource implements WorkSource {
   private home: number
   private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
   private seen: Seen
+  private to?: string | About | null
+  /** What the brain last took of `to`. It keeps that through a drop. */
+  private told?: string
 
   constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "completeTask">) {
     this.home = client.state.homeGeneration
@@ -338,6 +341,7 @@ export class CoreSource implements WorkSource {
       this.lives.clear()
       this.bodies.clear()
       this.shown.clear()
+      this.told = undefined
       this.code = this.joined = undefined
       this.unused = false
       this.revision = this.past = undefined
@@ -363,6 +367,7 @@ export class CoreSource implements WorkSource {
   private async begin() {
     const turn = ++this.starting
     this.early = []
+    if (this.to !== undefined && this.told !== JSON.stringify(this.to)) void this.watch()
     const had = new Set(this.copy.all("runner").map(({ id }) => id))
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
@@ -398,7 +403,17 @@ export class CoreSource implements WorkSource {
   }
 
   private async watch() {
-    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS) }).catch(() => undefined)
+    const talk = this.to
+    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk }).then(() => { this.told = JSON.stringify(talk) }, () => undefined)
+  }
+
+  talk = (to: string | Open | null) => {
+    const next = to && typeof to === "object" && to.kind === "area" ? null : to as string | About | null
+    this.to = next
+    if (this.ready) return void this.watch()
+    // The Mac sends it ahead of what he says before the brain is back, so by then the brain may have been told any of them.
+    this.told = undefined
+    this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next } as unknown as Outbound)
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
