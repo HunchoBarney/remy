@@ -28,7 +28,8 @@ export interface ProjectInfo {
   readonly branch?: string;
   readonly head: string;
   readonly defaultBranch?: string;
-  readonly remote?: RemoteAddress;
+  /** The repository its tasks are pushed to, by the repository's own name. */
+  readonly remote?: { readonly host: string; readonly owner: string; readonly name: string; readonly url: string };
   readonly linkedWorktree: boolean;
   readonly dirty: { readonly staged: number; readonly unstaged: number; readonly untracked: number };
   readonly submodules: number;
@@ -82,6 +83,10 @@ export const pushRemote = async (git: Git, root: string): Promise<Remote | undef
   }
   return refuse("unsupportedHost", "Remy can only push to GitHub. Push this branch from Terminal.");
 };
+
+/** The branch a folder is on. Git's own short names change when a branch and a remote's share one. */
+export const currentBranch = async (git: Git, root: string): Promise<string | undefined> =>
+  (await git.ask(root, ["symbolic-ref", "--quiet", "HEAD"]))?.replace(/^refs\/heads\//, "");
 
 /** Repositories directly inside a folder that isn't one, so the app can offer them. */
 const repositoriesInside = (folder: string): string[] => {
@@ -176,13 +181,13 @@ export const inspect = async (git: Git, path: unknown, saved: (projectId: string
   const head = await git.ask(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (!head) return refuse("noCommits", "This repository has no commits yet. Make a first commit, then try again.");
   const [branch, status, remotes, gitlinks, attributes, hooksPath, originHead] = await Promise.all([
-    git.ask(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+    currentBranch(git, root),
     git.run(root, [...seen, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=all"], { timeoutMs: 120_000 }).then(({ text }) => counts(text)),
     git.ask(root, ["config", "--get-regexp", "^remote\\..*\\.url$"]),
     git.run(root, ["ls-files", "--stage", "-z"]).then(({ text }) => zeroSplit(text).filter((entry) => entry.startsWith("160000 ")).length),
     git.run(root, ["grep", "-lI", "-e", "filter=lfs", "HEAD", "--", ".gitattributes", "**/.gitattributes"], { allow: [1, 128] }).then(({ exitCode }) => exitCode === 0),
     git.run(root, ["config", "--local", "--get", "core.hooksPath"], { allow: [1], env: { GIT_CONFIG_COUNT: "0" } }).then(({ text }) => text.trim()),
-    git.ask(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]),
+    git.ask(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]),
   ]);
   const parsed = (remotes ?? "").split("\n").flatMap((line) => {
     const space = line.indexOf(" ");
@@ -190,7 +195,7 @@ export const inspect = async (git: Git, path: unknown, saved: (projectId: string
     return remote ? [remote] : [];
   });
   const remote = parsed.find(({ name }) => name === "origin") ?? parsed[0];
-  let defaultBranch = originHead?.replace(/^origin\//, "");
+  let defaultBranch = originHead?.replace(/^refs\/remotes\/origin\//, "");
   for (const name of ["main", "master", "trunk", "develop"]) {
     if (defaultBranch) break;
     if (await git.ask(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`])) defaultBranch = name;
@@ -214,7 +219,7 @@ export const inspect = async (git: Git, path: unknown, saved: (projectId: string
     ...(branch ? { branch } : {}),
     head,
     ...(defaultBranch ? { defaultBranch } : {}),
-    ...(remote ? { remote } : {}),
+    ...(remote ? { remote: { host: remote.host, owner: remote.owner, name: remote.repo, url: remote.url } } : {}),
     linkedWorktree: gitDir !== commonDir,
     dirty: status,
     submodules: gitlinks,
