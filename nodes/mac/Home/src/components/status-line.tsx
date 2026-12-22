@@ -30,7 +30,7 @@ function useStatusLabel(state: CharacterState) {
   if (state === "acting") return "Working"
   if (state === "listening") return "Listening"
   if (state === "speaking") return "Speaking"
-  if (appOnly) return "Online"
+  if (appOnly) return settings?.talk && settings.wake?.listening ? "Listening for you" : "Online"
   return settings?.wake?.on === false ? "Not listening" : "Listening for you"
 }
 

@@ -1,5 +1,7 @@
 import { BellDot, Search, Square } from "lucide-react"
+import { AppLogo } from "@/components/app-logo"
 import { ConfirmCard } from "@/components/cards"
+import { StoppedRows, useStopped } from "@/components/connection-notice"
 import { useRemyState } from "@/state"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
@@ -11,6 +13,7 @@ import { live } from "@/work/model"
 import { agentOf, Dot, Face, Since } from "./bits"
 import { RequestCard } from "./request"
 import { threadPlace, type Route } from "./route"
+import { OpenMicrophone } from "./talk"
 import { useState } from "react"
 import { ordered } from "./side"
 
@@ -46,7 +49,7 @@ function Needs({ route }: { route: Route }) {
   if (!needs) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><button className={pill} aria-label={needs + " need you"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {needs}<span className="max-[1000px]:hidden">{needs === 1 ? "needs you" : "need you"}</span></button></PopoverTrigger>
+      <PopoverTrigger asChild><button className={pill} aria-label={needs + " to answer"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {needs}<span className="max-[1000px]:hidden">to answer</span></button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[min(560px,75vh)] w-[380px] gap-2 overflow-y-auto p-2" onClick={(e) => { if ((e.target as Element).closest("[data-goes]")) setOpen(false) }}>
         {confirms.map((c) => <ConfirmCard key={c.id} confirm={c} />)}
         {work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
@@ -55,10 +58,27 @@ function Needs({ route }: { route: Route }) {
   )
 }
 
+/** An app that stopped, small enough to leave the page alone. */
+function Broken() {
+  const rows = useStopped()
+  if (!rows.length) return null
+  const apps = [...new Set(rows.map((r) => r.app))]
+  const says = apps.length === 1 ? apps[0].name + " stopped" : apps.length + " apps stopped"
+  return (
+    <Popover>
+      <span role="status" className="sr-only">{says}</span>
+      <PopoverTrigger asChild><button className={pill} aria-label={says}><AppLogo src={apps[0].logo} name={apps[0].name} className="size-3.5" /><span className="max-[1000px]:hidden">{says}</span><span aria-hidden className="size-1.5 rounded-full bg-coral" /></button></PopoverTrigger>
+      <PopoverContent align="end" className="max-h-[60vh] w-[380px] gap-0 divide-y overflow-y-auto p-0 text-[12.5px]"><StoppedRows rows={rows} /></PopoverContent>
+    </Popover>
+  )
+}
+
 export function Bar({ route, search, stop, dock, setDock }: { route: Route; search: () => void; stop: () => void; dock: boolean; setDock: (on: boolean) => void }) {
   return (
     <div className="flex items-center gap-1.5">
+      <OpenMicrophone />
       <button onClick={search} className={cn(pill, "font-normal text-muted-foreground")}><Search className="size-3.5" /> <span className="max-[860px]:hidden">Search</span> <Kbd>⌘K</Kbd></button>
+      <Broken />
       <Working route={route} stop={stop} />
       <Needs route={route} />
       <button onClick={() => setDock(!dock)} aria-pressed={dock} title="Remy (⌘J)" className={cn(pill, "pl-1.5 aria-pressed:bg-foreground aria-pressed:text-background")}><RemyMark size={18} blink={false} /> Ask Remy</button>

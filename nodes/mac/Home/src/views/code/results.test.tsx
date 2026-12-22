@@ -51,6 +51,24 @@ it("says why a task waits", () => {
   expect(taskState({ ...task, status: "starting", waitingFor: { position: 11, why: "limit" } }).why).toBe("Other tasks are running · 11th in line")
 })
 
+it("shows only icons where the bar is narrow, still with their names, but keeps the words of a failure", () => {
+  const chips = () => [...v.el.querySelectorAll<HTMLElement>("[data-pane]")].map(chip => {
+    const seen = chip.cloneNode(true) as HTMLElement
+    seen.querySelectorAll("[class*=':sr-only']").forEach(words => words.remove())
+    return [chip.title, chip.textContent, seen.textContent]
+  })
+  mount("NextStepBar", { changes: pushed, tests: { runId: "r", state: "passed" }, pullRequest: pr() })
+  expect(chips()).toEqual([
+    ["Changes · 3 files", expect.stringContaining("3 files"), ""], ["Tests passed", "Tests passed", ""],
+    ["Pull request #128 · Checks passed", "#128 · Checks passed", ""], ["Terminal", "Terminal", ""],
+  ])
+  v.unmount()
+  mount("NextStepBar", { changes: pushed, tests: { runId: "r", state: "failed" }, pullRequest: pr({ checks: failing }) })
+  expect(chips().slice(1, 3)).toEqual([
+    ["Tests failed", "Tests failed", "Tests failed"], ["Pull request #128 · Checks failed", "#128 · Checks failed", "Checks failed"],
+  ])
+})
+
 it("commits everything, or only the files he leaves ticked, and keeps his message if it fails", async () => {
   mount("Changes")
   expect(v.text()).toContain("pre-commit")

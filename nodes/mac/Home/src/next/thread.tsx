@@ -8,6 +8,7 @@ import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/m
 import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
+import { NextStep, useHere } from "./code/here"
 import { CheckMark, PullIcon, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
@@ -82,6 +83,9 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   )
 }
 
+const names = { changes: "Changes", tests: "Tests", terminal: "Terminal", pull: "Pull request" } as const
+const paneOf = { Changes: "changes", Tests: "tests", Terminal: "terminal", "Pull request": "pull" } as const
+
 export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
   const stop = useStopThread()
@@ -89,6 +93,8 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const { source } = useStore()
   const thread = work.threads.find((t) => t.id === id)
   const [pane, setPane] = useState<Pane | undefined>(() => (thread?.added && !matchMedia("(max-width: 1100px)").matches ? "changes" : undefined))
+  const here = useHere(thread)
+  const opener = useRef<HTMLElement>(undefined)
   const log = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const [below, setBelow] = useState(false)
@@ -102,7 +108,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const parent = work.threads.find((t) => t.id === thread.parent)
   const busy = thread.state === "running" || thread.state === "queued"
   const children = childrenOf(work, id).filter((c) => live(c.state))
-  const toggle = (next: Pane) => setPane(pane === next ? undefined : next)
+  const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
   const earlier = source.earlier?.(id)
@@ -126,7 +132,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               {issue && <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go(issuePlace(issue))}><IssueGlyph state={issue.state} size={13} /> {issue.key || "To-do"}</button>}
               {project && <span className={chip}><Folder className="size-3.5" /> {project.name}</span>}
               {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-meta">{thread.branch}</span></span>}
-              {project && <span className="ml-auto flex items-center gap-0.5">
+              {project && !here && <span className="ml-auto flex items-center gap-0.5">
                 <Button size="xs" variant="ghost" aria-pressed={pane === "changes"} aria-label="Changes" title="Changes" className="aria-pressed:bg-muted" onClick={() => toggle("changes")}><FileDiff />{thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}</Button>
                 <Button size="icon-xs" variant="ghost" aria-pressed={pane === "terminal"} aria-label="Terminal" title="Terminal" className="aria-pressed:bg-muted" onClick={() => toggle("terminal")}><SquareTerminal /></Button>
                 {thread.pull && <Button size="xs" variant="ghost" aria-pressed={pane === "pull"} aria-label="Pull request" title="Pull request" className="aria-pressed:bg-muted" onClick={() => toggle("pull")}><PullIcon pull={thread.pull} /><span className="tabular">#{thread.pull.number}</span>{thread.pull.state === "open" && <CheckMark state={checksState(thread.pull)} />}</Button>}
@@ -148,10 +154,11 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
           </div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
+            {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={pane && names[pane]} show={(next, from) => toggle(paneOf[next], from)} />}
             <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
-        {pane && project && <WorkPane thread={thread} pane={pane} show={setPane} close={() => setPane(undefined)} />}
+        {pane && project && <WorkPane thread={thread} here={here} pane={pane} show={setPane} close={() => { setPane(undefined); requestAnimationFrame(() => opener.current?.focus()) }} />}
       </div>
     </div>
   )
