@@ -4,7 +4,7 @@ One record of everything Remy, the bots and coding work do, kept in the home's D
 
 ## Negotiation
 
-A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
+A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`, or `owner` in the owner's home. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
 
 A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it here too, and gets `error {error: "device_key_required"}` otherwise.
 
@@ -38,6 +38,12 @@ The brain also sends, with no `id`:
 
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
 - `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`. A run whose thread a window watches goes first, as Chat does.
+
+**Notifications.** A device that also lists `core.alerts.v1` gets `core.alerts {open: [{id, thread?, agent?, text, at}]}` when it connects and each time a request is made, answered, withdrawn or expires. It is always everything that waits for him, and may be empty.
+
+- Notify him once for each new `id`, also over a restart of the app, and take away the notification of an `id` that is gone. That is how an answer on one device clears the others.
+- `text` names the bot, such as "Morning list needs your OK", and never what the request is about.
+- Pressing it opens `thread`, or Needs you without one. There is no yes on it: he must see what he agrees to.
 
 ## Keeping a copy
 

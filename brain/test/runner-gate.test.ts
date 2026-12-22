@@ -69,6 +69,7 @@ function home(env: object = {}) {
   };
   const cleared: string[] = [];
   const ctx = {
+    id: { equals: (other: unknown) => other === HOME },
     getWebSockets: () => [ws], waitUntil: (p: Promise<unknown>) => work.push(p.catch(() => {})),
     storage: {
       sql, setAlarm: async () => {}, delete: async () => true, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => void kept.set(key, value),
@@ -225,4 +226,18 @@ test("codes and removals need a device that proved its key, and all of it needs 
     assert.equal(reply.status, 404);
     assert.equal((await worker.fetch(new Request("https://brain/pc"), { ...on, ...env } as never)).status, 404);
   }
+});
+
+test("with `CORE` set to `owner`, computers join the owner's home and no other", async () => {
+  for (const owner of [true, false]) {
+    const it = home({ CORE: "owner", BRAIN_URL: "https://brain.example", HOME: { idFromName: () => (owner ? HOME : "owner") } });
+    assert.equal((await it.say({ type: "runners.invite", id: "1" })).type, owner ? "runners.invite" : "error");
+    if (owner) await it.home.runnerAdded(RUNNER, "His PC", "pc");
+    else await assert.rejects(it.home.runnerAdded(RUNNER, "His PC", "pc"));
+    assert.equal(await it.hello(), owner);
+    await it.home.runnerDropped(RUNNER);
+  }
+  const gate = { idFromName: String, get: () => ({ fetch: async () => new Response("the gate") }) };
+  const reply = await worker.fetch(new Request("https://brain/v1/runner"), { RUNNERS: "on", CORE: "owner", RUNNER_GATE: gate, DIRECTORY: { idFromName: String, get: () => ({}) } } as never);
+  assert.equal(await reply.text(), "the gate");
 });

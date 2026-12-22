@@ -99,6 +99,16 @@ struct ReconnectTests {
         center.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(causes == [.network, .wake])
     }
+
+    @Test func aMacAboutToSleepSaysSo() {
+        let center = NotificationCenter()
+        var slept = 0
+        let watch = ConnectionWatch(center: center) { _ in }
+        watch.onSleep = { slept += 1 }
+        watch.start(watchingNetwork: false)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        #expect(slept == 1)
+    }
 }
 
 @MainActor
