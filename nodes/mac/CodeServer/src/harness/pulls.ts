@@ -310,13 +310,14 @@ export class GitHub {
       const { pullRequest } = await this.query<{ pullRequest: Conversation | null }>(COMMENTS, { number, ...before });
       if (!pullRequest) break;
       const { comments, reviews, reviewThreads } = pullRequest;
-      // A list that has ended answers with its oldest part again.
-      if (page === 0 || before.comments) said.push(...comments.nodes);
-      if (page === 0 || before.reviews) reviewed.push(...reviews.nodes);
-      if (page === 0 || before.threads) threads.push(...reviewThreads.nodes);
+      // Without a cursor GitHub answers with the newest part again, so a list that has ended is left alone.
+      const goes = { comments: page === 0 || !!before.comments, reviews: page === 0 || !!before.reviews, threads: page === 0 || !!before.threads };
+      if (goes.comments) said.push(...comments.nodes);
+      if (goes.reviews) reviewed.push(...reviews.nodes);
+      if (goes.threads) threads.push(...reviewThreads.nodes);
       // The newest are enough of what stands alone, but an old thread can have a new reply.
-      const older = ({ pageInfo }: Page, have: readonly CommentNode[] = []) => (pageInfo.hasPreviousPage && have.filter(says).length < MAX_COMMENTS ? pageInfo.startCursor : undefined);
-      before = { comments: older(comments, said), reviews: older(reviews, reviewed), threads: older(reviewThreads) };
+      const older = (going: boolean, { pageInfo }: Page, have: readonly CommentNode[] = []) => (going && pageInfo.hasPreviousPage && have.filter(says).length < MAX_COMMENTS ? pageInfo.startCursor : undefined);
+      before = { comments: older(goes.comments, comments, said), reviews: older(goes.reviews, reviews, reviewed), threads: older(goes.threads, reviewThreads) };
       if (!before.comments && !before.reviews && !before.threads) break;
     }
     const shown = (node: CommentNode, place: { path?: string; line?: number; resolved: boolean }): Comment => ({

@@ -123,12 +123,12 @@ export class Harness {
       read: async (threadId) => {
         const task = this.state.task(threadId) ?? fail("stale", "The code server does not know this thread.");
         const seen = task.watching?.pullRequest;
-        if (seen) return (await this.github(task)).at(seen);
-        const pullRequest = await this.pullRequest(task);
-        // From here on it is this one, even when the branch gets another.
-        const now = this.state.task(threadId);
-        if (pullRequest && now?.watching) this.state.saveTask({ ...now, watching: { ...now.watching, pullRequest: { number: pullRequest.number, url: pullRequest.url } } });
-        return pullRequest;
+        return seen ? (await this.github(task)).at(seen) : this.pullRequest(task);
+      },
+      // From here on it is this one, even when the branch gets another.
+      found: (threadId, { number, url }) => {
+        const task = this.state.task(threadId);
+        if (task?.watching && !task.watching.pullRequest) this.state.saveTask({ ...task, watching: { ...task.watching, pullRequest: { number, url } } });
       },
       changed: (threadId, pullRequest) => this.emit("pr.updated", { threadId, pullRequest }),
       ended: (threadId) => {
@@ -483,7 +483,7 @@ export class Harness {
       // Whatever changed while this looked is his too.
       const reason = there && !discard ? await keptBecause(this.git, task) : undefined;
       if (reason) return kept(reason.reason, reason.detail);
-      if (there && !isWorktree(task)) return kept("running", "This task's folder was just replaced. Try again.");
+      if (there ? !isWorktree(task) : existsSync(task.path)) return kept("running", "Something else was just put where this task's folder was. Look at it, then try again.");
       const branchDeleted = await removeWorktree(this.git, task, unmerged);
       if (tip !== undefined) this.state.saveTask({ ...task, tip });
       return { removed: true, branchDeleted };

@@ -26,6 +26,7 @@ export interface Hint {
 export class Watches {
   private readonly watched = new Map<string, Watched>();
   private readonly read: (threadId: string) => Promise<PullRequest | undefined>;
+  private readonly found: (threadId: string, pullRequest: PullRequest) => void;
   private readonly changed: (threadId: string, pullRequest: PullRequest) => void;
   /** Nothing more will change: it was merged or closed, or the task is gone. */
   private readonly ended: (threadId: string) => void;
@@ -34,12 +35,14 @@ export class Watches {
 
   constructor(input: {
     read: (threadId: string) => Promise<PullRequest | undefined>;
+    found: (threadId: string, pullRequest: PullRequest) => void;
     changed: (threadId: string, pullRequest: PullRequest) => void;
     ended: (threadId: string) => void;
     log: (message: string) => void;
     idle: () => void;
   }) {
     this.read = input.read;
+    this.found = input.found;
     this.changed = input.changed;
     this.ended = input.ended;
     this.log = input.log;
@@ -55,8 +58,10 @@ export class Watches {
     return this.watched.has(threadId);
   }
 
+  /** Starts afresh when it was watched already: what an earlier look still brings no longer counts. */
   start(threadId: string) {
-    if (!this.watched.has(threadId)) this.watched.set(threadId, { reading: false, again: false, changedAt: Date.now(), pending: false });
+    clearTimeout(this.watched.get(threadId)?.timer);
+    this.watched.set(threadId, { reading: false, again: false, changedAt: Date.now(), pending: false });
     this.look(threadId, 0);
   }
 
@@ -100,6 +105,7 @@ export class Watches {
       const pullRequest = await this.read(threadId);
       if (this.watched.get(threadId) !== watch) return;
       if (pullRequest) {
+        this.found(threadId, pullRequest);
         const text = JSON.stringify(pullRequest);
         if (text !== watch.seen) {
           watch.seen = text;
@@ -115,6 +121,7 @@ export class Watches {
         if (watch.pending || pullRequest.mergeable === "unknown") next = SOON_MS;
       }
     } catch (error) {
+      if (this.watched.get(threadId) !== watch) return;
       this.log(`pull request: ${error instanceof Error ? error.message : "error"}`);
       if (error instanceof ProtocolError && error.code === "stale") {
         this.stop(threadId);
