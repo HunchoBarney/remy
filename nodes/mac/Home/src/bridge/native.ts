@@ -10,9 +10,9 @@ declare global {
 
 export const isNative = () => Boolean(window.webkit?.messageHandlers?.remy)
 
-export function acknowledgeNativeView(view: string, revision: number | undefined) {
+export function acknowledgeNativeView(view: string, revision: number | undefined, thread?: string) {
   const blocked = document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')
-  window.webkit?.messageHandlers?.remy?.postMessage({ type: "view.rendered", view: blocked ? null : view, revision: revision ?? null })
+  window.webkit?.messageHandlers?.remy?.postMessage({ type: "view.rendered", view: blocked ? null : view, revision: revision ?? null, ...(thread && !blocked && { thread }) })
 }
 
 export function nativeBridge(): Bridge {
