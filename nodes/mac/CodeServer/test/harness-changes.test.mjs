@@ -93,14 +93,29 @@ for (const [name, options] of Object.entries({ cone: [], "sparse index": ["--spa
   });
 }
 
-test("a submodule he staged, new, at another commit or taken out, comes along that way", async () => {
-  for (const change of ["added", "moved", "removed"]) {
+test("a submodule he staged, new, at another commit, taken out, or in place of files or the other way round, comes along that way", async () => {
+  for (const change of ["added", "moved", "removed", "files", "replaced", "file"]) {
     let wanted;
     const run = await setUp(async (root) => {
-      const folder = change === "added" ? plainRepo(root) : await shapes["submodules checked out"](root);
+      const folder = change === "added" || change === "replaced" ? plainRepo(root) : await shapes["submodules checked out"](root);
       const library = join(folder, "vendor/library");
-      if (change === "added") git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", plainRepo(root, "library"), "vendor/library");
+      if (change === "replaced") {
+        write(library, { "README.md": "was a file\n" });
+        git(folder, "add", ".");
+        git(folder, "commit", "-qm", "files");
+        git(folder, "rm", "-qr", "vendor/library");
+      }
+      if (change === "added" || change === "replaced") git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", plainRepo(root, "library"), "vendor/library");
       else if (change === "removed") git(folder, "rm", "-q", "vendor/library");
+      else if (change === "file") {
+        git(folder, "rm", "-q", "vendor/library");
+        write(folder, { "vendor/library": "one file\n" });
+        git(folder, "add", ".");
+      } else if (change === "files") {
+        git(folder, "rm", "-q", "vendor/library");
+        write(library, { "README.md": "his own\n", "more/x.txt": "x\n" });
+        git(folder, "add", ".");
+      }
       else {
         write(library, { "README.md": "newer\n" });
         git(library, "commit", "-qam", "newer");
@@ -110,8 +125,8 @@ test("a submodule he staged, new, at another commit or taken out, comes along th
       return folder;
     }, { includeUncommitted: true });
     const readme = join(run.path, "vendor/library/README.md");
-    if (change === "removed") assert.equal(existsSync(readme), false);
-    else assert.equal(readFileSync(readme, "utf8"), change === "added" ? "hello\n" : "newer\n");
+    if (change === "removed" || change === "file") assert.equal(existsSync(readme), false);
+    else assert.equal(readFileSync(readme, "utf8"), { added: "hello\n", replaced: "hello\n", moved: "newer\n", files: "his own\n" }[change]);
     await run.call("changes.commit", { message: "The submodule" });
     assert.equal(git(run.path, "rev-parse", "HEAD^{tree}"), wanted, change);
   }

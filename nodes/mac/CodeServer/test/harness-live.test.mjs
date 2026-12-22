@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
+import { agentTools, codexFrames, descendants, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
 const RUNS_ON = "[replay:turn_interrupt] Run sleep 30, then answer.";
@@ -266,6 +266,26 @@ test("a helper started while an earlier one still ends waits for it, and then ta
   assert.deepEqual((await helper.ok("thread.list", {})).threads.map((thread) => [thread.threadId, thread.status]), [[threadId, "queued"]]);
   assert.equal(await helper.ended(turnId), "completed");
   assert.deepEqual(inputs(run), ["Do this."]);
+});
+
+test("a helper started while a crashed one's engine still ends waits for that too", { timeout: 180_000 }, async () => {
+  const run = scratch();
+  const earlier = await start(run);
+  const engine = descendants(earlier.pid).filter((pid) => pid !== earlier.pid);
+  assert.ok(engine.length > 0);
+  engine.forEach((pid) => process.kill(pid, "SIGSTOP"));
+  earlier.child.kill("SIGKILL");
+  await earlier.exited;
+  const helper = startHelper(run, { args: ["--worktrees", run.worktrees] });
+  helpers.push(helper);
+  const greeting = helper.ok("hello", { protocol: 1 }, 60_000);
+  await until(() => helper.stderr.includes("already owns"), "the engine to be refused");
+  for (const pid of engine) {
+    try {
+      process.kill(pid, "SIGCONT");
+    } catch {}
+  }
+  assert.equal((await greeting).protocol, 1);
 });
 
 test("a Stop that comes with a later helper's first list counts", { timeout: 180_000 }, async () => {

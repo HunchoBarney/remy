@@ -98,8 +98,8 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
 const notReady = (names: readonly string[]) =>
   names.length === 0 ? undefined : `${names.length === 1 ? "The submodule" : "The submodules"} ${names.join(", ")} couldn't be copied and ${names.length === 1 ? "is" : "are"} empty.`;
 
-/** Fills submodules from the copies already in the person's repository, so nothing is downloaded. */
-const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?: AbortSignal, only?: ReadonlySet<string>): Promise<string | undefined> => {
+/** Fills submodules from the copies already in the person's repository, so nothing is downloaded. The answer names those it couldn't. */
+const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?: AbortSignal, only?: ReadonlySet<string>): Promise<string[]> => {
   const listed = await git.run(path, ["config", "--file", ".gitmodules", "--null", "--get-regexp", "^submodule\\..*\\.path$"], { allow: [1, 128] });
   const missing: string[] = [];
   for (const record of zeroSplit(listed.text)) {
@@ -123,13 +123,18 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
       missing.push(folder);
     }
   }
-  return notReady(missing);
+  return missing;
 };
 
 /** Puts a snapshot into a fresh worktree as uncommitted changes. The answer is one sentence when something is incomplete. */
 export const applyUncommitted = async (git: Git, path: string, tree: string, commonDir: string): Promise<string | undefined> => {
   const changes = zeroSplit((await git.run(path, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "HEAD", tree])).text);
   const names = (wanted: (record: string) => boolean) => new Set(changes.flatMap((record, at) => (at % 2 === 0 && wanted(record) ? [changes[at + 1]!] : [])));
+  // Git leaves a submodule's folder where it is, also when files of its own come in its place.
+  for (const name of names((record) => /^:160000 (?!160000)/.test(record))) {
+    if (!(await emptyOrClean(git, join(path, name)))) throw new Error("someone already works in a submodule");
+    rmSync(join(path, name), { recursive: true, force: true });
+  }
   await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000 });
   // Git leaves out what is outside a sparse checkout, his changes there too.
   const show = async (which: ReadonlySet<string>) => {
@@ -139,17 +144,23 @@ export const applyUncommitted = async (git: Git, path: string, tree: string, com
   };
   const hidden = await show(names(() => true));
   if (hidden.length > 0) await git.run(path, ["checkout-index", "-z", "--stdin"], { input: hidden.join("\0"), timeoutMs: 300_000 });
-  // Nor does it touch a submodule's folder.
-  for (const name of names((record) => /^:160000 (?!160000)/.test(record))) if (lstatSync(join(path, name), { throwIfNoEntry: false })?.isDirectory()) rmSync(join(path, name), { recursive: true });
   const moved = names((record) => /^:\d+ 160000 /.test(record));
-  const note = moved.size > 0 ? await fillSubmodules(git, commonDir, path, undefined, moved) : undefined;
+  const missing = moved.size > 0 ? await fillSubmodules(git, commonDir, path, undefined, moved) : [];
+  const old = missing.filter((name) => existsSync(join(path, name, ".git")));
+  const notes = [
+    notReady(missing.filter((name) => !old.includes(name))),
+    old.length === 0 ? undefined : `${old.length === 1 ? "The submodule" : "The submodules"} ${old.join(", ")} stayed at the last committed version, because the one you staged isn't on this Mac.`,
+  ].filter((note) => note !== undefined);
   await git.run(path, ["read-tree", "--reset", "HEAD"]);
   await show(names((record) => !record.startsWith(":000000 ")));
-  // Outside the index, a new submodule would be taken for a repository the agent cloned there.
-  const fresh = changes.flatMap((record, at) => (record.startsWith(":000000 160000 ") ? [`160000 ${record.split(" ")[3]}\t${changes[at + 1]}`] : []));
-  if (fresh.length > 0) await git.run(path, ["update-index", "-z", "--index-info"], { input: `${fresh.join("\0")}\0` });
+  // Which folders are submodules, only the index says: one more would be taken for a repository the agent cloned there.
+  const kinds = changes.flatMap((record, at) => {
+    const [from, to, , commit] = record.split(" ");
+    return at % 2 === 0 && (from === ":160000") !== (to === "160000") ? [`${to === "160000" ? to : "0"} ${commit}\t${changes[at + 1]}`] : [];
+  });
+  if (kinds.length > 0) await git.run(path, ["update-index", "--replace", "-z", "--index-info"], { input: `${kinds.join("\0")}\0` });
   await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
-  return note;
+  return notes.join(" ") || undefined;
 };
 
 /**
@@ -181,7 +192,7 @@ const fill = async (git: Git, input: { path: string; commonDir: string; lfs: boo
     const absent = files.text.split("\n").filter((line) => /^[0-9a-f]+ - /.test(line)).length;
     if (absent > 0) notes.push(`${absent} large ${absent === 1 ? "file isn't" : "files aren't"} on this Mac yet, so the task sees small placeholders. Run git lfs pull in your folder to get them.`);
   }
-  const submodules = existsSync(join(input.path, ".gitmodules")) ? await fillSubmodules(git, input.commonDir, input.path, input.signal) : undefined;
+  const submodules = existsSync(join(input.path, ".gitmodules")) ? notReady(await fillSubmodules(git, input.commonDir, input.path, input.signal)) : undefined;
   if (submodules) notes.push(submodules);
   return notes.length > 0 ? notes.join(" ") : undefined;
 };
@@ -263,6 +274,14 @@ const staged = async (git: Git, path: string, trees: readonly string[]): Promise
   return [...different[0]!].some((name) => different.every((names) => names.has(name)));
 };
 
+/** Whether a submodule's folder holds nothing but its own commit's files. */
+const emptyOrClean = async (git: Git, folder: string): Promise<boolean> => {
+  if (!existsSync(folder) || readdirSync(folder).length === 0) return true;
+  if (!existsSync(join(folder, ".git"))) return false;
+  await git.guard(folder);
+  return (await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text === "" && !(await staged(git, folder, ["HEAD"]));
+};
+
 /** Whether a worktree holds nothing but what was put there: the commit's files and his copied changes. */
 const untouched = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
   const { path, commit, copied } = input;
@@ -279,11 +298,7 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
   if (deleted.some((name) => fromCopy === undefined || fromCopy.gone.has(name))) return false;
   if (await staged(git, path, copied === undefined ? [commit] : [commit, copied])) return false;
   for (const name of await git.submodules(path)) {
-    const folder = join(path, name);
-    if (!existsSync(folder) || readdirSync(folder).length === 0) continue;
-    if (!existsSync(join(folder, ".git"))) return false;
-    await git.guard(folder);
-    if ((await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text !== "" || (await staged(git, folder, ["HEAD"]))) return false;
+    if (!(await emptyOrClean(git, join(path, name)))) return false;
   }
   return true;
 };

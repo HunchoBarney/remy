@@ -367,6 +367,7 @@ export class Adapter {
         serverEntry: this.options.serverEntry,
         diagnostics: this.diagnostics,
         environment: this.harness?.environment ?? this.enginePaths(),
+        waits: () => this.harness !== undefined && !this.shutdownResult,
       });
       const ticket = await server.ticket();
       this.diagnostics.redact(ticket);

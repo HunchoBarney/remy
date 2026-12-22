@@ -111,6 +111,35 @@ test("in a sparse checkout his uncommitted work comes along, and what he left ou
   assert.equal(existsSync(plan.path), false);
 });
 
+test("a staged submodule commit that isn't there is said, and what someone wrote in one he took out stays", async () => {
+  for (const change of ["missing", "removed"]) {
+    const root = scratch();
+    const folder = await shapes["submodules checked out"](root);
+    if (change === "missing") git(folder, "update-index", "--cacheinfo", `160000,${"1".repeat(40)},vendor/library`);
+    else git(folder, "rm", "-q", "vendor/library");
+    const harness = makeHarness(root);
+    const { projectId } = await harness.handle("project.open", { path: folder });
+    const plan = await harness.plan({ projectId, includeUncommitted: true }, "Go", undefined);
+    harness.begin(plan, { threadId: "task", turnId: "turn", prompt: "Go", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+    const stages = [];
+    const building = harness.build(plan, new AbortController().signal, (...stage) => {
+      stages.push(stage);
+      if (change === "removed" && stage[0] === "uncommitted" && stage[1] === "running") write(plan.path, { "vendor/library/theirs.txt": "kept\n" });
+    });
+    if (change === "missing") {
+      await building;
+      assert.match(stages.at(-1)[2], /vendor\/library stayed at the last committed version/);
+      assert.equal(readFileSync(join(plan.path, "vendor/library/README.md"), "utf8"), "hello\n");
+      await harness.abandon("task");
+      assert.equal(existsSync(plan.path), false);
+    } else {
+      await assert.rejects(building);
+      await harness.abandon("task");
+      assert.equal(readFileSync(join(plan.path, "vendor/library/theirs.txt"), "utf8"), "kept\n");
+    }
+  }
+});
+
 test("what his own Git ignores, wherever he says so, never comes along", async () => {
   for (const [settings, file] of [["", ".config/git/ignore"], ["[core]\n\texcludesFile = ~/my ignores\n", "my ignores"]]) {
     const root = scratch();
