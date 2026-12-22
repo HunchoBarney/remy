@@ -44,6 +44,15 @@ tag = "v2"
 new_sqlite_classes = ["Directory"]
 
 # Remy's phone has no storage here until scripts/phone-setup.mjs adds it (docs/phone.md): Cloudflare can't roll back past a migration.
+# Neither has the sign-in of a computer that only runs work (src/runner-gate.ts). To switch it on, add this with
+# RUNNERS = "on", after every other migration here:
+#   [[migrations]]
+#   tag = "runner-v1"
+#   new_sqlite_classes = ["RunnerGate"]
+#
+#   [[durable_objects.bindings]]
+#   name = "RUNNER_GATE"
+#   class_name = "RunnerGate"
 
 [[services]]
 binding = "KEYS"

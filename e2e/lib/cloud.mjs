@@ -45,7 +45,7 @@ const bundle = async (name, exportsFrom) => {
 
 export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {} }) {
   const [brain, keys] = await Promise.all([
-    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
+    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home, RunnerGate } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
     bundle("jarvis-keys", (root) => `export * from ${JSON.stringify(join(root, "src/worker.ts"))};\nexport { default } from ${JSON.stringify(join(root, "src/worker.ts"))};\n`),
   ])
   const require = createRequire(join(wrangler(), "package.json"))
@@ -60,7 +60,7 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
         bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ...(process.env.REMY_RIG_LIVE ? { WEB_SEARCH_SOURCES: "on" } : { ACCOUNT_SIGN_OUT: "on" }), ...brainVars },
-        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
+        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true }, RUNNER_GATE: { className: "RunnerGate", useSQLite: true } },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
       },
@@ -78,15 +78,27 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       },
     ],
   }
-  const mf = new Miniflare(convertV4MiniflareOptions(options))
-  const url = await mf.ready
-  const [keysWorker, adminWorker] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
-  const via = (target) => async (path, { method = "GET", headers = {}, body } = {}) => {
-    const reply = await target.fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  let mf, workers
+  const boot = async (port) => {
+    mf = new Miniflare(convertV4MiniflareOptions({ ...options, port }))
+    const url = await mf.ready
+    const [keys, admin] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
+    workers = { keys, admin }
+    return url
+  }
+  const url = await boot(port)
+  /** Kills the Brain and jarvis-keys where they stand, with nothing closed or finished, and starts them again on what they had stored. */
+  const crash = async () => {
+    for (const pid of spawnSync("pgrep", ["-P", String(process.pid), "workerd"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)) process.kill(Number(pid), "SIGKILL")
+    await mf.dispose().catch(() => {})
+    await boot(Number(new URL(url).port))
+  }
+  const via = (name) => async (path, { method = "GET", headers = {}, body } = {}) => {
+    const reply = await workers[name].fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const text = await reply.text()
     let json
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: String(url).replace(/\/$/, ""), keys: via(keysWorker), admin: via(adminWorker), stop: () => mf.dispose(), require }
+  return { url: String(url).replace(/\/$/, ""), keys: via("keys"), admin: via("admin"), crash, stop: () => mf.dispose(), require }
 }
