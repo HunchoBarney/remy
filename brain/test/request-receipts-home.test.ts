@@ -10837,7 +10837,7 @@ test("pressing yes on a card that is gone says so in the chat, and Not now stays
     await frame(ws, "confirm.answer", { id: card, source: "tap", yes });
     await drain();
     assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
-    const gone = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+    const gone = "That card had already gone, so this press did nothing. Check whether it went through before asking me again.";
     assert.equal(ws.last("turn")!.turn.text === gone, yes);
     assert.equal(access().transcript.page({ limit: 20 }).turns.some((turn: any) => turn.text === gone), yes);
     assert.deepEqual(sent, []);
