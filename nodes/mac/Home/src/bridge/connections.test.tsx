@@ -444,6 +444,27 @@ describe("verified removal", () => {
     expect(Object.keys(client.state.errors ?? {}).some(k => k.includes(work.key))).toBe(false)
   })
 
+  it("forgets what he taught about a mailbox that left, and keeps what he taught in another", () => {
+    const { client, push, list } = harness()
+    const box = (n: string) => "gmail:" + n.repeat(64)
+    const row = (n: string, key: string) => ({ id: box(n) + ":1", app: "gmail", kind: "reply", title: "Hi", at: 1, connection_key: key })
+    const one = (n: string) => ({ box: box(n), app: "gmail", id: "crew@brew.test", name: "Brew", needs: false })
+    list([{ ...gmail, accounts: [work, personal] }])
+    push({ type: "feed", items: [row("a", work.key), row("b", personal.key)] })
+    push({ type: "feed.mutes", id: "mutes", senders: [], taught: [one("a"), one("b")] })
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal] }], removed: { slug: "gmail", key: work.key, mailKey: "a".repeat(64) } })
+    expect(client.state.taught.map(({ box }) => box)).toEqual([box("b")])
+    const gone = harness()
+    gone.list([{ ...gmail, accounts: [work] }])
+    gone.push({ type: "feed.mutes", id: "mutes", senders: [], taught: [one("a")] })
+    expect(gone.client.state.taught).toHaveLength(1)
+    gone.push({ type: "apps", apps: [] })
+    gone.list([])
+    expect(gone.client.state.taught).toEqual([])
+    gone.push({ type: "feed.mutes", id: "again", senders: [], taught: [one("a")] })
+    expect(gone.client.state.taught).toEqual([])
+  })
+
   it("removes Gmail prep, not the event, even if Calendar refresh fails", () => {
     const { client, last, push, list } = harness()
     list([{ ...gmail, accounts: [work] }, calendar])
