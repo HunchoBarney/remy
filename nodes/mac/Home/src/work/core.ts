@@ -411,6 +411,8 @@ export class CoreSource implements WorkSource {
     const next = to && typeof to === "object" && to.kind === "area" ? null : to as string | About | null
     this.to = next
     if (this.ready) void this.watch()
+    // The Mac keeps it for what he says before the brain is back.
+    else this.bridge.send({ type: "core.watch", id: "core-" + uuid(), logs: [], talk: next } as unknown as Outbound)
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */

@@ -141,4 +141,26 @@ test("a talk that starts as the window opens doesn't go on in the last one", asy
   }
 })
 
+test("what he says while the connection is down goes to the conversation he is looking at", async () => {
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  await rig.mac.speak("What's on my calendar tomorrow?")
+  const first = (await threads()).find(({ id }) => id === aim())
+  const words = (await his(first.id)).length
+  const before = (await threads()).map(({ id }) => id)
+  rig.mac.setOnline(false)
+  await until("the connection never dropped", () => !rig.mac.features)
+  await area("Calendar")
+  await until("the page never said he moved", () => aim() === null)
+  const answer = rig.mac.speak("Find the parking permit email")
+  await new Promise((done) => setTimeout(done, 500))
+  rig.mac.setOnline(true)
+  await answer
+  const [now, ...more] = await since(before)
+  assert.equal(more.length, 0)
+  assert.equal((await his(first.id)).length, words)
+  await until("the new conversation never opened", () => aim() === now.id)
+  rig.mac.talk("standby")
+})
+
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

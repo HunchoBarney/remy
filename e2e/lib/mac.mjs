@@ -54,6 +54,7 @@ export class Mac {
     this.reset()
     this.frames = []
     this.pageFrames = []
+    this.movedFor = new Map()
     /** What Live would have read out, with when each request went and its answer came. */
     this.said = []
   }
@@ -80,6 +81,7 @@ export class Mac {
     const turn = { id, text, at: Date.now() }
     this.said.push(turn)
     this.asked.set(id, { text, at: turn.at })
+    if (!this.features && this.moved) this.movedFor.set(id, this.moved)
     this.update(id, { title: text, state: "running", started_at: turn.at })
     this.sent.set(id, turn.at)
     this.submit(id, { type: "request", id, text, via: "voice", final: true })
@@ -294,7 +296,7 @@ export class Mac {
     const { type, id = "" } = message
     const fail = (error) => this.send({ type: "error", id, error })
     const ok = (extra = {}) => this.send({ type: "ok", id, ...extra })
-    if (type === "core.watch" && message.talk !== undefined) this.aimed = true
+    if (type === "core.watch" && message.talk !== undefined) { this.aimed = true; this.moved = this.features ? undefined : message }
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
       if (!this.saved.paused) this.confirms.delete(id)
@@ -527,7 +529,14 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
-    const spoke = (request) => { if (message.via === "voice" && this.voice) { this.spoken.push(request); this.send(this.voice) } }
+    const spoke = (request) => {
+      if (message.via !== "voice" || !this.voice) return
+      const place = this.movedFor.get(id)
+      this.movedFor.delete(id)
+      if (place && place.id !== this.movedLast) { this.movedLast = place.id; this.write(place) }
+      this.spoken.push(request)
+      this.send(this.voice)
+    }
     if (!this.features.includes("request.receipts.v1")) { spoke(id.toLowerCase()); return this.write(message) }
     const request = randomUUID()
     this.localOf.set(request, id)

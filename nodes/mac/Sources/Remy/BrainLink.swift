@@ -670,7 +670,8 @@ final class BrainLink {
             }
             send(["type": "request.status", "request": receipt.request])
         }
-        for (id, message) in held {
+        let now = ContinuousClock.now
+        for (id, message) in held.sorted(by: { (sentAt[$0.key] ?? now) < (sentAt[$1.key] ?? now) }) {
             held[id] = nil
             submit(id, message)
         }

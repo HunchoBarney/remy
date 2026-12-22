@@ -88,6 +88,11 @@ final class HomeLink {
     private(set) var said: [String] = []
     /// The page that last said where his words go.
     private var aimed: Int?
+    /// Where it said they go while the brain was out of reach, and that for each request he spoke since. A request
+    /// held through the drop leaves before the page hears that the brain is back, so its place goes out just ahead of it.
+    private var moved: [String: Any]?
+    private var movedFor: [String: [String: Any]] = [:]
+    private var movedLast: String?
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
@@ -294,6 +299,10 @@ final class HomeLink {
 
     /// The name the brain knows a spoken request by, which also names the conversation it starts.
     func spoke(id: String, as request: String) {
+        if let place = movedFor.removeValue(forKey: id), let name = place["id"] as? String, name != movedLast {
+            movedLast = name
+            forward(place) {}
+        }
         guard askedInTalk.contains(id) else { return }
         said.append(request)
         sendTalk()
@@ -307,7 +316,10 @@ final class HomeLink {
 
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
-        if talking.phase != .standby { askedInTalk.insert(id) }
+        if talking.phase != .standby {
+            askedInTalk.insert(id)
+            if features == nil, let moved { movedFor[id] = moved }
+        }
         let at = asked[id]?.at ?? now
         asked[id] = (text, at, false)
         update(run: id, ["title": text, "state": "running", "started_at": at])
@@ -447,7 +459,10 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
-        if type == "core.watch", message["talk"] != nil { aimed = window.page }
+        if type == "core.watch", message["talk"] != nil {
+            aimed = window.page
+            moved = features == nil ? message : nil
+        }
         /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
         var answering: String?
         if brain.appOnly {

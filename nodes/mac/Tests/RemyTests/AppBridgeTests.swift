@@ -193,6 +193,47 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertTrue(relayed.last?["talk"] is NSNull)
     }
 
+    func testWordsHeldThroughADropGoWhereHeWasLookingWhenHeSaidThem() {
+        let brain = BrainLink()
+        brain.offerVoice = true
+        let home = HomeLink(brain: brain)
+        var sent: [[String: Any]] = []
+        brain.frames = { sent.append($0) }
+        brain.onHome = { home.fromBrain($0) }
+        brain.onConnected = { home.connected($0) }
+        brain.onSpoken = { home.spoke(id: $0, as: $1) }
+        let types = ["app-only.v1", AppVoice.capability, BrainLink.coreCapability, BrainLink.receiptsCapability, BrainLink.pipelineCapability]
+        func connect() {
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+        }
+        func look(_ id: String, _ thread: String) {
+            home.window.onMessage?(["type": "core.watch", "id": id, "logs": [String](), "talk": thread])
+        }
+        func say(_ id: String) {
+            home.requested(id: id, text: id)
+            brain.request(id: id, text: id, speech: .final(quiet: true, confirmation: nil))
+        }
+        connect()
+        look("1", "thr_a")
+        home.show(AppVoice.Shown(phase: .listening))
+        brain.disconnect(message: "lost", closeSocket: false, reconnecting: true)
+        say("still here")
+        look("2", "thr_b")
+        say("the first there")
+        say("the second there")
+        look("3", "thr_c")
+        say("and here")
+        sent = []
+        connect()
+        XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String },
+                       ["still here", "thr_b", "the first there", "the second there", "thr_c", "and here"])
+        sent = []
+        look("4", "thr_c")
+        say("now")
+        XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String }, ["thr_c", "now"])
+    }
+
     func testAPageHearsWhatHeAskedForInThisTalkOnly() {
         let home = HomeLink(brain: BrainLink())
         home.requested(id: "typed", text: "Before")

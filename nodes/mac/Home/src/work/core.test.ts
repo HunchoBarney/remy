@@ -476,9 +476,10 @@ it("tells the brain where his words go, and nothing until a window says so", asy
   expect(talks(), "the brain kept it, and may have moved on to a conversation he just started").toHaveLength(before)
   h.drop()
   h.source.talk(id)
+  expect(talks().slice(before), "the Mac keeps it for what he says meanwhile").toEqual([id])
   await h.connect()
   await settle()
-  expect(talks().slice(before)).toEqual([id])
+  expect(talks().slice(before)).toEqual([id, id])
 })
 
 it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {
