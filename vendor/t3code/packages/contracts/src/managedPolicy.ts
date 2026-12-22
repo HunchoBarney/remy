@@ -87,6 +87,8 @@ export const ManagedPolicyLimits = Schema.Struct({
   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
   /** `false` turns links to other environments off, existing ones included; they can still be unlinked. */
   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
+  /** The only T3 MCP tools agents and MCP clients can list or call. Empty means none at all. */
+  agentTools: Schema.optionalKey(Schema.Array(Schema.String)),
   providers: Schema.optionalKey(ManagedProviderLimits),
   updates: Schema.optionalKey(ManagedUpdatesPolicy),
 });
@@ -104,6 +106,7 @@ export const ManagedPolicySummaryLimits = Schema.Struct({
   previewTunnel: Schema.optionalKey(Schema.Boolean),
   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
+  agentTools: Schema.optionalKey(Schema.Array(Schema.String)),
   providers: Schema.optionalKey(
     Schema.Struct({
       /** Absent means every driver is allowed. */

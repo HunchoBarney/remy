@@ -2223,6 +2223,48 @@ it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP cre
   }),
 );
 
+it.effect("a policy that allows no T3 tool leaves a task without any T3 MCP credential", () =>
+  Effect.gen(function* () {
+    const run = Effect.fn(function* (agentTools: ReadonlyArray<string>) {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      return yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-agent-tools");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        return [(yield* Ref.get(mcpConfigs)).at(-1), yield* mcpSessions.read(threadId)];
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            mcpConfigs,
+            serverSettingsLayer: ServerSettings.layerTest(
+              {},
+              { organization: "Test", lockedSettings: [], limits: { agentTools } },
+            ),
+          }),
+        ),
+      );
+    });
+    assert.deepEqual(yield* run([]), [undefined, undefined]);
+    for (const config of yield* run(["t3_thread_read"])) assert.isDefined(config);
+  }),
+);
+
 it.effect.each([
   { name: "default load key", normalizeThreadLoadModelSelection: undefined },
   {

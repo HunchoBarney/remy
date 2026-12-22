@@ -1,0 +1,425 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, RunnerReport } from "../src/core-contract.ts";
+import { Core } from "../src/core/core.ts";
+import type { Sql } from "../src/memory.ts";
+import { RunnerStandIn } from "./runner-standin.ts";
+
+const MAC = "dev_mac";
+
+/** A brain that can restart and a Mac that can drop off, with every message between them put in a queue the test runs. */
+function pair(standIn = new RunnerStandIn(), clock?: () => number) {
+  const db = new DatabaseSync(":memory:");
+  const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
+  const transaction = <T>(work: () => T): T => {
+    db.exec("BEGIN");
+    try { const value = work(); db.exec("COMMIT"); return value; } catch (error) { db.exec("ROLLBACK"); throw error; }
+  };
+  const wire: (() => void)[] = [];
+  let up = false, connection = 0;
+  const heard: CoreOutbound[] = [];
+  const devices = {
+    online: () => (up ? [MAC] : []),
+    send: (_: string, message: RunnerOutbound) => {
+      if (!up) return false;
+      const on = connection;
+      wire.push(() => { if (up && on === connection) standIn.hear(structuredClone(message)); });
+      return true;
+    },
+  };
+  const make = () => new Core(sql, transaction, () => [{ logs: [], send: (message) => void heard.push(message) }], devices, clock);
+  const it = {
+    core: make(), mac: standIn, heard, wire,
+    connect() {
+      up = true;
+      const on = ++connection;
+      standIn.link = (message) => void wire.push(() => { if (up && on === connection) it.core.runners.handle(MAC, "mac", structuredClone(message)); });
+      standIn.hello();
+    },
+    /** The link breaks and whatever was on it is lost. */
+    drop() {
+      up = false;
+      wire.length = 0;
+      standIn.link = undefined;
+      it.core.runners.gone(MAC);
+    },
+    restart() { it.core = make(); },
+    step() { wire.shift()?.(); },
+    run() { for (let i = 0; wire.length; i++) { assert.ok(i < 5000, "the two never settle"); it.step(); } },
+    change(command: CoreCommand) {
+      const reply = it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command }, "app");
+      assert.equal(reply.type, "core", JSON.stringify(reply));
+      return reply as Extract<CoreOutbound, { type: "core" }>;
+    },
+    object: <K extends CoreKind>(kind: K, id: string): CoreObjects[K] => it.core.store.need(kind, id),
+    runs: (thread: string) => it.core.store.all("run", { thread }),
+    log: (thread: string) => it.core.store.events(thread, { limit: 200 }).events.map((event) => event.body),
+  };
+  return it;
+}
+function online(standIn?: RunnerStandIn) {
+  const it = pair(standIn);
+  it.connect();
+  it.run();
+  return it;
+}
+type Pair = ReturnType<typeof pair>;
+const start = (it: Pair, text = "Fix the login", extra: object = {}) => {
+  const thread = it.change({ op: "thread.create", text, runner: MAC, ...extra } as CoreCommand).made!;
+  it.run();
+  return { thread, run: it.runs(thread)[0].id };
+};
+
+test("a run goes to the Mac with everything it needs, and its log, result and pull request come back", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "Remy", repos: [{ repo: "HunchoBarney/remy" }], folders: [{ runner: MAC, folder: "f1", name: "remy" }] } }).made!;
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails", project } }).made!;
+  const { thread, run } = start(it, "Fix the login", { issue, base: "main", model: "gpt-6.2" });
+  const [command] = it.mac.started;
+  assert.deepEqual([command.text, command.folder, command.base, command.model, command.access, command.issue], ["Fix the login", "f1", "main", "gpt-6.2", "write", issue]);
+  assert.equal(it.object("run", run).state, "running");
+  const url = "https://github.com/HunchoBarney/remy/pull/1";
+  it.mac.report(run, { type: "workspace", id: "w1", branch: "remy/fix-login" }, { type: "step", key: "s1", title: "Edited login.ts", state: "done" }, { type: "message", text: "Fixed." },
+    { type: "result", key: "pr", result: { kind: "pull_request", title: "Fix the login", url, pull_request: { state: "open", checks: "pending", head: "abcdef1" } } }, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual([it.object("thread", thread).state, it.object("thread", thread).workspace], ["done", { runner: MAC, id: "w1", branch: "remy/fix-login" }]);
+  assert.deepEqual(it.log(thread).map((body) => body.type), ["message", "run", "run", "step", "message", "result", "run"]);
+  it.mac.report(run, { type: "result", key: "pr", result: { kind: "pull_request", title: "Fix the login", url, pull_request: { checks: "passing" } } });
+  it.run();
+  assert.deepEqual(it.object("issue", issue).links.at(-1), { kind: "pull_request", url, title: "Fix the login", state: "open", checks: "passing", head: "abcdef1" }, "checks still arrive after the run ended");
+  assert.equal(it.mac.runs.get(run)!.unacked.length, 0);
+  it.change({ op: "thread.send", thread, text: "Also the logout" });
+  it.run();
+  assert.equal(it.mac.started[1].workspace?.id, "w1");
+});
+
+test("only what fits runs at once, one at a time in a thread, and each waiting run says why", () => {
+  const it = pair(new RunnerStandIn("Studio Mac", 2));
+  assert.throws(() => start(it), /gone/);
+  it.connect();
+  it.run();
+  it.drop();
+  const threads = ["one", "two", "three"].map((text) => start(it, text).thread);
+  assert.equal(it.runs(threads[0])[0].reason, "Waiting for Studio Mac to come online.");
+  it.connect();
+  it.run();
+  assert.deepEqual(threads.map((thread) => it.object("thread", thread).state), ["running", "running", "queued"]);
+  assert.equal(it.runs(threads[2])[0].reason, "Waiting for other work on Studio Mac to finish.");
+  it.change({ op: "thread.send", thread: threads[0], text: "then this", queue: true });
+  assert.equal(it.runs(threads[0]).find((run) => run.state === "queued")!.reason, "Waiting for the work before it in this thread.");
+  it.mac.report(it.mac.started[1].run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.object("thread", threads[2]).state, "running");
+  it.mac.report(it.mac.started[0].run, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual(it.mac.started.map((command) => command.text), ["one", "two", "three", "then this"]);
+});
+
+test("runs asked for in the same moment start in the order they were asked for", () => {
+  const it = pair(new RunnerStandIn("Studio Mac", 1), () => 1_800_000_000_000);
+  it.connect();
+  it.run();
+  it.drop();
+  const words = Array.from({ length: 12 }, (_, i) => `job ${i}`);
+  for (const text of words) start(it, text);
+  it.connect();
+  for (const _ of words) {
+    it.run();
+    it.mac.report(it.mac.started.at(-1)!.run, { type: "state", state: "done" });
+  }
+  it.run();
+  assert.deepEqual(it.mac.started.map((command) => command.text), words);
+});
+
+test("work goes on while the link is down, and a reconnect brings every report exactly once", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.drop();
+  assert.equal(it.object("run", run).lost, true);
+  assert.equal(it.object("runner", MAC).online, false);
+  for (let i = 0; i < 5; i++) it.mac.report(run, { type: "step", key: `s${i}`, title: `Step ${i}`, state: "done" });
+  it.restart();
+  it.connect();
+  it.run();
+  assert.equal(it.object("run", run).lost, undefined);
+  it.drop();
+  it.connect();
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual(it.log(thread).filter((body) => body.type === "step").map((body) => (body as { title: string }).title), [0, 1, 2, 3, 4].map((i) => `Step ${i}`));
+  assert.equal(it.object("run", run).state, "done");
+});
+
+test("Stop pressed while the Mac is away reaches it when it returns, and a run it never heard of doesn't start", () => {
+  const it = online();
+  const { run } = start(it);
+  it.drop();
+  assert.deepEqual(it.change({ op: "run.stop", run }).unconfirmed, [run]);
+  it.connect();
+  it.run();
+  assert.equal(it.object("run", run).state, "stopped");
+
+  const thread = it.change({ op: "thread.create", text: "Sent but lost", runner: MAC }).made!;
+  it.drop();
+  const [lost] = it.runs(thread);
+  assert.equal(lost.sent, true);
+  assert.deepEqual(it.change({ op: "run.stop", run: lost.id }).unconfirmed, [lost.id]);
+  it.connect();
+  it.run();
+  assert.equal(it.object("run", lost.id).state, "stopped");
+  assert.equal(it.mac.started.some((command) => command.run === lost.id), false);
+});
+
+test("Stop that isn't confirmed stays unconfirmed, and pressing it again asks again", () => {
+  const it = online();
+  const { run } = start(it);
+  it.mac.act = () => {};
+  it.change({ op: "run.stop", run });
+  it.run();
+  assert.deepEqual([it.object("run", run).state, it.object("run", run).stopping], ["running", true]);
+  it.change({ op: "run.stop", run });
+  it.run();
+  assert.equal(it.mac.told.filter((command) => command.op === "stop").length, 2);
+});
+
+test("a run the Mac lost ends as failed instead of running forever", () => {
+  const it = online();
+  const { run } = start(it);
+  it.drop();
+  it.mac.runs.clear();
+  it.connect();
+  it.run();
+  assert.deepEqual([it.object("run", run).state, it.object("run", run).reason], ["failed", "Studio Mac no longer has this work."]);
+});
+
+test("a question reaches him and the answer reaches the Mac; a withdrawn one can't be answered or asked again", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  const ask = (key: string): RunnerReport => ({ type: "request", key, kind: "approval", title: "Run npm install outside the sandbox?", details: [{ label: "Command", value: "npm install" }] });
+  it.mac.report(run, ask("a1"));
+  it.run();
+  assert.equal(it.object("thread", thread).state, "needs_you");
+  it.change({ op: "request.answer", request: `${run}:a1`, yes: true });
+  it.run();
+  assert.deepEqual([it.object("run", run).state, (it.mac.told.at(-1) as { request: string; yes: boolean }).request, (it.mac.told.at(-1) as { yes: boolean }).yes], ["running", "a1", true]);
+  it.mac.report(run, ask("a2"), { type: "request.closed", key: "a2" }, ask("a2"));
+  it.run();
+  assert.deepEqual([it.object("request", `${run}:a2`).state, it.object("run", run).state], ["canceled", "running"]);
+  it.mac.report(run, { type: "request", key: "a3", kind: "question", title: "" } as RunnerReport);
+  it.run();
+  assert.equal((it.mac.told.at(-1) as { request: string; yes: boolean }).yes, false, "what he can't be shown is answered no, not left hanging");
+});
+
+test("a message reaches the run in progress, and one that arrives too late starts the next run", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.change({ op: "thread.send", thread, text: "Use tabs" });
+  it.run();
+  assert.equal((it.mac.told.at(-1) as { text: string }).text, "Use tabs");
+  it.change({ op: "thread.send", thread, text: "And add a test" });
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.runs(thread).length, 2);
+  assert.equal(it.mac.started.at(-1)!.text, "And add a test");
+});
+
+test("what he says goes to the run at work, not to one he queued behind it", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.change({ op: "thread.send", thread, text: "Then the docs", queue: true });
+  it.change({ op: "thread.send", thread, text: "Use tabs" });
+  it.run();
+  assert.deepEqual(it.mac.told.filter((command) => command.op === "message").map((command) => [command.run, command.text]), [[run, "Use tabs"]]);
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "Then the docs");
+});
+
+test("a run ends even when its bot was paused, and what he said too late waits until the bot goes on", () => {
+  const it = online();
+  const agent = it.change({ op: "agent.create", agent: { name: "Coder", instructions: "", tools: ["code"] } }).made!;
+  const { thread, run } = start(it, "Fix it", { agent });
+  it.change({ op: "agent.update", agent, set: { paused: true } });
+  it.change({ op: "thread.send", thread, text: "And add a test" });
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.object("run", run).state, "done");
+  assert.equal(it.mac.runs.get(run)!.unacked.length, 0);
+  assert.deepEqual(it.runs(thread).map((other) => [other.state, other.reason]), [["queued", "Coder is paused."], ["done", undefined]]);
+  it.change({ op: "agent.update", agent, set: { paused: null } });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "And add a test");
+});
+
+test("a thread that moved to another device keeps that device's workspace, and the first can't start there while the other works", () => {
+  const it = online();
+  const { thread, run } = start(it);
+  it.mac.report(run, { type: "workspace", id: "old" }, { type: "state", state: "done" });
+  it.run();
+  const other = new RunnerStandIn("Studio PC");
+  other.link = (message) => it.core.runners.handle("dev_pc", "pc", structuredClone(message));
+  other.hello();
+  it.change({ op: "thread.update", thread, set: { runner: "dev_pc" } });
+  it.change({ op: "thread.send", thread, text: "Go on there" });
+  const next = it.runs(thread)[0].id;
+  for (const { command } of it.core.store.orders("dev_pc")) other.hear({ type: "runner.command", command });
+  other.report(next, { type: "workspace", id: "new" });
+  it.mac.report(run, { type: "workspace", id: "old", branch: "late" });
+  it.run();
+  assert.equal(it.mac.runs.get(run)!.unacked.length, 0);
+  assert.deepEqual(it.object("thread", thread).workspace, { runner: "dev_pc", id: "new" });
+  const stray = `run_${crypto.randomUUID()}`;
+  it.core.change(({ store }) => store.set("thread", it.object("thread", thread), { workspace: { runner: MAC, id: "old" } }));
+  it.mac.begin(stray, thread);
+  it.run();
+  assert.deepEqual([it.core.store.get("run", stray), it.mac.runs.get(stray)!.active], [undefined, false]);
+});
+
+test("a run comes with its repository's setup and checks, and deleting its thread tells the device to clear its copy, even later", () => {
+  const it = online();
+  const repos = [{ repo: "HunchoBarney/remy", setup: "pnpm install", checks: [{ name: "types", command: "pnpm typecheck" }] }];
+  const project = it.change({ op: "project.create", project: { name: "Remy", repos } }).made!;
+  const { thread, run } = start(it, "Fix it", { project });
+  assert.deepEqual(it.mac.started[0].project!.repos, repos);
+  it.mac.report(run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  it.drop();
+  it.change({ op: "thread.send", thread, text: "And the docs" });
+  it.change({ op: "run.stop", thread });
+  it.change({ op: "thread.delete", thread });
+  it.connect();
+  it.run();
+  const closed = it.mac.told.at(-1)!;
+  assert.deepEqual({ ...closed, command: "" }, { command: "", run, op: "close", thread, workspace: { runner: MAC, id: "w1" } });
+  assert.equal(it.core.store.orders(MAC).length, 0);
+});
+
+test("the Mac may start child runs under its own work only, never deeper or wider than allowed", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { thread, run } = start(it, "Lead", { read_only: true });
+  const ids = () => `run_${crypto.randomUUID()}`;
+  let parent = run;
+  for (let depth = 1; depth <= 4; depth++) {
+    const child = ids();
+    it.mac.begin(child, `thr_${crypto.randomUUID()}`, { parent });
+    it.run();
+    const made = it.core.store.get("run", child);
+    if (depth > 3) assert.deepEqual([made, it.mac.runs.get(child)!.active], [undefined, false], "too deep, so it was told to stop");
+    else {
+      assert.deepEqual([made!.depth, made!.access, made!.root], [depth, "read", run]);
+      parent = depth < 3 ? child : parent;
+      if (depth === 3) parent = child;
+    }
+  }
+  it.mac.begin(ids(), "thr_" + crypto.randomUUID());
+  const other = it.change({ op: "thread.create", title: "Not on this Mac" }).made!;
+  const stray = ids();
+  it.mac.begin(stray, other);
+  it.run();
+  assert.equal(it.core.store.get("run", stray), undefined);
+  const stopped = it.change({ op: "run.stop", run });
+  assert.equal(stopped.unconfirmed!.length, 4);
+  it.run();
+  assert.equal(it.object("thread", thread).state, "stopped");
+  assert.equal(it.core.work.activeRuns().length, 0);
+});
+
+test("what he starts on the Mac with no connection is in Remy when it's back, and work queued there waits behind it", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "Remy", folders: [{ runner: MAC, folder: "f1", name: "remy" }] } }).made!;
+  it.drop();
+  const ids = () => ({ run: `run_${crypto.randomUUID()}`, thread: `thr_${crypto.randomUUID()}` });
+  const mine = ids();
+  it.mac.begin(mine.run, mine.thread, { by: "me", text: "Fix the header", folder: "f1", access: "write", model: "gpt-6.2", effort: "high" });
+  it.mac.report(mine.run, { type: "message", text: "Also the footer", from: "me" }, { type: "workspace", id: "w9" });
+  it.connect();
+  it.run();
+  const thread = it.object("thread", mine.thread);
+  assert.deepEqual([thread.project, thread.runner, thread.model, thread.workspace?.id, it.object("run", mine.run).access], [project, MAC, "gpt-6.2", "w9", "write"]);
+  assert.deepEqual(it.log(mine.thread).flatMap((body) => body.type === "message" ? [`${body.from}: ${body.text}`] : []), ["me: Fix the header", "me: Also the footer"]);
+  assert.equal(it.mac.runs.get(mine.run)!.active, true, "it was never told to stop");
+  it.mac.report(mine.run, { type: "state", state: "done" });
+  it.run();
+  it.drop();
+  it.change({ op: "thread.send", thread: mine.thread, text: "From the phone" });
+  const next = ids().run;
+  it.mac.begin(next, mine.thread, { by: "me", text: "From the Mac" });
+  it.connect();
+  it.run();
+  assert.deepEqual(it.core.work.activeRuns(mine.thread).filter((run) => run.sent).map((run) => run.id), [next]);
+  it.mac.report(next, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "From the phone");
+  const elsewhere = it.change({ op: "thread.create", title: "Not on this Mac" }).made!;
+  const stray = ids().run;
+  it.mac.begin(stray, elsewhere, { by: "me", text: "Mine" });
+  it.run();
+  assert.equal(it.core.store.get("run", stray), undefined);
+});
+
+test("another device can't report on a run that isn't its own, and a damaged report doesn't block the ones behind it", () => {
+  const it = online();
+  const { run } = start(it);
+  it.core.runners.handle("dev_other", "pc", { type: "runner.report", run, seq: 1, reports: [{ type: "state", state: "done" }] });
+  assert.equal(it.object("run", run).state, "running");
+  it.mac.report(run, { type: "step", key: "?", title: "x".repeat(900), state: "odd" } as never, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.object("run", run).state, "done");
+});
+
+test("a large result is read from the Mac in parts, and says so when the Mac is away", async () => {
+  const it = online();
+  const { run } = start(it);
+  it.mac.report(run, { type: "result", key: "diff", result: { kind: "diff", title: "3 files", full: true, stats: { files: 3, added: 9, removed: 1 } } });
+  it.run();
+  const hear = it.mac.hear.bind(it.mac);
+  it.mac.hear = (message) => message.type === "runner.fetch" ? it.mac.link!({ type: "runner.part", fetch: message.fetch, text: `${message.key}@${message.offset}`, next: 512 }) : hear(message);
+  const part = it.core.fetch({ type: "core.fetch", id: "f", result: `${run}:diff`, offset: 7 });
+  it.run();
+  assert.deepEqual(await part, { type: "core", id: "f", revision: it.core.store.revision, text: "diff@7", next: 512 });
+  const waiting = it.core.fetch({ type: "core.fetch", id: "f", result: `${run}:diff` });
+  it.drop();
+  assert.match((await waiting as { error: string }).error, /offline/);
+  assert.match((await it.core.fetch({ type: "core.fetch", id: "f", result: `${run}:diff` }) as { error: string }).error, /Studio Mac is offline/);
+});
+
+test("however the link drops and either side restarts, every run ends once with its whole log", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    let state = seed * 7919;
+    const chance = (n: number) => (state = (state * 1103515245 + 12345) % 2147483648) % n;
+    const it = online(new RunnerStandIn("Studio Mac", 3));
+    const threads: string[] = [];
+    const stopped = new Set<string>();
+    it.mac.act = (command) => {
+      if (command.op === "start") {
+        it.mac.report(command.run, { type: "state", state: "running" });
+        for (let i = 0; i < 3; i++) it.mac.report(command.run, { type: "step", key: `s${i}`, title: `${i}`, state: "done" });
+        if (chance(3)) it.mac.report(command.run, { type: "state", state: "done" });
+      } else if (command.op === "stop") it.mac.report(command.run, { type: "state", state: "stopped" });
+    };
+    for (let i = 0; i < 40; i++) {
+      const dice = chance(12);
+      if (dice < 3 && threads.length < 8) threads.push(it.change({ op: "thread.create", text: `Job ${i}`, runner: MAC }).made!);
+      else if (dice === 3) { it.drop(); if (chance(2)) it.restart(); it.connect(); }
+      else if (dice === 4 && threads.length) { const thread = threads[chance(threads.length)]; stopped.add(thread); it.change({ op: "run.stop", thread }); }
+      else if (dice === 5) it.restart();
+      else for (let n = chance(6); n > 0; n--) it.step();
+    }
+    it.drop();
+    it.connect();
+    it.run();
+    for (let i = 0; i < 10; i++) { it.run(); for (const run of it.core.work.activeRuns()) if (it.mac.runs.has(run.id)) it.mac.report(run.id, { type: "state", state: "done" }); }
+    it.run();
+    assert.deepEqual(it.core.work.activeRuns().map((run) => [run.state, run.sent, run.reason]), [], `seed ${seed}`);
+    for (const thread of threads) {
+      const [run] = it.runs(thread);
+      const steps = it.log(thread).filter((body) => body.type === "step").length;
+      assert.ok(["done", "stopped"].includes(run.state), `seed ${seed}: ${run.state} ${run.reason}`);
+      if (run.state === "stopped") assert.ok(stopped.has(thread));
+      else assert.equal(steps, 3, `seed ${seed}`);
+      assert.equal(it.log(thread).filter((body) => body.type === "run" && ["done", "stopped"].includes(body.state)).length, 1);
+    }
+    assert.equal(new Set(it.mac.started.map((command) => command.run)).size, it.mac.started.length, "nothing starts twice");
+  }
+});

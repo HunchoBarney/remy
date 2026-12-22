@@ -114,7 +114,8 @@ jobs:
             nodes/mac/build/vendor
           key: ${{ matrix.id }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('nodes/mac/Package.resolved') }}-${{ github.run_id }}
       # The name holds a hash of every file the check reads. A later run with the same files finds it and doesn't repeat the work.
-      - name: Record the pass
+      # It checks this step's name in that run, not only the artifact, which any job could have uploaded.
+      - name: Record ${{ matrix.record }}
         if: matrix.record
         run: echo "${{ github.sha }}" > "$RUNNER_TEMP/passed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

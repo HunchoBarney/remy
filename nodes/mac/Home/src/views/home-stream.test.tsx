@@ -233,3 +233,29 @@ it("starts one sign-in when a first-day Connect chip in the Stream is double-cli
     client.dispose()
   }
 })
+
+it("lists each email once, also after Needs you is opened up", () => {
+  const feed = Array.from({ length: 6 }, (_, i) => ({ id: `m${i}`, app: "gmail", kind: "reply" as const, title: `Question ${i}`, at: at - i, reply_expected: true, draft: "Yes." }))
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  client.state = { ...client.state, connection: "online", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }], loaded: { ...client.state.loaded, feed: true, apps: true },
+    feed, mail: feed.map((item) => ({ ...item, mail_kind: "person" as const, matters: true })) }
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  act(() => root.render(<RemyProvider client={client}><MotionConfig reducedMotion="always"><TooltipProvider><HomeStream go={vi.fn()} needsConnect={false} limit={2} /></TooltipProvider></MotionConfig></RemyProvider>))
+  const ids = () => [...el.querySelectorAll("[data-item]")].map((row) => row.getAttribute("data-item")!).sort()
+  expect(ids()).toEqual(feed.map(({ id }) => id))
+  act(() => [...el.querySelectorAll("button")].find((button) => button.textContent?.includes("Show 4 more"))!.click())
+  expect(ids()).toEqual(feed.map(({ id }) => id))
+  act(() => root.unmount())
+  el.remove()
+})
+
+it("says what was asked in Slack and where, never by an id", () => {
+  const mention = { id: "slack:C1:1", app: "slack", kind: "mention" as const, from: { name: "Nina" }, title: "#offsite", snippet: "@you do we have a headcount yet?", at, draft: "Twelve." }
+  const el = show({ feed: [mention, { ...mention, id: "slack:D1:1", title: "Direct message", snippet: "Got a minute?" }] })
+  expect(el.textContent).toContain("Ninain #offsite")
+  expect(el.textContent).toContain("@you do we have a headcount yet?")
+  expect(el.textContent).toContain("NinaDirect message")
+  expect(el.textContent).toContain("Got a minute?")
+})

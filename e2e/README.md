@@ -1,0 +1,65 @@
+# The whole of Remy, running on Linux
+
+One command runs the pieces that ship, talking to each other, with nothing real behind them:
+
+| Real | Stand-in |
+| --- | --- |
+| The Brain and jarvis-keys Workers, bundled from this checkout, in workerd | The Mac app around the page (`lib/mac.mjs` follows `HomeLink.swift` and `BrainLink.swift`, app-only as shipped) |
+| The Home page, built from this checkout, in Chrome | Composio and the apps behind it: Gmail, Calendar, Linear, GitHub, Slack (`lib/services.mjs`, `lib/life.mjs`) |
+| The Mac's Code: RemyCode, the helper and the T3 server (only when asked for) | Codex, ChatGPT sign-in, and the folder and confirmation panels (`code/`) |
+| Sign-in with an invite, the device key, the WebSocket, history, memory, approvals, bots | The language model (`lib/model.mjs`), and the forecast |
+
+It proves the app around the model, not the model's intelligence, and not the signed Mac app: no Keychain, EventKit, notifications or Swift window code runs here.
+
+```sh
+node e2e/rig.mjs                                   # new person, nothing connected; prints a URL to open
+node e2e/rig.mjs --connected gmail,googlecalendar,linear,github,slack
+node e2e/rig.mjs --dir ~/somewhere                 # keep the state and come back to it
+node e2e/rig.mjs --core                            # with the Brain's CORE switched on
+node e2e/rig.mjs --code                            # with the real Code engine; --code-signed-in, --code-editing, --folder ~/project
+cd e2e && npm test                                 # every journey outside Code
+cd e2e && npm run test:code                        # the journeys through Code; the first run builds its engine
+node --test e2e/journeys/chat.test.mjs             # one of them
+```
+
+Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path). The first run installs the packages of `brain`, `jarvis-keys` and `nodes/mac/Home`. `REMY_RIG_NO_BUILD=1` reuses the last Home build.
+
+## Testing your branch
+
+Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass; a passing journey still marked `todo` shows as ✔ with its old reason.
+
+## Writing a journey
+
+```js
+const rig = await startRig({ connected: ["gmail"] })
+const me = await person(rig)
+await me.ask("What's on my calendar tomorrow?")
+await me.sees("Lunch with Jordan")
+await me.shot("tomorrow")                          // e2e/shots/01-tomorrow.png
+
+rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the address or tool name
+rig.fault("backend.composio.dev", { status: 503, times: 1 })
+await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
+rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Call at 4?", body: "Can you join?" })
+rig.mac.setOnline(false)                           // Wi-Fi off, then true
+await rig.restart(); await me.reopen()             // quit and open again, same state
+await me.click("Connect Gmail"); await me.signInPage("allow")
+await startRig({ code: { signedIn: true } })       // the real Code engine; true alone starts signed out of ChatGPT
+rig.panel.folder = "/path/to/repo"                 // what the folder panel returns; null cancels. A small project by default
+rig.panel.allow = false                            // the answer to Code's confirmation panels; rig.panel.asked has their text
+await rig.mac.code.signIn()                        // finish the ChatGPT page Code opened; { deny: true } declines
+await rig.mac.code.kill("codex")                   // or "t3", "helper", "bridge" (the app itself)
+rig.services.outbox                                // every email that would have gone out
+rig.mac.frames, rig.mac.pageFrames                 // everything said to the Brain and to the page
+rig.model.override = (body) => "Exact words"       // make the model say this
+```
+
+The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and the invented keys. Turn on what is off there with `brainVars`: request receipts need `{ REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }`.
+
+With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on and the Mac asks for `core.v1`. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
+
+With `core`, `rig.mac.runner = new Runner(rig.mac)` (`lib/runner.mjs`) makes the Mac a device that takes coding runs, before it connects.
+
+Code options (`editing`, `slowSeconds`, `idleExitSeconds`, `folder`...) and the words that steer its fake Codex are in `code/README.md`. The first run with `code` takes a few minutes to build it; without `code` nothing of it is built or started.
+
+A request the model has no script for gets an answer that says so, so a missing script never looks like a Remy bug.

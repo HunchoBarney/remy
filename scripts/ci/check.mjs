@@ -10,7 +10,7 @@ import { quarantined } from "./quarantine.mjs"
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 /** A change to any of these can change what every check does. */
-const COMMON = ["scripts/ci/check.mjs", "scripts/ci/checks.mjs", "scripts/ci/node-tests.mjs", "scripts/ci/node-tests-hook.mjs", "scripts/ci/node-tests-reporter.mjs",
+const COMMON = ["scripts/check", "scripts/ci/check.mjs", "scripts/ci/checks.mjs", "scripts/ci/node-tests.mjs", "scripts/ci/node-tests-hook.mjs", "scripts/ci/node-tests-reporter.mjs",
   "scripts/ci/quarantine.mjs", "scripts/ci/quarantine.json", ".github/workflows/ci.yml"]
 
 function git(args, options = {}) {
@@ -40,8 +40,15 @@ export function filesOf(tree) {
   })
 }
 const covers = (input, path) => input === "" || (input.endsWith("/") ? path.startsWith(input) : path === input)
+/** The folder a check runs in and every folder above it, the repository's root first. */
+const foldersOf = (cwd = "") => ["", ...cwd.split("/").filter(Boolean).map((_, i, parts) => parts.slice(0, i + 1).join("/") + "/")]
+/**
+ * Besides its inputs, a check reads whatever sits directly in its folder or one above it: package managers, make, Git and
+ * others look there for a workspace, .npmrc, GNUmakefile or .gitattributes that changes what the same command does.
+ */
 export function reads(check, path) {
   if (COMMON.includes(path)) return true
+  if (!path.endsWith(".md") && foldersOf(check.cwd).includes(path.slice(0, path.lastIndexOf("/") + 1))) return true
   return check.inputs.some((i) => !i.startsWith("!") && covers(i, path)) && !check.inputs.some((i) => i.startsWith("!") && covers(i.slice(1), path))
 }
 /** One hash of everything a check reads: the same hash means the same result. */
@@ -78,12 +85,14 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
   process.exit(130)
 })
 
-/** Runs the install only when its lockfile, or Node, changed since the last one that worked. */
+const PACKAGES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
+/** Runs the install only when the package files, their settings or Node changed since the last one that worked. */
 async function install(check, cwd, io) {
   if (!check.install) return 0
   const stamp = join(cwd, "node_modules/.remy-install")
-  const want = sha256([process.version, check.install.run, ...check.install.lock.map((f) => readFileSync(join(cwd, f), "utf8"))].join("\0"))
-  if (existsSync(stamp) && readFileSync(stamp, "utf8") === want) return 0
+  const settings = foldersOf(check.cwd).flatMap((folder) => PACKAGES.map((f) => folder + f)).filter((f) => existsSync(join(ROOT, f)))
+  const want = sha256([process.version, check.install.run, ...settings.map((f) => f + "\0" + readFileSync(join(ROOT, f), "utf8"))].join("\0"))
+  if (!process.argv.includes("--force") && existsSync(stamp) && readFileSync(stamp, "utf8") === want) return 0
   const code = await shell(check.install.run, io)
   if (code === 0) writeFileSync(stamp, want)
   return code
@@ -157,7 +166,7 @@ async function local(args) {
   for (const id of wanted) {
     const why = missing(checks[id])
     if (why) { elsewhere.push(id); console.log(`–  ${id}: not run here, it needs ${why}. CI runs it.`) }
-    else if (!flag("--force") && !checks[id].base && existsSync(passed(id))) console.log(`✓  ${id}: already passed with these files`)
+    else if (!flag("--force") && !checks[id].base && !quarantined(id).length && existsSync(passed(id))) console.log(`✓  ${id}: already passed with these files`)
     else todo.push(id)
   }
   if (!wanted.length) console.log(`Nothing changed since ${against} that any check reads.`)
@@ -177,6 +186,7 @@ async function local(args) {
     await before
     await take(cores)
     const unlock = check.exclusive ? await machineLock(id, (m) => console.log(`…  ${id}: ${m}`)) : undefined
+    rmSync(passed(id), { force: true })
     const log = join(state, "logs", id + ".log"), out = createWriteStream(log), at = Date.now()
     try {
       const bad = await runSteps(id, { base, out })
@@ -200,15 +210,39 @@ async function local(args) {
 
 const recordName = (id, hash) => `passed-${id}-${hash}`
 
-/** The run in this repository that already passed this check on exactly these files, if GitHub can tell us. */
-async function provenBy(id, hash) {
-  try {
-    const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env
-    const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${recordName(id, hash)}&per_page=10`,
-      { headers: { authorization: `Bearer ${GITHUB_TOKEN}` }, signal: AbortSignal.timeout(5000) })
+/**
+ * Whether a run is proof that a check passed on the files behind `record`. An artifact's name isn't: any job in the
+ * repository can upload one, and so can a package that a job installs. A job's name, its result and its steps' names come
+ * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count.
+ */
+export function proves(run, jobs, id, record) {
+  if (run.path !== ".github/workflows/ci.yml" || !run.repository?.id || run.head_repository?.id !== run.repository.id) return false
+  if ([run.actor, run.triggering_actor].some((who) => who?.type !== "User") || run.head_branch?.startsWith("dependabot/")) return false
+  return jobs.some((job) => job.name === id && job.conclusion === "success" && job.steps?.some((step) => step.name === `Record ${record}` && step.conclusion === "success"))
+}
+
+const asked = new Map()
+/** GitHub's answer about this repository, asked once however many checks need it. */
+function github(path) {
+  const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN } = process.env
+  if (!asked.has(path)) asked.set(path, fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/${path}`,
+    { headers: { authorization: `Bearer ${GITHUB_TOKEN}` }, signal: AbortSignal.timeout(5000) }).then((response) => {
     if (!response.ok) throw new Error(`GitHub answered ${response.status}`)
-    const { artifacts } = await response.json()
-    return artifacts.find((a) => !a.expired && a.workflow_run && a.workflow_run.head_repository_id === a.workflow_run.repository_id)?.workflow_run.id
+    return response.json()
+  }))
+  return asked.get(path)
+}
+
+/** The run that already passed this check on exactly these files, if GitHub can tell us. */
+async function provenBy(id, hash) {
+  const record = recordName(id, hash)
+  try {
+    const { artifacts } = await github(`artifacts?name=${record}&per_page=10`)
+    for (const artifact of artifacts.filter((a) => !a.expired && a.workflow_run).slice(0, 3)) {
+      const run = artifact.workflow_run.id
+      const [details, { jobs }] = await Promise.all([github(`runs/${run}`), github(`runs/${run}/jobs?per_page=100`)])
+      if (proves(details, jobs, id, record)) return run
+    }
   } catch (error) {
     console.log(`Could not look up earlier results for ${id}, so it runs: ${error.message}`)
   }
@@ -228,7 +262,8 @@ async function ciPlan({ event, full, draft, branch }) {
   // GitHub checks out a merge of the pull request into its base, so the first parent is that base.
   const compared = event === "pull_request" || event === "merge_group"
   const base = compared ? git(["rev-parse", "HEAD^1"]).trim() : undefined
-  const touched = compared ? affected(filesOf(base), files) : Object.keys(checks)
+  // A queued group can hold changes before its last one, so it runs everything not already proven.
+  const touched = event === "pull_request" ? affected(filesOf(base), files) : Object.keys(checks)
   const include = [], here = [], rows = []
   await Promise.all(Object.entries(checks).map(async ([id, check]) => {
     const hash = inputHash(check, files)
@@ -237,13 +272,14 @@ async function ciPlan({ event, full, draft, branch }) {
     else if (!touched.includes(id)) verdict = "not affected"
     else if (later(check, { event, draft, branch })) verdict = later(check, { event, draft, branch })
     else {
-      const run = full || check.base ? undefined : await provenBy(id, hash)
+      const once = check.base || check.inPlan || quarantined(id).length > 0
+      const run = full || once ? undefined : await provenBy(id, hash)
       if (run) verdict = `already passed on these files in [run ${run}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run})`
       else {
         verdict = "**runs**"
         if (check.inPlan) here.push(id)
         else include.push({ id, runner: RUNNERS[check.os ?? "linux"], node: check.node ?? "", python: check.python ?? false, cache: check.buildCache ? join(check.cwd, ".build") : "",
-          history: check.base ? 0 : 1, base: check.base ? base : "", record: check.base ? "" : recordName(id, hash) })
+          history: check.base ? 0 : 1, base: check.base ? base : "", record: once ? "" : recordName(id, hash) })
       }
     }
     rows.push(`| ${id} | ${verdict} |`)

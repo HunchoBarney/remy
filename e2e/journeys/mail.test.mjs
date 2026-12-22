@@ -1,0 +1,83 @@
+import assert from "node:assert/strict"
+import { after, before, test } from "node:test"
+import { person } from "../lib/person.mjs"
+import { startRig } from "../rig.mjs"
+
+let rig, me
+before(async () => {
+  rig = await startRig({ connected: ["gmail", "googlecalendar", "slack", "linear", "github"] })
+  me = await person(rig)
+  me.page.setDefaultTimeout(8_000)
+  await me.go("Inbox")
+  await me.sees("Contract redlines, need your OK", 20_000)
+})
+after(async () => { await me?.close(); await rig?.stop() })
+const settle = (ms) => new Promise((done) => setTimeout(done, ms))
+
+test("opening an email shows all of it", async () => {
+  await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
+  await me.sees(/a 60 day exit/)
+  await me.page.keyboard.press("Escape")
+})
+
+test("an email that asks for an answer can be answered where it is read", async () => {
+  await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
+  try {
+    const card = me.page.getByRole("dialog")
+    await card.getByRole("textbox").first().fill("Both changes are fine, please send it.", { timeout: 4_000 })
+    await card.getByRole("button", { name: /^Send/ }).first().click()
+    await settle(2_000)
+    assert.deepEqual(rig.services.outbox.map(({ to }) => to), ["dana@acme.co"])
+  } finally { await me.page.keyboard.press("Escape") }
+})
+
+test("people in Slack are shown by name, never by id", async () => {
+  assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
+})
+
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+})
+
+test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
+  await me.page.getByRole("button", { name: /^Search/ }).first().click()
+  try {
+    await me.page.getByPlaceholder("Search or ask Remy…").fill("seattle")
+    await me.page.getByRole("dialog").getByText(/Your trip to Seattle/).first().waitFor({ timeout: 5_000 })
+  } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
+})
+
+test("an email answered through Chat leaves the Inbox", async () => {
+  const row = me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first()
+  await row.waitFor()
+  await me.go("Chat")
+  await me.ask("Reply to Jordan saying We are in, book it")
+  await me.ask("yes")
+  assert.match(rig.services.outbox.at(-1)?.to ?? "", /jordan\.lee@gmail\.com/)
+  await me.go("Inbox")
+  await me.sees("Waiting on you")
+  await row.waitFor({ state: "detached", timeout: 15_000 })
+})
+
+test("Activity says what Remy did without internal ids", { todo: "A sent reply is listed with its raw thread id" }, async () => {
+  await me.go("Activity")
+  await me.sees(/We are in, book it/)
+  assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)
+})
+
+test("a new email shows up within a minute", async () => {
+  await me.go("Inbox")
+  rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Can you join the board call at 4 tomorrow?", body: "Sam, can you join? I need a yes or no today.\n\nPriya" })
+  await me.sees(/board call at 4/, 60_000)
+})
+
+test("a new email is there after quitting and opening Remy again", async () => {
+  await rig.restart()
+  await me.reopen()
+  await me.go("Inbox")
+  await me.sees(/board call at 4/, 15_000)
+})
+
+test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

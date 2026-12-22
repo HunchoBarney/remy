@@ -1,5 +1,5 @@
 import { Refusal } from "../calendar.ts";
-import type { CoreChange, CoreErrorCode, CoreEvent, CoreKind, CoreObjects, EventBody } from "../core-contract.ts";
+import type { CoreChange, CoreErrorCode, CoreEvent, CoreKind, CoreObjects, EventBody, RunnerCommand } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 
 /** A refused change, in the sentence the person reads; `current` is the newer copy a conflict lost to. */
@@ -22,6 +22,16 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_bodies (id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID",
   "CREATE TABLE core_blocks (blocker TEXT NOT NULL, issue TEXT NOT NULL, PRIMARY KEY (blocker, issue)) WITHOUT ROWID",
   "CREATE TABLE core_keys (key TEXT PRIMARY KEY, at INTEGER NOT NULL, op TEXT NOT NULL, answer TEXT NOT NULL) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_commands (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, runner TEXT NOT NULL, run TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL)",
+  "CREATE INDEX core_commands_run ON core_commands (run)",
+  "CREATE TABLE core_reports (run TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_agent_runs (run TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID",
+  "CREATE TABLE core_agent_items (run TEXT NOT NULL, n INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY (run, n)) WITHOUT ROWID",
+  "CREATE TABLE core_agent_calls (run TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run, id))",
+], [
+  "CREATE INDEX core_objects_source ON core_objects (json_extract(data, '$.source.id'), json_extract(data, '$.source.app')) WHERE json_extract(data, '$.source.id') IS NOT NULL",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,9 +42,10 @@ export const MAX_PAGE = 200;
 
 export interface Filter {
   state?: readonly string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string;
-  ready?: boolean; archived?: boolean; text?: string; cursor?: string; limit?: number;
+  ready?: boolean; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
 }
-export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[] }
+/** `ordered`: a device has a new command to hear. */
+export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
 type New<K extends CoreKind> = Omit<CoreObjects[K], "revision" | "created_at" | "updated_at">;
 
 /** The columns a row is found by, taken from its object. */
@@ -51,9 +62,10 @@ function columns(kind: CoreKind, object: any): (string | number | null)[] {
  */
 export class CoreStore {
   revision: number;
-  private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[] };
+  private added = 0;
+  private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean };
 
-  constructor(private readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
+  constructor(readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
     transaction(() => {
       sql.exec("CREATE TABLE IF NOT EXISTS core_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
       const from = this.meta("schema") ?? 0;
@@ -77,11 +89,11 @@ export class CoreStore {
   /** Runs `work` as one change. If it throws, nothing it wrote is kept. */
   change<T>(work: () => T): Changed & { value: T } {
     if (this.batch) throw new Error("A core change can't start inside another.");
-    const batch = this.batch = { revision: this.revision + 1, now: this.clock(), touched: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
+    const batch = this.batch = { revision: this.revision + 1, now: this.clock(), touched: new Map<string, CoreChange>(), events: [] as CoreEvent[], ordered: false };
     try {
       const value = this.transaction(work);
       if (batch.touched.size) this.revision = batch.revision;
-      return { value, revision: this.revision, changes: [...batch.touched.values()], events: batch.events };
+      return { value, revision: this.revision, changes: [...batch.touched.values()], events: batch.events, ordered: batch.ordered };
     } finally {
       this.batch = undefined;
     }
@@ -103,8 +115,21 @@ export class CoreStore {
     return found;
   }
 
+  /** The issue imported from `app`'s `source`, unless it was deleted here. */
+  importedFrom(app: string, source: string): CoreObjects["issue"] | undefined {
+    const [row] = this.sql.exec("SELECT data FROM core_objects WHERE json_extract(data, '$.source.id') = ? AND json_extract(data, '$.source.app') = ? AND kind = 'issue'", source, app).toArray();
+    return row && JSON.parse(String(row.data));
+  }
+
+  /** Gives an imported object the times it has where it came from. */
+  dated<K extends CoreKind>(kind: K, object: CoreObjects[K], times: Partial<Pick<CoreObjects[K], "created_at" | "updated_at">>): CoreObjects[K] {
+    return this.write(kind, { ...object, ...times });
+  }
+
+  /** No two get the same `created_at`, so what was asked for first is always first in line. */
   add<K extends CoreKind>(kind: K, object: New<K>): CoreObjects[K] {
-    return this.write(kind, { ...object, revision: 0, created_at: this.now, updated_at: this.now } as CoreObjects[K]);
+    this.added = Math.max(this.now, this.added + 1);
+    return this.write(kind, { ...object, revision: 0, created_at: this.added, updated_at: this.added } as CoreObjects[K]);
   }
 
   /** Saves `object` changed by `set`; a field set to undefined is cleared. */
@@ -143,6 +168,10 @@ export class CoreStore {
       if (value === undefined) continue;
       where.push(value === "" ? `${key} IS NULL` : `${key} = ?`);
       if (value !== "") bound.push(value);
+    }
+    if (filter.about !== undefined) {
+      where.push("json_extract(data, '$.about.id') = ?");
+      bound.push(filter.about);
     }
     if (filter.ready) where.push("json_extract(data, '$.ready') = 1");
     if (filter.archived !== undefined) where.push(`json_extract(data, '$.archived') IS ${filter.archived ? "NOT " : ""}NULL`);
@@ -184,8 +213,8 @@ export class CoreStore {
     return Number(this.sql.exec("SELECT max(seq) AS top FROM core_events WHERE log = ?", log).toArray()[0]?.top ?? 0);
   }
 
-  append(log: string, body: EventBody, run?: string): CoreEvent {
-    const { now, events } = this.open;
+  append(log: string, body: EventBody, run?: string, now = this.now): CoreEvent {
+    const { events } = this.open;
     const event: CoreEvent = { log, seq: this.head(log) + 1, at: now, ...(run ? { run } : {}), body };
     this.sql.exec("INSERT INTO core_events (log, seq, at, run, body) VALUES (?, ?, ?, ?, ?)", log, event.seq, now, run ?? null, JSON.stringify(body));
     events.push(event);
@@ -235,6 +264,16 @@ export class CoreStore {
     return next;
   }
 
+  /** When `agent`'s schedule last came due and was dealt with. */
+  fired(agent: string, since: number): number {
+    return this.meta(`fired:${agent}`) ?? since;
+  }
+
+  setFired(agent: string, at: number): void {
+    void this.open;
+    this.setMeta(`fired:${agent}`, at);
+  }
+
   /** The answer a press already got. */
   answered(key: string): { op: string; answer: any } | undefined {
     const [row] = this.sql.exec("SELECT op, answer FROM core_keys WHERE key = ?", key).toArray();
@@ -244,6 +283,44 @@ export class CoreStore {
   keep(key: string, op: string, answer: unknown): void {
     void this.open;
     this.sql.exec("INSERT INTO core_keys (key, at, op, answer) VALUES (?, ?, ?, ?)", key, this.now, op, JSON.stringify(answer));
+  }
+
+  /** Keeps a command for `runner` until it accepts it. */
+  order(runner: string, command: RunnerCommand): void {
+    this.open.ordered = true;
+    this.sql.exec("INSERT INTO core_commands (id, runner, run, op, data) VALUES (?, ?, ?, ?, ?)", command.command, runner, command.run, command.op, JSON.stringify(command));
+  }
+
+  /** The commands `runner` hasn't accepted, oldest first, after the `n`th. */
+  orders(runner: string, after = 0): { n: number; command: RunnerCommand }[] {
+    return this.sql.exec("SELECT n, data FROM core_commands WHERE runner = ? AND n > ? ORDER BY n", runner, after).toArray()
+      .map((row) => ({ n: Number(row.n), command: JSON.parse(String(row.data)) }));
+  }
+
+  ordersFor(run: string): RunnerCommand[] {
+    return this.sql.exec("SELECT data FROM core_commands WHERE run = ? ORDER BY n", run).toArray().map((row) => JSON.parse(String(row.data)));
+  }
+
+  /** Drops `runner`'s command and returns it, or undefined when it was already dropped. */
+  accepted(runner: string, command: string): RunnerCommand | undefined {
+    void this.open;
+    const [row] = this.sql.exec("DELETE FROM core_commands WHERE id = ? AND runner = ? RETURNING data", command, runner).toArray();
+    return row && JSON.parse(String(row.data));
+  }
+
+  dropOrders(run: string): void {
+    void this.open;
+    this.sql.exec("DELETE FROM core_commands WHERE run = ?", run);
+  }
+
+  /** The last report kept of `run`. */
+  reported(run: string): number {
+    return Number(this.sql.exec("SELECT seq FROM core_reports WHERE run = ?", run).toArray()[0]?.seq ?? 0);
+  }
+
+  setReported(run: string, seq: number): void {
+    void this.open;
+    this.sql.exec("INSERT INTO core_reports (run, seq) VALUES (?, ?) ON CONFLICT (run) DO UPDATE SET seq = excluded.seq", run, seq);
   }
 
   prune(): void {
