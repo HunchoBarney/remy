@@ -82,6 +82,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     private lazy var nextEvent = NextEventItem()
     private lazy var offerAlerts = OfferAlerts()
+    private lazy var needsAlerts = NeedsAlerts()
     private lazy var localSpeech = LocalSpeech()
     private lazy var place = MacPlace.shared
     private lazy var eyes = Eyes()
@@ -165,7 +166,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.fromBrainLink(object) { return }
-            if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) || self.needsAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
@@ -1030,6 +1031,14 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         offerAlerts.paused = { [weak self] in self.map { $0.paused || $0.held } ?? true }
         offerAlerts.conversing = { [weak self] in self.map { $0.voice.conversing || $0.localSpeech.speaking } ?? true }
         offerAlerts.speak = { [weak self] line in self?.localSpeech.say(line) }
+        NotificationRouter.shared.onOpenNeeds = { [weak self] target in
+            guard let self, !self.held else { return }
+            self.home.window.showNeeds(target)
+        }
+        needsAlerts.held = { [weak self] in self?.held ?? true }
+        needsAlerts.onScreen = { [weak self] thread in self?.home.window.isShowing(thread: thread) ?? false }
+        needsAlerts.quiet = { [weak self] in self.map { $0.offerAlerts.settings.quietNights && SpeechGate.night(Date()) } ?? true }
+        needsAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted) ?? false }
         Task { await offerAlerts.refreshPermission() }
     }
 
