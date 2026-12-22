@@ -506,7 +506,7 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
   const left = Boolean(searched?.account && !(among(calendarKeys(state), searched.account) && among(state.eventAccounts, searched.account)))
   useEffect(() => { if (left) close() }, [left])
-  const [ride, setRide] = useState<{ map?: boolean; moved?: Pin } | null>(null)
+  const [ride, setRide] = useState<{ to: string; map?: boolean; moved?: Pin } | null>(null)
   useEffect(() => { if (!open) setRide(null) }, [open])
   if (!e || left) return null
   const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
@@ -516,7 +516,8 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
   const pending = !searched && e !== hit && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
-  if (ride && dropOff) {
+  const to = JSON.stringify([e.calendar, e.place, dropOff])
+  if (ride?.to === to && dropOff) {
     const pin = ride.moved ?? dropOff
     return (
       <DetailCard
@@ -529,17 +530,17 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
         title="Uber"
         footer={
           <>
-            <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: uberTo(pin) }); close() }}>Open Uber <ArrowUpRight /></Button>
+            <Button size="sm" className="rounded-full px-3.5" onClick={() => { if (e.end <= clock()) return setRide(null); client.send({ type: "open", target: uberTo(pin) }); close() }}>Open Uber <ArrowUpRight /></Button>
             <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => setRide(null)}>Back</Button>
-            {ride.moved && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3" onClick={() => setRide({ map: true })}>Reset</Button>}
+            {ride.moved && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3" onClick={() => setRide({ to, map: true })}>Reset</Button>}
           </>
         }
       >
         <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1"><Fact label="Drop-off"><span aria-live="polite" className="wrap-anywhere">{ride.moved ? "Dropped pin" : e.place}</span></Fact></div>
-          {!ride.map && <Button size="sm" variant="ghost" className="mt-0.5 -mr-2 rounded-full px-3" onClick={() => setRide({ map: true })}><MapPinned /> Move</Button>}
+          <div className="min-w-0 flex-1"><Fact label="Drop-off"><span aria-live="polite" className="wrap-anywhere">{ride.moved ? <>Dropped pin<span className="sr-only">{` ${pin.lat.toFixed(5)}, ${pin.lon.toFixed(5)}`}</span></> : e.place}</span></Fact></div>
+          {!ride.map && <Button size="sm" variant="ghost" className="mt-0.5 -mr-2 rounded-full px-3" onClick={() => setRide({ to, map: true })}><MapPinned /> Move</Button>}
         </div>
-        {ride.map && <PinMap pin={pin} onMove={(moved) => setRide({ map: true, moved })} className="mt-2" />}
+        {ride.map && <PinMap pin={pin} onMove={(moved) => setRide({ to, map: true, moved })} className="mt-2" />}
       </DetailCard>
     )
   }
@@ -562,7 +563,7 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
           )}
           {e.link && !pending && <Button size="sm" className="rounded-full px-3.5" onClick={() => { client.send({ type: "open", target: href(e.link!) }); close() }}><Video /> Join</Button>}
           {!virtual && e.place && <Button size="sm" variant={e.link ? "ghost" : "default"} className="rounded-full px-3.5" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(e.place!)}` })}><Car /> Directions</Button>}
-          {dropOff && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => setRide({})}><CarTaxiFront /> Uber</Button>}
+          {dropOff && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => setRide({ to })}><CarTaxiFront /> Uber</Button>}
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => { close(); go("calendar") }}>Open in Calendar</Button>
         </>
       }

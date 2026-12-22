@@ -172,7 +172,7 @@ const MapCredit = () => <a href="https://www.openstreetmap.org/copyright" target
 /** A street map that slides under its pin, by dragging or with the arrow keys, to choose a point. At most 512 px wide. */
 export function PinMap({ pin, onMove, className }: { pin: Pin; onMove: (pin: Pin) => void; className?: string }) {
   const [z, setZ] = useState(Z)
-  const held = useRef<{ x: number; y: number; from: { x: number; y: number } } | null>(null)
+  const held = useRef<{ x: number; y: number; from: { x: number; y: number }; moved?: boolean } | null>(null)
   const at = tileOf(pin.lat, pin.lon, z)
   const n = 2 ** z
   const tx = Math.floor(at.x), ty = Math.floor(at.y)
@@ -185,9 +185,9 @@ export function PinMap({ pin, onMove, className }: { pin: Pin; onMove: (pin: Pin
         tabIndex={0}
         className="absolute inset-0 cursor-grab touch-none rounded-card outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
         onPointerDown={(e) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); held.current = { x: e.clientX, y: e.clientY, from: at } } }}
-        onPointerMove={(e) => { const h = held.current; if (h && (e.clientX !== h.x || e.clientY !== h.y)) slide(h.from, h.x - e.clientX, h.y - e.clientY) }}
+        onPointerMove={(e) => { const h = held.current; if (h && (h.moved ||= e.clientX !== h.x || e.clientY !== h.y)) slide(h.from, h.x - e.clientX, h.y - e.clientY) }}
         onPointerUp={() => { held.current = null }}
-        onPointerCancel={() => { held.current = null }}
+        onLostPointerCapture={() => { held.current = null }}
         onKeyDown={(e) => {
           const step = e.shiftKey ? 64 : 8
           const by = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key]

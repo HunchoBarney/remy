@@ -29,6 +29,12 @@ struct HomeLinkTests {
         #expect(HomeEventKit.pin(of: place("Coit Tower", nil), in: "Coit Tower") == nil)
         #expect(HomeEventKit.pin(of: place("Coit Tower", 0, 0), in: "Coit Tower") == nil)
         #expect(HomeEventKit.pin(of: nil, in: "Coit Tower") == nil)
+
+        let event = EKEvent(eventStore: EKEventStore())
+        event.structuredLocation = place("Coit Tower", 37.802374)
+        #expect(HomeEventKit.pin(of: event.structuredLocation, in: event.location ?? "") != nil)
+        event.location = "Coit Tower Cafe"
+        #expect(HomeEventKit.pin(of: event.structuredLocation, in: event.location ?? "") == nil)
     }
 
     private func home() -> HomeLink {

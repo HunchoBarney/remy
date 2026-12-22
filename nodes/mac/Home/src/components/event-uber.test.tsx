@@ -2,7 +2,7 @@
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
-import { afterEach, expect, it } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
 import { clock } from "@/lib/clock"
@@ -30,9 +30,12 @@ function show(event: CalEvent, uber = true) {
   clean = () => { act(() => root.unmount()); el.remove(); client.dispose() }
   act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} uber={uber} /></RemyProvider></MotionConfig>))
   act(() => push({ type: "connection", state: "online" }))
-  const read = sent.filter((m) => m.type === "calendar.get").at(-1)
-  const range = read?.type === "calendar.get" ? read : { id: undefined, from: clock() - HOUR, to: clock() + 24 * HOUR }
-  act(() => push({ type: "calendar", id: range.id, from: range.from, to: range.to, calendars: [{ id: "mac:home", name: "Home", source: "mac", color: "#507EEC", writable: true, shown: true }], events: [event] }))
+  const sync = (event: CalEvent) => {
+    act(() => client.refreshCalendar())
+    const { id, from, to } = sent.flatMap((m) => m.type === "calendar.get" ? [m] : []).at(-1)!
+    act(() => push({ type: "calendar", id, from, to, calendars: [{ id: "mac:home", name: "Home", source: "mac", color: "#507EEC", writable: true, shown: true }], events: [event] }))
+  }
+  sync(event)
   act(() => openDetail({ kind: "event", id: event.id }))
   const card = () => document.querySelector<HTMLElement>("[role=dialog]")!
   const button = (name: string) => [...card().querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
@@ -40,7 +43,7 @@ function show(event: CalEvent, uber = true) {
   const map = () => card().querySelector<HTMLElement>("[aria-label='Drop-off map']")
   const opened = () => sent.flatMap((m) => m.type === "open" ? [m.target] : [])
   const dropOff = () => { const url = new URL(opened().at(-1)!); return { at: url.origin + url.pathname, keys: [...url.searchParams.keys()], drop: JSON.parse(url.searchParams.get("drop[0]")!) } }
-  return { card, button, press, map, opened, dropOff }
+  return { card, button, press, map, opened, dropOff, sync }
 }
 
 it("opens Uber at the event's place only once he presses Open Uber", () => {
@@ -77,11 +80,54 @@ it("sends the point he moved the pin to, without the old place's name, and Reset
 })
 
 it("goes back to the event without opening anything", () => {
-  const { card, press, opened } = show(tower)
+  const { button, press, opened } = show(tower)
   press("Uber")
+  expect(button("Directions")).toBeUndefined()
   press("Back")
-  expect(card().textContent).toContain("Sunset with Ada")
+  expect(button("Open Uber")).toBeUndefined()
+  expect(button("Directions")).toBeDefined()
   expect(opened()).toEqual([])
+})
+
+it.each([["before", false], ["after", true]])("goes back to the event when its place changes %s he moves the pin", (_, moves) => {
+  const { card, button, press, map, sync, dropOff } = show(tower)
+  press("Uber")
+  press("Move")
+  if (moves) act(() => { map()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })) })
+  sync({ ...tower, place: "Ferry Building", pin: { lat: 37.795551, lon: -122.393539 } })
+  expect(button("Open Uber")).toBeUndefined()
+  expect(map()).toBeNull()
+  press("Uber")
+  expect(card().textContent).toContain("Ferry Building")
+  expect(map()).toBeNull()
+  press("Open Uber")
+  expect(dropOff().drop).toEqual({ latitude: 37.795551, longitude: -122.393539 })
+})
+
+it("goes back to the event instead of opening Uber once the event is over", () => {
+  const { button, press, opened } = show(tower)
+  press("Uber")
+  const now = vi.spyOn(Date, "now").mockReturnValue(tower.end + 1)
+  try { press("Open Uber") } finally { now.mockRestore() }
+  expect(opened()).toEqual([])
+  expect(button("Open Uber")).toBeUndefined()
+  expect(button("Directions")).toBeDefined()
+})
+
+it("follows a drag back to where it started", () => {
+  const { press, map, dropOff } = show(tower)
+  press("Uber")
+  press("Move")
+  map()!.setPointerCapture = () => {}
+  const point = (type: string, clientX: number) => act(() => { map()!.dispatchEvent(new PointerEvent(type, { clientX, clientY: 100, button: 0, bubbles: true })) })
+  point("pointerdown", 100)
+  point("pointermove", 180)
+  point("pointermove", 100)
+  point("lostpointercapture", 100)
+  point("pointermove", 180)
+  press("Open Uber")
+  expect(dropOff().drop.latitude).toBeCloseTo(37.802374, 5)
+  expect(dropOff().drop.longitude).toBeCloseTo(-122.405818, 5)
 })
 
 it.each<[string, Partial<CalEvent>, boolean?]>([
