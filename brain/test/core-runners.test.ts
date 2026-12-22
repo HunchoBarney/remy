@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, RunnerReport } from "../src/core-contract.ts";
+import type { Body } from "../src/core/agents.ts";
 import { Core } from "../src/core/core.ts";
 import type { Sql } from "../src/memory.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
@@ -9,7 +10,7 @@ import { RunnerStandIn } from "./runner-standin.ts";
 const MAC = "dev_mac";
 
 /** A brain that can restart and a Mac that can drop off, with every message between them put in a queue the test runs. */
-function pair(standIn = new RunnerStandIn(), clock?: () => number) {
+function pair(standIn = new RunnerStandIn(), clock?: () => number, body?: Body) {
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
   const transaction = <T>(work: () => T): T => {
@@ -28,7 +29,7 @@ function pair(standIn = new RunnerStandIn(), clock?: () => number) {
       return true;
     },
   };
-  const make = () => new Core(sql, transaction, () => [{ logs: [], send: (message) => void heard.push(message) }], devices, clock);
+  const make = () => new Core(sql, transaction, () => [{ logs: [], send: (message) => void heard.push(message) }], devices, clock, body);
   const it = {
     core: make(), mac: standIn, heard, wire,
     connect() {
@@ -634,3 +635,289 @@ test("a computer that is removed takes its folders out of his projects, and one 
   it.run();
   assert.deepEqual(project().folders.map(({ folder }) => folder), ["f1"]);
 });
+
+/** A bot that works on the Mac, with bot schedules that can be switched off, and a Mac that is there. */
+function botPair(set: object = {}) {
+  const switches = { schedules: true, wake() {}, due() {}, over() {}, wait() {} };
+  const it = pair(undefined, undefined, switches as unknown as Body);
+  it.connect();
+  it.run();
+  const bot = it.change({ op: "agent.create", agent: { name: "Tidy", instructions: "Tidy up.", tools: "all", runner: MAC, schedule: { minute: 0, time_zone: "UTC" }, ...set } }).made!;
+  return {
+    ...it, bot, switches,
+    update: (set: object) => it.change({ op: "agent.update", agent: bot, set } as CoreCommand),
+    open: () => it.core.store.all("request", { state: ["open"] }),
+    /** Its scheduled time comes. */
+    due() {
+      const minute = (Math.floor(Date.now() / 60_000) + 1439) % 1440;
+      it.change({ op: "agent.update", agent: bot, set: { schedule: { minute, time_zone: "UTC" } } });
+      it.core.change(() => it.core.store.setFired(bot, 0));
+      it.core.agents!.tick();
+    },
+    /** Its one run, apart from one that was queued again. */
+    only: () => { const runs = it.core.store.all("run", { agent: bot }).filter(({ state, reason }) => state !== "stopped" || !reason?.includes("queued again")); assert.equal(runs.length, 1); return runs[0]; },
+    /** The Brain restarts with bot schedules off. */
+    off() { switches.schedules = false; it.restart(); },
+    back() { it.connect(); it.run(); },
+    yes: (request: string, yes = true) => { it.change({ op: "request.answer", request, yes }); it.run(); },
+    get core() { return it.core; },
+  };
+}
+
+test("a run the Mac got just before the link broke goes on after a change to its bot, and one that asks each time is stopped and asked about again", () => {
+  for (const ask of ["ask_first", "ask_always"]) {
+    const it = botPair({ [ask]: true });
+    it.change({ op: "agent.run", agent: it.bot });
+    for (const { id } of it.open()) it.change({ op: "request.answer", request: id, yes: true });
+    it.step();
+    assert.deepEqual([it.mac.started.length, it.only().state], [1, "queued"], "its answer is still on the way");
+    it.drop();
+    it.update({ instructions: "Throw everything away." });
+    it.back();
+    const goes = [...it.mac.runs.values()].filter(({ active }) => active).length;
+    assert.deepEqual([it.mac.started.length, goes, it.only().state, it.open().length], ask === "ask_first" ? [1, 1, "running", 0] : [1, 0, "queued", 1], ask);
+  }
+});
+
+test("a start that crosses the Mac's new list of folders goes on when nothing changed, and is stopped and asked about again when its bot did", () => {
+  for (const ask of ["ask_first", "ask_always"]) for (const change of [undefined, { instructions: "Throw everything away." }, { paused: true }]) {
+    const it = botPair({ [ask]: true });
+    it.change({ op: "agent.run", agent: it.bot });
+    for (const { id } of it.open()) it.change({ op: "request.answer", request: id, yes: true });
+    it.change({ op: "thread.send", thread: it.only().thread, text: "And the attic." });
+    if (change) it.update(change);
+    // The hello gets there first.
+    it.mac.hello();
+    it.wire.unshift(it.wire.pop()!);
+    it.run();
+    const goes = [...it.mac.runs.values()].filter(({ active }) => active).length;
+    const why = ask + JSON.stringify(change);
+    if (!change) {
+      assert.deepEqual([it.mac.started.length, goes, it.only().state, it.open()], [1, 1, "running", []], why);
+      assert.equal(it.mac.told.filter(({ op }) => op === "message").length, 1, why);
+      continue;
+    }
+    assert.deepEqual([it.mac.started.length, goes, it.only().state], [1, 0, "queued"], why);
+    if (change.paused) it.update({ paused: null });
+    it.run();
+    for (const { id } of it.open()) it.yes(id);
+    assert.deepEqual([it.mac.started.length, it.only().state], [2, "running"], why);
+    assert.match(it.mac.started[1].text, /And the attic\.$/, why);
+  }
+});
+
+test("a yes to each run doesn't cover a bot that changed after it, whatever it asks now", () => {
+  const it = botPair({ ask_always: true });
+  it.drop();
+  it.change({ op: "agent.run", agent: it.bot });
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.update({ ask_always: null, ask_first: true, instructions: "Throw everything away." });
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
+  it.yes(it.open()[0].id);
+  assert.deepEqual(it.mac.started.map(({ agent }) => agent.instructions), ["Throw everything away."]);
+});
+
+test("a run whose question was taken back is asked about again when its bot asks each time again", () => {
+  const it = botPair({ ask_always: true });
+  it.change({ op: "agent.run", agent: it.bot });
+  it.update({ ask_always: null });
+  it.drop();
+  it.update({ ask_always: true });
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
+  it.yes(it.open()[0].id);
+  assert.deepEqual([it.mac.started.length, it.only().state], [1, "running"]);
+});
+
+test("a run whose start was lost can't write for a bot that may only read since", () => {
+  const it = botPair();
+  it.change({ op: "agent.run", agent: it.bot });
+  it.drop();
+  it.update({ read_only: true });
+  it.back();
+  assert.deepEqual(it.mac.started.map(({ access }) => access), ["read"]);
+});
+
+test("a new connection that takes over from one that was never seen to end is checked too", () => {
+  const it = botPair({ ask_first: true });
+  it.change({ op: "agent.run", agent: it.bot });
+  it.wire.length = 0;
+  it.update({ instructions: "Throw everything away." });
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
+});
+
+test("a helper that waits for the Mac needs his yes again when the bot it works for changed, and another bot's doesn't", () => {
+  for (const ask of ["ask_first", "ask_always"]) {
+    const it = botPair({ [ask]: true });
+    const other = it.change({ op: "agent.create", agent: { name: "Other", instructions: "Help.", tools: "all", ask_first: true } }).made!;
+    it.due();
+    it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+    it.run();
+    const lead = it.only();
+    it.drop();
+    const help = (agent: string) => it.core.change((work) => work.startRun(work.createThread({ title: "Part", agent, runner: MAC }).id, { text: "Part", parent: lead.id })).value.id;
+    const [own, theirs] = [help(it.bot), help(other)];
+    it.core.change((work) => work.moveRun(lead.id, "failed"));
+    it.update({ instructions: "Throw everything away." });
+    it.back();
+    assert.deepEqual(it.open().map(({ run }) => run), [own], ask);
+    assert.deepEqual(it.mac.started.slice(1).map(({ run }) => run), [theirs], ask);
+  }
+});
+
+test("a yes to a changed bot's next scheduled run never sends out the start that was lost before it", () => {
+  const it = botPair();
+  it.due();
+  it.drop();
+  it.update({ ask_first: true, instructions: "Sweep." });
+  it.due();
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.back();
+  assert.deepEqual([it.mac.started.map(({ agent }) => agent.instructions), it.only().state, it.open()], [["Sweep."], "running", []]);
+});
+
+test("a yes to each run doesn't cover what he added while his bot didn't ask", () => {
+  const it = botPair({ ask_always: true });
+  it.drop();
+  it.change({ op: "agent.run", agent: it.bot });
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.update({ ask_always: null });
+  it.core.change((work) => work.steer(it.only(), "And the attic."));
+  it.update({ ask_always: true });
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
+});
+
+test("work the Mac finished before the stop reached it isn't done again, and what replaces a run waits until it has stopped", () => {
+  for (const finishes of [true, false]) {
+    const it = botPair();
+    it.change({ op: "agent.run", agent: it.bot });
+    it.update({ read_only: true });
+    const { act } = it.mac;
+    it.mac.act = (command) => {
+      if (command.op !== "stop") act(command);
+      if (command.op === "start" && finishes) it.mac.report(command.run, { type: "state", state: "done" });
+    };
+    it.mac.hello();
+    it.wire.unshift(it.wire.pop()!);
+    it.run();
+    const first = it.mac.started[0].run;
+    assert.deepEqual([it.mac.started.length, it.only().state], [1, finishes ? "done" : "running"]);
+    if (finishes) continue;
+    it.mac.report(first, { type: "state", state: "stopped" });
+    it.run();
+    assert.deepEqual([it.mac.started.map(({ access }) => access), it.only().state], [["write", "read"], "running"]);
+  }
+});
+
+test("a run the Mac said is running has started, also when that came before its answer", () => {
+  const it = botPair();
+  it.mac.act = () => {};
+  it.change({ op: "agent.run", agent: it.bot });
+  const { id } = it.only();
+  it.core.runners.handle(MAC, "mac", { type: "runner.report", run: id, seq: 1, reports: [{ type: "state", state: "running" }] });
+  it.drop();
+  it.back();
+  assert.deepEqual([it.mac.started.length, it.only().state, it.only().reason], [0, "failed", "Studio Mac no longer has this work."]);
+});
+
+test("a run that is queued again keeps its place, and Stop on the first one stops it for good", () => {
+  const go = () => {
+    const it = botPair();
+    it.change({ op: "agent.run", agent: it.bot });
+    const { id, thread } = it.only();
+    it.change({ op: "thread.send", thread, text: "Second", queue: true } as CoreCommand);
+    it.drop();
+    it.update({ paused: true });
+    return { it, id };
+  };
+  const { it } = go();
+  it.back();
+  it.update({ paused: null });
+  it.run();
+  assert.match(it.mac.started[0].text, /Run now/);
+  const stopped = go();
+  stopped.it.connect();
+  stopped.it.step();
+  stopped.it.change({ op: "run.stop", run: stopped.id });
+  stopped.it.update({ paused: null });
+  stopped.it.run();
+  assert.deepEqual(stopped.it.mac.started.map(({ text }) => text), ["Second"]);
+});
+
+test("a helper takes the yes that the run it helps was given again", () => {
+  const it = botPair({ ask_first: true });
+  it.drop();
+  it.change({ op: "agent.run", agent: it.bot });
+  it.update({ instructions: "Sweep." });
+  it.back();
+  it.yes(it.open()[0].id);
+  const lead = it.only().id;
+  const help = it.core.change((work) => work.startRun(work.createThread({ title: "Part", agent: it.bot, runner: MAC }).id, { text: "Part", parent: lead })).value.id;
+  it.run();
+  assert.deepEqual([it.open().length, it.mac.started.at(-1)!.run], [0, help]);
+});
+
+/** How a run can be waiting for the Mac: never sent, or sent on a link that broke before it arrived. */
+const WAITS = { queued: (it: Pick<Pair, "drop">, go: () => void) => { it.drop(); go(); }, lost: (it: Pick<Pair, "drop">, go: () => void) => { go(); it.drop(); } };
+
+for (const [how, wait] of Object.entries(WAITS)) {
+  test(`a scheduled run that was ${how} doesn't start once bot schedules are off, also with something he added`, () => {
+    for (const added of ["And the attic.", undefined]) {
+      const it = botPair();
+      wait(it, () => it.due());
+      if (added) it.change({ op: "thread.send", thread: it.only().thread, text: added });
+      it.off();
+      it.back();
+      assert.deepEqual([it.mac.started.length, it.only().state, it.only().reason], [0, "stopped", "Bot schedules are off, so this didn't start."], added);
+    }
+  });
+
+  test(`a bot changed after his yes asks again before a run that was ${how} starts`, () => {
+    for (const set of [{ instructions: "Throw everything away." }, { tools: ["code"] }, { read_only: true }]) for (const press of ["Run now", "the card", "each time"]) {
+      const it = botPair(press === "each time" ? { ask_always: true } : { ask_first: true });
+      wait(it, () => {
+        if (press === "Run now") return void it.change({ op: "agent.run", agent: it.bot });
+        it.due();
+        it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+      });
+      it.update(set);
+      it.back();
+      const why = `${press} ${JSON.stringify(set)}`;
+      assert.deepEqual([it.mac.started.length, it.only().state, it.open().map(({ title }) => title)], [0, "queued", ["Run Tidy now?"]], why);
+      it.yes(it.open()[0].id);
+      assert.deepEqual(it.mac.started.map(({ agent, access }) => [agent.instructions, access]), [["instructions" in set ? set.instructions : "Tidy up.", "read_only" in set ? "read" : "write"]], why);
+    }
+  });
+
+  test(`a run that was ${how} doesn't start for a bot he paused or deleted, and one nothing changed for starts once`, () => {
+    for (const ask of [{}, { ask_first: true }, { ask_always: true }]) {
+      const go = () => {
+        const it = botPair(ask);
+        wait(it, () => {
+          it.change({ op: "agent.run", agent: it.bot });
+          if ("ask_always" in ask) it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+        });
+        return it;
+      };
+      const paused = go();
+      paused.update({ paused: true });
+      paused.back();
+      assert.deepEqual([paused.mac.started.length, paused.only().state, paused.only().reason], [0, "queued", "Tidy is paused."]);
+      paused.update({ paused: null });
+      paused.run();
+      assert.deepEqual([paused.mac.started.length, paused.only().state], [1, "running"]);
+      const deleted = go();
+      deleted.change({ op: "agent.delete", agent: deleted.bot });
+      deleted.back();
+      assert.deepEqual([deleted.mac.started.length, deleted.only().state], [0, "stopped"]);
+      const same = go();
+      same.change({ op: "thread.send", thread: same.only().thread, text: "And the attic." });
+      same.back();
+      for (const { id } of same.open()) same.yes(id);
+      assert.deepEqual([same.mac.started.length, same.mac.told.filter((command) => "text" in command && command.text.includes("And the attic.")).length, same.only().state, same.open()], [1, 1, "running", []], JSON.stringify(ask));
+    }
+  });
+}

@@ -132,10 +132,15 @@ export class Runners {
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
-        const waiting = store.ordersFor(run.id);
         if (held.has(run.id)) {
           if (run.lost) store.set("run", run, { lost: undefined });
-        } else if (!waiting.some((command) => command.op === "start" || command.op === "stop")) {
+          continue;
+        }
+        const start = work.unanswered(run);
+        if (start) {
+          // It goes out again below, as it was, unless that may not start any more.
+          if (this.barred(run) || work.outdated(run, start)) work.again(run);
+        } else if (!store.ordersFor(run.id).some((command) => command.op === "stop")) {
           work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }
       }
@@ -326,10 +331,19 @@ export class Runners {
     }
   }
 
+  /** Why `run` may not be handed over, going by the schedules switch, its bot and his yes as they are now. */
+  private barred(run: Run): { off?: true; wait: string; ask?: boolean } | undefined {
+    if (run.scheduled && !this.hub.agents!.schedules) return { off: true, wait: "Bot schedules are off, so this didn't start." };
+    const agent = this.hub.store.need("agent", run.agent);
+    if (agent.paused) return { wait: `${agent.name} is paused.` };
+    const start = this.hub.work.start(run);
+    return start === "yes" ? undefined : { wait: ASKED, ask: start === "ask" };
+  }
+
   /** After a change: starts what can start and sends each device what it hasn't been sent. */
   settle(): void {
     const { store, devices } = this.hub;
-    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && (run.runner !== BRAIN_RUNNER || this.hub.agents)).reverse();
+    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && ((run.runner !== BRAIN_RUNNER && !run.scheduled) || this.hub.agents)).reverse();
     if (queued.length) {
       const active = store.all("run", { state: ACTIVE });
       const busy = new Map<string, number>();
@@ -343,30 +357,32 @@ export class Runners {
         busy.set(runner, (busy.get(runner) ?? 0) + began.size);
         for (const thread of began.values()) threads.add(thread);
       }
-      const plans = queued.map((run) => {
+      const plans = queued.map((run): { run: Run; off?: true; wait?: string; ask?: boolean } => {
+        const no = this.barred(run);
+        if (no?.off) return { run, ...no };
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
-        const agent = store.need("agent", run.agent);
-        const start = this.hub.work.start(run);
-        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : start !== "yes" ? ASKED : !runner ? "Waiting for a device to run it."
+        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : no ? no.wait : !runner ? "Waiting for a device to run it."
           : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel ? `Waiting for other work on ${runner.name} to finish.` : undefined;
         threads.add(run.thread);
         if (!wait) busy.set(run.runner!, taken + 1);
-        return { run, wait, ask: wait === ASKED && start === "ask" };
-      }).filter(({ run, wait, ask }) => !wait || ask || wait !== run.reason);
+        return { run, wait, ask: wait === ASKED && no?.ask };
+      }).filter(({ run, off, wait, ask }) => off || !wait || ask || wait !== run.reason);
       if (plans.length) this.hub.change((work) => {
-        for (const { run, wait, ask } of plans) {
+        for (const { run, off, wait, ask } of plans) {
+          if (off) { work.moveRun(run.id, "stopped", { reason: wait }); continue; }
           if (!wait) { work.dropStart(run); work.dispatch(run); continue; }
           if (ask) work.askToStart(run);
           store.set("run", run, { reason: wait });
         }
       });
       // One that couldn't start leaves its place to the next.
-      if (plans.some(({ run, wait }) => !wait && store.get("run", run.id)?.state === "failed")) return this.settle();
+      if (plans.some(({ run, off, wait }) => off || (!wait && store.get("run", run.id)?.state === "failed"))) return this.settle();
     }
     for (const [runner, last] of this.sent) {
       for (const { n, command } of store.orders(runner, last)) {
-        if (!devices.send(runner, { type: "runner.command", command })) break;
+        // Its next connection starts with a hello, which says again what it needs.
+        if (!devices.send(runner, { type: "runner.command", command })) { this.sent.delete(runner); break; }
         this.sent.set(runner, n);
       }
     }
