@@ -1371,6 +1371,7 @@ export class Home extends DurableObject<Env> {
   private readonly promptCache = new PromptCache(this.env);
   /** Each install's model calls, in line for the places jarvis-keys gives it. */
   private readonly lines = new Map<string, ModelLine>();
+  private spendingTold?: string;
   /** The screens showing now, by session id (src/screens.ts). */
   private readonly screenSessions = new Map<string, Session>();
   /** Screen messages are handled one at a time, so an offer is relayed before the candidates sent after it. */
@@ -2213,7 +2214,23 @@ export class Home extends DurableObject<Env> {
     const key = install ?? this.env.KEYS_TOKEN;
     const line = this.lines.get(key) ?? new ModelLine();
     this.lines.set(key, line);
-    return { line, rank };
+    return { line, rank, month: (percent: number) => this.ctx.waitUntil(this.spendingSeen(percent)) };
+  }
+
+  /** The owner's monthly cap is NOTICE_PERCENT used: tells his windows once a month, as soon as one is open, and again after he raises it. */
+  private async spendingSeen(percent: number, now = new Date()): Promise<void> {
+    const month = now.toISOString().slice(0, 7);
+    if (percent < NOTICE_PERCENT - 10 && this.spendingTold !== "") {
+      this.spendingTold = "";
+      await this.ctx.storage.delete("spendingTold");
+    }
+    const windows = this.ctx.getWebSockets().filter((ws) => this.reachable(ws));
+    if (percent < NOTICE_PERCENT || this.wiped || !windows.length || this.spendingTold === month) return;
+    this.spendingTold = month;
+    if (await this.ctx.storage.get("spendingTold") === month) return;
+    await this.ctx.storage.put("spendingTold", month);
+    const event = JSON.stringify({ type: "usage.notice", spending: { percent }, resets_at: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) });
+    for (const ws of windows) ws.send(event);
   }
 
   /**
@@ -3731,8 +3748,9 @@ export class Home extends DurableObject<Env> {
       client: async ({ run, scheduled }, waiting) => {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
+        const begun = { on: Boolean(run.parent || run.usage) };
         return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-          { ...this.inLine(install, scheduled ? RANK.later : RANK.asked), ms: AGENT_CALL_MS, waiting, family: "core" });
+          { ...this.inLine(install, scheduled ? RANK.later : RANK.asked), ms: AGENT_CALL_MS, waiting, family: "core", begun });
       },
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
@@ -7814,8 +7832,9 @@ export class Home extends DurableObject<Env> {
       }, Math.max(0, partial.at + PARTIAL_MS - Date.now()));
     };
     const tellWaiting = (on: boolean) => { if (!turn.abort.signal.aborted) link.status(on ? { state: "acting", device: "cloud", step: "Waiting for its turn" } : { state: "thinking" }); };
+    const begun = { on: false };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, ...(family === "agent" ? { words } : {}) });
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, begun, ...(family === "agent" ? { words } : {}) });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;

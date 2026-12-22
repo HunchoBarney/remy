@@ -2248,6 +2248,27 @@ describe("backend hardening (KAR-107)", () => {
     h.advance(86_400_000);
     expect(due()).toEqual([]);
   });
+
+  it("warns once a month near the owner's cap, once more at it, and never without one", async () => {
+    const h = harness();
+    const install = await h.register();
+    h.local.setTier({ installID: install.installID, tier: "developer" });
+    const due = (ownerMonthlyCents?: number) => h.local.dueAlerts({ now: h.now(), globalDailyCents: 100_000, warnFraction: 0.8, ownerMonthlyCents })
+      .map(({ kind, owner }) => [kind, owner]);
+    h.local.charge({ installID: install.installID, cents: 80, now: h.now() });
+    expect(due()).toEqual([]);
+    expect(due(100)).toEqual([["owner_warning", { cents: 80, monthlyCents: 100 }]]);
+    h.advance(86_400_000);
+    expect(due(100)).toEqual([]);
+    h.local.charge({ installID: install.installID, cents: 20, now: h.now() });
+    expect(due(100)).toEqual([["owner_cap", { cents: 100, monthlyCents: 100 }]]);
+    expect(due(100)).toEqual([]);
+    expect(due(200)).toEqual([]);
+    h.local.charge({ installID: install.installID, cents: 60, now: h.now() });
+    expect(due(200), "a raised cap warns again").toEqual([["owner_warning", { cents: 160, monthlyCents: 200 }]]);
+    h.setClock(Date.UTC(2026, 11, 2));
+    expect(due(100)).toEqual([]);
+  });
 });
 
 describe("Live session holds and concurrency (C-03)", () => {
@@ -2617,7 +2638,7 @@ describe("brain admin interface (KAR-213)", () => {
     expect(await jevCall(member.token)).toBe(200);
   });
 
-  it("caps the owner's month across his installs, voice and earlier spend included, only once it is set, and leaves members alone", async () => {
+  it("caps the month of the owner's home, removed devices and voice included, only once it is set, and leaves members alone", async () => {
     const vars = { GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "10000", MEMBER_MONTHLY_CENTS: "10000" };
     const h = harness(vars);
     const { admin } = adminOf(h);
@@ -2629,26 +2650,62 @@ describe("brain admin interface (KAR-213)", () => {
       const response = await h.request("/v1/jev", { token, body: jev });
       return response.status === 200 ? 200 : (await body(response)).error.code;
     };
+    const months = async () => (await body(await h.admin("/admin/usage", "GET"))).ownerMonths;
     for (let i = 0; i < 5; i++) expect(await jevCall(mac.token)).toBe(200);
     expect(await jevCall(member.token)).toBe(200);
-    const live = { installID: pc.installID, sessionID: "live_pc", weightedSeconds: 60, now: h.now() };
-    expect(await h.local.addLiveUsage({ ...live, cents: 100 })).toMatchObject({ capped: false });
-    expect((await body(await h.admin("/admin/usage", "GET"))).ownerMonths).toEqual([{ month: "2026-11", cents: 600 }]);
+    const report = (cents: number) => h.local.addLiveUsage({ installID: pc.installID, sessionID: "live_pc", weightedSeconds: 60, cents, now: h.now() });
+    expect(report(100)).toMatchObject({ capped: false });
+    expect(await months()).toEqual([{ month: "2026-11", cents: 600 }]);
 
     h.config.limits.owner.monthlyCents = 800;
-    expect(await h.local.addLiveUsage({ ...live, cents: 100, ownerMonthlyCents: 800 })).toMatchObject({ capped: false });
-    for (const { token } of [mac, pc]) expect(await jevCall(token)).toBe(200);
+    expect(await jevCall(pc.token)).toBe(200);
+    await admin.setTier(pc.token, "none");
+    expect(await months(), "a removed device's spending stays").toEqual([{ month: "2026-11", cents: 700 }]);
+    await admin.setTier(pc.token, "developer");
+    expect(await jevCall(mac.token)).toBe(200);
     for (const { token } of [mac, pc]) expect(await jevCall(token)).toBe("owner_monthly_limit");
-    expect(await h.local.addLiveUsage({ ...live, cents: 100, ownerMonthlyCents: 800 })).toMatchObject({ capped: true });
-    expect(await h.local.addLiveUsage({ ...live, cents: 100 })).toMatchObject({ capped: false });
+    expect((await h.request("/v1/live/sessions", { token: mac.token, body: live })).status).toBe(429);
+    expect(report(150), "a voice call that is on goes on").toMatchObject({ capped: false });
     expect(await jevCall(member.token)).toBe(200);
     const refused = await h.request("/v1/jev", { token: mac.token, body: jev });
     expect([refused.status, Number(refused.headers.get("retry-after"))]).toEqual([429, (Date.UTC(2026, 11, 1) - h.now()) / 1000]);
 
     h.setClock(Date.UTC(2026, 11, 1));
     expect(await jevCall(mac.token)).toBe(200);
-    expect((await body(await h.admin("/admin/usage", "GET"))).ownerMonths).toEqual([{ month: "2026-12", cents: 100 }, { month: "2026-11", cents: 800 }]);
+    expect(await months()).toEqual([{ month: "2026-12", cents: 100 }, { month: "2026-11", cents: 850 }]);
     expect(harness(vars).config.limits.owner).toEqual({ responsesPerMinute: 20, inFlight: 4 });
+  });
+
+  it("lets work the owner's home has started finish past his cap, says how much is used, and gives neither to anyone else", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100000", OWNER_MONTHLY_CENTS: "100", MEMBER_MONTHLY_CENTS: "0" });
+    const { admin } = adminOf(h);
+    const [owner, member] = [await h.register(), await h.register()];
+    await admin.setTier(owner.token, "developer");
+    await admin.setTier(member.token, "member");
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 0, output_tokens: 80_000 } }));
+    const ask = async (token: string, continues = false) => {
+      const reply = await h.request("/v1/responses", { token, body: terra, headers: continues ? { "x-remy-continues": "1" } : {} });
+      return [reply.status === 200 ? 200 : (await body(reply)).error.code, reply.headers.get("x-remy-month-percent")];
+    };
+    expect(await ask(owner.token)).toEqual([200, "0"]);
+    expect(await ask(owner.token), "started at 40%").toEqual([200, "40"]);
+    expect(await ask(owner.token)).toEqual([200, "80"]);
+    expect(await ask(owner.token)).toEqual(["owner_monthly_limit", null]);
+    expect(await ask(owner.token, true)).toEqual([200, "120"]);
+    expect(await ask(member.token, true)).toEqual(["monthly_limit", null]);
+  });
+
+  it("starts the owner's home at what his installs had spent before it had a total, once", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100" });
+    const { admin } = adminOf(h);
+    const [owner, member] = [await h.register(), await h.register()];
+    await admin.setTier(owner.token, "developer");
+    await admin.setTier(member.token, "member");
+    for (const { token } of [owner, member]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    h.local.addLiveUsage({ installID: owner.installID, sessionID: "live_a", weightedSeconds: 60, cents: 50, now: h.now() });
+    h.db.exec("DELETE FROM spend WHERE scope = 'pool:owner'; DELETE FROM settings WHERE key = 'owner_spend'");
+    const sql = { all: (query: string, ...params: any[]) => h.db.prepare(query).all(...params) as any[] };
+    for (let i = 0; i < 2; i++) expect(new Ledger(sql, h.config.metering).usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 150 }]);
   });
 
   it("answers a signed-in account with no tier 403 not_admitted on Responses, Jev and Live, not a limit", async () => {

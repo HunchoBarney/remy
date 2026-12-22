@@ -185,6 +185,10 @@ export function PlanEvents() {
   useEffect(() => {
     if (!planEvent) return
     if (planEvent.kind === "paused") return openDetail({ kind: "plan", id: "paused" })
+    if (planEvent.kind === "spending") {
+      const on = new Date(planEvent.resets_at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" })
+      return void toast(planEvent.percent < 100 ? `Remy has used ${planEvent.percent}% of your spending limit for this month` : "Remy has reached your spending limit for this month", { id: "spending-notice", position: "top-center", duration: Infinity, description: `At the limit it finishes what it has started, then waits until ${on}.`, action: { label: "OK", onClick: () => {} } })
+    }
     const of = usage?.plan === TRIAL.id ? "your trial" : "this month's plan"
     toast(`You've used ${usage ? planPercent(usage) : 80}% of ${of}`, { id: "plan-notice", duration: 8000, action: { label: "See plans", onClick: () => openDetail({ kind: "plan", id: "change" }) } })
   }, [planEvent?.at])

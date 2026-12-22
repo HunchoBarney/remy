@@ -43,13 +43,22 @@ test(`with limits of the owner's own, ${TASKS} tasks run more at once than every
   assert.ok(most > 4 && most <= 12, `${most} calls at once`)
 })
 
-test("at the owner's monthly limit, Chat says so and when it ends, and the model isn't asked", { timeout: 120_000 }, async () => {
-  await start({ OWNER_MONTHLY_CENTS: "0" })
+test("near the owner's monthly limit he is warned, an answer that has begun finishes past it, and the next question is told why not", { timeout: 120_000 }, async () => {
+  await start({ OWNER_MONTHLY_CENTS: "300" })
   const { respond } = rig.model
-  let asked = 0
-  rig.model.respond = (body) => { asked++; return respond(body) }
-  const answer = await me.ask("Plan tomorrow", { wait: 60_000 })
-  console.log(JSON.stringify({ said: answer.text.slice(0, 200), ms: answer.ms }))
-  assert.match(answer.text, /reached the spending limit you set for this month\. It resets on the 1st\./)
+  let asked = 0, first = 0
+  rig.model.respond = async (body) => {
+    const [status, reply] = await respond(body)
+    return [status, { ...reply, usage: { ...reply.usage, input_tokens: 0, output_tokens: asked++ ? 0 : first } }]
+  }
+  /** Costs `cents` in its first call. He waits on it, so it runs on Ultrafast, at three times the Standard price. */
+  const ask = (text, cents) => { asked = 0; first = cents * 1_000 / 3; return me.ask(text, { wait: 60_000 }) }
+  assert.match((await ask("What's on my calendar tomorrow?", 250)).text, /Lunch with Jordan/)
+  assert.ok(asked > 1, "the answer took one call")
+  await me.sees(/Remy has used 8\d% of your spending limit for this month/)
+  await me.shot("spending-limit-nearly-used")
+  assert.match((await ask("Plan tomorrow", 60)).text, /Lunch with Jordan/)
+  assert.ok(asked > 1, "the answer took one call")
+  assert.equal((await ask("What's on my calendar tomorrow?", 0)).text, "Remy has reached the spending limit you set for this month. It resets on the 1st.")
   assert.equal(asked, 0)
 })

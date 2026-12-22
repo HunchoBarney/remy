@@ -669,6 +669,13 @@ describe("RemyClient", () => {
     expect(client.state.usage?.percent).toBe(92)
   })
 
+  it("shows the owner's spending limit nearly used, which isn't a plan's", () => {
+    const { client, push } = harness()
+    push({ type: "usage.notice", spending: { percent: 81 }, resets_at: 7 })
+    expect(client.state.planEvent).toMatchObject({ kind: "spending", percent: 81, resets_at: 7 })
+    expect(client.state.usage).toBeNull()
+  })
+
   it("keeps the Live minutes that usage.get carries beside the usage", () => {
     const { client, push } = harness()
     const usage = { plan: "pro", month: "2026-11", budget: { cents: 1200, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 2, percent: 20 }

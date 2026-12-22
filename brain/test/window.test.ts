@@ -5,7 +5,7 @@ import { mock, test, type TestContext } from "node:test";
 import { REMY_MAC } from "../src/agent.ts";
 import { ComposioApps } from "../src/apps.ts";
 import type { OutlookGrantRequest } from "../src/outlook-grants.ts";
-import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
+import { holdCents, keysClient, limitReply, type ModelStats, replyCents } from "../src/keys.ts";
 import { ModelLine } from "../src/line.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
@@ -4505,6 +4505,45 @@ test("a call turned away gives its hold back while it waits, runs on what the bu
   stop.abort();
   await stopped;
   assert.deepEqual([held, dispatched, settled], [0, 3, 3]);
+});
+
+test("the later calls of work that has begun say so, and its clients share it", async () => {
+  const continued: (string | null)[] = [], months: number[] = [];
+  let status = 429;
+  const KEYS = { fetch: async (request: Request) => {
+    continued.push(request.headers.get("x-remy-continues"));
+    return status === 200 ? Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: { "x-remy-month-percent": "85" } })
+      : Response.json({ error: { code: "owner_monthly_limit", message: "no" } }, { status, headers: { "retry-after": "1000" } });
+  } };
+  const begun = { on: false };
+  const client = () => keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, undefined, undefined, { begun, month: (percent) => { months.push(percent); } });
+  const ask = () => client().responses.create({ model: "gpt-6.2-sol", input: "hi" });
+  const refused = await ask().catch((error) => error);
+  assert.equal(limitReply(refused), "Remy has reached the spending limit you set for this month. It resets on the 1st.");
+  status = 200;
+  await ask();
+  await ask();
+  assert.deepEqual([continued, months], [[null, null, "1"], [85, 85]], "a refused call begins nothing");
+});
+
+test("his windows hear once a month that his spending limit is nearly used, as soon as one is open", async () => {
+  const { instance, sent } = home() as any;
+  const told = () => sent.filter((message: any) => message.type === "usage.notice");
+  const seen = (percent: number, at: string) => instance.spendingSeen(percent, new Date(at));
+  await seen(79, "2026-12-20T10:00:00Z");
+  assert.equal(told().length, 0);
+  await Promise.all([seen(80, "2026-12-20T10:00:00Z"), seen(81, "2026-12-20T10:00:00Z")]);
+  instance.spendingTold = undefined;
+  await seen(90, "2026-12-21T10:00:00Z");
+  assert.deepEqual(told(), [{ type: "usage.notice", spending: { percent: 80 }, resets_at: Date.UTC(2027, 0, 1) }]);
+  await seen(75, "2026-12-21T10:00:00Z");
+  await seen(80, "2026-12-21T10:00:00Z");
+  assert.equal(told().length, 1, "it moves a little as calls start and end");
+  await seen(40, "2026-12-22T10:00:00Z");
+  await seen(80, "2026-12-23T10:00:00Z");
+  assert.equal(told().length, 2, "he raised it");
+  await seen(85, "2027-01-20T10:00:00Z");
+  assert.equal(told().length, 3);
 });
 
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {

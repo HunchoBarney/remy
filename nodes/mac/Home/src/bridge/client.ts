@@ -91,7 +91,7 @@ export interface RemyState {
   usage: PlanUsage | null
   billing: BillingStatus | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
-  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | null
+  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
@@ -1836,7 +1836,8 @@ export class RemyClient {
       }
       case "usage.notice":
       case "usage.paused": {
-        if (!message.usage || (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan))) return
+        if (!message.usage) return message.spending && this.set({ planEvent: { kind: "spending", percent: message.spending.percent, resets_at: message.resets_at, at: Date.now() } })
+        if (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan)) return
         const kind = message.type === "usage.paused" ? "paused" : "notice"
         const repeat = kind === "paused" && s.planEvent?.kind === "paused" && s.planEvent.resets_at === message.resets_at
         this.set({ usage: { ...message.usage, live: message.live ?? message.usage.live }, planEvent: repeat ? s.planEvent : { kind, resets_at: message.resets_at, at: Date.now() } })

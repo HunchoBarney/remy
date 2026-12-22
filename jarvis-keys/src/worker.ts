@@ -129,6 +129,14 @@ const ALERT_TEXT: Record<Alert["kind"], (alert: Alert) => [string, string]> = {
     "Remy service hit today's spend cap",
     `Today's (${a.day} UTC) spend is ${(a.globalCents / 100).toFixed(2)} USD against the ${(a.globalDailyCents / 100).toFixed(2)} USD cap, and paid calls that would pass it are refused until midnight UTC. Live calls hang up once spend reaches the cap.`,
   ],
+  owner_warning: (a) => [
+    `Remy used ${Math.floor((100 * a.owner!.cents) / a.owner!.monthlyCents)}% of your monthly limit`,
+    `This month Remy has spent ${(a.owner!.cents / 100).toFixed(2)} USD of the ${(a.owner!.monthlyCents / 100).toFixed(2)} USD you set (OWNER_MONTHLY_CENTS). At the limit it finishes what it has started and takes on nothing new until the 1st, UTC.`,
+  ],
+  owner_cap: (a) => [
+    "Remy reached your monthly limit",
+    `This month Remy has spent ${(a.owner!.cents / 100).toFixed(2)} USD of the ${(a.owner!.monthlyCents / 100).toFixed(2)} USD you set (OWNER_MONTHLY_CENTS). It finishes what it has started and takes on nothing new until the 1st, UTC, or until you raise the limit.`,
+  ],
   webhook_failures: (a) => [
     "Remy service: Stripe webhook failures",
     `The Stripe webhook answered with a 5xx ${a.webhookFailures} time(s) today (${a.day} UTC). Stripe retries, but check the Worker logs and the webhook's deliveries in the Stripe Dashboard.`,
@@ -157,6 +165,7 @@ async function deliverAlert(env: Env, subject: string, text: string): Promise<Al
 async function sendAlerts(env: Env, config: Config) {
   const alerts = await ledgerOf(env).dueAlerts({
     now: Date.now(), globalDailyCents: config.limits.globalDailyCents, warnFraction: config.metering.warnFraction,
+    ownerMonthlyCents: config.limits.owner.monthlyCents,
   });
   for (const alert of alerts) {
     const [subject, text] = ALERT_TEXT[alert.kind](alert);
@@ -203,8 +212,7 @@ function ledgerMeter(
     attach,
     report: (usage) => ledger.addLiveUsage({
       installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
-      anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps,
-      ownerMonthlyCents: config.limits.owner.monthlyCents, ...usage,
+      anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
     }),
     wakeAt,
     save: async (state) => {
