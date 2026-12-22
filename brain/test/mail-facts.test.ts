@@ -48,10 +48,12 @@ test("words that only look like a hotel, a doctor or an address are not kept eit
     { subject: "Booking confirmed", body: FILLER + "\nStay at Hotel Staff Found The Wallet.\nCheck-in: January 8, 2027\nCheck-out: January 10, 2027" },
     { subject: "Appointment confirmed", kind: "appointment", body: FILLER + "\nAppointment with Dr. Jones Left Town on January 8, 2027 at 11:30 AM\nLocation: 123 Baker Street, Bring Your Passport" },
     { subject: "Your rental is confirmed", body: FILLER + "\nPick-up: January 8, 2027 10:00 AM\nPick-up location: 151 Main Street, Bring Extra Cash\nReturn: January 9, 2027 10:00 AM" },
+    { subject: "Appointment confirmed", kind: "appointment", body: FILLER + "\nAppointment on January 8, 2027 at 11:30 AM\nLocation: 2 People Blocked Main Street." },
+    { subject: "Appointment confirmed", kind: "appointment", body: FILLER + "\nAppointment on January 9, 2027 at 11:30 AM\nLocation: 2 Children Crossed The Road." },
   );
   await box.read();
-  assert.doesNotMatch(box.stored() + JSON.stringify(box.cards()), /Staff|Wallet|Jones|Left Town|Passport|Extra Cash/);
-  assert.deepEqual([box.facts("m1")?.segments[0]?.place, box.facts("m2")?.segments[0]?.place], ["123 Baker Street", "151 Main Street"]);
+  assert.doesNotMatch(box.stored() + JSON.stringify(box.cards()), /Staff|Wallet|Jones|Left Town|Passport|Extra Cash|Blocked|Children|Crossed/);
+  assert.deepEqual([1, 2, 3, 4].map((n) => [box.facts("m" + n)?.segments.length, box.facts("m" + n)?.segments[0]?.place]), Array(4).fill([1, undefined]));
 });
 
 test("the names and places Home shows are kept", async () => {
@@ -107,6 +109,33 @@ test("it says when to come back, and leaves a mailbox that isn't answering alone
   down.pass(6 * MIN);
   assert.equal(await down.read(), undefined);
   assert.equal(down.facts("m19")?.segments.length, 1);
+});
+
+test("emails that run out of time go behind the ones never tried, and one stopped on purpose isn't counted", async () => {
+  const sql = memorySql(), asked: string[] = [];
+  let now = NOW;
+  const store = new MailFactsStore(sql, new WholeMail(), () => now);
+  const mails = Array.from({ length: 9 }, (_, n): IncomingMail => ({ id: "gmail:k:" + (n < 8 ? "slow" + n : "trip"), thread: "t" + n, from: { name: "Alaska Airlines" }, subject: "Your trip to Seattle is confirmed", text: "", at: NOW - n * HOUR, canReply: false, kind: "travel" }));
+  const pass = (deadline: AbortSignal) => {
+    const source = { app: "gmail", account: "a", key: "k", multi: false, run: async (_tool: string, args: any) => {
+      asked.push(args.message_id);
+      if (args.message_id === "trip") return { messageId: "trip", threadId: "t", payload: { mimeType: "text/plain", body: { data: Buffer.from(FILLER + "\n" + FLIGHT).toString("base64url") } } };
+      return new Promise((_, reject) => deadline.addEventListener("abort", () => reject(deadline.reason), { once: true }));
+    } } as unknown as MailSource;
+    return store.read(source, mails, "UTC", 8, deadline);
+  };
+  const stopped = new AbortController();
+  const stopping = pass(stopped.signal);
+  stopped.abort();
+  await stopping;
+  assert.deepEqual(sql.exec("SELECT id FROM mail_unread WHERE id LIKE '%slow%'").toArray(), []);
+  now += HOUR;
+  const next = await pass(AbortSignal.timeout(30));
+  asked.length = 0;
+  now = next!;
+  await pass(AbortSignal.timeout(30));
+  assert.equal(asked[0], "trip");
+  assert.equal(store.get("gmail:k:trip")?.segments.length, 1);
 });
 
 test("three readers who share one failed fetch count one failure, and Outlook has nothing to come back for", async () => {

@@ -133,9 +133,10 @@ export class WholeMail {
           each(mail.id, whole);
           done++;
         } catch (error) {
-          if (!live()) return;
+          const late = signal?.aborted && signal.reason?.name === "TimeoutError" && source.allowed?.() !== false;
+          if (!live() && !late) return;
           failed++;
-          if (!(error instanceof NoWords)) down++;
+          if (!late && !(error instanceof NoWords)) down++;
           each(mail.id);
           console.warn(JSON.stringify({ event: "mail_whole_failed", ...feedFailure(error) }));
         }
@@ -154,18 +155,19 @@ const STREET = /\b\d{1,6}[A-Z]? (?:[A-Z0-9][\w.'’-]{0,20} ){1,3}?(?:Street|St|
 const REGION = /, ([A-Z]{2})(?: (\d{5}(?:-\d{4})?|[A-Z]\d[A-Z] ?\d[A-Z]\d))?(?![\w])/;
 const CITIES = [...new Set(Object.values(AIRPORTS).map(([, city]) => city))];
 
-/** The parts of a printed place that can only be an address: number and street, unit, a city Remy knows, state and postcode. */
+/** The parts of a printed place that are an address: number and street, unit, city, state and postcode. A city Remy knows or a postcode has to follow the street, because a street alone can be the end of a sentence. */
 function address(value: string): string | undefined {
   const street = STREET.exec(value);
   if (!street) return;
   const after = value.slice(street.index + street[0].length), region = REGION.exec(after);
   const city = CITIES.find((one) => after.startsWith(", " + one) && !/\w/.test(after[one.length + 2] ?? ""));
+  if (!city && !region?.[2]) return;
   return [street[0], ...(city ? [city] : []), ...(region ? [region[1] + (region[2] ? " " + region[2] : "")] : [])].join(", ");
 }
 
 /**
  * The facts of one email. A name or place is kept only when what his mail list already holds of the email shows it: the sender, the
- * subject or the preview. Past that only a street address, an airport or a company Remy knows is, because anything looser could be a sentence.
+ * subject or the preview. Past that only a full address, an airport or a company Remy knows is, because anything looser could be a sentence.
  */
 function factsIn(mail: IncomingMail, body: string, zone: string): MailFacts {
   const whole = { id: mail.id, subject: mail.subject, text: body, body, at: mail.at, from: mail.from.name };
