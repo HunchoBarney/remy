@@ -199,6 +199,13 @@ export const stopsEverything = (text: string) => {
   const rest = stop && (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
   return Boolean(rest) && EVERY_WORD.test(rest!) && EVERY.test(rest!);
 };
+const HANG_UP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no|actually)[, ]+)*(?:hang up\b.*|(?:stop|cancel|end|kill|abort|drop)\s+(?:(?:the|that|this|my|your|all)\s+)*(?:phone\s+)?calls?(?:\s+(?:now|please|right now|to\s.+))?|(?:stop|quit)\s+calling\b.*|(?:don['’]?t|do\s+not)\s+(?:call|phone|ring|dial)\s+(?!me\b).+)$/i;
+/** Whether this could mean a phone call Remy is making for him: "hang up", "stop the call to the store", "stop everything" or, with nothing else going, `alone`, just "stop". */
+export const stopsCalls = (text: string, alone = false) => {
+  const said = text.trim().replace(/[.!?]+$/, "");
+  const stop = STOP.exec(said);
+  return HANG_UP.test(said) || stopsEverything(said) || (alone && stop !== null && THIS.test((stop[1] ?? stop[2] ?? "").replace(/^[\s,]+/, "")));
+};
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+(?=\S)/i;
 const NEGATED = /^(?:don['’]?t|do\s+not)\s+(.+)/i;
