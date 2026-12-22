@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport } from "../core-contract.ts";
+import type { CoreOutbound, PullRequest, Run, Runner, RunnerInbound, RunnerOutbound, RunnerReport, Workspace } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import type { Agents } from "./agents.ts";
 import { ACTIVE, BRAIN_RUNNER, isActive, type Work } from "./work.ts";
@@ -63,6 +63,8 @@ export interface Devices {
   online(): Iterable<string>;
   /** False when it couldn't be sent. */
   send(runner: string, message: RunnerOutbound): boolean;
+  /** A run said where it works. */
+  placed?(run: Run, workspace: Omit<Workspace, "runner">): void;
 }
 interface Hub {
   store: CoreStore;
@@ -315,6 +317,7 @@ export class Runners {
       }
       case "workspace": {
         const { type: _, ...workspace } = report;
+        this.hub.devices.placed?.(run, workspace);
         const thread = store.need("thread", run.thread);
         if (store.all("run", { thread: thread.id }).some((other) => other.runner !== run.runner && other.created_at > run.created_at && (other.started_at || (other.sent && other.runner === thread.workspace?.runner)))) return;
         return void store.set("thread", thread, { workspace: { runner: run.runner!, ...workspace } });

@@ -222,6 +222,12 @@ describe("Managing one connection", () => {
     expect(el.textContent).toBe("")
   })
 
+  it("says a check failed for an app that is checked as a whole", () => {
+    const slack = { slug: "slack", name: "Slack", status: "connected" as const, accounts: [{ ...personal, account: "Acme" }] }
+    const check = { slug: "slack", channel: "feed" as const, status: "failed" as const, checked_at: Date.now() }
+    expect(mount(settings, { apps: [slack], checks: [check] }).el.textContent).toContain("Acme · Connected · Check failed")
+  })
+
   it("drops only the empty state when another connection row is shown beside the inventory", () => {
     const { el, update } = mount(<AppConnections others />, { apps: [] })
     expect(el.textContent).toBe("")

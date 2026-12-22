@@ -4,6 +4,7 @@ import type {
   EventContact,
   EventParticipant,
 } from "@/components/calendar-types";
+import { EMAIL_PATTERN } from "./email";
 
 /**
  * Colors given to people whose contact sets none, by their place in
@@ -21,14 +22,6 @@ export const PERSON_COLORS: readonly EventColor[] = [
 
 /** Most people a "Meet with..." list shows at once */
 export const MAX_PEOPLE_SUGGESTIONS = 6;
-
-/**
- * A typed address that can be added without a contact, as strict as the
- * details' participants field: a plain local part, then a domain of
- * letters, digits and hyphens with a 2+ letter TLD
- */
-export const EMAIL_PATTERN =
-  /^[A-Za-z0-9._%+'-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
 
 /** Whether two emails name the same person (emails ignore case) */
 export function isSameEmail(a: string, b: string): boolean {

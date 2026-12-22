@@ -3,8 +3,8 @@ import { MotionConfig } from "motion/react"
 import { RemyClient } from "@/bridge/client"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
+import { contactScenes, withContactFixtures } from "@/bridge/mock-contacts"
 import { withDidFixtures } from "@/bridge/mock-did"
-import { withContactFixtures } from "@/bridge/mock-contacts"
 import { mailScenes, mockMailOffers } from "@/bridge/mock-mail"
 import { phoneScenes, withPhoneFixtures } from "@/bridge/mock-phone"
 import { RemyProvider } from "@/state"
@@ -18,6 +18,7 @@ import { useClientFor } from "@/lib/use-client-for"
 
 const mock = new MockBrain()
 const NextPreview = lazy(() => import("./preview/next-app"))
+const MailPreview = lazy(() => import("./preview-mail"))
 const DayPreview = import.meta.env.MODE === "day-strip" ? lazy(() => import("./day-preview")) : null
 
 /** The browser preview: Home against the synthetic MockBrain. Its own chunk, so the Mac's web view never loads it. */
@@ -53,13 +54,14 @@ function TodayPreview() {
     else setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
-    const contacts = withContactFixtures(mock, scene === "denied" || scene === "unavailable" ? scene : mode === "worst" ? "long" : mode === "empty" ? "empty" : "default")
+    const contacts = withContactFixtures(mock, contactScenes.find(id => id === scene) ?? (mode === "worst" ? "long" : mode === "empty" ? "empty" : "default"))
     return new RemyClient(withDidFixtures(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites), mode === "empty"))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)
     setEpoch((e) => e + 1)
   }
+  if (params.has("desk")) return <Suspense><MailPreview /></Suspense>
   if (DayPreview) return <RemyProvider client={client}><Suspense><DayPreview /></Suspense></RemyProvider>
   const change = (next: MockMode) => {
     setMode(next)

@@ -149,16 +149,46 @@ test("with receipts on, a dropped connection costs neither the answer nor a seco
   assert.doesNotMatch(said, /I stopped|lost its connection/)
 })
 
-test("a card left alone past a minute, when an idle Brain would have slept, still sends once he presses it", async () => {
+for (const receipts of [false, true]) test("the Brain dying in the middle of a question " + (receipts ? "with request receipts on" : "as it ships") + " is said in Chat, and one press asks it again", async () => {
   await me.close()
   await rig.stop()
-  rig = await startRig({ connected: ["gmail"], talk: true })
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: receipts ? { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } : {} })
   me = await person(rig)
   await me.go("Chat")
+  rig.model.override = () => "Board call at four."
+  rig.model.thinks = 20_000
+  const cut = me.ask("When is the board call?", { wait: 60_000 })
+  for (const until = Date.now() + 20_000; !rig.model.requests.some(({ body }) => JSON.stringify(body.input).includes("When is the board call?")); await settle(50)) assert.ok(Date.now() < until, "the question never reached the model")
+  rig.model.thinks = 900
+  await rig.cloud.crash()
+  assert.equal((await cut).text, "I restarted before I could answer “When is the board call?”.")
+  const again = me.page.getByRole("main").getByRole("button", { name: "Ask again" })
+  await again.waitFor()
+  assert.doesNotMatch(await conversation(), /I stopped|lost its connection/)
+  assert.equal(await me.page.getByLabel("Remy is working").count(), 0)
+  await me.shot("cut-off" + (receipts ? "-receipts" : ""))
+  await again.click()
+  await me.sees("Board call at four.", 20_000)
+  await again.waitFor({ state: "detached" })
+  assert.equal((await conversation()).split("I restarted before").length, 2, "said once")
+})
+
+test("the Brain dying with a card up says it wasn't sent, and dying during the send says to check", async () => {
+  rig.model.override = undefined
   await me.ask("Reply to Dana saying Both changes are fine, please send it")
-  await settle(80_000)
+  await rig.cloud.crash()
+  await me.sees(/I lost the card for “Reply to Dana.*”\. It wasn’t approved, so nothing on it was sent or changed\./, 20_000)
   assert.equal(rig.services.outbox.length, 0)
-  await me.page.locator("[data-live]").filter({ hasText: "Needs your yes" }).getByRole("button", { name: "Send" }).click()
-  await me.sees("Done.")
-  assert.deepEqual(rig.services.outbox.map(({ to }) => to), ["dana@acme.co"])
+  await me.shot("cut-off-card")
+
+  const clear = rig.fault("GMAIL_REPLY_TO_THREAD", { delay: 20_000 })
+  const from = rig.mac.frames.length
+  await me.ask("Reply to Dana saying Lunch works, please send it")
+  const card = rig.mac.frames.slice(from).find(({ message }) => message.type === "confirm").message
+  rig.mac.write({ type: "confirm.answer", id: card.id, yes: true, source: "tap" })
+  await settle(1_500)
+  clear()
+  await rig.cloud.crash()
+  await me.sees(/while I was working on “Reply to Dana saying Lunch works.*A change may already have gone through, so check before asking again\./, 20_000)
+  await me.shot("cut-off-change")
 })

@@ -20,14 +20,17 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "did.get",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "runners.invite", "runners.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.change", "mail.send", "mail.unsend",
+        "mail.outbox", "mail.outbox.item", "mail.outbox.clear", "mail.draft.save", "mail.draft.discard", "mail.upload", "mail.help",
         "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
         "phone.call.reply", "phone.request.answer",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "feed.find", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get",
+                                              "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.outbox", "mail.file"]
 
     let window: HomeWindow
     /// `card`: the waiting card he was looking at as he typed.
@@ -83,7 +86,31 @@ final class HomeLink {
     private var question: (id: String, run: String, title: String)?
     private var confirmations: [String: [String: Any]] = [:]
     private var retiredConfirmations: [String: Int] = [:]
+    /// Every card the brain has asked with and not cleared, on screen or not: when it expires and the run that asked.
+    private var cards: [String: (expires: Int, run: String?)] = [:]
+    /// The cards he answered whose answer the brain hasn't settled: `waiting` until the connection it went out on ends.
+    private struct Answer {
+        let card: [String: Any]
+        let request = "home-" + UUID().uuidString
+        var waiting = true
+    }
+    private var answers: [String: Answer] = [:]
+    /// Shows the page a card, or what became of one. Tests replace it.
+    lazy var showCard: ([String: Any]) -> Void = { [window] in window.send($0) }
+    private static let alreadyAnswered = "Your answer to that was already sent. Check whether it went through before asking again."
+    /// The brain's word for a message it dropped before looking at it (TOO_FAST in brain/src/index.ts).
+    private static let tooFast = "Too many requests at once. Try again in a moment."
     private var voiceState = "standby"
+    /// This talk's requests, by this Mac's ids and by the brain's.
+    private var askedInTalk: Set<String> = []
+    private(set) var said: [String] = []
+    /// The page that last said where his words go.
+    private var aimed: Int?
+    /// Where it said they go while the brain was out of reach, and that for each request he spoke since. A request
+    /// held through the drop leaves before the page hears that the brain is back, so its place goes out just ahead of it.
+    private var moved: [String: Any]?
+    private var movedFor: [String: [String: Any]] = [:]
+    private var movedLast: String?
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
@@ -110,6 +137,8 @@ final class HomeLink {
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
     private let eventKit: HomeEventKit
+    /// Files on their way into a mail he's writing.
+    private let mailFiles = HomeMailFiles()
     /// The drive to the next event's place, for Home's Leave by.
     var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
@@ -130,6 +159,7 @@ final class HomeLink {
         self.forward = forward ?? brain.forward
         self.defaults = defaults
         self.eventKit = eventKit ?? HomeEventKit(defaults: defaults)
+        mailFiles.say = { [weak self] message in self?.window.send(message) }
         window.onMessage = { [weak self] message in self?.receive(message) }
         window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
         window.notes.identity = { [weak self] in self?.notesIdentity() }
@@ -181,6 +211,8 @@ final class HomeLink {
         question = nil
         confirmations.removeAll()
         retiredConfirmations.removeAll()
+        cards.removeAll()
+        answers.removeAll()
         place = nil
         window.forgetSavedHome()
         window.send(["type": "activity", "items": activity])
@@ -237,18 +269,71 @@ final class HomeLink {
 
     // MARK: from the Mac
 
-    private func clearConfirmations(stopped: Bool) {
-        for (id, card) in confirmations {
-            if stopped { retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue }
-            window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+    /// The connection ended: no card can be answered until the brain sends it again.
+    private func hideConfirmations() {
+        for id in Set(confirmations.keys).union(answers.filter { $0.value.waiting }.keys) {
+            showCard(["type": "confirm.cleared", "id": id, "outcome": "expired"])
         }
         confirmations.removeAll()
+        for id in answers.keys { answers[id]?.waiting = false }
+    }
+
+    /// He stopped `run`, or everything: its card never comes back, and a yes already given starts nothing here, even if the
+    /// brain goes on before the Stop gets there. A card whose run isn't known yet may be this one's, so it goes too.
+    private func retireConfirmations(of run: String?) {
+        if run == nil { brain.chatTools?.consent.clear() }
+        let going = run.flatMap { runs[$0] } != nil
+        for (id, card) in cards where run == nil || card.run == run || answers[id]?.request == run || (going && card.run == nil) {
+            brain.chatTools?.cleared(id)
+            retire(id)
+            showCard(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+        }
+    }
+
+    private func retire(_ id: String) {
+        confirmations[id] = nil
+        answers[id] = nil
+        if let card = cards.removeValue(forKey: id) { retiredConfirmations[id] = card.expires }
+    }
+
+    /// Whether the brain takes this card down before its step runs, so a card it sends again was never answered. That is a
+    /// connected app's send, delete or payment. A step on this Mac carries `question`; a Gmail cleanup, and anything else
+    /// that can still be running, is `other`.
+    private static func repeatable(_ card: [String: Any]) -> Bool {
+        card["question"] == nil && card["breakdown"] == nil && ["send", "delete", "pay"].contains(card["kind"] as? String ?? "")
+    }
+
+    /// The answer to `id` that went out as `request` failed. Puts the card back when another tap is safe: the answer never
+    /// left (`unsent`), or the card is `repeatable`. False when Home already says what became of it.
+    private func takeBack(_ id: String, _ request: String, unsent: Bool) -> Bool {
+        guard let answer = answers[id], answer.request == request, answer.waiting else { return false }
+        guard unsent || Self.repeatable(answer.card) else {
+            showCard(["type": "error", "id": id, "error": Self.alreadyAnswered])
+            return false
+        }
+        guard let card = cards[id], card.expires > now else {
+            retire(id)
+            showCard(["type": "confirm.cleared", "id": id, "outcome": "expired"])
+            return false
+        }
+        answers[id] = nil
+        confirmations[id] = answer.card
+        showCard(answer.card)
+        return true
+    }
+
+    /// The reply that ends a run with a card says the card's question, or for a step on this Mac, to tap Approve for it.
+    private func noteCard(from run: String, saying text: String) {
+        for (id, card) in confirmations.merging(answers.mapValues(\.card), uniquingKeysWith: { $1 }) where card["run"] == nil {
+            guard let prompt = card["prompt"] as? String, text == prompt || text.hasPrefix(prompt.prefix { $0 != "?" } + ". Tap Approve ") else { continue }
+            cards[id]?.run = run
+        }
     }
 
     func connected(_ up: Bool) {
         if !up {
             features = nil
-            clearConfirmations(stopped: false)
+            hideConfirmations()
             typed = typed.filter { $0.value != .mailOffer }
         }
         if up { retryAt = nil }
@@ -279,18 +364,38 @@ final class HomeLink {
 
     /// The talk button's conversation: its phase, what he's saying as he says it, and why it ended if it failed.
     func show(_ talk: AppVoice.Shown) {
+        let opens = talking.phase == .standby && talk.phase != .standby
         talking = talk
+        if opens { (askedInTalk, said) = ([], []) }
+        sendTalk()
+        // Until a page has said where his words go, the brain would still use the last one's conversation.
+        guard opens, aimed != window.page, features?.contains(BrainLink.coreCapability) == true else { return }
+        forward(["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull()]) {}
+    }
+
+    /// The name the brain knows a spoken request by, which also names the conversation it starts.
+    func spoke(id: String, as request: String) {
+        if let place = movedFor.removeValue(forKey: id), let name = place["id"] as? String, name != movedLast {
+            movedLast = name
+            forward(place) {}
+        }
+        guard askedInTalk.contains(id) else { return }
+        said.append(request)
         sendTalk()
     }
 
     private func sendTalk() {
-        var message: [String: Any] = ["type": "voice", "state": talking.phase.rawValue, "partial": talking.partial]
+        var message: [String: Any] = ["type": "voice", "state": talking.phase.rawValue, "partial": talking.partial, "said": said]
         if let error = talking.error { message["error"] = error }
         window.send(message)
     }
 
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
+        if talking.phase != .standby {
+            askedInTalk.insert(id)
+            if features == nil, let moved { movedFor[id] = moved }
+        }
         let at = asked[id]?.at ?? now
         asked[id] = (text, at, false)
         update(run: id, ["title": text, "state": "running", "started_at": at])
@@ -364,6 +469,7 @@ final class HomeLink {
     }
 
     func replied(id: String, text: String, state: String, onMac: Bool = false) {
+        if brain.appOnly, state == "confirm" { noteCard(from: id, saying: text) }
         let wasTyped = typed.removeValue(forKey: id) != nil
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
@@ -398,7 +504,7 @@ final class HomeLink {
     }
 
     func fromBrain(_ message: JSONValue) {
-        guard var object = message.foundation as? [String: Any] else { return }
+        guard var object = message.foundation as? [String: Any], !mailFiles.answered(object) else { return }
         brainSpeaks = true
         made = []
         switch object["type"] as? String {
@@ -408,16 +514,28 @@ final class HomeLink {
         case "activity":
             if let item = object["item"] as? [String: Any] { rememberActivity(item) }
         case "error":
-            if let id = object["id"] as? String, typed[id] == .mailOffer { typed[id] = nil }
+            if let id = object["id"] as? String {
+                if typed[id] == .mailOffer { typed[id] = nil }
+                if object["error"] as? String == Self.tooFast, let answer = answers[id] { _ = takeBack(id, answer.request, unsent: true) }
+            }
         case "confirm" where brain.appOnly:
             retiredConfirmations = retiredConfirmations.filter { $0.value > now }
             guard let id = object["id"] as? String, retiredConfirmations[id] == nil, object["remote"] as? Bool != true,
                   let expires = object["expires_at"] as? NSNumber, expires.intValue > now else { return }
-            confirmations[id] = object
-        case "confirm.cleared":
-            if let id = object["id"] as? String, let card = confirmations.removeValue(forKey: id) {
-                retiredConfirmations[id] = (card["expires_at"] as? NSNumber)?.intValue
+            cards = cards.filter { $0.value.expires > now }
+            answers = answers.filter { cards[$0.key] != nil }
+            cards[id] = (expires.intValue, (object["run"] as? String).map(brain.localID) ?? cards[id]?.run)
+            if let answer = answers[id] {
+                guard !answer.waiting else { return }
+                guard Self.repeatable(object) else {
+                    return showCard(["type": "error", "id": id, "error": Self.alreadyAnswered])
+                }
+                answers[id] = nil
             }
+            confirmations[id] = object
+            return showCard(object)
+        case "confirm.cleared":
+            if let id = object["id"] as? String { retire(id) }
             let outcome = object["outcome"] as? String == "yes" ? "done" : "stopped"
             for id in runOrder where runs[id]?["state"] as? String == "waiting" { update(run: id, ["state": outcome]) }
         default: break
@@ -430,6 +548,10 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        if type == "core.watch", message["talk"] != nil {
+            aimed = window.page
+            moved = features == nil ? message : nil
+        }
         /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
         var answering: String?
         if brain.appOnly {
@@ -437,12 +559,15 @@ final class HomeLink {
             let allowed: Bool
             switch type {
             case "confirm.answer":
+                if answers[id] != nil {
+                    return showCard(["type": "error", "id": id, "error": Self.alreadyAnswered])
+                }
                 guard !paused, brain.connected, Self.wakeSetting(message["yes"]) != nil,
                       let card = confirmations.removeValue(forKey: id),
                       let expiry = card["expires_at"] as? NSNumber, expiry.intValue > now else {
                     return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
                 }
-                retiredConfirmations[id] = expiry.intValue
+                answers[id] = Answer(card: card)
                 answering = card["run"] as? String
                 allowed = true
             case "voice.start", "voice.stop", "wake.settings":
@@ -484,6 +609,13 @@ final class HomeLink {
             window.send(["type": "history.deleted", "id": id, "turns": turns.compactMap { $0["id"] as? String }])
             return
         }
+        if type == "mail.attach" {
+            guard let request = mailFiles.take(message) else { return window.send(["type": "error", "id": id, "error": "That file can't be attached"]) }
+            return forward(request) { [weak self] in
+                self?.mailFiles.drop(id)
+                self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+            }
+        }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if paused, BrainLink.startsCoreWork(message) || (type == "bots.change" && (message["command"] as? [String: Any])?["op"] as? String != "stop") {
                 return window.send(["type": "error", "id": id, "error": "Remy is paused."])
@@ -496,7 +628,7 @@ final class HomeLink {
             if type == "confirm.answer" {
                 message["action"] = nil
                 message["signature"] = nil
-                let request = "home-" + UUID().uuidString
+                let request = answers[id]?.request ?? "home-" + UUID().uuidString
                 message["request"] = request
                 let yes = message["yes"] as? Bool == true
                 if brain.appOnly {
@@ -507,16 +639,28 @@ final class HomeLink {
                     LocalConsent.shared.clear()
                 }
             }
-            return forward(message) { [weak self] in
+            let answer = type == "confirm.answer" ? answers[id]?.request : nil
+            var handedOver = false
+            forward(message) { [weak self] in
                 if mailOffer, self?.typed[id] == .mailOffer { self?.typed[id] = nil }
                 guard !Self.loads.contains(type) else { return }
+                if let answer, self?.takeBack(id, answer, unsent: !handedOver) != true { return }
                 self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
             }
+            handedOver = true
+            return
         }
         if handleEventKit(type, id, message) { return }
         switch type {
         case "apps.disconnect":
             window.send(["type": "error", "id": id, "error": "Choose one account in Settings to remove."])
+        case "mail.attach.stop":
+            mailFiles.drop(id)
+        case "mail.save":
+            guard let bytes = HomeMailFiles.bytes(message["data"]) else { return window.send(["type": "error", "id": id, "error": "Couldn't save that file."]) }
+            window.save(bytes, name: message["name"] as? String ?? "File") { [weak self] saved in
+                if saved { self?.ok(id) } else { self?.window.send(["type": "error", "id": id, "error": "Couldn't save that file."]) }
+            }
         case "contacts.mac":
             guard !id.isEmpty, let page = window.webView, held?() != true else {
                 window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
@@ -538,6 +682,21 @@ final class HomeLink {
                     window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
                 }
             }
+        case "contacts.photo", "contacts.messages":
+            guard !id.isEmpty, let page = window.webView, held?() != true else { return }
+            let session = homeSession
+            let contact = message["contact"] as? String, handle = message["handle"] as? String
+            Task { [weak page] in
+                let answer: [String: Any] = type == "contacts.photo" ? await HomeContacts.photo(contact ?? "").map { ["photo": $0] } ?? [:]
+                    : ["messages": await HomeContacts.messages(contact: contact, handle: handle)]
+                guard let page, page === window.webView, session == homeSession, held?() != true else { return }
+                window.send(answer.merging(["type": type, "id": id]) { $1 })
+            }
+        case "contacts.open":
+            guard let link = ContactLink.url(message["how"] as? String ?? "", to: message["to"] as? String), NSWorkspace.shared.open(link) else {
+                return window.send(["type": "error", "id": id, "error": "Couldn't open that on this Mac."])
+            }
+            ok(id)
         case "hello":
             showingContacts = false
             hello()
@@ -634,7 +793,7 @@ final class HomeLink {
             typed[request] = .home
             answer?(request, yes)
         case "stop":
-            if brain.appOnly, message["run"] as? String == nil { clearConfirmations(stopped: true) }
+            if brain.appOnly { retireConfirmations(of: message["run"] as? String) }
             stop?(message["run"] as? String)
             ok(id)
         case "voice.start":
@@ -760,6 +919,7 @@ final class HomeLink {
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
         showingContacts = false
+        mailFiles.clear()
         forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
@@ -845,6 +1005,7 @@ final class HomeLink {
             "wake": listens,
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
+            "contacts": HomeContacts.allowed,
         ]
         if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }
@@ -961,6 +1122,7 @@ final class HomeLink {
 
     /// Stops what Remy and his bots are doing in every conversation, whichever device started it.
     func stopSharedWork() {
+        if brain.appOnly { retireConfirmations(of: nil) }
         guard features?.contains(BrainLink.coreCapability) == true else { return }
         let id = "core-menu-" + UUID().uuidString
         forward(["type": "core.change", "id": id, "key": id, "command": ["op": "run.stop", "all": true]]) {}

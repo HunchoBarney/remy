@@ -1,4 +1,6 @@
 import type { BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
+import type { MailAnswer, MailRequest } from "../../../../../brain/src/mail-contract"
+import type { MailFileIn, MailFileOut } from "@/lib/mail"
 export type { Bot, BotAccess, BotDraft, BotRun, BotCommand, BotSnapshot, WaitingOn } from "../../../../../brain/src/bot-contract"
 
 export type Via = "voice" | "typed"
@@ -12,7 +14,7 @@ export type Connection = "online" | "connecting" | "offline"
 export interface TurnAction { tool?: string; app?: string; summary: string; device_id?: string }
 /** A web page a fact came from. Mail facts send only url; the brain adds the site it names and when it read the page. */
 export interface Source { url: string; site?: string; checked_at?: number }
-export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; /** The same answer with its bold, links and headings, when `text` had to leave them out. */ markdown?: string; actions?: TurnAction[]; sources?: Source[] }
+export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; /** The same answer with its bold, links and headings, when `text` had to leave them out. */ markdown?: string; actions?: TurnAction[]; sources?: Source[]; /** The turn whose question went unanswered, when he can ask it again as it was. */ again?: string }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
 export interface ConnectionAccount { key: string; account?: string; status: AppStatus; stopped_at?: number; /** A removal was sent but its result is unknown; Remy isn't reading this account until it is settled. */ removal?: "unconfirmed" }
@@ -38,7 +40,11 @@ export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
 
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
 export interface ContactWork { app: string; handle: string; name: string; id: string; title: string; at: number }
-export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[] }
+/** labels are the Mac's own for an address or number ("mobile", "work"), by the value as written. */
+export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[]; title?: string; labels?: Record<string, string> }
+/** One text in his one-on-one chat with `handle`, read from Messages on this Mac and never sent to the brain. */
+export interface ChatMessage { id: string; at: number; text: string; handle: string; you?: true }
+export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "settings"
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */
@@ -120,7 +126,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
+export interface Settings { /** macOS already lets Remy read Contacts, so Home may read them without asking. */ contacts?: boolean; epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -182,6 +188,7 @@ export type BrainIn =
   | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used?: number }
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
+  | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
@@ -199,10 +206,12 @@ export type NodeIn =
   | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
   | { type: "contacts.mac"; id: string; status: "denied" | "unavailable" }
   | { type: "contacts.revoked" }
+  | { type: "contacts.photo"; id: string; photo?: string }
+  | { type: "contacts.messages"; id: string; messages: ChatMessage[] }
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
-  | { type: "voice"; state: VoiceState; level?: number; partial?: string; error?: string }
+  | { type: "voice"; state: VoiceState; level?: number; partial?: string; /** What he asked for in this talk, by the brain's names for those requests, oldest first. */ said?: string[]; error?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
   | { type: "activity"; item: ActivityItem }
@@ -220,7 +229,7 @@ export type NodeIn =
   /** The drive to an event's place from this Mac, or why there isn't one: Location off or no fix yet, a place Maps can't find, or Maps failing. */
   | ({ type: "travel"; id?: string; event: string } & Omit<Travel, "at" | "place" | "start">)
 
-export type Inbound = BrainIn | NodeIn
+export type Inbound = BrainIn | NodeIn | Exclude<MailAnswer, { type: "ok" }> | MailFileIn
 
 export type BrainOut =
   | { type: "bots.get"; id: string }
@@ -257,6 +266,7 @@ export type BrainOut =
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.find"; id: string; query: string }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: TaskRef }
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
@@ -290,6 +300,11 @@ export type BrainOut =
 export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
   | { type: "contacts.mac"; id: string; requestAccess: boolean }
+  | { type: "contacts.photo"; id: string; contact: string }
+  /** A card's own numbers and emails are looked up on the Mac by its id; anyone else is asked for by handle. */
+  | { type: "contacts.messages"; id: string; contact?: string; handle?: string }
+  /** The Mac builds the link itself from `how` and a checked number or email, so nothing else can be opened with it. */
+  | { type: "contacts.open"; id: string; how: ContactLink; to?: string }
   | { type: "hello"; id: string }
   /** Try again while Remy's servers are out of reach: the Mac connects now instead of waiting. */
   | { type: "reconnect"; id: string }
@@ -323,7 +338,7 @@ export type NodeOut =
   | { type: "window.drag"; id: string }
   | { type: "feedback.send"; id: string; text: string }
 
-export type Outbound = BrainOut | NodeOut
+export type Outbound = BrainOut | NodeOut | MailRequest | MailFileOut
 
 export interface Bridge {
   send(message: Outbound): void

@@ -8,7 +8,7 @@ import type { Core } from "../core/core.ts";
 import { may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
 import { CoreError } from "../core/store.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT } from "../core/work.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker } from "../core/work.ts";
 import { untrusted } from "../untrusted.ts";
 
 /** An action on Remy's own record that waits for his yes; its arguments are the CoreCommand. */
@@ -73,9 +73,13 @@ export function actOnCore(core: Core, asker: Asker, command: CoreCommand): { ok:
 }
 
 /** Everything a person can do in the app with threads, issues, bots and projects, cut to what `asker` may do. Answering a request is his alone. */
-export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): Tool[] {
+export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, changing?: () => void): Tool[] {
   const { agent, run, readOnly = false } = asker;
   const { store } = core;
+  const write: Core["change"] = (work) => {
+    changing?.();
+    return core.change(work);
+  };
   const all = may(agent, "app");
   const helpers = may(agent, "agents") || all;
   const codes = may(agent, "code");
@@ -116,6 +120,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
     if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";
     const asked = question(core, command);
     if (asked) return ask(asked);
+    changing?.();
     const { ok, text } = actOnCore(core, asker, command);
     return ok ? text : `Not done: ${text}`;
   });
@@ -133,10 +138,10 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
       if (kind === "thread") {
         found.runs = store.list("run", { thread: String(id), limit: 5 }).objects.map((run) => brief("run", run));
         found.results = store.list("result", { thread: String(id), limit: 10 }).objects.map((result) => brief("result", result));
-        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${body.from === "me" ? "He" : body.name ?? "Agent"}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
+        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${speaker(body)}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
       } else if (kind === "issue") {
         Object.assign(found, { body: store.body(String(id)), inside: store.all("issue", { parent: String(id) }).map(({ id, title, state }) => ({ id, title, state })),
-          comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${body.from === "me" ? "He" : "Agent"}: ${body.text}`] : [])) });
+          comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${body.text}`] : [])) });
       }
       return untrusted("Remy", JSON.stringify(found));
     }
@@ -192,7 +197,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
     checkLimits();
     const project = args.project ? store.need("project", String(args.project)).id : issue?.project ?? (run && store.need("thread", run.thread).project) ?? who.project;
     const runner = args.code === true ? device(args.runner, project).id : BRAIN_RUNNER;
-    const made = core.change((work) => {
+    const made = write((work) => {
       const thread = work.createThread({ title, agent: who.id, project, issue: issue?.id, parent: run?.thread, runner, read_only: readOnly || args.read_only === true || undefined, base: args.base ? String(args.base).slice(0, 200) : undefined });
       work.say(thread.id, text, "agent", run);
       return work.startRun(thread.id, { title, text, parent: run?.id, issue: issue?.id, runner });
@@ -234,7 +239,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
           if (issue) checkIssue(store.need("issue", issue));
           checkLimits();
         }
-        core.change((work) => {
+        write((work) => {
           work.say(id, said, "agent", run);
           if (going) work.steer(going, said);
           else work.startRun(id, { text: said, parent: run?.id });
@@ -243,7 +248,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
       })),
       make("stop_work", "Stop the work in a thread and everything it started.", object({ thread: string("The thread's id."), ...(all ? { all: { type: "boolean", description: "Stop all work everywhere. Only when he asked for that." } } : {}) }), guarded(({ thread, all: everything }) => {
         const others = (runs: Run[]) => runs.filter((other) => other.id !== run?.id).map((other) => other.id);
-        const waiting = core.change((work) => work.stopRuns(others(all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root) : store.all("run", { thread: reach(thread).id })))).value;
+        const waiting = write((work) => work.stopRuns(others(all && everything === true ? work.activeRuns().filter((other) => other.root !== run?.root) : store.all("run", { thread: reach(thread).id })))).value;
         return waiting.length ? `Stopping. ${waiting.length} still ${waiting.length === 1 ? "has" : "have"} to confirm.` : "Stopped.";
       })),
     ] : []),
