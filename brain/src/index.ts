@@ -2949,7 +2949,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async didAct(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: rows.By): Promise<void> {
     if (/^Stopped before/.test(result.text)) return;
     const from = await this.from(action);
-    if (!from?.length && !this.record.connections(undefined, action.tool).length) await (await this.apps(await this.ctx.storage.get<string>("homeName")))?.connected().catch(() => {});
+    if (!from?.length && !this.record.connections(undefined, action.tool).length) {
+      try { await (await this.apps(await this.ctx.storage.get<string>("homeName")))?.connected(); } catch {}
+    }
     const entry = rows.acted(id, { ...action, from }, app, result);
     this.did(entry, by);
   }
