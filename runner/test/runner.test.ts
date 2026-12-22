@@ -257,6 +257,30 @@ test("a stop that was waiting for a killed runner beats the runs it would pick u
   assert.equal(git(remote, "branch", "--list", "remy/*"), "");
 });
 
+test("a run that waits after a restart isn't stopped until what it had started is gone", { skip: process.platform !== "linux" && "only Linux can see it" }, async (t) => {
+  const { root, remote, brain } = await setUp(t);
+  const launch = (parallel: number) => {
+    const options = { root: join(root, "runner"), url: brain.url, remote, env, parallel };
+    const child = spawn(process.execPath, [fileURLToPath(new URL("scripted-runner.ts", import.meta.url)), JSON.stringify(options)], { stdio: ["ignore", "ignore", "inherit"] });
+    t.after(() => child.kill("SIGKILL"));
+    return child;
+  };
+  const first = launch(2);
+  const beats = join(root, "beats");
+  await brain.command("run.start", spec("a", [{ wait: 600_000 }]));
+  await brain.command("run.start", spec("b", [{ sh: `setsid ${node} -e "setInterval(()=>require('fs').appendFileSync('${beats}',Date.now()+' '),1)" > /dev/null 2>&1 &` }, { wait: 600_000 }]));
+  while (!existsSync(beats)) await sleep(50);
+  first.kill("SIGKILL");
+  await once(first, "exit");
+  launch(1);
+  await brain.event("b", (event) => event.data.reason === "The runner restarted.");
+  assert.deepEqual(await brain.command("run.stop", { runId: "b" }), { stopped: true, unconfirmed: [] });
+  const { at } = await brain.state("b", "stopped");
+  const last = Number(readFileSync(beats, "utf8").trim().split(" ").at(-1));
+  assert.ok(last <= at, `it still ran ${last - at} ms after it was called stopped`);
+  await brain.command("run.stop", { runId: "a" });
+});
+
 test("a stop finds a process that left the run's group", { skip: process.platform !== "linux" && "only Linux can see it" }, async (t) => {
   // Another runner on this computer has a run of the same name, which must be left alone.
   const [mine, other] = await Promise.all([1, 2].map(async () => {

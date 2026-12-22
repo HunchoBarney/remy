@@ -282,7 +282,7 @@ export class Runner {
       const at = this.queue.indexOf(live);
       if (at < 0) return;
       this.queue.splice(at, 1);
-      this.end(live, live.abort.signal.reason);
+      void this.finish(live, live.abort.signal.reason);
     }, { once: true });
     this.next();
   }
@@ -292,15 +292,19 @@ export class Runner {
       const live = this.queue.shift()!;
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
-        // Nothing a run started outlives it, however it ended.
-        const clean = await this.sweep(live.journal.saved.spec);
+        await this.finish(live, outcome);
         this.working--;
-        if (!clean) this.emit(live.journal, "step", { title: "Something it started may still be running" });
-        // `stopped` promises that nothing is left.
-        this.end(live, !clean && outcome instanceof Stopped && outcome.why === "stop" ? new Error("It was stopped, but something it started may still be running.") : outcome);
         this.next();
       });
     }
+  }
+
+  /** Nothing a run started outlives it, however it ended. */
+  private async finish(live: Live, outcome: unknown): Promise<void> {
+    const clean = await this.sweep(live.journal.saved.spec);
+    if (!clean) this.emit(live.journal, "step", { title: "Something it started may still be running" });
+    // `stopped` promises that nothing is left.
+    this.end(live, !clean && outcome instanceof Stopped && outcome.why === "stop" ? new Error("It was stopped, but something it started may still be running.") : outcome);
   }
 
   private end(live: Live, outcome: unknown): void {
