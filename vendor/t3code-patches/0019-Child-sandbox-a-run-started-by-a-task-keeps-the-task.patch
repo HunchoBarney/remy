@@ -1,0 +1,322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 22:52:23 +0000
+Subject: [PATCH 19/20] Child sandbox: a run started by a task keeps the task's
+ sandbox
+
+
+diff --git a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+index 9d44fed..b95d456 100644
+--- a/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
++++ b/apps/server/src/orchestration-v2/ProviderTurnStartService.ts
+@@ -56,6 +56,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
+ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
++import { runStartedBy, withinParentSandbox } from "../remy/runSandbox.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import {
+   makeFindRemovedWorktree,
+@@ -948,6 +949,19 @@ export const layer: Layer.Layer<
+       );
+     });
+ 
++    const loadRunAt = Effect.fn("orchestrationV2.providerTurnStart.loadRunAt")(function* (
++      parentThreadId: ThreadId,
++      at: DateTime.Utc,
++    ) {
++      const { thread, runs } = yield* projectionStore.getThreadRecords(parentThreadId, ["runs"]);
++      const run = runStartedBy(runs, at);
++      if (run === undefined) return undefined;
++      const { messages } = yield* projectionStore.getThreadRecords(parentThreadId, ["messages"], {
++        messageIds: [run.userMessageId],
++      });
++      return { thread, run, message: messages[0] };
++    });
++
+     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
+       input: {
+         readonly threadId: ThreadId;
+@@ -959,13 +973,24 @@ export const layer: Layer.Layer<
+     ) {
+       const { runId, threadId } = input;
+       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+-      const run = projection.runs.find((candidate) => candidate.id === runId);
+-      if (run === undefined) {
++      const requestedRun = projection.runs.find((candidate) => candidate.id === runId);
++      if (requestedRun === undefined) {
+         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
+       }
+-      if (projection.thread.deletedAt != null || run.status !== "starting") {
++      if (projection.thread.deletedAt != null || requestedRun.status !== "starting") {
+         return;
+       }
++      const run = {
++        ...requestedRun,
++        modelSelection: yield* withinParentSandbox(
++          {
++            thread: projection.thread,
++            run: requestedRun,
++            message: projection.messages.find(({ id }) => id === requestedRun.userMessageId),
++          },
++          loadRunAt,
++        ),
++      };
+       captureStartingRun(run);
+       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
+       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
+diff --git a/apps/server/src/remy/runSandbox.test.ts b/apps/server/src/remy/runSandbox.test.ts
+new file mode 100644
+index 0000000..a97dcd0
+--- /dev/null
++++ b/apps/server/src/remy/runSandbox.test.ts
+@@ -0,0 +1,165 @@
++import { assert, it } from "@effect/vitest";
++import {
++  MessageId,
++  type OrchestrationV2ConversationMessage,
++  type OrchestrationV2Run,
++  type OrchestrationV2ThreadProjection,
++  ProviderInstanceId,
++  RunId,
++  ThreadId,
++} from "@t3tools/contracts";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++import { runStartedBy, withinParentSandbox } from "./runSandbox.ts";
++
++const at = (second: number) => DateTime.makeUnsafe(second * 1_000);
++
++const makeRun = (
++  thread: string,
++  ordinal: number,
++  sandbox: string | undefined,
++  startedAt = ordinal,
++) =>
++  ({
++    id: RunId.make(`${thread}:${ordinal}`),
++    threadId: ThreadId.make(thread),
++    ordinal,
++    userMessageId: MessageId.make(`${thread}:${ordinal}`),
++    startedAt: at(startedAt),
++    modelSelection: {
++      instanceId: ProviderInstanceId.make("codex"),
++      model: "gpt-5.4",
++      options: [
++        { id: "reasoningEffort", value: "high" },
++        ...(sandbox === undefined ? [] : [{ id: "remySandbox", value: sandbox }]),
++      ],
++    },
++  }) as unknown as OrchestrationV2Run;
++
++const makeThread = (parent?: string) =>
++  ({
++    lineage: {
++      parentThreadId: parent === undefined ? null : ThreadId.make(parent),
++      relationshipToParent: parent === undefined ? null : "subagent",
++    },
++  }) as unknown as OrchestrationV2ThreadProjection["thread"];
++
++const makeMessage = (createdBy: "user" | "agent", createdAt: number, sender?: string) =>
++  ({
++    createdBy,
++    createdAt: at(createdAt),
++    ...(sender === undefined ? {} : { senderThreadId: ThreadId.make(sender) }),
++  }) as unknown as OrchestrationV2ConversationMessage;
++
++type Origin = Parameters<typeof withinParentSandbox>[0];
++
++const sandboxOf = (origin: Origin, parents: Record<string, ReadonlyArray<Origin>> = {}) =>
++  withinParentSandbox(origin, (threadId, when) =>
++    Effect.sync(() => {
++      const runs = parents[threadId] ?? [];
++      const started = runStartedBy(
++        runs.map(({ run }) => run),
++        when,
++      );
++      return runs.find(({ run }) => run === started);
++    }),
++  ).pipe(
++    Effect.map(({ options }) => {
++      assert.isTrue(options?.some(({ id }) => id === "reasoningEffort"));
++      return options?.find(({ id }) => id === "remySandbox")?.value;
++    }),
++  );
++
++const person = makeMessage("user", 0);
++const readOnlyParent = {
++  thread: makeThread(),
++  run: makeRun("parent", 1, "readOnly"),
++  message: person,
++};
++const editParent = {
++  thread: makeThread(),
++  run: makeRun("parent", 1, "workspaceWrite"),
++  message: person,
++};
++
++it.effect("a person's own run keeps the sandbox they chose", () =>
++  Effect.gen(function* () {
++    assert.equal(yield* sandboxOf(editParent), "workspaceWrite");
++    assert.equal(yield* sandboxOf(readOnlyParent), "readOnly");
++  }),
++);
++
++it.effect("a child run never gets a wider sandbox than the run that started it", () =>
++  Effect.gen(function* () {
++    const subagent = {
++      thread: makeThread("parent"),
++      run: makeRun("child", 1, "workspaceWrite", 5),
++      message: makeMessage("agent", 5, "parent"),
++    };
++    const sibling = { ...subagent, thread: makeThread() };
++    for (const child of [subagent, sibling]) {
++      assert.equal(yield* sandboxOf(child, { parent: [readOnlyParent] }), "readOnly");
++      assert.equal(yield* sandboxOf(child, { parent: [editParent] }), "workspaceWrite");
++      assert.equal(yield* sandboxOf(child), "readOnly");
++    }
++    assert.equal(
++      yield* sandboxOf(
++        { ...subagent, run: makeRun("child", 1, "readOnly", 5) },
++        { parent: [editParent] },
++      ),
++      "readOnly",
++    );
++  }),
++);
++
++it.effect("the parent is judged by the run that asked, not by a later one", () =>
++  Effect.gen(function* () {
++    const child = {
++      thread: makeThread("parent"),
++      run: makeRun("child", 1, "workspaceWrite", 20),
++      message: makeMessage("agent", 5, "parent"),
++    };
++    const laterEdit = {
++      ...editParent,
++      run: makeRun("parent", 2, "workspaceWrite", 10),
++    };
++    assert.equal(yield* sandboxOf(child, { parent: [readOnlyParent, laterEdit] }), "readOnly");
++  }),
++);
++
++it.effect("a grandchild is held to every run above it, whatever its parent asked for", () =>
++  Effect.gen(function* () {
++    const child = {
++      thread: makeThread("parent"),
++      run: makeRun("child", 1, "workspaceWrite", 5),
++      message: makeMessage("agent", 5, "parent"),
++    };
++    const grandchild = {
++      thread: makeThread("child"),
++      run: makeRun("grandchild", 1, "workspaceWrite", 9),
++      message: makeMessage("agent", 9, "child"),
++    };
++    assert.equal(
++      yield* sandboxOf(grandchild, { child: [child], parent: [readOnlyParent] }),
++      "readOnly",
++    );
++    assert.equal(
++      yield* sandboxOf(grandchild, { child: [child], parent: [editParent] }),
++      "workspaceWrite",
++    );
++  }),
++);
++
++it.effect("a run nobody on record asked for is read-only, and a loop of askers ends", () =>
++  Effect.gen(function* () {
++    const orphan = {
++      thread: makeThread(),
++      run: makeRun("orphan", 1, "workspaceWrite"),
++      message: makeMessage("agent", 5),
++    };
++    assert.equal(yield* sandboxOf(orphan), "readOnly");
++    const looped = { ...orphan, message: makeMessage("agent", 5, "orphan") };
++    assert.equal(yield* sandboxOf(looped, { orphan: [looped] }), "readOnly");
++  }),
++);
+diff --git a/apps/server/src/remy/runSandbox.ts b/apps/server/src/remy/runSandbox.ts
+new file mode 100644
+index 0000000..d21f35f
+--- /dev/null
++++ b/apps/server/src/remy/runSandbox.ts
+@@ -0,0 +1,78 @@
++import type {
++  ModelSelection,
++  OrchestrationV2ConversationMessage,
++  OrchestrationV2Run,
++  OrchestrationV2ThreadProjection,
++  RunId,
++  ThreadId,
++} from "@t3tools/contracts";
++import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++const SANDBOX_OPTION = "remySandbox";
++const WORKSPACE_WRITE = "workspaceWrite";
++
++const mayWrite = (selection: ModelSelection) =>
++  getModelSelectionStringOptionValue(selection, SANDBOX_OPTION) === WORKSPACE_WRITE;
++
++interface RunOrigin {
++  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "lineage" | "delegatedFrom">;
++  readonly run: OrchestrationV2Run;
++  /** The message that asked for the run. */
++  readonly message: OrchestrationV2ConversationMessage | undefined;
++}
++
++/** The run `parentThreadId` was in at `at`, with what it takes to judge that run in turn. */
++type LoadRunAt<E, R> = (
++  parentThreadId: ThreadId,
++  at: DateTime.Utc,
++) => Effect.Effect<RunOrigin | undefined, E, R>;
++
++/** The thread whose agent asked for a run, `"person"`, or undefined when neither is on record. */
++const askedBy = ({ thread, message }: RunOrigin): ThreadId | "person" | undefined => {
++  if (thread.lineage.relationshipToParent === "subagent") {
++    return thread.lineage.parentThreadId ?? undefined;
++  }
++  if (thread.delegatedFrom != null) return undefined;
++  return message?.createdBy === "user" ? "person" : message?.senderThreadId;
++};
++
++/** The latest run that had started by `at`. */
++export const runStartedBy = (
++  runs: ReadonlyArray<OrchestrationV2Run>,
++  at: DateTime.Utc,
++): OrchestrationV2Run | undefined =>
++  runs
++    .filter((run) => run.startedAt !== null && DateTime.isLessThanOrEqualTo(run.startedAt, at))
++    .toSorted((left, right) => right.ordinal - left.ordinal)[0];
++
++/**
++ * A run's model selection, whose sandbox is never wider than the sandbox of the run whose agent
++ * asked for it. Only a person can ask for more, so a run that asks to write its working copy reads
++ * only unless every run back to the person's own request could write too.
++ */
++export const withinParentSandbox = Effect.fn("remy.withinParentSandbox")(function* <E, R>(
++  origin: RunOrigin,
++  loadRunAt: LoadRunAt<E, R>,
++) {
++  const { modelSelection } = origin.run;
++  if (!mayWrite(modelSelection)) return modelSelection;
++  const seen = new Set<RunId>();
++  let current: RunOrigin | undefined = origin;
++  while (current !== undefined && mayWrite(current.run.modelSelection)) {
++    if (seen.has(current.run.id)) break;
++    seen.add(current.run.id);
++    const asker = askedBy(current);
++    if (asker === "person") return modelSelection;
++    if (asker === undefined || current.message === undefined) break;
++    current = yield* loadRunAt(asker, current.message.createdAt);
++  }
++  return {
++    ...modelSelection,
++    options: [
++      ...(modelSelection.options ?? []).filter((option) => option.id !== SANDBOX_OPTION),
++      { id: SANDBOX_OPTION, value: "readOnly" },
++    ],
++  };
++});

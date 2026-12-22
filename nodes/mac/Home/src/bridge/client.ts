@@ -1,7 +1,9 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { SourceCheck } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -10,7 +12,11 @@ import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, 
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
+/** How many finished steps a run keeps for Chat to show. */
+const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
+const FEED_CHECK_PREFIX = "feed-check-"
+const MAIL_APPS = new Set(["gmail", "outlook"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -174,13 +180,18 @@ const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
 const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots)\.)/
 
+/** How long Home says Connecting before a connection that has already failed once shows as Offline. */
 const CONNECT_MS = 5_000
+/** How long the first connection may take with no failure reported before Home says Offline anyway. It took 7 s on a real Mac. */
+const FIRST_CONNECT_MS = 20_000
 /** How often, at most, the Home on screen is saved for the next open. */
 const SAVE_MS = 500
 /** Requests that may change something in an app, where asking again after a timeout could do it twice. */
 const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
+/** How long Connect waits for an app's sign-in page. The brain asks the app service several things first, each allowed 60 s. */
+const CONNECT_ANSWER_MS = 90_000
 /** How long Home waits for a feed the brain said is on its way before it asks again. */
 const FEED_LATE_MS = 45_000
 /** When Home checks again after an app couldn't be read; the last one is the last, so an open window never polls. */
@@ -211,6 +222,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
+  readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -232,6 +244,8 @@ export class RemyClient {
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
   private writes = new Map<string, (message?: Inbound) => void>()
+  /** Lets go of the bots read in flight, so the next connection can ask again instead of waiting out its timer. */
+  private dropBotsRead?: () => void
   private lateAdds = new Set<string>()
   private sending = new Set<string>()
   private sentReplies = new Set<string>()
@@ -242,6 +256,8 @@ export class RemyClient {
   private billingPending = new Map<string, BillingAction>()
   private awaitingHello = false
   private connectionTimer?: ReturnType<typeof setTimeout>
+  /** The first connection has outlasted CONNECT_MS without failing, so its first failure shows at once. */
+  private connectingLong = false
   private historyUpdates?: Set<string>
   private deletedTurns = new Set<string>()
   private search?: { id: string; query: string }
@@ -384,6 +400,7 @@ export class RemyClient {
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear()
+    this.phone.clear()
     this.mailboxes.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
@@ -450,9 +467,21 @@ export class RemyClient {
 
   private waitForConnection() {
     clearTimeout(this.connectionTimer)
-    this.connectionTimer = setTimeout(() => {
+    this.connectingLong = false
+    const offline = () => {
       if (this.state.connection === "connecting" && !this.state.paused) this.set({ connection: "offline" })
+    }
+    this.connectionTimer = setTimeout(() => {
+      if (this.state.retryAt !== null) return offline()
+      this.connectingLong = true
+      this.connectionTimer = setTimeout(offline, FIRST_CONNECT_MS - CONNECT_MS)
     }, CONNECT_MS)
+  }
+
+  /** Try again while Remy's servers are out of reach: the Mac connects now and starts its waits over. */
+  reconnect() {
+    this.set({ retryAt: Date.now() })
+    this.send({ type: "reconnect" })
   }
 
   /** Asks for a fresh code to add a device with; the answer replaces the last one. */
@@ -476,6 +505,13 @@ export class RemyClient {
     this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, mail: true, ...(retry ? { retry: true } : {}) }, "load-feed")
   }
 
+  /** Asks whether any mail moved; the brain sends the feed again only if some did. */
+  checkMail() {
+    const { connection, paused, apps } = this.state
+    if (connection !== "online" || paused || !apps.some((app) => MAIL_APPS.has(app.slug) && app.status === "connected")) return
+    this.send({ type: "feed.get", id: FEED_CHECK_PREFIX + nextId(), check: true, contacts: true, mail: true })
+  }
+
   refreshSuggestions() {
     this.cancelReads("load-suggestions")
     this.send({ type: "suggestions.get", id: "suggestions-load-" + nextId(), shape: 2 }, "load-suggestions")
@@ -495,6 +531,10 @@ export class RemyClient {
     this.historyUpdates = new Set()
     if (this.state.loadingHistory) this.set({ loadingHistory: false })
     this.send({ type: "history.get", limit: 20 }, "load-history")
+  }
+
+  private loadPhone() {
+    if (this.state.connection === "online" && this.state.features.includes(PHONE_FEATURE)) this.phone.load()
   }
 
   loadMemory() {
@@ -635,7 +675,11 @@ export class RemyClient {
     const hidden = before.hiddenNotices.filter(k => !/^[a-f0-9]{64}$/.test(k) || stopped.has(k))
     if (hidden.length !== before.hiddenNotices.length) this.keepHidden(hidden)
     this.clearError("load-apps")
-    this.set({ apps, loaded: { ...this.state.loaded, apps: true } })
+    const swapped = (slug: string) => {
+      const [was, now] = [before.apps, apps].map(list => active(list.find(a => a.slug === slug)).join())
+      return was !== "" && was !== now
+    }
+    this.set({ apps, checks: this.state.checks.filter(c => c.key || c.status !== "ok" || !swapped(c.slug)), loaded: { ...this.state.loaded, apps: true } })
     if (!refresh || this.state.connection !== "online") return
     this.refreshFeed(true)
     this.refreshSuggestions()
@@ -802,6 +846,7 @@ export class RemyClient {
     this.cancelSignIns()
     clearTimeout(this.connectTimer)
     this.contacts.clear()
+    this.phone.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -821,16 +866,21 @@ export class RemyClient {
   }
 
   private waitingRevision = -1
+  /** The newest change to the bots he heard of while a read of them was still on its way. */
+  private botsMissed = -1
 
   async bots(command?: BotCommand) {
     if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
     const generation = this.state.homeGeneration
     const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
+    if (this.state.writing[target]) return
     const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
-    if (!reply || generation !== this.state.homeGeneration || reply.revision < (this.state.bots?.revision ?? -1)) return
-    const { bots, history, tracking, revision, waitingOn } = reply
-    this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
-    if (command?.op === "tracking" && tracking) this.refreshFeed()
+    const missed = !command && this.botsMissed > (reply?.revision ?? -1)
+    if (!command) this.botsMissed = -1
+    if (generation !== this.state.homeGeneration) return
+    if (missed || (!reply && command)) void this.bots()
+    if (!reply || reply.revision < (this.state.bots?.revision ?? -1)) return
+    if (command?.op === "tracking" && reply.tracking) this.refreshFeed()
     return reply
   }
 
@@ -927,6 +977,14 @@ export class RemyClient {
       }
       const timer = setTimeout(() => finish(), timeout)
       this.writes.set(id, finish)
+      if (message.type === "bots.get") this.dropBotsRead = () => {
+        if (this.writes.get(id) !== finish) return
+        clearTimeout(timer)
+        this.writes.delete(id)
+        this.requested.delete(id)
+        this.release(target)
+        resolve(undefined)
+      }
       if (message.type === "run.review" && message.receipt) this.reviewRequests.set(id, message.run)
       const { [target]: _cleared, ...errors } = this.state.errors
       this.set({ writing: { ...this.state.writing, [target]: true }, errors })
@@ -1020,7 +1078,7 @@ export class RemyClient {
         return id
       }
       const startedEmpty = this.state.loaded.apps && this.state.stale.apps === undefined && !active(this.state.apps.find(a => a.slug === message.slug)).length
-      this.attempt(message.slug, { phase: "opening", id, startedEmpty })
+      this.attempt(message.slug, { phase: "opening", id, startedEmpty, at: Date.now() })
     }
     if (message.type === "apps.disconnect" || message.type === "apps.remove") this.appRemovals.add(id)
     if (message.type === "account.sign_out" || ((message.type === "apps.disconnect" || message.type === "apps.remove") && message.slug === "gmail")) {
@@ -1049,9 +1107,10 @@ export class RemyClient {
           this.retireAttempt(id)
           if (target === "open") return
           if (target.startsWith("task-complete-")) return void toast.error("Couldn't confirm the task change.")
+          if (message.type === "apps.connect" && this.state.connection === "online") return this.fail(target, "The sign-in page didn't open in time. Try again in a minute.")
           const next = SENT_WRITES.has(message.type) ? "Check whether it went through before trying again." : "Try again in a minute."
-          this.fail(target, this.state.connection === "offline" ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
-        }, ANSWER_MS)
+          this.fail(target, this.state.connection !== "online" && !this.state.paused ? "Can't reach Remy's servers. It retries on its own; try again once it's back." : `Remy's servers didn't answer in time. ${next}`)
+        }, message.type === "apps.connect" ? CONNECT_ANSWER_MS : ANSWER_MS)
       }
     }
     if ((target || this.writes.has(id)) &&
@@ -1091,6 +1150,12 @@ export class RemyClient {
   }
 
   private composerDraftRevision = Symbol()
+  private draftCard?: string
+
+  /** The card a yes would mean: the only one waiting. */
+  private onlyCard() {
+    return this.state.confirms.length === 1 ? this.state.confirms[0].id : undefined
+  }
 
   beginComposerDraftEdit() {
     this.composerDraftRevision = Symbol()
@@ -1098,6 +1163,7 @@ export class RemyClient {
 
   setComposerDraft(composerDraft: string) {
     this.beginComposerDraftEdit()
+    if (!this.state.composerDraft) this.draftCard = this.onlyCard()
     this.set({ composerDraft })
   }
 
@@ -1114,7 +1180,8 @@ export class RemyClient {
         return
       }
     }
-    const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
+    const card = prompt === undefined && this.draftCard === this.onlyCard() ? this.draftCard : undefined
+    const result = await this.write({ type: "request", text, via: "typed", receipt: true, ...(card ? { card } : {}) }, "composer-request", "ok")
     if (result && revision === this.composerDraftRevision) this.setComposerDraft("")
   }
 
@@ -1348,6 +1415,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if (this.phone.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     const filtered = withoutRemoved(message, this.removed, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
@@ -1476,6 +1544,7 @@ export class RemyClient {
         this.loadMemory()
         this.loadApps()
         this.loadDevices()
+        this.loadPhone()
         this.refreshCalendar()
         this.refreshTasks()
         this.refreshSuggestions()
@@ -1509,6 +1578,7 @@ export class RemyClient {
             this.scanStatus()
             this.refreshTasks()
             this.refreshCalendar()
+            this.loadPhone()
             this.send({ type: "weather.get" })
           }
           return
@@ -1520,11 +1590,17 @@ export class RemyClient {
           this.pending.delete(id)
         }
         this.cancelReads("load-devices", "device-link")
+        this.phone.disconnected()
         this.billingPending.clear()
+        for (const [slug, attempt] of Object.entries(s.connectingApps)) {
+          if (attempt.phase === "opening") errors[`connect-${slug}`] = "Remy lost its connection before the sign-in page opened. Try again once it's back."
+        }
         this.cancelSignIns()
+        this.dropBotsRead?.()
         this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
         this.historyUpdates = undefined
-        const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" ? "offline" : "connecting"
+        const failedLate = this.connectingLong && message.retry_at !== undefined
+        const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
         const stale = this.freshAt.apps === undefined ? s.stale : { ...s.stale, apps: this.freshAt.apps }
         clearTimeout(this.feedTimer)
         this.set({ connection, stale, updates: [], reading: [], retryAt: message.retry_at ?? null, errors, loadingHistory: false, ...(s.features.includes("billing.test") ? { billing: null, usage: null, planEvent: null } : {}) })
@@ -1540,8 +1616,11 @@ export class RemyClient {
       case "contacts.revoked":
         return this.contacts.receive(message)
       case "voice":
-        if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
-        return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
+        if (s.appOnly && !s.settings?.talk) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
+        return this.set({
+          voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" },
+          ...(message.error ? { errors: { ...s.errors, composer: message.error } } : {}),
+        })
       case "history": {
         const target = this.pending.get(message.id)
         if ((target !== "load-history" && target !== "load-earlier") || !Array.isArray(message.turns)) return
@@ -1549,7 +1628,8 @@ export class RemyClient {
         const first = target === "load-history"
         const page = message.turns.filter((turn) => !this.deletedTurns.has(turn.id))
         const known = new Set(page.map((turn) => turn.id))
-        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || this.historyUpdates?.has(turn.id)))
+        const oldest = message.more && page.length ? Math.min(...page.map((turn) => turn.at)) : -Infinity
+        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || (this.historyUpdates?.has(turn.id) && turn.at >= oldest)))
         if (first) this.historyUpdates = undefined
         const turns = first || rest.some((turn) => turn.conversation.startsWith("mac-local-")) ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
@@ -1557,8 +1637,15 @@ export class RemyClient {
       case "turn": {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
-        const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
-        return this.set({ turns: [...rest, message.turn] })
+        const known = s.turns.some((turn) => turn.id === message.turn.id)
+        // An answer missed while offline can be older than what's here. A turn kept only on this Mac has the Mac's own clock.
+        const kept = (turn: Turn) => turn.conversation === "mac" || turn.conversation.startsWith("mac-local-")
+        const newer = kept(message.turn) ? -1 : s.turns.findIndex((turn) => !kept(turn) && turn.at > message.turn.at)
+        if (!known && s.moreHistory && newer >= 0 && !s.turns.slice(0, newer).some((turn) => !kept(turn))) return
+        const place = newer < 0 ? s.turns.length : newer
+        const said = message.turn.markdown ?? message.turn.text
+        const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
+        return this.set({ turns: known ? s.turns.map((turn) => turn.id === message.turn.id ? message.turn : turn) : [...s.turns.slice(0, place), message.turn, ...s.turns.slice(place)], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false
@@ -1586,10 +1673,16 @@ export class RemyClient {
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message
-        const run = this.withReviewReceipt(source)
-        const exists = s.runs.some((r) => r.id === run.id)
+        const prior = s.runs.find((r) => r.id === source.id)
+        const named = source.step && stepWords(source.step)
+        const step = prior?.partial && !prior.step && named === prior.steps?.at(-1) ? undefined : named
+        const steps = [...(prior?.steps ?? []), ...(step && prior?.step && prior.step !== step ? [prior.step] : [])].slice(-RUN_STEPS)
+        const run = this.withReviewReceipt({ ...source, step, ...(steps.length && { steps }), ...(source.state === "running" && prior?.partial && { partial: prior.partial }) })
+        const exists = prior !== undefined
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
+      case "reply.partial":
+        return this.set({ runs: s.runs.map((run) => run.id === message.id && run.state === "running" ? { ...run, partial: message.text, step: undefined, ...(run.step && { steps: [...(run.steps ?? []), run.step].slice(-RUN_STEPS) }) } : run) })
       case "run.reviewed": {
         if (this.reviewRequests.get(message.id) !== message.run) return
         this.reviewRequests.delete(message.id)
@@ -1659,6 +1752,7 @@ export class RemyClient {
       case "features": {
         const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
+        if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (this.state.features.includes("billing.test")) this.loadUsage()
         if (scans) this.scanStatus()
         return
@@ -1727,7 +1821,7 @@ export class RemyClient {
         const { tv: previous, ...others } = s.deviceStates
         const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
         const appOnly = s.appOnly || settings.appOnly === true
-        return this.set({ settings, appOnly, voice: appOnly && !s.appOnly ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
+        return this.set({ settings, appOnly, voice: appOnly && (!s.appOnly || (s.settings?.talk && !settings.talk)) ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
       }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
@@ -1737,8 +1831,16 @@ export class RemyClient {
         const found = s.tv.found.find((t) => t.host === host)
         return this.set({ tv: { ...s.tv, pairing: { host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
       }
+      case "bots": {
+        if (message.revision < (s.bots?.revision ?? -1)) return
+        const { bots, history, tracking, revision, waitingOn } = message
+        this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
+        return
+      }
       case "bots.changed":
-        if (message.revision > (s.bots?.revision ?? -1)) void this.bots()
+        if (message.revision <= (s.bots?.revision ?? -1)) return
+        if (s.writing["bots-load"]) this.botsMissed = Math.max(this.botsMissed, message.revision)
+        else void this.bots()
         return
       case "usage": {
         if (message.id) this.pending.delete(message.id)
@@ -1832,7 +1934,7 @@ export class RemyClient {
         const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
           : message.updates_for === this.updateInventory || !message.updates
         const allowed = current && !message.updates_discarded && !this.updatesBlocked && s.connection === "online"
-        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed)
+        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed || message.accepted)
         const updates = allowed && !receiptOnly ? list(message.updates, []) : s.updates
         if (!message.items && message.updates) {
           if (!allowed) return
@@ -1855,7 +1957,7 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
-        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
+        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => item.id !== message.accepted && this.contacts.mailVisible(item.id)))
         const mail = message.mail ? message.mail.filter(row => this.contacts.mailVisible(row.id)) : s.mail
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {
@@ -1903,8 +2005,9 @@ export class RemyClient {
           this.retireGmailUnlink(message.id)
           this.appRemovals.delete(message.id)
         }
+        if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
-        if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
+        if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
         if (target === "tv" && message.error === "TV control is off on this Mac." && s.settings?.tv) {

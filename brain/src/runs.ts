@@ -52,6 +52,8 @@ const VERBS = new Set(("find look search book reserve order buy get grab open ch
   + "add create set start research compare fill plan schedule read show tell help do clean sort organize organise tidy update "
   + "fix review summarize summarise watch track keep pick choose get see figure work handle take sign apply pay cancel move copy "
   + "download upload email text message call price shop browse").split(" "));
+/** Verbs that also name the work they start: "stop the research" is the run asked to research something. */
+const WORK = new Set(["research", "search", "review"]);
 const BREAK = new Set("at on in for to from by with near before after under over about tonight today tomorrow and or but while when then than so".split(" "));
 
 const tokens = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean);
@@ -196,6 +198,13 @@ export const stopsEverything = (text: string) => {
   const stop = STOP.exec(text.trim().replace(/[.!?]+$/, ""));
   const rest = stop && (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
   return Boolean(rest) && EVERY_WORD.test(rest!) && EVERY.test(rest!);
+};
+const HANG_UP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no|actually)[, ]+)*(?:hang up\b.*|(?:stop|cancel|end|kill|abort|drop)\s+(?:(?:the|that|this|my|your|all)\s+)*(?:phone\s+)?calls?(?:\s+(?:now|please|right now|to\s.+))?|(?:stop|quit)\s+calling\b.*|(?:don['’]?t|do\s+not)\s+(?:call|phone|ring|dial)\s+(?!me\b).+)$/i;
+/** Whether this could mean a phone call Remy is making for him: "hang up", "stop the call to the store", "stop everything" or, with nothing else going, `alone`, just "stop". */
+export const stopsCalls = (text: string, alone = false) => {
+  const said = text.trim().replace(/[.!?]+$/, "");
+  const stop = STOP.exec(said);
+  return HANG_UP.test(said) || stopsEverything(said) || (alone && stop !== null && THIS.test((stop[1] ?? stop[2] ?? "").replace(/^[\s,]+/, "")));
 };
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+(?=\S)/i;
@@ -905,7 +914,10 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
       return live.length === 1 ? { kind: "stop", runs: [live[0].id] } : { kind: "clarify" };
     }
     const named = exact.length === 1 && !(answering && VERBS.has(label)) ? [exact[0].id] : addressed(phrase, runs);
-    return named.length ? { kind: "stop", runs: named } : undefined;
+    if (named.length || answering) return named.length ? { kind: "stop", runs: named } : undefined;
+    const [kind, ...more] = words(targets).filter((word) => !ADDRESS_FILLER.has(word));
+    const working = more.length || !WORK.has(kind) ? [] : runs.filter((run) => taskWords(run, true).find((word) => !FILLER.has(word)) === kind);
+    return !working.length ? undefined : working.length === 1 ? { kind: "stop", runs: [working[0].id] } : { kind: "clarify" };
   }
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   if (!exclusions.length) {
@@ -953,6 +965,12 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
   }
   return selection();
 }
+
+/** Whether `text`, said while a question waits, starts like an answer to it: a yes, a no, a stop or a correction. */
+export const startsAnswer = (text: string) => {
+  const said = text.trim().replace(REQUEST_PREFIX, "");
+  return STOP.test(said) || REDIRECT.test(said) || NEGATED.test(said) || /^(?:yes|yeah|yep|yup|sure|ok|okay|no|nope)\b/i.test(said) || declines(said, [], true);
+};
 
 export function declines(text: string, running: Addressable[], sending: boolean): boolean {
   const said = words(text.trim().replace(REQUEST_PREFIX, "")).join(" ").replace(/ (?:please|thanks|thank you)$/, "");

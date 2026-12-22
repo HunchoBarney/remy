@@ -15,7 +15,8 @@ import { REMY_AGENT } from "./work.ts";
 /** What the home gives: its model client, its tools and its own actions. */
 export interface Home {
   model: string;
-  client(job: Job): Promise<OpenAI>;
+  /** `waiting` hears when a call has to wait for a place, and when it gets one. */
+  client(job: Job, waiting: (on: boolean) => void): Promise<OpenAI>;
   /** What Remy knows about him that fits this work. */
   memory(job: Job): Promise<string>;
   timeZone(): string;
@@ -28,7 +29,6 @@ export interface Home {
 }
 
 type FunctionTool = Extract<Tool, { type: "function" }>;
-const MODEL_MS = 4 * 60_000;
 const NAMES: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", googledrive: "Google Drive", googletasks: "Google Tasks", github: "GitHub" };
 const appName = (tool: string) => { const app = tool.split("_")[0].toLowerCase(); return NAMES[app] ?? app.charAt(0).toUpperCase() + app.slice(1); };
 const words = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase().trim();
@@ -75,34 +75,34 @@ export function body(home: Home): Body {
     const abort = new AbortController();
     if (signal?.aborted) abort.abort(); else signal?.addEventListener("abort", () => abort.abort(), { once: true });
     const turn = new Turn(node, job.text, abort);
-    turn.scans = keptFor(job).scans;
+    ({ scans: turn.scans, drafts: turn.drafts } = keptFor(job));
     return turn;
   };
   /**
    * What a run's calls share, until it ends or the Brain restarts. A scan's number is never given out twice, so one from
    * before a restart is read again instead of being taken for another.
    */
-  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"] }>();
+  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"]; drafts: Turn["drafts"] }>();
   const keptFor = ({ run }: Job) => {
-    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] } };
+    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] }, drafts: { count: 0 } };
     kept.set(run.id, mine);
     return mine;
   };
   const never = (): never => { throw new Error("needs consent"); };
 
   return {
-    async think(job, input, signal): Promise<Reply> {
+    async think(job, input, signal, waiting): Promise<Reply> {
       const { run, agent } = job;
       const facts = may(agent, "memory") ? await (keptFor(job).facts ??= home.memory(job).catch(() => "")) : "";
       const tools = (await home.tools(job, turnFor(job), never)).filter((tool): tool is FunctionTool => tool.type === "function");
-      const response = await (await home.client(job)).responses.create({
+      const response = await (await home.client(job, waiting)).responses.create({
         model: job.model ?? home.model, input: [input[0], ...(facts ? [{ role: "developer", content: facts }] : []), ...input.slice(1)] as OpenAI.Responses.ResponseInput, prompt_cache_key: run.id, store: false, max_output_tokens: MAX_OUTPUT_TOKENS, parallel_tool_calls: true,
         reasoning: { effort: job.effort ?? "low" }, include: ["reasoning.encrypted_content"],
         tools: [
           ...tools.map(({ name, description, parameters }) => ({ type: "function" as const, name, description, parameters: parameters as Record<string, unknown>, strict: false })),
           ...(may(agent, "web") ? [{ type: "web_search" as const, search_context_size: "low" as const, user_location: { type: "approximate" as const, timezone: home.timeZone() } }] : []),
         ],
-      }, { signal, timeout: MODEL_MS });
+      }, { signal });
       if (response.status === "failed") throw Object.assign(new Error("model failed"), { status: 500, code: response.error?.code });
       const { usage, output } = response;
       const calls = output.flatMap((item) => (item.type === "function_call" ? [{ id: item.call_id, name: item.name, args: item.arguments }] : []));
@@ -135,6 +135,7 @@ export function body(home: Home): Body {
     repeatable({ name, args }: ToolCall) {
       if (REPEATABLE.has(name)) return true;
       const { action, tool, arguments: given } = parsed(args);
+      if (name === "gmail") return action === "search" || action === "read";
       return name === "apps" && (["find", "scan", "connected"].includes(action) || (action === "run" && appRead(String(tool), given ?? {})));
     },
 
@@ -146,6 +147,7 @@ export function body(home: Home): Body {
         if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
         return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
       }
+      if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Saved a draft in Gmail", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
       if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part: any) => part?.title).join(", ")}`; }
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";
@@ -171,7 +173,7 @@ export function body(home: Home): Body {
     },
 
     failure(error) {
-      return { reason: limitReply(error) ?? failedReply(error, false), again: transient(error) || (error as { code?: unknown } | null)?.code === "rate_limited" };
+      return { reason: limitReply(error) ?? failedReply(error, false), again: transient(error) };
     },
     wait: home.wait,
     over: (run) => void kept.delete(run),

@@ -64,7 +64,7 @@ export const twiml = (...parts: string[]) => `<?xml version="1.0" encoding="UTF-
 export const reject = (reason: "rejected" | "busy" = "rejected") => twiml(`<Reject reason="${reason}"/>`);
 export const hangup = (text?: string) => twiml(text ? say(text) : "", "<Hangup/>");
 export const pause = (seconds: number) => `<Pause length="${seconds}"/>`;
-/** Says `text` and waits for one key, twice; voicemail never presses one, so nothing after this reaches it. */
+/** Says `text` and waits for one key, twice, so voicemail gets no more than this. */
 export const pressKey = (text: string, then: string) =>
   `<Gather input="dtmf" numDigits="1" timeout="6" method="POST" action="${xml(then)}">${say(text)}<Pause length="4"/>${say(text)}</Gather><Hangup/>`;
 /** Joins the call to Remy's audio, and asks `after` what to do when that ends. */

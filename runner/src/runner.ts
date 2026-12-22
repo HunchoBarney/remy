@@ -1,25 +1,31 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Engine } from "./engine.ts";
 import { Journal, replace } from "./journal.ts";
+import { CoreWire, type CoreWireOptions } from "./core-wire.ts";
 import { Link, type LinkOptions } from "./link.ts";
-import { type Identity, run, RUN_MARK, sweep } from "./proc.ts";
+import { run, RUN_MARK, sweep } from "./proc.ts";
 import {
   checkRunId, checkSpec, type Command, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, RunnerError, type RunnerInfo, type RunSpec, type RunState,
 } from "./protocol.ts";
-import { type Author, Workspaces } from "./workspace.ts";
+import { type Author, type Users, Workspaces } from "./workspace.ts";
 
 export interface RunnerOptions {
-  /** The runner's own folder: journals, repositories and worktrees. */
+  /** The runner's own folder: journals, repositories and clones. */
   root: string;
   info: Omit<RunnerInfo, "engines">;
   engines: Record<string, Engine>;
   link: LinkOptions;
+  /** Speaks the Brain's `runner.v1` instead of the messages in protocol.ts. */
+  core?: Omit<CoreWireOptions, "spec">;
   remote: (spec: RunSpec) => string;
   author: Author;
   /** The whole environment runs get. The runner's own is never passed on. */
   env: Record<string, string>;
-  as?: Identity;
+  /** Where the runner is root in a container of its own: each run gets a user of its own. */
+  users?: Users;
+  /** Settings for the git commands that reach `remote`. A run can't see them. */
+  remoteEnv?: Record<string, string>;
 }
 
 const ATTEMPTS = 3;
@@ -41,14 +47,17 @@ interface Live {
   finished: Promise<void>;
   settle: () => void;
   questions: Map<string, (allow: boolean) => void>;
-  heard?: (text: string) => void;
+  /** `done` once the engine takes no more messages. */
+  heard?: ((text: string) => void) | "done";
   /** Messages that came before the engine could take them. */
   waiting: string[];
+  /** What he had said before the runner restarted. */
+  said: string[];
   /** The last runner process left it unfinished, so its processes may have outlived that one. */
   recovered: boolean;
 }
 
-/** Takes runs from the Brain, does each in its own worktree and process group, and reports them. */
+/** Takes runs from the Brain, does each in its own clone and process group, and reports them. */
 export class Runner {
   private readonly options: RunnerOptions;
   private readonly runs = new Map<string, Journal>();
@@ -64,28 +73,36 @@ export class Runner {
   private closing = false;
   /** Events wait for the welcome, which says what to send first. */
   private welcomed = false;
+  private hellos = 0;
 
   constructor(options: RunnerOptions) {
     this.options = options;
-    mkdirSync(options.root, { recursive: true, mode: options.as ? 0o711 : 0o700 });
-    this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, author: options.author, env: options.env, as: options.as });
+    mkdirSync(options.root, { recursive: true });
+    chmodSync(options.root, options.users ? 0o711 : 0o700);
+    this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, remoteEnv: options.remoteEnv, author: options.author, env: options.env, users: options.users });
     const kept = (name: string) => (existsSync(join(options.root, name)) ? JSON.parse(readFileSync(join(options.root, name), "utf8")) : []);
     this.closedRuns = kept("closed.json");
     this.answers = new Map(kept("answers.json"));
     for (const journal of Journal.open(join(options.root, "runs"))) this.runs.set(journal.id, journal);
-    this.link = new Link(options.link, {
+    const wire = options.core && new CoreWire({ ...options.core, spec: (runId) => this.runs.get(runId)?.saved.spec });
+    this.link = new Link({ ...options.link, wire }, {
       hello: () => {
         this.welcomed = false;
+        this.hellos++;
         return {
           type: "hello", protocol: PROTOCOL, runner: { ...options.info, engines: Object.keys(options.engines) },
-          runs: [...this.runs.values()].map((run) => ({ runId: run.id, state: run.saved.state, seq: run.seq })),
+          runs: [...this.runs.values()].map((run) => ({ runId: run.id, state: run.saved.state, seq: run.seq, seen: run.saved.seen })),
         };
       },
       receive: (message) => this.receive(message),
+      removed: () => { for (const live of this.live.values()) live.abort.abort(new Stopped("stop")); },
       active: () => this.live.size > 0 || [...this.runs.values()].some((run) => run.saved.seen < run.seq),
     });
     for (const journal of this.runs.values()) {
       if (journal.ended) continue;
+      // Nobody can answer what the last process asked. The engine asks again if it still needs to.
+      const answered = new Set(journal.events.filter((event) => event.kind === "answered").map((event) => event.data.requestId));
+      for (const { kind, data } of [...journal.events]) if (kind === "request" && !answered.has(data.requestId)) this.emit(journal, "answered", { requestId: data.requestId, allow: false });
       this.state(journal, "queued", { reason: "The runner restarted." });
       this.begin(journal, true);
     }
@@ -104,15 +121,21 @@ export class Runner {
 
   private receive(message: Down): void {
     if (message.type === "welcome") {
-      this.welcomed = true;
-      for (const journal of this.runs.values()) {
-        const seen = message.seen[journal.id] ?? 0;
-        journal.update({ seen: Math.min(seen, journal.seq) });
-        for (const event of journal.events.slice(seen)) this.link.send({ type: "event", event });
-      }
+      const hello = this.hellos;
+      void Promise.all((message.commands ?? []).map((command) => this.answer(command))).then(() => {
+        if (this.hellos !== hello) return;
+        this.welcomed = true;
+        for (const journal of this.runs.values()) {
+          const seen = message.seen[journal.id] ?? 0;
+          journal.update({ seen: Math.min(seen, journal.seq) });
+          for (const event of journal.events.slice(seen)) this.link.send({ type: "event", event });
+        }
+      });
     } else if (message.type === "seen") {
       const journal = this.runs.get(message.runId);
       if (journal && message.seq > journal.saved.seen && message.seq <= journal.seq) journal.update({ seen: message.seq });
+    } else if (message.type === "again") {
+      this.link.hello();
     } else if (message.type === "command") {
       void this.answer(message);
     }
@@ -150,10 +173,20 @@ export class Runner {
   private async perform(command: Command): Promise<unknown> {
     switch (command.method) {
       case "run.start": return this.start(checkSpec(command.params));
-      case "run.stop": return this.stop(checkRunId(command.params.runId));
+      case "run.stop": {
+        const runId = checkRunId(command.params.runId);
+        // Its start may still be on the way, and must find it stopped.
+        if (!this.runs.has(runId)) this.shut(runId);
+        return this.stop(runId);
+      }
       case "run.say": {
-        const live = this.live.get(this.find(command.params.runId).id);
-        if (!live || typeof command.params.text !== "string" || !command.params.text) return { accepted: false };
+        const journal = this.find(command.params.runId);
+        const live = this.live.get(journal.id);
+        const { said = [] } = journal.saved;
+        // Kept before a kill that lost the answer. The run may have ended since.
+        if (said.some(({ key }) => key === command.key)) return { accepted: true };
+        if (!live || live.heard === "done" || typeof command.params.text !== "string" || !command.params.text) return { accepted: false };
+        journal.update({ said: [...said, { key: command.key, text: command.params.text }] });
         if (live.heard) live.heard(command.params.text);
         else live.waiting.push(command.params.text);
         return { accepted: true };
@@ -166,7 +199,7 @@ export class Runner {
       }
       case "run.read": return this.read(this.find(command.params.runId), command.params);
       case "run.push": return this.pushAgain(this.find(command.params.runId));
-      case "run.close": return this.discard(command.params.runId, command.params.discard === true);
+      case "run.close": return command.params.place === true ? this.clear(command.params.runId) : this.discard(command.params.runId, command.params.discard === true);
       default: throw new RunnerError("invalid", "Unknown method.");
     }
   }
@@ -212,23 +245,27 @@ export class Runner {
       const live = this.live.get(journal.id);
       live?.abort.abort(new Stopped("stop"));
       await live?.finished;
-      return (await sweep(this.workspaces.tree(journal.id), this.options.as?.uid)) ? [] : [journal.id];
+      // A later run may be at work in the same place. It ended what this one left before it began.
+      if (!live && this.busy(journal.saved.spec)) return [];
+      return (await this.sweep(journal.saved.spec)) ? [] : [journal.id];
     }))).flat();
     return { stopped: unconfirmed.length === 0, unconfirmed };
   }
 
-  private async read(journal: Journal, params: { what: "diff" | "log"; name?: string }): Promise<{ text: string; truncated: boolean }> {
-    const cut = (text: string) => ({ text: text.slice(0, READ_LIMIT), truncated: text.length > READ_LIMIT });
+  private async read(journal: Journal, params: { what: "diff" | "log"; name?: string; offset?: number }): Promise<{ text: string; truncated: boolean }> {
+    const { offset = 0 } = params;
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
+    const end = offset + READ_LIMIT;
+    const cut = (text: string) => ({ text: text.slice(offset, end), truncated: text.length > end });
     if (params.what === "diff") {
-      if (!journal.saved.from || !existsSync(this.workspaces.tree(journal.id))) return cut("");
-      return cut(await this.workspaces.diff(journal.saved.spec, journal.saved.from, READ_LIMIT + 1, AbortSignal.timeout(60_000)));
+      if (!journal.saved.from || !existsSync(this.workspaces.tree(journal.saved.spec))) return cut("");
+      return cut(await this.workspaces.diff(journal.saved.spec, journal.saved.from, end + 1, AbortSignal.timeout(60_000)));
     }
     const names = ["setup", ...(journal.saved.spec.checks ?? []).map((check) => check.name)];
     if (params.what !== "log" || !names.includes(params.name ?? "")) throw new RunnerError("invalid", "Bad log name.");
     const file = journal.log(params.name!);
     if (!existsSync(file)) return cut("");
-    const { text } = cut(readFileSync(file, "utf8"));
-    return { text, truncated: statSync(file).size > READ_LIMIT };
+    return cut(readFileSync(file, "utf8"));
   }
 
   private async pushAgain(journal: Journal): Promise<{ pushed: boolean; reason?: string }> {
@@ -237,7 +274,7 @@ export class Runner {
     if (!commit) return { pushed: false, reason: "The run has no commit." };
     if (pushed === commit) return { pushed: true };
     try {
-      await this.workspaces.push(spec, AbortSignal.timeout(120_000));
+      await this.workspaces.push(spec, journal.saved.from!, commit, AbortSignal.timeout(120_000));
       journal.update({ pushed: commit });
       this.emit(journal, "push", { branch: spec.branch, commit, ok: true });
       return { pushed: true };
@@ -251,31 +288,69 @@ export class Runner {
     const journal = this.find(runId);
     if (this.live.has(journal.id)) return { closed: false, reason: "The run is still working." };
     if (!anyway && journal.saved.seen < journal.seq) return { closed: false, reason: "Some of its events haven't been stored yet." };
-    const { spec, from, pushed } = journal.saved;
-    if (!anyway && spec.access === "write" && from && await this.workspaces.unsaved(spec, pushed ?? from, AbortSignal.timeout(60_000))) {
-      return { closed: false, reason: "Its work isn't pushed yet." };
+    const { spec } = journal.saved;
+    if (!anyway && await this.unsaved(spec)) return { closed: false, reason: "Its work isn't pushed yet." };
+    if (this.sharing(spec).length === 1) {
+      await this.sweep(spec);
+      this.workspaces.remove(spec);
     }
-    await this.workspaces.remove(journal.saved.spec);
-    this.closedRuns.push(journal.id);
-    this.closedRuns.splice(0, this.closedRuns.length - CLOSED_KEPT);
-    writeFileSync(join(this.options.root, "closed.json"), JSON.stringify(this.closedRuns));
+    this.shut(journal.id);
     this.runs.delete(journal.id);
     journal.delete();
     return { closed: true };
   }
 
+  /** Forgets a place and every run in it. */
+  private async clear(runId: string): Promise<{ closed: boolean; reason?: string }> {
+    const { spec } = this.find(runId).saved;
+    if (this.busy(spec)) return { closed: false, reason: "Work is still going there." };
+    if (await this.unsaved(spec)) return { closed: false, reason: "Some of its work isn't pushed, so this computer kept its copy." };
+    for (const run of this.sharing(spec)) await this.discard(run.id, true);
+    return { closed: true };
+  }
+
+  /** Whether something in a run's place is nowhere else: an edit, or a commit nobody pushed. */
+  private async unsaved(spec: RunSpec): Promise<boolean> {
+    const runs = this.sharing(spec);
+    const delivered = runs.findLast((run) => run.saved.pushed)?.saved.pushed ?? runs.find((run) => run.saved.from)?.saved.from;
+    return delivered !== undefined && runs.some((run) => run.saved.spec.access === "write") && this.workspaces.unsaved(spec, delivered, AbortSignal.timeout(60_000));
+  }
+
+  /** The runs that work, or worked, in that run's place, oldest first. */
+  private sharing(spec: RunSpec): Journal[] {
+    return [...this.runs.values()].filter((run) => this.together(run, spec)).sort((a, b) => a.events[0]!.at - b.events[0]!.at);
+  }
+
+  /** Refuses the run from now on. */
+  private shut(runId: string): void {
+    if (this.closedRuns.includes(runId)) return;
+    this.closedRuns.push(runId);
+    this.closedRuns.splice(0, this.closedRuns.length - CLOSED_KEPT);
+    replace(join(this.options.root, "closed.json"), JSON.stringify(this.closedRuns));
+  }
+
+  /** Whether a run works, or worked, in that run's place. */
+  private together(run: Journal, spec: RunSpec): boolean { return this.workspaces.tree(run.saved.spec) === this.workspaces.tree(spec); }
+  private busy(spec: RunSpec): boolean { return [...this.live.values()].some((live) => this.together(live.journal, spec)); }
+
+  private sweep(spec: RunSpec): Promise<boolean> { return sweep(this.workspaces.tree(spec), this.workspaces.user(spec)); }
+
   // One run
 
   private begin(journal: Journal, recovered = false): void {
     const { promise: finished, resolve: settle } = Promise.withResolvers<void>();
-    const live: Live = { journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered };
+    const { said = [], summary } = journal.saved;
+    const live: Live = {
+      journal, abort: new AbortController(), finished, settle, questions: new Map(), waiting: [], recovered,
+      said: said.map(({ text }) => text), ...(summary !== undefined && { heard: "done" }),
+    };
     this.live.set(journal.id, live);
     this.queue.push(live);
     live.abort.signal.addEventListener("abort", () => {
       const at = this.queue.indexOf(live);
       if (at < 0) return;
       this.queue.splice(at, 1);
-      this.end(live, live.abort.signal.reason);
+      void this.finish(live, live.abort.signal.reason);
     }, { once: true });
     this.next();
   }
@@ -285,13 +360,21 @@ export class Runner {
       const live = this.queue.shift()!;
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
-        // Nothing a run started outlives it, however it ended.
-        if (!(await sweep(this.workspaces.tree(live.journal.id), this.options.as?.uid))) this.emit(live.journal, "step", { title: "Something it started may still be running" });
+        const { spec, from } = live.journal.saved;
+        if (from) await this.workspaces.keep(spec).catch(() => {});
+        await this.finish(live, outcome);
         this.working--;
-        this.end(live, outcome);
         this.next();
       });
     }
+  }
+
+  /** Nothing a run started outlives it, however it ended. */
+  private async finish(live: Live, outcome: unknown): Promise<void> {
+    const clean = await this.sweep(live.journal.saved.spec);
+    if (!clean) this.emit(live.journal, "step", { title: "Something it started may still be running" });
+    // `stopped` promises that nothing is left.
+    this.end(live, !clean && outcome instanceof Stopped && outcome.why === "stop" ? new Error("It was stopped, but something it started may still be running.") : outcome);
   }
 
   private end(live: Live, outcome: unknown): void {
@@ -314,11 +397,12 @@ export class Runner {
     const { spec } = journal.saved;
     const { signal } = abort;
     const limit = setTimeout(() => abort.abort(new Stopped("time")), (spec.minutes ?? 240) * 60_000);
-    const cwd = this.workspaces.tree(spec.runId);
-    const env = { ...this.options.env, [RUN_MARK]: cwd };
+    const cwd = this.workspaces.tree(spec);
+    const as = this.workspaces.user(spec);
+    const env = { ...this.options.env, ...this.workspaces.env(spec), [RUN_MARK]: cwd };
     try {
       if (journal.saved.attempts >= ATTEMPTS) throw new Error("The runner restarted too many times during this run.");
-      if (live.recovered && !(await sweep(cwd, this.options.as?.uid))) throw new Error("Something from before the runner restarted wouldn't stop.");
+      if ((live.recovered || existsSync(cwd)) && !(await this.sweep(spec))) throw new Error("Something an earlier run started wouldn't stop.");
       signal.throwIfAborted();
       journal.update({ attempts: journal.saved.attempts + 1 });
       this.state(journal, "running");
@@ -326,25 +410,35 @@ export class Runner {
       if (!journal.saved.from) {
         if (spec.setup) {
           this.emit(journal, "step", { title: "Setting up" });
-          const setup = await run(spec.setup, { cwd, env, signal, as: this.options.as, log: journal.log("setup") });
+          const setup = await run(spec.setup, { cwd, env, signal, as, log: journal.log("setup") });
           if (setup.code !== 0) throw new Error(`Setup failed (exit ${setup.code}).`);
         }
         journal.update({ from });
       }
-      const { summary } = await this.options.engines[spec.engine]!.run({
-        spec, cwd, env, signal,
-        session: journal.saved.session,
+      const { session, gave } = this.conversation(journal);
+      const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
+        spec, cwd, env, as, signal,
+        session,
+        ...(spec.context !== gave && { context: spec.context }),
+        again: journal.saved.session !== undefined,
+        said: live.said,
         saveSession: (session) => journal.update({ session }),
+        gaveContext: () => { if (spec.context !== undefined) journal.update({ gave: spec.context }); },
         emit: (kind, data) => this.emit(journal, kind, data),
         ask: (question) => this.ask(live, question),
         onSay: (heard) => {
-          live.heard = heard;
-          for (const text of live.waiting.splice(0)) heard(text);
+          live.heard = heard ?? "done";
+          if (heard) for (const text of live.waiting.splice(0)) heard(text);
         },
-      });
+      })).summary;
+      live.heard = "done";
       signal.throwIfAborted();
+      // From here on a restart carries on with what is left, and doesn't repeat what the Brain was told.
+      journal.update({ summary });
       const checks = await Promise.all((spec.checks ?? []).map(async (check) => {
-        const ran = await run(check.command, { cwd, env, signal, as: this.options.as, log: journal.log(check.name) });
+        const before = journal.events.find(({ kind, data }) => kind === "check" && data.name === check.name);
+        if (before) return { name: check.name, ok: before.data.ok === true };
+        const ran = await run(check.command, { cwd, env, signal, as, log: journal.log(check.name) });
         this.emit(journal, "check", { name: check.name, ok: ran.code === 0, code: ran.code, ms: ran.ms });
         return { name: check.name, ok: ran.code === 0 };
       }));
@@ -360,22 +454,32 @@ export class Runner {
     }
   }
 
+  /** The conversation a run goes on in, its own or the last one in its workspace, and the context that was given there last. A run that ended early may not have given its own. */
+  private conversation(run: Journal): { session?: string; gave?: string } {
+    const { spec } = run.saved;
+    const all = [...this.sharing(spec).filter((one) => one !== run && one.saved.spec.engine === spec.engine), run].map(({ saved }) => saved);
+    const session = all.findLast((saved) => saved.session)?.session;
+    return { session, gave: all.findLast((saved) => saved.session === session && saved.gave !== undefined)?.gave };
+  }
+
   private async deliver(live: Live, from: string, summary: string): Promise<void> {
     const { journal, abort: { signal } } = live;
     const { spec } = journal.saved;
     const commit = await this.workspaces.commit(spec, from, summary, signal);
     if (!commit) return;
+    const told = (kind: EventKind) => journal.events.some((event) => event.kind === kind && event.data.commit === commit && event.data.ok !== false);
+    if (!told("commit")) this.emit(journal, "commit", { branch: spec.branch, commit, ...(await this.workspaces.stat(spec, from, signal)) });
     journal.update({ commit });
-    this.emit(journal, "commit", { branch: spec.branch, commit, ...(await this.workspaces.stat(spec, from, signal)) });
+    if (told("push")) return journal.update({ pushed: commit });
     try {
-      await this.workspaces.push(spec, signal);
+      await this.workspaces.push(spec, from, commit, signal);
     } catch (error) {
       signal.throwIfAborted();
       this.emit(journal, "push", { branch: spec.branch, commit, ok: false });
       throw new Error(`The work is committed on the runner, but it couldn't be pushed. ${(error as Error).message}`);
     }
-    journal.update({ pushed: commit });
     this.emit(journal, "push", { branch: spec.branch, commit, ok: true });
+    journal.update({ pushed: commit });
   }
 
   private ask(live: Live, question: { title: string; detail?: string }): Promise<boolean> {

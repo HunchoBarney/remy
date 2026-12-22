@@ -1,19 +1,20 @@
 name: CI
 
+# scripts/ci/README.md explains how this decides what to run. `scripts/check` runs the same checks on your machine.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   push:
     branches: [main]
+  schedule:
+    # Every check on main whatever changed, so a new runner image or a missed input can't hide for more than a day.
+    - cron: '30 11 * * *'
   workflow_dispatch:
     inputs:
       source-pins:
-        description: Verify the pinned cua-driver source build instead of running Swift QA
+        description: Verify the pinned cua-driver source build instead of running every check
         type: boolean
         default: false
-
-concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'auto' }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,290 +23,148 @@ env:
   COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
 
 jobs:
-  changes:
-    name: changes
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      test-isolation: ${{ steps.filter.outputs.test-isolation }}
-      brain: ${{ steps.filter.outputs.brain }}
-      admin: ${{ steps.filter.outputs.admin }}
-      home: ${{ steps.filter.outputs.home }}
-      mac-evals: ${{ steps.filter.outputs.mac-evals }}
-      swift: ${{ steps.filter.outputs.swift }}
-      remycode: ${{ steps.filter.outputs.remycode }}
-      jarvis-keys: ${{ steps.filter.outputs.jarvis-keys }}
-      release-version: ${{ steps.filter.outputs.release-version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
-      - id: filter
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        with:
-          filters: |
-            test-isolation:
-              - '**/{[Tt]est,[Tt]ests,__tests__,[Ss]pec,[Ss]pecs,e2e}/**/*.{swift,ts,tsx,mts,cts,js,jsx,mjs,cjs,py}'
-              - '**/*[Tt]est{,s}.swift'
-              - '**/*{[Tt]est,[Ss]pec,e2e}*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,py}'
-              - '**/conftest.py'
-              - 'scripts/ci/*test-isolation*'
-              - 'scripts/ci/install-guard-python.ps1'
-              - 'scripts/ci/fixtures/test-isolation/**'
-              - '.github/workflows/ci.yml'
-            brain:
-              - 'brain/**'
-              - '.github/workflows/ci.yml'
-            admin:
-              - 'admin/**'
-              - '.github/workflows/ci.yml'
-            home:
-              - 'nodes/mac/Home/**'
-              - '.github/workflows/ci.yml'
-            mac-evals:
-              - 'nodes/mac/evals/**'
-              - '.github/workflows/ci.yml'
-            swift:
-              - 'nodes/mac/Sources/**'
-              - 'nodes/mac/Tests/**'
-              - 'nodes/mac/Resources/**'
-              - 'nodes/mac/ThirdParty/**'
-              - 'nodes/mac/Package.swift'
-              - 'nodes/mac/Package.resolved'
-              - 'nodes/mac/Info.plist'
-              - 'nodes/mac/Makefile'
-              - 'nodes/mac/scripts/tree-sha256.sh'
-              - 'nodes/mac/RemyCode/**'
-              - '.github/workflows/ci.yml'
-            remycode:
-              - 'nodes/mac/RemyCode/**'
-              - '.github/workflows/ci.yml'
-            jarvis-keys:
-              - 'jarvis-keys/**'
-              - '.github/workflows/ci.yml'
-            release-version:
-              - 'nodes/mac/Info.plist'
-              - 'nodes/mac/CHANGELOG.md'
-              - 'nodes/mac/Makefile'
-              - 'nodes/windows/pyproject.toml'
-              - 'nodes/windows/CHANGELOG.md'
-              - 'nodes/windows/packaging/build.ps1'
-              - 'nodes/windows/tests/test_release_build.py'
-              - 'scripts/ci/*release-version.py'
-              - 'scripts/ci/install-guard-python.ps1'
-              - '.github/workflows/ci.yml'
-
-  release-version:
-    name: release-version
-    needs: changes
-    if: needs.changes.outputs.release-version == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13.17'
-          architecture: x64
-        env:
-          AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
-      - run: python -I -B scripts/ci/test-release-version.py -v
-      - run: python -I -B scripts/ci/check-release-version.py pr "$PR_BASE"
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-
-  brain:
-    name: brain
-    needs: changes
-    if: needs.changes.outputs.brain == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-        working-directory: brain
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: |
-          printf 'COREPACK_HOME=%s/corepack\nnpm_config_store_dir=%s/pnpm-store\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - run: corepack pnpm install --frozen-lockfile
-      - run: corepack pnpm typecheck
-      - run: corepack pnpm test
-
-  admin:
-    name: admin
-    needs: changes
-    if: needs.changes.outputs.admin == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-        working-directory: admin
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
-
-  home:
-    name: home
-    needs: changes
-    if: needs.changes.outputs.home == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-        working-directory: nodes/mac/Home
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: printf 'npm_config_cache=%s/npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - run: npm ci
-      - run: npm run build
-      - run: npx vitest run
-      - name: Resource budget (initial bundle, nothing running while hidden, still under Reduce Motion)
-        run: npm run bench:load -- --guard --no-build
-        env:
-          CHROME: /usr/bin/google-chrome
-
-  mac-evals:
-    name: mac-evals
-    needs: changes
-    if: needs.changes.outputs.mac-evals == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    defaults:
-      run:
-        shell: bash
-        working-directory: nodes/mac/evals
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: npm test
-
-  jarvis-keys:
-    name: jarvis-keys
-    needs: changes
-    if: needs.changes.outputs.jarvis-keys == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-        working-directory: jarvis-keys
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: |
-          printf 'COREPACK_HOME=%s/corepack\nnpm_config_store_dir=%s/pnpm-store\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Install
-        run: corepack pnpm install --frozen-lockfile
-      - name: Typecheck
-        run: corepack pnpm typecheck
-      - name: Vitest
-        run: corepack pnpm test
-
-  swift:
-    name: swift
-    needs: changes
+  plan:
+    name: plan
     if: >-
-      !cancelled() && (
-        (github.event_name == 'workflow_dispatch' && !inputs.source-pins) ||
-        (needs.changes.result == 'success' && needs.changes.outputs.swift == 'true')
-      )
-    runs-on: macos-26
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nodes/mac
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swift --version
-      - run: make vendor
-      - run: swift test --force-resolved-versions
-
-  remycode:
-    name: remycode
-    needs: changes
-    if: needs.changes.outputs.remycode == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: nodes/mac/RemyCode
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: swift --version
-      - run: swift test -Xswiftc -warnings-as-errors
-
-  test-isolation:
-    name: test-isolation
-    needs: changes
-    if: needs.changes.outputs.test-isolation == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+      !(github.event_name == 'workflow_dispatch' && inputs.source-pins) &&
+      (github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    defaults:
-      run:
-        shell: bash
+    # Jobs replace each other, not whole runs: a run cancelled before its matrix is known leaves a cancelled check called
+    # `matrix.id` on the pull request for good.
+    # A newer commit stops an older one from planning, so the older one can't queue its checks later and push the newer
+    # one's out: GitHub keeps only the last job to join a queue. Main always plans from all its files, so nothing is lost.
+    concurrency:
+      group: plan-${{ github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      include: ${{ steps.plan.outputs.include }}
+      any: ${{ steps.plan.outputs.any }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/vendor/t3code/
+      - id: plan
+        run: scripts/check --ci-plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECK_DRAFT: ${{ github.event.pull_request.draft }}
+          CHECK_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+
+  check:
+    name: ${{ matrix.id }}
+    needs: plan
+    # The plan also runs the quick repository-wide check. If that fails, these still run, and `checks` fails for it.
+    if: ${{ !cancelled() && needs.plan.result != 'cancelled' && needs.plan.outputs.any == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    # On a pull request, a check replaces the same check of an older push. On main it finishes what it is testing, and only
+    # the newest commit waits for it. A check that waits for a Mac doesn't hold up the others. A rerun on main is on its own,
+    # so it can't take the newest commit's place.
+    concurrency:
+      group: check-${{ github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}-${{ matrix.id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ matrix.history }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.node
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.python
         with:
           python-version: '3.13.17'
           architecture: x64
         env:
           AGENT_TOOLSDIRECTORY: ${{ runner.temp }}/guard-tool-cache
-      - run: python -I -B scripts/ci/test-test-isolation.py -v
-      - run: python -I -B scripts/ci/check-test-isolation.py
+      - id: toolchain
+        if: matrix.cache
+        run: echo "swift=$(swift --version 2>/dev/null | shasum -a 256 | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: Continue from the last Swift build on main
+        if: matrix.cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            nodes/mac/.build
+            nodes/mac/build/vendor
+          key: ${{ matrix.id }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('nodes/mac/Package.resolved') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ matrix.id }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('nodes/mac/Package.resolved') }}-
+      # Shorter than the job's limit, because GitHub calls a job that runs out of time cancelled, not failed.
+      - run: scripts/check --ci-run ${{ matrix.id }}
+        timeout-minutes: 40
+        env:
+          CHECK_BASE: ${{ matrix.base }}
+      # Pull requests read this but never write it: their own copies would push main's out of the 10 GB limit.
+      - name: Keep this Swift build for the next run
+        if: matrix.cache && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            nodes/mac/.build
+            nodes/mac/build/vendor
+          key: ${{ matrix.id }}-${{ steps.toolchain.outputs.swift }}-${{ hashFiles('nodes/mac/Package.resolved') }}-${{ github.run_id }}
+      # The name holds a hash of every file the check reads. A later run with the same files finds it and doesn't repeat the work.
+      # It checks this step's name in that run, not only the artifact, which any job could have uploaded.
+      - name: Record ${{ matrix.record }}
+        if: matrix.record
+        run: echo "${{ github.sha }}" > "$RUNNER_TEMP/passed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.record
+        with:
+          name: ${{ matrix.record }}
+          path: ${{ runner.temp }}/passed
+          retention-days: 30
+          overwrite: true
+
+  # A closed pull request gives its Mac, or its place in the queue for one, to the others. Its Linux checks end by themselves.
+  stop:
+    name: stop
+    if: github.event.action == 'closed'
+    concurrency:
+      group: check-${{ github.event.pull_request.number }}-swift
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "Stopped this pull request's swift check, if it had one."
+
+  # The one check to require: it passes only when everything the plan asked for did.
+  checks:
+    name: checks
+    needs: [plan, check]
+    # On main, a commit that a newer one overtook has no result of its own, and its run shows as cancelled.
+    if: >-
+      always() && !(github.event_name == 'workflow_dispatch' && inputs.source-pins) && github.event.action != 'closed' &&
+      !(github.event_name == 'push' && contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "plan: $PLAN, checks: $CHECKS, asked for: $ANY"
+          [ "$PLAN" = success ]
+          if [ "$ANY" = true ]; then [ "$CHECKS" = success ]; else [ "$ANY" = false ] && [ "$CHECKS" = skipped ]; fi
+        env:
+          PLAN: ${{ needs.plan.result }}
+          CHECKS: ${{ needs.check.result }}
+          ANY: ${{ needs.plan.outputs.any }}
 
   source-pins:
     name: source-pins

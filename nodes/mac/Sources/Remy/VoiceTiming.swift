@@ -38,8 +38,9 @@ final class VoiceTimingLog: @unchecked Sendable {
     let file: URL
     let readout: URL
     private let queue = DispatchQueue(label: "com.karanvirkang.remy.voice-timing", qos: .utility)
-    /// The latest timelines, touched only on `queue`.
+    /// The latest timelines and interruptions, touched only on `queue`.
     private var rows: [[String: Any]] = []
+    private var interruptions: [Int] = []
 
     init(directory: URL = RequestLog.folder) {
         file = directory.appending(path: "voice-timing.jsonl")
@@ -68,8 +69,12 @@ final class VoiceTimingLog: @unchecked Sendable {
             } else {
                 manager.createFile(atPath: file.path, contents: bytes, attributes: [.posixPermissions: 0o600])
             }
-            self.rows = Array((self.rows + [row]).suffix(Self.keep))
-            try? Data(Self.readout(self.rows).utf8).write(to: readout, options: .atomic)
+            if let ms = row["interrupt_ms"] as? Int {
+                self.interruptions = Array((self.interruptions + [ms]).suffix(Self.keep))
+            } else {
+                self.rows = Array((self.rows + [row]).suffix(Self.keep))
+            }
+            try? Data(Self.readout(self.rows, interruptions: self.interruptions).utf8).write(to: readout, options: .atomic)
         }
     }
 
@@ -82,6 +87,7 @@ final class VoiceTimingLog: @unchecked Sendable {
     static func line(_ row: [String: Any]) -> String {
         var parts = ["path=\(row["path"] as? String ?? "?")"]
         if let heard = row["heard_ms"] as? Int { parts.append("heard=\(heard)") }
+        if let interrupt = row["interrupt_ms"] as? Int { parts.append("interrupt=\(interrupt)") }
         parts += marks(row).sorted { ($0.value, rank($0.key)) < ($1.value, rank($1.key)) }.map { "\($0.key)=\($0.value)" }
         return parts.joined(separator: " ")
     }
@@ -96,12 +102,15 @@ final class VoiceTimingLog: @unchecked Sendable {
     }
 
     /// The readout: how many turns were heard within the ack target, each mark's median and 90th percentile, and the latest turns.
-    static func readout(_ rows: [[String: Any]]) -> String {
+    static func readout(_ rows: [[String: Any]], interruptions: [Int] = []) -> String {
         let judged = rows.compactMap { $0["within_budget"] as? Bool }
         var lines = ["Remy voice timing: the latest \(rows.count) turns, in ms after his last word.",
                      "Heard within \(TurnTiming.ackBudgetMs) ms (a quick ack, Live's first word, or a Mac command done): \(judged.filter { $0 }.count) of \(judged.count) turns."]
         let heard = rows.compactMap { $0["heard_ms"] as? Int }
         if let p50 = percentile(heard, 0.5), let p90 = percentile(heard, 0.9) { lines.append("heard: p50 \(p50), p90 \(p90)") }
+        if let p50 = percentile(interruptions, 0.5), let p90 = percentile(interruptions, 0.9) {
+            lines.append("Quiet after he talked over Remy: p50 \(p50), p90 \(p90), n \(interruptions.count)")
+        }
         func cell(_ value: Int, _ width: Int) -> String { String(repeating: " ", count: max(0, width - String(value).count)) + String(value) }
         lines += ["", "mark".padding(toLength: 18, withPad: " ", startingAt: 0) + "   p50    p90     n"]
         let names = Set(rows.flatMap { marks($0).keys }).sorted { rank($0) == rank($1) ? $0 < $1 : rank($0) < rank($1) }
@@ -112,6 +121,50 @@ final class VoiceTimingLog: @unchecked Sendable {
         }
         lines += ["", "Newest first:"] + rows.reversed().map { line($0) }
         return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// How long Live's voice went on after he began talking over it, from the two sounds themselves: the end of the loud
+/// part of Live's incoming audio, less the start of his speech as the relay heard it. Both are on the uptime clock.
+/// Playout after the audio arrives isn't included. A sentence Live finished on its own just after he spoke counts too:
+/// nothing on the wire tells the two apart. One that ends less than `settle` before the talk closes isn't counted.
+struct InterruptionMeter {
+    /// One stretch of Live's voice, without a pause as long as `settle`.
+    struct Spoke: Sendable {
+        let from: TimeInterval
+        let to: TimeInterval
+
+        /// The milliseconds Live went on after he began talking over it, or nil if he didn't.
+        func interrupted(by his: SpeechTimeline) -> Int? {
+            his.runs.first {
+                $0.lowerBound > from && $0.lowerBound <= to && to - $0.lowerBound <= InterruptionMeter.longest
+                    && $0.upperBound - $0.lowerBound >= LiveInputRelay.shortestWord
+            }.map { Int(((to - $0.lowerBound) * 1000).rounded()) }
+        }
+    }
+
+    /// Live's voice has stopped, not paused between sentences, after this long without sound.
+    static let settle: TimeInterval = 0.7
+    /// Live talking on for longer than this wasn't interrupted: it took his words for agreement, or the room.
+    static let longest: TimeInterval = 3
+    /// Quieter than this is silence.
+    static let audible: Float = 0.003
+
+    private var began: TimeInterval?
+    private var lastLoud: TimeInterval = 0
+
+    /// One buffer of Live's voice, on the thread that plays it, so nothing here waits. Returns what Live said once it has stopped.
+    mutating func voice(level: Float, at now: TimeInterval) -> Spoke? {
+        var stopped: Spoke?
+        if let start = began, now - lastLoud >= Self.settle {
+            stopped = Spoke(from: start, to: lastLoud)
+            began = nil
+        }
+        if level >= Self.audible {
+            if began == nil { began = now }
+            lastLoud = now
+        }
+        return stopped
     }
 }
 

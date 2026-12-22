@@ -37,7 +37,7 @@ Any of them can answer `error {id, error, code, current?}`. `error` is a sentenc
 The brain also sends, with no `id`:
 
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
-- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them.
+- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`.
 
 ## Keeping a copy
 
@@ -51,7 +51,7 @@ The brain also sends, with no `id`:
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
-- `thread.create` with `text` starts the first run. `thread.send` goes to the run in progress, or starts one.
+- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
@@ -102,6 +102,7 @@ What the brain does:
 - Any other run the device begins must be in that device's own work, at most 3 levels deep, never gets more `access` than its parent, and can't join a thread where another device is at work. Otherwise it gets a `stop`.
 - `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
 - `project.repos` on a `start` carries each repository's `setup` and `checks`: commands to run in a new copy before the work, and to know that it is right.
+- `context` on a `start` is the issue the work is for, with its description. Give it to the engine ahead of `text`, in the first run of a conversation and whenever it changed. What came from another app is marked as data in it.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 
 ### Adding a computer that only runs work
@@ -126,6 +127,10 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
 - **At once:** 16 runs. One that waits for him or its helpers gives up its place.
 - **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+
+## Phone calls
+
+A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the call's id, with one run on the Brain (`brain/src/phone/record.ts`). A call that needs his yes, and anything the other side asks him, are requests. What the other side said arrives as `other` messages when the call ends, with a `call` result. The phone line stays in charge of the call: an answer or a stop anywhere in the app is passed to it, and the run ends when the call has. What he writes in the thread during a call is taken up by Remy after it.
 
 ## Work that starts other work
 

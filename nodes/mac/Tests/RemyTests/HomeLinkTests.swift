@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import WebKit
 import Testing
 @testable import Remy
@@ -60,6 +61,59 @@ struct HomeLinkTests {
         #expect([open, show, list].allSatisfy { !$0.ok && $0.error == NodeTools.ownWindowRefusal })
     }
 
+    @Test func aCallAimedAtRemyIsRefusedBeforeTheDriverStarts() async {
+        let starts = Mutex(0)
+        let host = CuaDaemonHost(mintOverride: {
+            starts.withLock { $0 += 1 }
+            throw DriverConnectionError.unavailable
+        })
+        let tools = NodeTools(consent: LocalConsent(), driverHost: host)
+        _ = NSApplication.shared
+        let hidden = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 80, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+        hidden.isReleasedWhenClosed = false
+        hidden.title = "Hidden \(UUID().uuidString)"
+        defer { hidden.close() }
+        let own = JSONValue.number(Double(ProcessInfo.processInfo.processIdentifier))
+        var aimed: [(String, [String: JSONValue])] = [
+            ("list_windows", ["app": .string("Remy")]),
+            ("launch_app", ["name": .string("Remy.app")]),
+            ("run_steps", ["steps": .array([.object(["wait_for": .object(["window": .string(" \(hidden.title) "), "role": .string("AXButton")])])])]),
+            ("get_window_state", ["pid": own]),
+            ("get_window_state", ["pid": .number(1), "window": .object(["pid": own])]),
+            ("run_steps", ["steps": .array([.object(["wait_for": .object(["pid": own])])])]),
+            ("run_steps", ["steps": .array([.object(["expect": .array([.object(["pid": own])])])])]),
+        ]
+        let listed = NSWorkspace.shared.runningApplications.first { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier }
+        if let name = listed?.localizedName, name.count > 2 {
+            aimed.append(("list_windows", ["app": .string("\(name.dropLast())\n")]))
+        }
+        for (tool, args) in aimed {
+            let result = await tools.run(tool, args)
+            #expect(!result.ok && result.error == NodeTools.ownWindowRefusal, "\(tool) \(args)")
+        }
+        let quoted = JSONValue.string(String(ProcessInfo.processInfo.processIdentifier))
+        let typed = JSONValue.object(["kind": .string("window"), "pid": quoted, "window_id": .number(1)])
+        let unclear: [(String, [String: JSONValue])] = [
+            ("get_window_state", ["pid": quoted]),
+            ("click", ["target": typed]),
+            ("run_steps", ["steps": .array([.object(["click": .object(["target": typed])])])]),
+            ("launch_app", ["name": .string("/Applications/Remy.app")]),
+        ]
+        for (tool, args) in unclear { #expect(await !tools.run(tool, args).ok, "\(tool) \(args)") }
+        await tools.endRun()
+        #expect(starts.withLock { $0 } == 0)
+
+        let others: [(String, [String: JSONValue])] = [
+            ("list_apps", [:]),
+            ("get_window_state", ["pid": .number(1), "window": .string(hidden.title)]),
+        ]
+        for (tool, args) in others {
+            let before = starts.withLock { $0 }
+            #expect(await !tools.run(tool, args).ok)
+            #expect(starts.withLock { $0 } > before, "\(tool) reaches for the driver")
+        }
+    }
+
     private func turns(_ home: HomeLink, who: String, text: String) -> Int {
         home.made.filter { ($0["turn"] as? [String: Any]).map { $0["who"] as? String == who && $0["text"] as? String == text } == true }.count
     }
@@ -98,6 +152,20 @@ struct HomeLinkTests {
         #expect(link.isTyped("mail-click"))
         link.replied(id: "mail-click", text: "Tracking found.", state: "done")
         #expect(!link.isTyped("mail-click"))
+    }
+
+    @Test func phoneMessagesReachTheBrainUnchanged() {
+        var forwarded: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), forward: { message, _ in forwarded.append(message) },
+                            defaults: defaults)
+        let types = ["phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+                     "phone.call.reply", "phone.request.answer"]
+        for type in types {
+            home.window.onMessage?(["type": type, "id": "phone-1", "call": "call-1", "yes": true, "action": "shown", "consent": true])
+        }
+        #expect(forwarded.compactMap { $0["type"] as? String } == types)
+        #expect(forwarded.allSatisfy { $0["action"] as? String == "shown" && $0["yes"] as? Bool == true && $0["consent"] as? Bool == true })
+        #expect(!home.isTyped("phone-1"))
     }
 
     @Test func clearsTheMailOfferMarkerWhenItCannotComplete() throws {

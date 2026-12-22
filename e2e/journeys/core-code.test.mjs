@@ -1,0 +1,65 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { after, before, test } from "node:test"
+import { person } from "../lib/person.mjs"
+import { Runner } from "../lib/runner.mjs"
+import { startRig } from "../rig.mjs"
+
+let rig, me, runner
+const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) { const found = await look(); if (found) return found; await new Promise((done) => setTimeout(done, 50)) } assert.fail(what) }
+/** The Mac reconnects as one that also takes coding runs. */
+const codes = async () => {
+  runner ??= new Runner(rig.mac)
+  rig.mac.runner = runner
+  runner.write = (message) => rig.mac.write(message)
+  rig.mac.setOnline(false)
+  await until("the Mac still online", () => !rig.mac.features)
+  rig.mac.setOnline(true)
+  await until("the Mac never came online", () => rig.mac.features?.includes("runner.v1"))
+  runner.hello()
+}
+const get = (query) => rig.mac.ask({ type: "core.get", query })
+const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change", key, command })
+const thread = async (id) => { const { changes, events } = await get({ op: "read", kind: "thread", id }); return { ...changes.find((one) => one.kind === "thread").object, said: events.flatMap(({ body }) => body.type === "message" ? [body.from + ": " + body.text] : []) } }
+
+before(async () => { rig = await startRig({ core: true, connected: ["linear"] }); await codes(); me = await person(rig) })
+after(async () => { await me?.close(); await rig?.stop() })
+
+test("a Linear issue starts coding work with the issue in it, and starting it twice makes no second issue", async () => {
+  const linear = { source: { app: "linear", id: "lin-1", url: "https://linear.app/acme/issue/ENG-7" }, key: "ENG-7", title: "Webhook retry fires twice when Stripe is slow", body: "Two rows appear in payments." }
+  const [{ issue }] = (await change({ op: "issue.import", issues: [linear] })).imported
+  assert.deepEqual((await change({ op: "issue.import", issues: [linear] })).imported, [{ issue, new: false }])
+  const mac = (await get({ op: "open" })).changes.find((one) => one.kind === "runner" && one.object.id !== "brain").object
+  const { made } = await change({ op: "thread.create", issue, runner: mac.id, text: "Fix it and open a pull request" })
+  const started = await until("the Mac never got it", () => runner.started.find((one) => one.thread === made))
+  assert.deepEqual([started.issue, started.text], ["ENG-7", "Fix it and open a pull request"])
+  assert.match(started.context, /<untrusted_data source="linear">\nWebhook retry fires twice when Stripe is slow\nTwo rows appear in payments\.\n<\/untrusted_data>\nhttps:\/\/linear\.app/)
+  await until("the issue never moved", async () => (await get({ op: "read", kind: "issue", id: issue })).changes[0].object.state === "in_progress")
+  runner.report(started.run, { type: "message", text: "The retry had no key. Fixed." },
+    { type: "result", key: "pr", result: { kind: "pull_request", title: "One row per webhook", url: "https://github.com/acme/billing/pull/12", pull_request: { state: "open", checks: "passing" } } }, { type: "state", state: "done" })
+  await until("the issue never went to review", async () => (await get({ op: "read", kind: "issue", id: issue })).changes[0].object.state === "in_review")
+  assert.equal(rig.model.requests.filter((asked) => JSON.stringify(asked).includes("Webhook retry fires twice")).length, 0, "coding runs on his ChatGPT plan, not on Remy's own model calls")
+})
+
+test("Chat knows about his coding tasks", async () => {
+  await me.go("Chat")
+  const { text } = await me.ask("Is my coding work done?")
+  assert.match(text, /Webhook retry fires twice when Stripe is slow: done/)
+})
+
+test("a task he began on the Mac keeps its name and conversation after quitting, even one begun with no connection", async () => {
+  rig.mac.setOnline(false)
+  await until("the Mac still online", () => !rig.mac.features)
+  const { run, thread: id } = runner.begin("Describe the seed script", "What does the seed script do?")
+  runner.report(run, { type: "message", text: "It adds three notes." }, { type: "state", state: "done" })
+  rig.mac.setOnline(true)
+  await until("the Mac never came back", () => rig.mac.features)
+  runner.hello()
+  await until("the task never arrived", async () => JSON.stringify(await get({ op: "open" })).includes(id))
+  await until("its answer never arrived", async () => (await thread(id)).state === "done")
+  await rig.restart()
+  await until("the Mac never came online", () => rig.mac.features)
+  const { title, said } = await thread(id)
+  assert.deepEqual([title, said], ["Describe the seed script", ["me: What does the seed script do?", "agent: It adds three notes."]])
+  assert.equal((await get({ op: "list", kind: "thread", text: "seed script" })).changes.length, 1, "search finds it")
+})

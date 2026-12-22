@@ -13,7 +13,8 @@ import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
-import { reviewMail } from "@/lib/inbox"
+import { answerable, reviewMail } from "@/lib/inbox"
+import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -26,9 +27,12 @@ import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
+import { later } from "./later"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { TVSetup } from "./tv-setup"
+
+const CallDetail = later(() => import("./call-detail").then((m) => m.CallDetail))
 
 const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
 const unavailableFeedCopy = {
@@ -110,7 +114,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const detail = useDetail()
   const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
-  const replyable = (item.kind === "reply" && (!reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
+  const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
   const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
   const target = `feed-${item.id}`
@@ -123,14 +127,15 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   useEffect(() => {
     if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
   }, [client, open, canLoadDetail, unavailable, item.id])
-  const act = async (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => {
+  const act = async (action: "done" | "snooze" | "mute", extra: { until?: number } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)
     return result
   }
   const name = app?.name ?? appName(item.app)
   const send = async () => {
-    await client.sendReplies([{ item: item.id, text: text.trim() }], target)
+    const result = await client.sendReplies([{ item: item.id, text: text.trim() }], target)
+    if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
   const draft = () => client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
   const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
@@ -141,7 +146,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       onOpenChange={onOpenChange}
       container={container}
       layoutId={morphId({ kind: "feed", id: item.id })}
-      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">due {dayLabel(item.due_at, clock())}</span></>}</>}
+      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">{item.kind === "invite" ? inviteWhen(item) : `due ${dayLabel(item.due_at, clock())}`}</span></>}</>}
       title={item.title}
       info={item.why}
       footer={stale.feed !== undefined ? <StaleLine parts={["feed"]} /> : !unavailable && (
@@ -154,7 +159,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : replyable ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : item.kind === "invite" ? (
-            <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>Accept</Button>
+            <Button size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
@@ -548,6 +553,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   const open = current !== null && !gone
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
+  if (detail.kind === "call") return <CallDetail key={detail.id} id={detail.id} container={container} open={open} />
   if (detail.kind === "feed") return item ? <Thread key={detail.id} item={item as FeedItem} container={container} open={open} caret={detail.caret} /> : null
   if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />

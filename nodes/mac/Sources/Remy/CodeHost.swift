@@ -6,7 +6,7 @@ import WebKit
 final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     static let channel = "remyCode"
     private weak var page: WKWebView?
-    private var sessions: CodeSessions?
+    private var sessions: (any CodeServing)?
     private(set) var account: UUID?
     private var generation: UUID?
     /// Minted on every attach: a sheet or reply that outlives its attachment is dropped.
@@ -29,12 +29,29 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                                     appropriateFor: nil, create: true).appending(path: "Remy/Code")
     }
     /// Closes an account's sessions, confirming every Stop. Tests replace it.
-    var close: @MainActor (CodeSessions) async -> Bool = { await $0.close() }
+    var close: @MainActor (any CodeServing) async -> Bool = { await $0.close() }
+    /// Stops an account's coding tasks and leaves its sessions open. Tests replace it.
+    var stopAll: @MainActor (any CodeServing) async -> Bool = { await $0.stopAll() }
+    /// A ChatGPT sign-in started from Code just finished in the browser.
+    var signedIn: @MainActor () -> Void = {}
+    /// A coding task is running, by the sessions' latest word.
+    var working: Bool { sessions != nil && tasksRunning }
+    private var tasksRunning = false
     /// The person's own Claude Code CLI in a native terminal, opened on a
     /// verified working copy. Its Stop is part of every confirmed close.
     var terminal: (any ClaudeTerminal)?
     /// The bundled Code server helper. Without it Codex stays unavailable and nothing is spawned.
     var helperExecutable: () -> URL? = { Bundle.main.url(forAuxiliaryExecutable: "remy-code-server") }
+    /// The coding harness: tasks in worktrees of the person's own repositories. Off unless this hidden default is on.
+    var harness: () -> Bool = { UserDefaults.standard.bool(forKey: "code.harness") }
+    /// Where the harness keeps an account's worktrees: owner-only, and without spaces in its path, which build tools trip over.
+    var worktrees: (UUID) -> URL = {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Remy/Worktrees/\($0.uuidString.prefix(8))", directoryHint: .isDirectory)
+    }
+    /// The person's GitHub connection, through the Brain. Without it GitHub reads unavailable.
+    var github: (any GitHubTokens)?
+    /// What the open document was last sent, so the harness sends only what changed since.
+    private var sent: (any CodePayload)?
 
     static func trusted(_ url: URL?) -> Bool {
         url?.absoluteString == "remy-home://app/index.html"
@@ -51,6 +68,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         }
         self.page = page
         attachment = UUID()
+        sent = nil
         if documentPage !== page {
             documentPage = page
             documentAccount = nil
@@ -72,18 +90,27 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             (self?.terminal?.state ?? .unavailable, self?.terminal?.workspace)
         }
         let claude = self.terminal?.state ?? .unavailable
-        let sessions: CodeSessions
+        let sessions: any CodeServing
         if let executable = helperExecutable() {
             let copies = try CodeSessions.copies(in: directory, account: account)
             let base = copies.deletingLastPathComponent().appending(path: "Helper", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
-            let link = HelperLink { try CodeHelper(executable: executable, baseDirectory: base, allowedRoots: [copies]) }
-            sessions = try CodeSessions(
-                directory: directory, account: account, link: link, claude: claude, pick: pick, confirm: confirm,
-                present: present, terminal: terminal, open: { @MainActor url in _ = NSWorkspace.shared.open(url) }
-            )
+            let place = harness() ? HarnessPlace(worktrees: worktrees(account), userHome: FileManager.default.homeDirectoryForCurrentUser) : nil
+            let link = HelperLink { try CodeHelper(executable: executable, baseDirectory: base, allowedRoots: [copies], harness: place) }
+            let browse: @Sendable (URL) async -> Void = { @MainActor url in _ = NSWorkspace.shared.open(url) }
+            if place != nil {
+                let harness = try HarnessSessions(directory: directory, account: account, link: link, github: github,
+                                                  pick: pick, confirm: confirm, open: browse)
+                pumpTerminals(harness)
+                sessions = harness
+            } else {
+                sessions = try CodeSessions(
+                    directory: directory, account: account, link: link, claude: claude, pick: pick, confirm: confirm,
+                    present: present, terminal: terminal, open: browse
+                )
+            }
         } else {
             sessions = try CodeSessions(
                 directory: directory, account: account, codex: .unavailable, claude: claude, pick: pick, confirm: confirm,
@@ -94,6 +121,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         self.account = account
         self.generation = generation
         kept = false
+        tasksRunning = false
         pump(sessions)
     }
 
@@ -119,26 +147,65 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     func documentChanged(_ page: WKWebView) {
         guard page === documentPage else { return }
         documentAccount = nil
+        sent = nil
         announce()
     }
 
     func seal() { sealed = true }
     func unseal() { sealed = false }
 
-    private func pump(_ sessions: CodeSessions) {
+    private func pump(_ sessions: some CodeServing) {
         Task { [weak self] in
             for await update in sessions.updates {
                 guard let self else { break }
+                if self.sessions === sessions { self.tasksRunning = !update.working.isEmpty }
+                // A reply may have carried this state already.
                 guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
-                      let value = try? Self.payload(update) else { continue }
+                      !(update is HarnessSnapshot) || update.revision > (self.sent?.revision ?? -1),
+                      let (value, size) = try? Self.payload(update, since: self.sent) else { continue }
                 self.served()
-                _ = try? await page.callAsyncJavaScript(
-                    "window.dispatchEvent(new CustomEvent('remy:code', {detail: value}))",
-                    arguments: ["value": value], in: nil, contentWorld: .page
-                )
-                try? await Task.sleep(for: .milliseconds(40))
+                self.sent = update
+                do {
+                    _ = try await page.callAsyncJavaScript(
+                        "window.dispatchEvent(new CustomEvent(name, {detail: value}))",
+                        arguments: ["name": value["since"] == nil ? "remy:code" : "remy:code-update", "value": value], in: nil, contentWorld: .page
+                    )
+                } catch { self.sent = nil }
+                // Larger updates come less often, so a busy page stays under about 1 MB a second.
+                try? await Task.sleep(for: .milliseconds(max(40, size / 1000)))
             }
         }
+        Task { [weak self] in
+            for await _ in sessions.signedIn {
+                guard let self else { break }
+                if self.sessions === sessions, self.page != nil { self.signedIn() }
+            }
+        }
+    }
+
+    private func pumpTerminals(_ sessions: HarnessSessions) {
+        Task { [weak self] in
+            for await _ in sessions.terminalSignals {
+                let outputs = await sessions.drainTerminals()
+                guard let self else { break }
+                guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
+                      let data = try? JSONEncoder().encode(outputs), let values = try? JSONSerialization.jsonObject(with: data) else { continue }
+                _ = try? await page.callAsyncJavaScript(
+                    "for (const detail of values) window.dispatchEvent(new CustomEvent('remy:code-terminal', {detail}))",
+                    arguments: ["values": values], in: nil, contentWorld: .page
+                )
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    /// Stops every coding task, wherever the page is; true once none is left running.
+    func stopTasks() async -> Bool {
+        guard let sessions else { return true }
+        let stopped = await stopAll(sessions)
+        if self.sessions === sessions { tasksRunning = !stopped }
+        if stopped, kept { recover(sessions) }
+        return stopped
     }
 
     private func present(_ copy: URL, _ generation: UUID) throws {
@@ -153,7 +220,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.message = "Use the last Git commit in a separate working copy."
+        panel.message = sessions is HarnessSessions ? "Choose a project folder. Each task works on its own branch."
+            : "Choose a project’s main folder. Code works on its own copy of the last Git commit."
         sheet = panel
         guard await panel.beginSheetModal(for: window) == .OK, generation == self.generation,
               attachment == self.attachment, window === page?.window else { return nil }
@@ -183,10 +251,10 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             && attachment == self.attachment && window === page?.window
     }
 
-    private static func payload(_ snapshot: CodeSnapshot) throws -> [String: Any] {
-        let data = try JSONEncoder().encode(snapshot)
+    private static func payload(_ snapshot: any CodePayload, since old: (any CodePayload)?) throws -> ([String: Any], Int) {
+        let data = try snapshot.payload(since: old)
         guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CodeError.invalid }
-        return body
+        return (body, data.count)
     }
 
     func userContentController(
@@ -199,12 +267,18 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
               let data = try? JSONSerialization.data(withJSONObject: object), data.count <= 320_000,
               let request = try? JSONDecoder().decode(CodeRequest.self, from: data),
               let attachment, admits
-        else { return replyHandler(nil, "Unavailable") }
+        else {
+            systemCodeLog(.refused(command: "request", reason: "unavailable"))
+            return replyHandler(nil, "Unavailable")
+        }
         served()
         let kept = kept
+        let whole = if case .refresh = request.command { true } else { false }
+        // The page takes nothing from a wake's answer, so what it says still has to reach it as an update.
+        let read = if case .wake = request.command { false } else { true }
         Task { [weak self] in
             var rejection: String?
-            let state: CodeSnapshot
+            let state: any CodePayload
             if kept && !Self.allowedWhileKept(request.command) {
                 state = await sessions.snapshot
                 rejection = CodeError.unavailable.localizedDescription
@@ -212,27 +286,31 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 do { state = try await sessions.perform(request) }
                 catch {
                     state = await sessions.snapshot
-                    rejection = (error as? TerminalRefusal)?.message ?? (error as? CodeError ?? .unavailable).localizedDescription
+                    rejection = CodeRefusal.message(for: error)
                 }
             }
-            guard let self, self.attachment == attachment, self.sessions === sessions, let page = self.page,
-                  Self.trusted(page.url), var payload = try? Self.payload(state) else { return replyHandler(nil, "Closed") }
+            guard let self, self.attachment == attachment, self.sessions === sessions, let page = self.page else { return replyHandler(nil, "Closed") }
+            // The page may have been sent something newer while this was on its way.
+            let latest = if state is HarnessSnapshot, let sent = self.sent, sent.revision > state.revision { sent } else { state }
+            guard Self.trusted(page.url), var (payload, _) = try? Self.payload(latest, since: whole ? nil : self.sent)
+            else { return replyHandler(nil, "Closed") }
+            if read { self.sent = latest }
             payload["rejection"] = rejection
             replyHandler(payload, nil)
-            if kept, case .stop = request.command, rejection == nil { recover(sessions) }
+            if kept, request.command.stops, rejection == nil { recover(sessions) }
         }
     }
 
     static func allowedWhileKept(_ command: CodeRequest.Command) -> Bool {
         switch command {
-        case .refresh, .stop: true
+        case .refresh, .stop, .stopAll: true
         default: false
         }
     }
 
     /// Kept sessions whose task now stopped: once they close, the same account
     /// gets fresh sessions on the same page.
-    private func recover(_ sessions: CodeSessions) {
+    private func recover(_ sessions: any CodeServing) {
         guard self.sessions === sessions, kept, closing == nil else { return }
         closing = Task { [weak self, close] in
             let stopped = await close(sessions)
