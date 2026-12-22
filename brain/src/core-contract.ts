@@ -84,6 +84,8 @@ export interface Thread extends Row {
   last_at: number;
   pinned?: true;
   archived?: true;
+  /** Where it was imported from. */
+  source?: { app: string; id: string; url?: string };
 }
 
 /** `id` is the item's own, as its view knows it: a mail conversation's with `account`, its mailbox's connection key. `label` is its title. */
@@ -260,6 +262,18 @@ export type ImportedIssue = Omit<IssueDraft, "parent" | "blocked_by"> & {
   closed_at?: number;
   comments?: { from: "me" | "agent" | "other"; name?: string; text: string; at: number }[];
 };
+/**
+ * A thread as another app has it, or the next part of one. `project` and `issue` are ids here, `id` is that app's id of
+ * a message, and messages go oldest first. Only his own words are `me`: a message without `from` counts as `other`.
+ */
+export interface ImportedThread {
+  source: { app: string; id: string; url?: string };
+  title: string;
+  project?: string;
+  issue?: string;
+  created_at: number;
+  messages: { id: string; from?: "me" | "agent" | "other"; name?: string; text: string; at: number }[];
+}
 /** A field set to null is cleared and one left out is kept. `expect` is the revision he saw: a newer one refuses the change. */
 type Patch<T> = { [K in keyof T]?: T[K] | null };
 
@@ -270,6 +284,8 @@ export type CoreCommand =
   | { op: "thread.delete"; thread: string }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
   | { op: "thread.send"; thread: string; text: string; queue?: true }
+  /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
+  | { op: "thread.import"; threads: ImportedThread[] }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -308,6 +324,8 @@ export type CoreOutbound =
       made?: string;
       /** Each imported issue in the order sent: its key here, and whether this import made it. */
       imported?: { issue: string; new: boolean }[];
+      /** The same for threads. */
+      imported_threads?: { thread: string; new: boolean }[];
       body?: string;
       text?: string;
       next?: number;

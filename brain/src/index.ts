@@ -27,8 +27,9 @@ import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
+import { isActive } from "./core/work.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
-import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
+import { GATED, type RunnerGate, type RunnerGrant, type RunnerRefusal, type RunnerHome } from "./runner-gate.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
 import { CallRecord, type RecordLine } from "./phone/record.ts";
 import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
@@ -298,6 +299,7 @@ type Inbound =
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; /** For teach: whether this email needs him; null takes his answer back. */ needs?: boolean | null; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.find"; id: string; query: string }
   | MailRequest
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
@@ -621,6 +623,8 @@ const toolsKey = (node: string | undefined) => (node ? `${NODE_TOOLS}:${node}` :
 const NODES_SEEN = "nodesSeen";
 /** The runners connected through the gate (src/runner-gate.ts). */
 const RUNNERS_CONNECTED = "runnersConnected";
+const RUNNER_PLACES = "runnerPlaces";
+type RunnerPlace = { repo: string; branch: string; base: string };
 /** What the home remembers of an install that connected: its name and kind, when it first joined, and when it was last online. */
 type Seen = { name: string; kind?: Kind; computer?: string; at: number; seen?: number };
 /** A join as the minting device is asked it, with what it signs to endorse the new install's approval key when there's one (D-1). */
@@ -649,7 +653,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
  * and anything added later) needs a socket that proved its device key once DEVICE_KEYS asks for it.
  */
 const OPEN_WINDOW = new Set<string>([
-  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
+  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.find", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "scan.status", "scan.retry", "catchup.get", "devices.list",
   "task.errand", "task.help",
@@ -724,7 +728,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
+const FEATURES = ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
@@ -877,7 +881,7 @@ export default {
       return directory.admin(request, "cli");
     }
     if (accountState || pcSignIn || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
-    const gate = /^\/v1\/runner(?:\/join)?$/.test(pathname) ? runnerGate(env) : undefined;
+    const gate = /^\/v1\/runner(?:\/join|\/git)?$/.test(pathname) ? runnerGate(env) : undefined;
     if (gate) {
       if (pathname === "/v1/runner/join") {
         const { success } = (await env.ADMIN_RATE?.limit({ key: `runner:${limitKey(request.headers.get("cf-connecting-ip") ?? "")}` })) ?? { success: false };
@@ -1721,7 +1725,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The owner's GitHub App (src/github.ts), or undefined while its switch is off, so GitHub stays with Composio. */
   private gitHub(home: string | undefined): GitHubApp | undefined {
-    if (this.env.GITHUB_APP !== "on" || home !== OWNER || !this.env.BRAIN_URL) return undefined;
+    return this.env.GITHUB_APP === "on" ? this.gitHubKept(home) : undefined;
+  }
+
+  /** The same with the switch off too, to end what it gave out while it was on. Without its key it never gave out anything. */
+  private gitHubKept(home: string | undefined): GitHubApp | undefined {
+    if ((this.env.GITHUB_APP !== "on" && !this.env.GITHUB_APP_KEY) || home !== OWNER || !this.env.BRAIN_URL) return undefined;
     return this.gitHubApp ??= new GitHubApp({
       sql: this.ctx.storage.sql, base: this.env.BRAIN_URL, key: this.env.GITHUB_APP_KEY,
       changed: (status) => this.ctx.waitUntil(this.gitHubChanged(home, status).catch((error) => console.error(JSON.stringify({ event: "github_push_failed", error: error instanceof Error ? error.name : "error" })))),
@@ -1771,7 +1780,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** `node` left this home, so the GitHub tokens it was given stop working. */
   private gitHubMacGone(node: string | undefined, home: string | undefined): void {
-    const gone = node && this.gitHub(home)?.macGone(node);
+    const gone = node && this.gitHubKept(home)?.macGone(node);
     if (gone) this.ctx.waitUntil(gone.catch((error) => console.error(JSON.stringify({ event: "github_mac_gone_failed", error: error instanceof Error ? error.name : "error" }))));
   }
 
@@ -1890,6 +1899,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         },
         wake: () => { this.ctx.waitUntil(this.schedule()); },
         timeZone: () => this.ctx.storage.get<string>("timeZone"),
+        judged: async (account) => {
+          const mailbox = `gmail:${await sha256(account)}:`;
+          return (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(mailbox + id) : undefined;
+        },
       }) };
     }
     return this.mailDesk.desk;
@@ -2928,7 +2941,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
-    const github = this.gitHub(home);
+    const github = this.gitHubKept(home);
     await github?.disconnect();
     if (github?.nextSweep() !== undefined) throw new Error("GitHub sign-in not revoked yet");
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
@@ -3013,7 +3026,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       await this.coreSeat().catch(() => undefined);
       this.core().agents!.tick();
     }
-    await this.gitHub(await this.ctx.storage.get<string>("homeName"))?.sweep();
+    await this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.sweep();
     await this.schedule();
   }
 
@@ -3118,7 +3131,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
       expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
-      this.gitHub(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
+      this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
     // What the core needs may have come sooner while this looked at the rest.
     const at = Math.min(next, this.hasCore() ? this.core().agents!.next() : Infinity);
     if (!Number.isFinite(at)) return;
@@ -4155,6 +4168,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "feed.act":
       case "feed.draft":
       case "feed.detail":
+      case "feed.find":
       case "feed.send":
       case "feed.mutes":
       case "feed.unmute":
@@ -4230,6 +4244,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
+      },
+      placed: (run, workspace) => {
+        this.runnerPlaced(run, workspace);
       },
     }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
     this.shared.listeners.add({ waiting: () => this.tellWaiting() });
@@ -4571,6 +4588,53 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   async runnerDropped(runner: string): Promise<void> { this.runnerLeft(runner); }
+
+  /** Where each gated runner's work is going on: the first place its own run names, which it can't change after that. */
+  private runnerPlaces(): Record<string, RunnerPlace> { return this.ctx.storage.kv.get<Record<string, RunnerPlace>>(RUNNER_PLACES) ?? {}; }
+
+  private runnerWorks(runner: string, id: string): CoreRun | undefined {
+    const run = this.wiped ? undefined : this.core().store.get("run", id);
+    return run?.runner === runner && run.sent && isActive(run) && !run.stopping ? run : undefined;
+  }
+
+  private runnerPlaced({ id, runner }: CoreRun, { repo, branch, base }: { repo?: string; branch?: string; base?: string }): void {
+    if (!runner?.startsWith(GATED) || !repo || !branch || !base) return;
+    const places = this.runnerPlaces();
+    if (places[id] || !this.runnerWorks(runner, id)) return;
+    const going = Object.entries(places).filter(([other]) => { const run = this.core().store.get("run", other); return run && isActive(run); });
+    this.ctx.storage.kv.put(RUNNER_PLACES, { ...Object.fromEntries(going), [id]: { repo, branch, base } });
+  }
+
+  /** What the home has on record for one run's Git, or why it gets none. The branch is the runner's word, and never one that work starts from. */
+  private runnerMay(runner: string, id: string): { repo: string; branch: string; access: "read" | "write" } | RunnerRefusal {
+    const { store } = this.core();
+    const run = this.runnerWorks(runner, id);
+    if (!run) return { status: 404, detail: "Remy isn't running that." };
+    const place = this.runnerPlaces()[id];
+    // Its first report says where, and may still be on the way.
+    if (!place) return { status: 503, detail: "Remy doesn't know the branch yet." };
+    const thread = store.need("thread", run.thread);
+    const repo = thread.project && store.get("project", thread.project)?.repos.find((one) => one.repo.toLowerCase() === place.repo.toLowerCase());
+    if (!repo) return { status: 403, detail: "That repository isn't in this project." };
+    if ([place.base, thread.base, repo.default_branch].includes(place.branch)) return { status: 403, detail: "Work goes on a branch of its own." };
+    return { repo: repo.repo, branch: place.branch, access: run.access ?? "read" };
+  }
+
+  /** What the gateway beside a runner may do with Git for one run, asked before every push. */
+  async runnerGit(runner: string, id: string, refused: boolean): Promise<RunnerGrant> {
+    const may = this.runnerMay(runner, id);
+    if ("status" in may) return may;
+    const github = this.gitHub(await this.ctx.storage.get<string>("homeName"));
+    if (!github) return { status: 403, detail: "Connect GitHub in Remy first." };
+    const live = () => !this.wiped && this.core().store.get("runner", runner) !== undefined;
+    const reply = await github.answer({ type: "github.token", id, repository: may.repo, ...(refused ? { refused: true } : {}) }, { node: runner, live, git: may.access });
+    // He may have stopped it or changed the project while GitHub answered.
+    const still = this.runnerMay(runner, id);
+    if ("status" in still) return still;
+    if (still.repo !== may.repo) return { status: 503, detail: "The project just changed." };
+    if (typeof reply.token !== "string") return { status: reply.error === "unavailable" || reply.error === "rate_limited" ? 503 : 403, detail: String(reply.detail) };
+    return { ...still, token: reply.token, expiresAt: Date.parse(String(reply.expires_at)) };
+  }
 
   private runnerSocket(runner: string): WebSocket | undefined {
     return this.ctx.getWebSockets().find((ws) => this.reachable(ws) && attached(ws).runner === runner);
@@ -4967,6 +5031,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         fed(Date.now());
         const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts, digest);
         send({ type: "feed", id: message.id, ...feed });
+        if (message.retry === true && feed.partial?.some((app) => app === "gmail" || app === "outlook")) this.mailChecked(home);
         draftWaiting(feed);
         judgeOpen();
         if (feed.reading && whole) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => { if (late) { draftWaiting(late); judgeOpen(); } }));
@@ -5046,6 +5111,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items, RANK.first, message.explicit === true);
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
+      }
+      case "feed.find": {
+        const query = String(message.query ?? "").trim().slice(0, 200);
+        const { gmail } = await this.cloudReads(home, false);
+        const { rows, failed } = query ? await this.recentMail.find(gmail, query) : { rows: [], failed: false };
+        return send({ type: "feed.found", id: message.id, items: rows, ...(failed ? { failed: true } : {}) });
       }
       case "feed.detail": {
         const current = this.feed.current();
@@ -5768,6 +5839,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         await gate.remove(home, message.runner);
         this.runnerLeft(message.runner);
         this.core().runners.removed(message.runner);
+        this.gitHubMacGone(message.runner, home);
         return send({ type: "ok", id: message.id });
       }
       case "device.remove": {
@@ -6561,6 +6633,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (mailed) this.mailChanged(home);
   }
 
+  /** He asked for another try at mail that couldn't be checked: every open window hears if it works now. */
+  private mailChecked(home: string | undefined): void {
+    this.ctx.waitUntil(this.lookForMail(home).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+  }
+
   /** Remy changed his Gmail: every open window gets its list again. */
   private mailChanged(home: string | undefined): void {
     this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
@@ -6807,6 +6884,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       for (const app of new Set(mail.reading)) if (!reading.includes(app)) reading.push(app);
       for (const app of [...mail.reading, ...mail.failed]) if (!partial.includes(app)) partial.push(app);
+      for (const source of mailboxes) {
+        const missed = this.mailNews.trouble(source);
+        if (!missed && !this.recentMail.failed(source)) continue;
+        const app = source.app ?? "gmail";
+        const key = await connectionKey(app, source.account);
+        const check = checks.find((one) => one.slug === app && one.key === key);
+        const good = Math.max(missed?.good ?? 0, this.recentMail.good(source) ?? 0, check?.last_success ?? 0);
+        if (missed && !this.recentMail.failed(source) && good > missed.at) continue;
+        if (!partial.includes(app)) partial.push(app);
+        const failing: ReadCheck = { slug: app, key, status: "failed", checked_at: missed?.at ?? Date.now(), ...(good ? { last_success: good } : {}) };
+        if (check) Object.assign(check, failing);
+        else checks.push(failing);
+      }
       const shown = new Set(items.map(({ id }) => id));
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
       for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;

@@ -28,7 +28,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 | Client sends | Brain answers |
 |---|---|
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
-| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?}` |
+| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?, imported_threads?}` |
 | `core.watch {id, logs, talk?}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
@@ -74,6 +74,9 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
   `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
+- `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
+  Each message has the other app's `id`, and messages go oldest first: they are added in the order sent, so one that comes late goes after newer ones, with its own time. A thread already here from the same `source` gets only the messages it doesn't have, so a long thread comes in several sends, and sending any of them again adds nothing twice. Once anything was added to it here, such as his next message, it is left alone for good. One he deleted comes in again.
+  `from: "me"` is only for words that are surely his: a run takes those as his requests. Anything else is `agent` or `other`, and a message without `from` is `other`. A title over 200 characters is cut, and a message over 32,000 becomes several. `project` and `issue` are ids here.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
 ## Runners
@@ -128,11 +131,13 @@ What the brain does:
 A PC or a cloud machine that isn't one of his signed-in devices gets a sign-in of its own (`brain/src/runner-gate.ts`). It opens `/v1/runner` and nothing else. Only `runner.*` messages pass, in both directions, so it can't read his chat, mail or any other part of his home. Off until `RUNNERS` is `on` as well as `CORE`.
 
 1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires, command}`. `command` is what he types in PowerShell on a Windows PC: it runs `/pc` on the Brain, which says which Brain the code is for and runs `runner/pc/get.ps1` from GitHub's main branch. An error comes without one. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
-2. **Join.** The computer makes a secret of 32 random bytes and sends `POST /v1/runner/join {code, name, kind: "pc" | "cloud", key}`, where `key` is the SHA-256 of the secret in base64url, as lowercase hex. It gets `201 {runner}`. Asking again with the same code and key gets the same answer. Errors: `404 unknown_code`, `410 used_up`, `429 rate_limited`, `400 invalid`.
+2. **Join.** The computer makes a secret of 32 random bytes and sends `POST /v1/runner/join {code, name, kind: "pc" | "cloud", key, git?}`, where `key` is the SHA-256 of the secret in base64url, as lowercase hex. `git` is the same for a second secret, which only the gateway beside the runner holds. It gets `201 {runner}`. Asking again with the same code and key gets the same answer. Errors: `404 unknown_code`, `410 used_up`, `429 rate_limited`, `400 invalid`.
 3. **Connect.** A WebSocket to `/v1/runner` with `Authorization: Bearer <runner>.<secret>`, then `runner.hello`. The text `ping` is answered `pong`. It closes with 4000 when a newer connection took its place, 4001 when he removed the computer, and 1013 when a message wasn't taken: connect again and send what wasn't acknowledged. A sign-in that was removed gets 401. The same request without a WebSocket gets 426 while the sign-in is good, so a computer can tell the two apart.
 4. **Remove.** `runners.remove {id, runner}` gets `{type: "ok", id}`. It cuts the computer off at once and fails its runs.
 
 All his devices see a notice in Activity when a computer is added. It is in the core's `runner` objects from then on, offline until it connects.
+
+**Git.** The runner never holds a GitHub token, and neither does a run. The gateway beside it asks `POST /v1/runner/git {run, refused?}` with `Authorization: Bearer <runner>.<git secret>`, again before every push. It gets `{repo, branch, access, token, expiresAt}` from the GitHub App's token service ([github-app.md](github-app.md)). The run must be going on that runner, and its repository must be one of its project's. The branch is in the run's first `workspace` report and stays that one. It is never a branch that work starts from. The token is for Git only, and a run that may only read gets one that only reads. `refused: true` says that GitHub refused the last token. Otherwise the answer is `{detail}`, a sentence safe to show: 404 when Remy isn't running that, 403 when it isn't allowed, and 503 when it's worth asking again. Removing the computer revokes its tokens.
 
 ## Agents on the Brain
 
@@ -174,4 +179,4 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 
 ## Not yet
 
-Threads aren't imported from elsewhere. Words arrive as whole messages; `core.live` carries only the current step.
+Words arrive as whole messages; `core.live` carries only the current step.

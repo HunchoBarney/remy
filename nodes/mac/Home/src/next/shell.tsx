@@ -107,7 +107,11 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
   const { link, confirms } = useRemyState()
   const [feedback, setFeedback] = useState(false)
   useEffect(() => {
-    const find = (event: Event) => { event.preventDefault(); route.go({ area: "notes", page: "find", id: (event as CustomEvent<string>).detail }) }
+    const find = (event: Event) => {
+      event.preventDefault()
+      const { detail } = event as CustomEvent<string | { id: string } | { fact: string }>
+      route.go({ area: "notes", ...(typeof detail === "string" ? { page: "find", id: detail } : "fact" in detail ? { page: "fact", id: detail.fact } : { page: "note", id: detail.id }) })
+    }
     window.addEventListener("remy:find-note", find)
     return () => window.removeEventListener("remy:find-note", find)
   }, [route])
