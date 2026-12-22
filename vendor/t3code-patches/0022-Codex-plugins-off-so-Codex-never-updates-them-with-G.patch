@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Tue, 22 Dec 2026 00:37:17 +0000
+Subject: [PATCH] Codex plugins: off, so Codex never updates them with Git
+
+
+diff --git a/apps/server/src/provider/CodexManagedRuntime.test.ts b/apps/server/src/provider/CodexManagedRuntime.test.ts
+index a06be53..02ea2e3 100644
+--- a/apps/server/src/provider/CodexManagedRuntime.test.ts
++++ b/apps/server/src/provider/CodexManagedRuntime.test.ts
+@@ -241,6 +241,7 @@ it.live.each([
+           assert.include(args, "features.multi_agent=false");
+           assert.include(args, "features.multi_agent_v2=false");
+           assert.include(args, "agents.enabled=false");
++          assert.include(args, "features.plugins=false");
+           assert.notInclude(effective.config.launchArgs, "model_catalog_json");
+           assert.notInclude(effective.config.launchArgs, "x-openai-chatpass-test");
+           assert.include(provider, "supports_websockets=false");
+diff --git a/apps/server/src/provider/CodexManagedRuntime.ts b/apps/server/src/provider/CodexManagedRuntime.ts
+index 411326a..d241d79 100644
+--- a/apps/server/src/provider/CodexManagedRuntime.ts
++++ b/apps/server/src/provider/CodexManagedRuntime.ts
+@@ -29,6 +29,8 @@ const managedCodexLaunchArgs = (command: string, args: ReadonlyArray<string>) =>
+     "features.multi_agent_v2=false",
+     // Catalog models declaring multi_agent_version still get agent tools without this.
+     "agents.enabled=false",
++    // Codex updates plugins with a Git it looks for outside PATH, so Remy's can't stand in for it.
++    "features.plugins=false",
+   ]
+     .map((value) => `-c ${JSON.stringify(value)}`)
+     .join(" ");
