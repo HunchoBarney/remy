@@ -225,6 +225,20 @@ test("he asks for a store to be called: he sees it first, it says what it is, wo
   assert.equal(newest(shown.id).outcome, "answered")
 })
 
+test("asked for on a phone call, a store is called only after Remy has said who it calls and why", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
+  storeModel(rig, [{ after: /seventy nine dollars/, tool: "finish", args: { outcome: "answered", summary: "They have three at $79.", follow_ups: [] } }], { who: "Mission Tools", number: "(415) 736-2151" })
+  const placed = twilio.placed.length
+  const { call: his, voice } = await talking()
+  const starting = live.next(60_000)
+  voice.hears("Call Mission Tools and see if they have a DeWalt 20V charger")
+  await until(() => voice.appends.some((one) => /about to call Mission Tools at 4 1 5, 7 3 6, 2 1 5 1/.test(one.content)), "Remy to tell him")
+  assert.equal(twilio.placed.length, placed, "not dialed while he can still stop it")
+  const store = await starting
+  store.hears("Yes, three, seventy nine dollars")
+  await until(() => voice.appends.some((one) => /They have three at \$79/.test(one.content)), "the result on his call", 30_000)
+  assert.equal(his.ended, undefined)
+})
+
 test("someone who says no is let go, nothing they said is kept, and Remy won't call them again", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
   storeModel(rig, [{ after: /take us off your list/, tool: "finish", args: { outcome: "declined", summary: "", follow_ups: [] } }])
   const since = rig.mac.frames.length
@@ -245,11 +259,7 @@ test("someone who says no is let go, nothing they said is kept, and Remy won't c
 })
 
 test("a call no window shows waits for his tap, and Stop in Chat drops it", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
-  storeModel(rig, [])
-  rig.model.override = ((next) => (body) => {
-    const step = next(body)
-    return step?.tool === "call_for_him" ? { ...step, args: { ...step.args, who: "Mission Tools", number: "(415) 736-2151" } } : step
-  })(rig.model.override)
+  storeModel(rig, [], { who: "Mission Tools", number: "(415) 736-2151" })
   const since = rig.mac.frames.length
   typed("Call Mission Tools, the one near Cole Hardware, and see if they have a DeWalt 20V charger")
   const waiting = await until(() => fromBrain("phone.call", since).find((frame) => frame.call.state === "asking")?.call, "the call to wait for him")
