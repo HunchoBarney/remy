@@ -61,6 +61,8 @@ INSTALL_DAILY_CENTS = "100"
 # Set by Remy CEO for about 20 member testers, the owner and his ~$15 eval runs.
 # A member install (tier set by the brain) on no plan, a free beta tester, may
 # spend 300¢ a day and 4,000¢ a month; the owner's developer install has no per-install cap, only the global one.
+# He can be given limits of his own, off until set here (README): OWNER_RESPONSES_IN_FLIGHT, OWNER_RESPONSES_PER_MINUTE
+# and OWNER_MONTHLY_CENTS.
 MEMBER_DAILY_CENTS = "300"
 MEMBER_MONTHLY_CENTS = "4000"
 # A member on a plan instead gets that plan's caps (Remy CEO, provisional until
