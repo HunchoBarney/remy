@@ -45,7 +45,7 @@ export const speaker = ({ from, name }: { from: "me" | "agent" | "other"; name?:
 /** A pull request that is still to be merged: the issue follows that instead. */
 const underReview = (issue: Issue) => issue.links.some((link) => link.kind === "pull_request" && (link.state === "open" || link.state === "draft"));
 /** An address or id another app may have given. Anything that could read as more than one word is marked as data. */
-const word = (text: string, app: string) => (/^[^\s\u0085]+$/.test(text) ? text : untrusted(app, text));
+const word = (text: string, app: string) => (/^[^\s\u0085<>\uff1c\ufe64\u2329\u3008\u27e8\u2039]+$/.test(text) ? text : untrusted(app, text));
 /** A link in words an agent can use. Threads and runs are ids of Remy's own, which say nothing to it. */
 const linked = (link: Issue["links"][number], app: string) => {
   if ("id" in link) return "";
