@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
+import { engineEnvironment } from "../src/harness/git.ts";
 import { authFrom, isUnknownThread } from "../src/t3results.ts";
 import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
 import { Turn } from "../src/turns.ts";
@@ -226,4 +228,36 @@ test("a Read-only turn declines each non-question request once, across replays a
     edit.events.map(({ event, kind }) => [event, kind]),
     [["turn.approval", "command"], ["turn.approval", "question"], ["turn.resolved", undefined]],
   );
+});
+
+test("T3 and Codex find the helper's Git first, whatever was in its place, or don't start", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-git-")));
+  try {
+    const bin = join(root, "bin");
+    const found = (env) => spawnSync("/bin/sh", ["-c", "command -v git && git --version && git status"], { cwd: root, env, encoding: "utf8" });
+    const his = join(root, "it's his git");
+    writeFileSync(his, "#!/bin/sh\necho his \"$@\"\n", { mode: 0o755 });
+    mkdirSync(bin);
+    for (const before of [
+      () => {},
+      () => writeFileSync(join(bin, "git"), "old", { mode: 0o600 }),
+      () => symlinkSync(his, join(bin, "git")),
+      () => writeFileSync(join(bin, "git.new"), "left over", { mode: 0o400 }),
+    ]) {
+      rmSync(join(bin, "git"), { force: true });
+      before();
+      const env = engineEnvironment(bin, "/usr/bin:/bin", his);
+      assert.equal(env.REMY_AGENT_PATH, "/usr/bin:/bin");
+      const { stdout, status } = found(env);
+      assert.equal(stdout, `${join(bin, "git")}\nhis --version\n`);
+      assert.equal(status, 128);
+    }
+    assert.match(readFileSync(his, "utf8"), /echo his/);
+    assert.equal(spawnSync(join(bin, "git"), ["--version"]).status, 0);
+    engineEnvironment(bin, "/usr/bin:/bin", undefined);
+    assert.equal(spawnSync(join(bin, "git"), ["--version"]).status, 127);
+    assert.throws(() => engineEnvironment(join(root, "a:b"), "/usr/bin:/bin", his), /another Git/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

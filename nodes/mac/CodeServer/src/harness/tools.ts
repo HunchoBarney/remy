@@ -12,7 +12,7 @@ export interface Tools {
   readonly list: () => ReadonlyArray<{ readonly name: ToolName; readonly path?: string }>;
 }
 
-const executable = (path: string) => {
+export const executable = (path: string) => {
   try {
     accessSync(path, constants.X_OK);
     return statSync(path).isFile();

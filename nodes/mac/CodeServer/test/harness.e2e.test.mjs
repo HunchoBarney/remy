@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
+import { assertEngineGit, codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
 import { fingerprint, git, installPrograms, plainRepo, plantRepository, write } from "./repos.mjs";
 
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
@@ -160,6 +160,7 @@ describe("tasks in worktrees of a real repository", { timeout: 300_000 }, () => 
     assert.equal(threadId, first);
     assert.equal((await answerProbe(helper, turnId)).params.outcome, "completed");
     assert.equal((await helper.ok("thread.read", { threadId: first })).items.filter(({ kind }) => kind === "user").length, 2);
+    assert.ok(assertEngineGit(run, join(run.base, "harness", "bin")).includes("thread/resume"));
   });
 
   test("a finished task is committed once, cleaned up, restored, and goes on", async () => {
@@ -261,9 +262,7 @@ describe("what a repository's settings and a long conversation can do", { timeou
       assert.match(stderr, /^fatal: not a git repository/);
     }
     assert.match(answer(run.repo, ["--version"]).stdout, /^git version /);
-    const [begun] = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "thread/start");
-    const agents = begun.frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
-    assert.ok(agents.length > 0 && !agents.includes(join(run.base, "harness", "bin")));
+    assert.ok(assertEngineGit(run, join(run.base, "harness", "bin")).includes("thread/start"));
   });
 
   test("the start of a long conversation can still be read", async () => {

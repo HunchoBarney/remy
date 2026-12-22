@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
+  assertEngineGit,
   codexFrames,
   codexPids,
   descendants,
@@ -430,6 +431,7 @@ describe("Git in a working copy", { timeout: 240_000 }, () => {
     const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite", ...(threadId && { threadId }) });
     const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
     const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+    assert.equal(run.ran(), false, "nothing ran between the last turn and this one's question");
     plantRepository(run.root, run.workspace, name);
     rmSync(join(run.root, "hook-ran"), { force: true });
     await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
@@ -452,9 +454,8 @@ describe("Git in a working copy", { timeout: 240_000 }, () => {
     assert.equal(run.ran(), false);
     await turnWith(helper, run, "again", threadId);
     assert.equal(run.ran(), false);
-    const [begun] = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "thread/start");
-    const agents = begun.frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
-    assert.ok(agents.includes("/usr/bin") && !agents.includes(join(run.base, "bin")), "the agent's own commands find the person's Git");
+    assertEngineGit(run, join(run.base, "bin"));
+    assert.deepEqual(helper.events("turn.diff"), []);
     git(join(run.workspace, "again"), "status", "--porcelain");
     assert.equal(run.ran(), true, "a plain Git runs it");
   });
@@ -475,6 +476,7 @@ describe("Git in a working copy", { timeout: 240_000 }, () => {
     for (let attempt = 0; attempt < 50 && (await helper.ok("auth.status")).state !== "connected"; attempt++) await sleep(200);
     await turnWith(helper, run, "later");
     assert.equal(run.ran(), false);
+    assertEngineGit(run, join(run.base, "bin"));
     assert.equal(existsSync(join(run.root, "shell-read")), false);
   });
 });

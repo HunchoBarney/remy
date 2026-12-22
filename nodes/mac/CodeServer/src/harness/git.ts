@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
+import { executable } from "./tools.ts";
 
 export class GitError extends Error {
   readonly exitCode: number | null;
@@ -80,12 +81,18 @@ exit 128
 
 /**
  * The `PATH`s T3 and Codex run with: their own finds the Git above first, written into `bin`, and
- * the agent's sandboxed commands get `path` as it is.
+ * the agent's sandboxed commands get `path` as it is. Throws when they would find another Git.
  */
 export const engineEnvironment = (bin: string, path: string, git: string | undefined): NodeJS.ProcessEnv => {
+  const [file, fresh] = [join(bin, "git"), join(bin, "git.new")];
   mkdirSync(bin, { recursive: true, mode: 0o700 });
-  writeFileSync(join(bin, "git"), engineGit(git), { mode: 0o700 });
-  return { PATH: `${bin}${delimiter}${path}`, REMY_AGENT_PATH: path };
+  rmSync(fresh, { recursive: true, force: true });
+  writeFileSync(fresh, engineGit(git), { flag: "wx" });
+  chmodSync(fresh, 0o700);
+  renameSync(fresh, file);
+  const engines = `${bin}${delimiter}${path}`;
+  if (engines.split(delimiter).map((folder) => join(folder, "git")).find(executable) !== file) throw new Error("T3 and Codex would find another Git first.");
+  return { PATH: engines, REMY_AGENT_PATH: path };
 };
 
 export interface GitEnvironment {
