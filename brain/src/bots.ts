@@ -144,11 +144,12 @@ export class Bots {
     return next;
   }
 
-  /** The core ran `bot`'s schedule, so it isn't due here again today. */
-  ran(bot: string, zone: string): string {
-    const day = this.state.visits[bot] = localDay(Date.now(), zone);
+  /** The core ran what `bot` had to do on `day`, so it isn't due here again that day. Answers with the last day it ran. */
+  ran(bot: string, day: string): string {
+    const last = this.state.visits[bot];
+    if (last === undefined || last < day) this.state.visits[bot] = day;
     this.save();
-    return day;
+    return this.state.visits[bot];
   }
 
   /** The day each daily bot last started by itself. */

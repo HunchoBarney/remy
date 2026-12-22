@@ -77,9 +77,9 @@ export function copyBots(work: Work, bots: readonly Bot[], visits: Readonly<Reco
     const { schedule } = store.get("agent", agent) ?? {};
     if (schedule) {
       const today = localDay(store.now, schedule.time_zone);
-      const due = dueOn({ time: schedule.minute }, today, schedule.time_zone);
-      if (visit !== today) { if (scheduled) store.setFired(agent, due - 1); }
-      else if (scheduled || row?.visit !== visit) store.setFired(agent, Math.max(due, store.fired(agent, 0)));
+      const due = (day: string) => dueOn({ time: schedule.minute }, day, schedule.time_zone);
+      if (scheduled && visit !== today) store.setFired(agent, due(today) - 1);
+      else if (visit && (scheduled || row?.visit !== visit)) store.setFired(agent, Math.max(due(visit), store.fired(agent, 0)));
     }
     store.sql.exec(`INSERT INTO core_old_bots (bot, agent, name, visit, data) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (bot) DO UPDATE SET name = excluded.name, visit = excluded.visit, data = excluded.data`, bot.id, agent, name, visit, JSON.stringify(copy));

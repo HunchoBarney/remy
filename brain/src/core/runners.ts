@@ -321,16 +321,17 @@ export class Runners {
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
         const agent = store.need("agent", run.agent);
-        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : !this.hub.work.mayStart(run) ? ASKED : !runner ? "Waiting for a device to run it."
+        const start = this.hub.work.start(run);
+        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : start !== "yes" ? ASKED : !runner ? "Waiting for a device to run it."
           : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel ? `Waiting for other work on ${runner.name} to finish.` : undefined;
         threads.add(run.thread);
         if (!wait) busy.set(run.runner!, taken + 1);
-        return { run, wait };
-      }).filter(({ run, wait }) => !wait || wait !== run.reason);
+        return { run, wait, ask: wait === ASKED && start === "ask" };
+      }).filter(({ run, wait, ask }) => !wait || ask || wait !== run.reason);
       if (plans.length) this.hub.change((work) => {
-        for (const { run, wait } of plans) {
-          if (!wait) { work.dispatch(run); continue; }
-          if (wait === ASKED) work.askToStart(run);
+        for (const { run, wait, ask } of plans) {
+          if (!wait) { work.dropStart(run); work.dispatch(run); continue; }
+          if (ask) work.askToStart(run);
           store.set("run", run, { reason: wait });
         }
       });
