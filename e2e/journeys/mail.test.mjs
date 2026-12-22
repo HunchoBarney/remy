@@ -20,6 +20,12 @@ test("opening an email shows all of it", async () => {
   await me.page.keyboard.press("Escape")
 })
 
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+})
+
 test("an email that asks for an answer can be answered where it is read", async () => {
   await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
   try {
@@ -35,10 +41,23 @@ test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
 })
 
-test("someone who needs an answer comes before someone who only shared photos", async () => {
-  const text = await me.text()
-  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
-  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+test("an invite accepted in the Inbox is accepted in the calendar", async () => {
+  await me.go("Inbox")
+  const row = me.page.locator("[data-item]").filter({ hasText: "All hands" })
+  await row.waitFor()
+  assert.match(await row.innerText(), /[A-Z][a-z]{2} \d{1,2}, 12:30.*1:00.PM/)
+  await row.hover()
+  await row.getByRole("button", { name: "Accept" }).click()
+  await row.waitFor({ state: "detached", timeout: 2_000 })
+  await me.sees("Accepted “All hands”")
+  assert.equal(await me.page.getByRole("button", { name: "Allow" }).count(), 0)
+  const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
+  for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
+  assert.ok(mine().includes("All hands"))
+})
+
+test("an accepted invite leaves the Inbox", async () => {
+  await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {

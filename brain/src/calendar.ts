@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, line, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -670,6 +670,13 @@ export class Calendar {
     return this.cachedEvent(id, eventKey(id.split(":")[0], google)) !== undefined;
   }
 
+  /** Whether the calendar still has this invite with the title and start its row shows. */
+  shows(invite: Kept, timeZone: string, google?: GoogleCalendarRoute): boolean {
+    const event = this.cachedEvent(invite.id, eventKey("googlecalendar", google))?.cached;
+    if (!event || invite.due_at === undefined || line(event.title, 200) !== invite.title || Boolean(event.all_day) !== Boolean(invite.all_day)) return false;
+    return event.all_day ? localDay(event.start, timeZone) === new Date(invite.due_at).toISOString().slice(0, 10) : event.start === invite.due_at;
+  }
+
   private cachedEvent(id: string, prefix: string, calendar?: string): { cached: CalEvent; calendar: string } | undefined {
     for (const [key, page] of this.cache.entries<CachedPage<CalEvent>>(prefix)) {
       const events = Array.isArray(page) ? page : page.rows;
@@ -699,7 +706,7 @@ export class Calendar {
     const found = this.cachedEvent(event, prefix);
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
-    if (!found.cached.attendees?.some((attendee) => attendee.organizer && !attendee.you)) throw new Refusal("That event isn't an invite.");
+    if (!found.cached.attendees?.some((attendee) => attendee.you || attendee.organizer)) throw new Refusal("That event isn't an invite.");
     if (this.answering.has(event)) throw new Refusal("That invite is already being answered.");
     const said = answer === "yes" ? "Accepted" : answer === "no" ? "Declined" : "Said maybe to";
     const title = `"${found.cached.title}" on ${when(found.cached.start, timeZone, found.cached.all_day, this.now())}`;

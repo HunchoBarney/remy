@@ -25,6 +25,9 @@ const ACCOUNTS = [
   { id: "ca_cal", status: "ACTIVE", user_id: "owner", toolkit: { slug: "googlecalendar" } },
 ];
 
+/** Node drops an abort for a request nothing holds, and then the client's four-minute timer keeps the test file open. */
+const waiting = new Set<globalThis.Request>();
+
 /** A home with a scripted model and Composio at the far end of its real clients. It can restart, losing everything but storage. */
 export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>, env: Record<string, unknown> = {}) {
   const db = new DatabaseSync(":memory:");
@@ -60,7 +63,8 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
     const body = await request.json() as Ask;
     const ask = { ...body, all: words(body.input) };
     asks.push(ask);
-    const reply = await Promise.race([answer(ask), new Promise<never>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason)))]);
+    waiting.add(request);
+    const reply = await Promise.race([answer(ask), new Promise<never>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason)))]).finally(() => waiting.delete(request));
     if (reply instanceof Response) return reply;
     return Response.json({ id: "r", object: "response", status: "completed", output: [reply].flat(), usage: { input_tokens: 100, output_tokens: 10, input_tokens_details: { cached_tokens: 50 } } });
   };

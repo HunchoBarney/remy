@@ -3678,7 +3678,7 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
       ["home.mac.apps.disconnect", "gmail", "deleted"],
     ]);
     assert.ok(events.every(({ request }) => request === events[0].request));
-    assert.doesNotMatch(JSON.stringify(events), /ca1|"d1"/);
+    assert.doesNotMatch(JSON.stringify(events), /\bca1\b|"d1"/);
     await say({ type: "memory.forget", id: "m1", ids: "all" });
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
   } finally {
@@ -4399,6 +4399,32 @@ test("JARA-139-12: a retried or thrown model call settles its hold once, and a r
   await assert.rejects(client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
   assert.deepEqual(charged.slice(1), [0]);
   assert.equal(stats.usage.length, 1);
+});
+
+test("a model call that finds every place taken gets the next free one, however long the others run, and stops waiting when it is stopped", async () => {
+  let taken = 5, calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return taken-- > 0 ? Response.json({ error: { code: "too_many_in_flight", message: "Try again in a moment." } }, { status: 429, headers: { "retry-after": "5" } })
+      : Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } });
+  } };
+  const client = (options?: { retry?: boolean }) => keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, undefined, undefined, options);
+  const ask = { model: "gpt-6.2-sol", input: "hi" };
+  const started = Date.now();
+  assert.equal((await client().responses.create(ask)).id, "r1");
+  assert.equal(calls, 6);
+  assert.ok(Date.now() - started < 4_000, "it looks again sooner than the 5 seconds it was told");
+
+  taken = Infinity;
+  const stop = new AbortController();
+  const waiting = client().responses.create(ask, { signal: stop.signal });
+  setTimeout(() => stop.abort(), 600);
+  await assert.rejects(waiting);
+  const before = calls;
+  await assert.rejects(client({ retry: false }).responses.create(ask));
+  assert.equal(calls, before + 1, "a call that may not be repeated isn't");
+  await new Promise((done) => setTimeout(done, 600));
+  assert.equal(calls, before + 1, "nothing asks again after a stop");
 });
 
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {
@@ -5912,6 +5938,81 @@ test("an invite retains its source calendar when another calendar in the same ac
     { account: "ca-cal", calendar: "home-calendar", event: "overlap" },
     { account: "ca-cal", calendar: "secondary", event: "overlap" },
   ]);
+});
+
+/** A home with one unanswered invite, and what Remy sent Google about it. */
+async function invited(t: { after: (done: () => void) => void }) {
+  const start = Date.now() + HOUR;
+  const event = { summary: "Board  prep", start, status: "needsAction" };
+  const writes: Record<string, unknown>[] = [];
+  const provider = homeReadProvider((tool, args) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_PATCH_EVENT") {
+      writes.push(args);
+      event.status = String(args.rsvp_response);
+      return done({ response_data: { attendees: [{ self: true, responseStatus: args.rsvp_response }] } });
+    }
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return done({ items: [{
+      id: "board", status: "confirmed", summary: event.summary, created: new Date(start - DAY).toISOString(),
+      start: { dateTime: new Date(event.start).toISOString() }, end: { dateTime: new Date(event.start + HOUR).toISOString() }, organizer: { email: "host@example.test" },
+      attendees: [{ email: "me@example.test", self: true, responseStatus: event.status }],
+    }] });
+  });
+  t.after(provider.restore);
+  const window = home({ COMPOSIO_API_KEY: "fixture" });
+  const other = window.connect();
+  for (const { say } of [window, other]) {
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "feed.get", id: "feed" });
+  }
+  const [invite] = window.sent.find((frame) => frame.id === "feed").items as FeedItem[];
+  const shown = { title: invite.title, start: invite.due_at };
+  const accept = (extra: Record<string, unknown>) => window.say({ type: "feed.act", id: "accept", item: invite.id, action: "rsvp", answer: "yes", ...extra });
+  const latest = (sent: any[]) => sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items.map((item: FeedItem) => item.title);
+  return { ...window, other, event, writes, invite, shown, accept, latest };
+}
+
+test("pressing Accept on an invite whose row shows it sends the answer without asking, and it leaves every open window", async (t) => {
+  const { sent, other, writes, invite, shown, accept, latest } = await invited(t);
+  assert.deepEqual([invite.title, invite.end_at! - invite.due_at!, invite.all_day], ["Board prep", HOUR, undefined]);
+  await accept({ shown });
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  assert.deepEqual(writes, [{ calendar_id: "home-calendar", event_id: "board", rsvp_response: "accepted" }]);
+  assert.deepEqual(sent.find((frame) => frame.id === "accept").items, []);
+  assert.match(sent.find((frame) => frame.type === "activity").item.text, /^Accepted "Board  prep" on /);
+  assert.deepEqual(latest(other.sent), []);
+});
+
+test("an invite that moved or was renamed since its row was drawn isn't accepted, and the row is read again", async (t) => {
+  for (const change of [{ start: Date.now() + 5 * HOUR }, { summary: "Board prep and dinner" }]) {
+    const { say, sent, event, writes, shown, accept, latest } = await invited(t);
+    await say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + DAY });
+    Object.assign(event, change);
+    await accept({ shown });
+    assert.deepEqual(writes, []);
+    assert.match(sent.find((frame) => frame.id === "accept").error, /invite has changed/);
+    assert.deepEqual(latest(sent), [event.summary.replace(/ +/, " ")]);
+    const [row] = sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items;
+    assert.equal(row.due_at, event.start);
+    await accept({ id: "again", shown: { title: row.title, start: row.due_at } });
+    assert.equal(writes.length, 1);
+  }
+});
+
+test("Remy still asks before any other answer to an invite, and before accepting one its row didn't show in full", async (t) => {
+  for (const extra of [{}, { answer: "no" }, { answer: "maybe" }]) {
+    const { sent, other, writes, shown, accept, latest, say } = await invited(t);
+    await accept("answer" in extra ? { ...extra, shown } : extra);
+    const confirm = sent.find((frame) => frame.type === "confirm");
+    assert.match(confirm.prompt, /This tells its organizer/);
+    assert.deepEqual(writes, []);
+    await say({ type: "confirm.answer", id: confirm.id, yes: true });
+    assert.equal(writes.length, 1);
+    assert.deepEqual([latest(sent), latest(other.sent)], [[], []], "the answered invite leaves without another read");
+  }
 });
 
 test("hiding a Calendar before upgrade doesn't unhide it or prevent answering the exact primary invite", async (t) => {

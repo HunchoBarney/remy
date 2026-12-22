@@ -455,3 +455,25 @@ test("the preview line is the message's own first words", () => {
   assert.equal(gist("\u034f\u200c\u00ad\u034f View in browser | Sale ends soon"), "Sale ends soon");
   assert.ok(gist("word ".repeat(200)).length <= 161);
 });
+
+test("with thousands of emails, the model still sorts the newest ones he hasn't answered", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const sorted: string[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    const { input } = await request.json() as { input: string };
+    const rows = JSON.parse(input.split("\n")[2]) as { n: number; subject: string }[];
+    sorted.push(...rows.map(({ subject }) => subject));
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ emails: rows.map(({ n }) => ({ n, intent: "request", actions: [], reply_expected: true, summary: "Needs an answer." })) }), annotations: [] }] }] });
+  } };
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask(),
+    mail("done", "Omar <omar@studio.test>", "Lunch on Friday?", "Are you free?", 3 * HOUR),
+    { ...mail("reply", "me@example.test", "Re: Lunch on Friday?", "Yes.", HOUR, ["SENT"]), thread: "done", to: "omar@studio.test" },
+    ...Array.from({ length: 2_500 }, (_, n) => mail("bulk" + n, "Store <news@store.test>", "Sale " + n, "Shop now", 4 * HOUR + n * 7 * 60_000, ["INBOX", "CATEGORY_PROMOTIONS"])),
+  ] }];
+  const { inside, stored } = await digest(t, accounts, { KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture" });
+  stored.set("timeZone", "UTC");
+  await inside.suggest();
+  assert.ok(sorted.includes("Contract question"));
+  assert.ok(!sorted.includes("Lunch on Friday?"));
+});

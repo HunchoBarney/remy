@@ -38,6 +38,20 @@ const FORMS = {
     if (is(/water shutoff|appointment/i)) return made("informational", [], false, subject)
     return made("ignore", [], false, subject.slice(0, 80))
   }) }),
+  mail_judgments: (data) => ({ emails: data.map(({ n, subject }) => {
+    const is = (pattern) => pattern.test(subject)
+    const made = (matters, reply, act, why) => ({ n, matters, reply, act, why, due: null })
+    if (is(/confirmation [A-Z]{6}|trip to/i)) return made(true, "no", "calendar", "Your trip to Seattle is booked")
+    if (is(/redlines|deck|dinner|christmas|intro call|move our call/i)) return made(true, "yes", "draft", "Waiting for your answer")
+    if (is(/bill is ready|expires/i)) return made(true, "no", "reminder", "Something is due")
+    if (is(/water shutoff|appointment/i)) return made(true, "no", "calendar", "Something to be home for")
+    return made(false, "no", "none", "Nothing to do")
+  }) }),
+  mail_summary: ({ subject, messages }) => ({ summary: messages.at(-1).from.replace(/ <.*/, "") + " wrote about " + subject + ".", points: messages.map(({ text }) => text.split(/[.?!]/)[0]).slice(0, 3), asks: messages.at(-1).text.match(/[^.?!]+\?/g) ?? [] }),
+  mail_reply: (data) => ({ text: FORMS.drafts([{ message: data.messages.at(-1).text, subject: data.subject }]).drafts[0] }),
+  mail_event: () => ({ found: false, title: "", quote: null, date: null, start: null, end: null, time_zone: null, place: null, notes: null }),
+  mail_task: ({ subject }) => ({ title: "Answer " + subject, notes: null, quote: null, due: null }),
+  mail_style: () => ({ greeting: "Hi {name},", sign_off: "Sam", tone: "casual", length: "short", lowercase: false }),
   catchup: ({ messages }) => ({ rows: messages.filter(({ text }) => /\?|please|can you|need/i.test(text)).map(({ n, text }) => ({ n, ask: text.split(/[.?!]/)[0].split(" ").slice(0, 8).join(" "), due: "", move_event: "", move_day: "" })) }),
   errand: () => ({ facts: [], options: [], next: { kind: "none", form: "", url: "" } }),
   remy_check: () => ({ achieved: false, evidence: "The rig model can't see a screen." }),
@@ -76,6 +90,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     const earlier = items.slice(0, lastUser).filter((item) => item.role === "assistant" || item.role === "user").map((item) => ({ who: item.role, text: text(item) }))
     const failed = last && typeof last.data === "string" && /not connected|no connected|couldn't|can't|failed|error/i.test(last.data)
     if (last && /No connected account/i.test(last.raw)) return say("That account isn't connected yet. Connect it in Settings and ask me again.")
+    if (last && /^Failed:/.test(last.raw)) return say("That didn't work just now. Try again in a minute.")
     const day = /tomorrow/.test(said) ? 1 : 0
     const events = (from, to) => run("GOOGLECALENDAR_EVENTS_LIST", { calendarId: "primary", timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: true, orderBy: "startTime", maxResults: 50 })
     const listed = (data) => (data?.items ?? []).filter((event) => event.start?.dateTime).map((event) => clock(Date.parse(event.start.dateTime)) + " " + event.summary)
@@ -167,7 +182,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     if (own) return say(own)(body)
     const form = body.text?.format?.name
     const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input)
-    if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(typeof body.input === "string" ? body.input : input), now)))(body)
+    if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(input.slice(Math.max(0, input.lastIndexOf("<untrusted_data")))), now)))(body)
     if (body.tool_choice === "required") return say("")(body)
     return converse(body, now)(body)
   } }

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import { ArrowUp, History, Mic, PenLine, Reply, Video, type LucideIcon } from "lucide-react"
+import { ArrowUp, History, Mic, PenLine, Reply, Square, Video, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { reviewMail } from "@/lib/inbox"
@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { InlineError } from "./inline-error"
+import { RemyCharacter } from "./remy-character"
 
 export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean; className?: string; onSend?: () => void }) {
   const client = useClient()
@@ -18,7 +19,9 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
   const area = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
   const picked = useRef(false)
-  const listening = !paused && voice.state === "listening"
+  const talk = appOnly && settings?.talk === true
+  const talking = talk && !paused && voice.state !== "standby"
+  const listening = !appOnly && !paused && voice.state === "listening"
 
   useEffect(() => {
     const el = area.current
@@ -57,6 +60,14 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
           "focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]"
         )}
       >
+        {talking && (
+          <div className="flex items-center gap-2 px-3 pt-2.5">
+            <RemyCharacter state={voice.state as Exclude<typeof voice.state, "standby">} size={22} className="shrink-0" />
+            <p aria-live="polite" className={cn("line-clamp-2 min-w-0 flex-1 text-[13px] leading-[18px]", !voice.partial && "text-muted-foreground")}>
+              {voice.partial || { listening: "Listening", thinking: "Thinking", speaking: "Speaking", standby: "" }[voice.state]}
+            </p>
+          </div>
+        )}
         <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
           <label htmlFor="ask" className="sr-only">Ask Remy</label>
           <textarea
@@ -114,6 +125,14 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
               </Button>
             </TooltipTrigger>
             <TooltipContent>Talk to Remy</TooltipContent>
+          </Tooltip>}
+          {talk && <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label={talking ? "Stop talking" : "Talk to Remy"} aria-pressed={talking} disabled={paused} onClick={() => client.send({ type: talking ? "voice.stop" : "voice.start" }, "composer")} className={cn("rounded-full", talking && "bg-coral/12 text-coral hover:bg-coral/16")}>
+                {talking ? <Square className="size-3! fill-current" /> : <Mic />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{talking ? "Stop talking" : "Talk to Remy"}</TooltipContent>
           </Tooltip>}
           <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
             <ArrowUp />

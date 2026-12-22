@@ -48,6 +48,9 @@ export interface FeedItem {
   snippet?: string;
   at: number;
   due_at?: number;
+  /** For an invite, when it ends. An all-day one keeps its dates at midnight UTC. */
+  end_at?: number;
+  all_day?: boolean;
   url?: string;
   /** One factual line on why it's here, from the rule that found it. */
   why?: string;
@@ -84,7 +87,7 @@ export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
 export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
 
-type AppRead = Kept[] | { items: Kept[]; incomplete?: true; capped?: true; failed?: true; checked_at?: number; good_at?: number; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
+type AppRead = Kept[] | { items: Kept[]; incomplete?: true; capped?: true; failed?: true; checked_at?: number; good_at?: number; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number; since?: number };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 const wholeRead = (read: AppRead | undefined, app: string): read is AppRead => {
   const items = Array.isArray(read) ? read : read?.items;
@@ -643,6 +646,8 @@ export const SOURCES: Record<string, {
           id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
           from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
           title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
+          ...(Number.isFinite(time(event.end?.dateTime ?? event.end?.date, NaN)) ? { end_at: time(event.end?.dateTime ?? event.end?.date, NaN) } : {}),
+          ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
           url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });
@@ -832,7 +837,7 @@ export class Feed {
   }
 
   /** Has the next read of a mailbox start over, once any read running now is done; the last one still shows until then. */
-  async mailMoved(app: MailProvider, key: string): Promise<void> {
+  async moved(app: MailProvider | "googlecalendar", key: string): Promise<void> {
     const name = feedKey(app, key);
     await this.reading.get(name);
     this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FEED_CACHE_MS, name);
@@ -940,6 +945,16 @@ export class Feed {
     });
   }
 
+  /** The emails whose replies are known. A read goes newest first, so one that stopped early still knows about everything since the last email it got to. */
+  repliesKnown(sources: readonly MailSource[], items: readonly IncomingMail[]): IncomingMail[] {
+    const since = new Map(sources.map(({ key, app = "gmail" }) => {
+      const scan = this.cachedMailScan(key, app);
+      const fresh = scan && this.now() - scan.at < HOME_MAIL_REFRESH_MS;
+      return [`${app}:${key}`, !fresh ? Infinity : app === "gmail" ? scan.value.since ?? Infinity : scan.value.incomplete ? Infinity : 0];
+    }));
+    return items.filter(({ id, at }) => at > (since.get(id.split(":", 2).join(":")) ?? Infinity));
+  }
+
   private cachedMailScan(key: string, app: MailProvider = "gmail"): { at: number; value: Exclude<AppRead, Kept[]> } | undefined {
     const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", app === "gmail" ? mailScanKey(key) : feedKey(app, key)).toArray()[0];
     const value = row && JSON.parse(String(row.value)) as AppRead;
@@ -1008,7 +1023,7 @@ export class Feed {
             else mail.push(item);
           }
         }
-        this.keepCache("gmail", key, this.now(), { items: [], mail, scanned: read, mailSent: Object.fromEntries(sent), mailAnswered: Object.fromEntries(answered),
+        this.keepCache("gmail", key, this.now(), { items: [], mail, scanned: read, ...(scan.since === undefined ? {} : { since: scan.since }), mailSent: Object.fromEntries(sent), mailAnswered: Object.fromEntries(answered),
           ...(partial ? { incomplete: true as const } : {}), ...(capped ? { capped: true as const } : {}), ...(recentOnly ? { recentOnly: true as const } : {}) });
         console.log(JSON.stringify({ event: "home_mail_scan", days: 14, pages, requests, read, candidates: mail.length, partial, ms }));
         return partial;
