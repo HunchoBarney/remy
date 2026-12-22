@@ -484,6 +484,13 @@ it("shows a code for a computer, keeps it while it is good, and makes another on
   await last
   h.core.change(() => { h.core.store.add("runner", { id: "rnr_3", name: "X", kind: "pc", engines: [], parallel: 1, online: false }); h.core.store.remove("runner", "rnr_3") })
   await vi.waitFor(() => expect(h.read().invite, "used by one that was taken away at once").toBeUndefined())
+  const late = h.source.invite()
+  answer({ code: "RRRR-SSSS-TTTT", expires: 1, command: "irm https://brain/pc | iex" })
+  await late
+  h.drop()
+  h.core.change(() => { for (let i = 0; i < 600; i++) h.core.store.add("runner", { id: "dev_" + i, name: "Mac", kind: "mac", engines: [], parallel: 1, online: false }) })
+  await h.connect([CORE, "runners"])
+  expect(h.read(), "away too long to know").toMatchObject({ adds: "now", invite: undefined })
   const none = h.source.invite()
   answer({ code: "NNNN-PPPP-QQQQ", expires: 1 })
   await expect(none, "a code without its command is no use").rejects.toThrow("Couldn’t make a code. Try again.")

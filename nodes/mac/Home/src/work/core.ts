@@ -190,10 +190,13 @@ export class CoreSource implements WorkSource {
     return { patch }
   }
 
-  invite = (): Promise<void> => this.inviting ??= this.newCode().finally(() => { this.inviting = undefined })
-  private async newCode() {
+  invite = (another = false): Promise<void> => this.inviting ??= this.newCode(another).finally(() => { this.inviting = undefined })
+  private async newCode(another: boolean) {
     const now = Date.now()
-    if (this.code && this.code.until - now > CODE_LEFT_MS) return
+    if (!another && this.code && this.code.until - now > CODE_LEFT_MS) return
+    // The brain ends the last one as it makes the next, also if its answer never gets here.
+    this.code = undefined
+    this.changed()
     const reply = await this.ask({ type: "runners.invite" })
     if ("error" in reply || !reply.command) throw new Refused(("error" in reply && inviteErrors[reply.error]) || "Couldn’t make a code. Try again.")
     this.code = { code: reply.code, command: reply.command, until: now + CODE_MS }
@@ -365,6 +368,8 @@ export class CoreSource implements WorkSource {
       if (turn !== this.starting) return
       if (fresh) this.past = reply.more ? {} : undefined
       this.spend(reply.changes, (id) => had.has(id))
+      // After this long nothing says whether a computer came and went.
+      if (fresh) this.code = undefined
       this.copy.apply(reply.changes)
       this.revision = reply.revision
       this.loaded = true

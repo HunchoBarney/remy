@@ -130,8 +130,14 @@ it("asks again when the computer behind a question changes, and doesn't take a P
   expect(part("This home")).toMatch(/^This homeAdded .+Remove…$/)
   await now({ computers: [{ ...studio, kind: "cloud" }] })
   expect(el.querySelectorAll("nav button"), "a rented machine isn't his PC").toHaveLength(2)
+  await now({ computers: [studio] })
+  await act(async () => push({ type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] } as Inbound))
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("nav button")].find((b) => b.textContent!.includes("STUDIO-PC"))!.click() })
+  await act(async () => push({ type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }, pc] } as Inbound))
+  await now({ computers: [] })
+  expect(el.querySelector("[aria-current=true]")?.textContent, "the PC he had open stays open").toBe("Karanvir's PCOnline")
   await now({ computers: [], adds: "soon" })
-  expect(part("This home")).toBeUndefined()
+  await vi.waitFor(() => expect(part("This home")).toBeUndefined())
 })
 
 it("keeps the code on screen while the connection is away, and never one that is over", async () => {
@@ -146,11 +152,23 @@ it("keeps the code on screen while the connection is away, and never one that is
   expect(client.state.connection).toBe("offline")
   await pass(1000)
   expect(el.textContent).toContain("K7Q2-XPM4-9TRD")
+  await act(async () => el.querySelector<HTMLElement>("[aria-label='Choose again']")!.click())
+  await press("A PC that only codes")
+  expect(el.textContent, "it may have been used by now").not.toContain("K7Q2-XPM4-9TRD")
   await pass(600_000)
   expect(el.textContent).not.toContain("K7Q2-XPM4-9TRD")
   await act(async () => { push({ type: "connection", state: "online" } as Inbound); source.setOffline(false) })
   await pass(1000)
   expect(el.textContent).toContain("K7Q2-XPM4-9TRD")
+  const { until } = source.read().invite!
+  await pass(5000)
+  await press("New code")
+  await pass(1000)
+  expect(source.read().invite!.until).toBeGreaterThan(until)
+  const work = { ...source.read(), adds: undefined }
+  vi.spyOn(source, "read").mockReturnValue(work)
+  await act(async () => source.setOffline(false))
+  expect(el.querySelector("h2")?.textContent, "it doesn't turn into the other way").toBe("This Mac")
 })
 
 it("shows nothing of it to a brain that can't add computers", async () => {

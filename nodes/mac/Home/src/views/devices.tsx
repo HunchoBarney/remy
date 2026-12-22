@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useState, type CSSProperties, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
 import { Slider } from "radix-ui"
@@ -274,6 +274,11 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
 function AddPanel({ onDone, pc }: { onDone: () => void; pc?: ReactNode }) {
   const [picked, setPicked] = useState<"remy" | "pc">()
   const way = pc ? picked : "remy"
+  // What he was in the middle of isn't offered any more. The other way isn't what he asked for.
+  const over = picked === "pc" && !pc
+  const done = useEffectEvent(onDone)
+  useEffect(() => { if (over) done() }, [over])
+  if (over) return null
   return (
     <div className="pt-3">
       <div className="mb-5 flex items-center gap-1.5">
@@ -353,6 +358,9 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
   ]
   const entries = settings?.tv ? [...all, tvEntry(settings.tv, deviceStates.tv, offline)] : all
   const current = entries.find((e) => e.id === chosen || e.codes?.id === chosen) ?? entries[0]
+  // A coding PC he had open can turn out to be one with Remy. It stays open under that one's id.
+  const opened = current?.codes && current.codes.id === chosen ? current.id : undefined
+  useEffect(() => { if (opened) setChosen(opened) }, [opened])
   const online = all.filter((e) => !e.dim).length
   const links = features.includes("devices.link")
   const canAdd = links && connection === "online"
@@ -360,7 +368,7 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
   const keepsAdding = canAdd || (links && computers !== undefined)
   const listError = errors["load-devices"]
   useEffect(() => { if (!keepsAdding) setAdding(false) }, [keepsAdding])
-  const show = (id: string) => { setAdding(false); setChosen(entries.find((e) => e.codes?.id === id)?.id ?? id) }
+  const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">

@@ -79,27 +79,33 @@ function AddPc({ show }: { show: (id: string) => void }) {
   useEffect(() => {
     // Codes are few, so none is made for a window he doesn't see.
     const tick = () => { if (!document.hidden) setNow(Date.now()) }
+    tick()
     const timer = setInterval(tick, 1000)
     document.addEventListener("visibilitychange", tick)
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick) }
   }, [])
-  const left = invite ? invite.until - now : 0
+  const ready = adds === "now" && !offline && !mine
+  // While the connection is away only a code he is already typing stays: any other may have been used since.
+  const [typing, setTyping] = useState("")
+  useEffect(() => { if (ready && invite) setTyping(invite.code) }, [ready, invite])
+  useEffect(() => () => setTyping(""), [])
+  const left = invite && (ready || typing === invite.code) ? invite.until - now : 0
   const code = left > 0 ? invite : undefined
 
   const [error, setError] = useState("")
-  const ready = adds === "now" && !offline && !mine
-  const renew = useEffectEvent(async () => {
+  const renew = async (another?: boolean) => {
     setError("")
-    try { await source.invite!() } catch (reason) { setError(reason instanceof Error ? reason.message : "Couldn’t make a code. Try again.") }
-  })
-  const [tries, setTries] = useState(0)
+    try { await source.invite!(another) } catch (reason) { setError(reason instanceof Error ? reason.message : "Couldn’t make a code. Try again.") }
+  }
   const over = !code
-  useEffect(() => { if (ready) void renew() }, [ready, over, tries])
+  const start = useEffectEvent(() => void renew())
+  useEffect(() => { if (ready && over) start() }, [ready, over])
+  useEffect(() => { if (ready) start() }, [ready])
 
   const seconds = Math.max(0, Math.ceil(Math.min(left, 600_000) / 1000))
   return (
     <Group title="A PC that only codes">
-      {error && !code ? <Row label={error}><Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5" onClick={() => setTries(tries + 1)}><RotateCw /> Try again</Button></Row> : <>
+      {error && !code ? <Row label={error}><Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5" onClick={() => void renew()}><RotateCw /> Try again</Button></Row> : <>
         <Step n={1}><p className="text-[13px]">On the PC, open Start, type <b className="font-semibold">PowerShell</b> and press Enter</p></Step>
         <Step n={2}>
           <p className="text-[13px]">Type this and press Enter</p>
@@ -111,6 +117,7 @@ function AddPc({ show }: { show: (id: string) => void }) {
             {code ? <>
               <span className="font-mono text-[20px] font-semibold tracking-[0.08em] whitespace-nowrap select-all">{code.code}</span>
               <span className="text-small text-muted-foreground tabular" role="timer">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} left</span>
+              <Button size="xs" variant="ghost" disabled={!ready} className="ml-auto rounded-full px-2.5 text-muted-foreground" onClick={() => void renew(true)}>New code</Button>
             </> : <Skeleton className="h-6 w-56 self-center" />}
           </div>
         </Step>
