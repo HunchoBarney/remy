@@ -65,6 +65,19 @@ it("still asks for a yes to what today's Remy is waiting on, and goes where the 
   expect(posted.filter((m) => m.type === "view.rendered").at(-1)).toEqual({ type: "view.rendered", view: "activity", revision: 7 })
 })
 
+it("stops today's coding tasks too, and opens today's Chat for what a screen of today's asked", async () => {
+  const post = vi.fn((_: { command: { type: string } }) => Promise.reject(new Error("Unavailable")))
+  vi.stubGlobal("webkit", { messageHandlers: { remy: { postMessage: (m: typeof posted[number]) => posted.push(m) }, remyCode: { postMessage: post } } })
+  const { el, sent, online } = await open()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("header")).toBeTruthy(), 5000)
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true })) })
+  expect(post.mock.calls.map(([request]) => request.command.type)).toContain("stopAll")
+  expect(sent).toContainEqual(expect.objectContaining({ type: "stop" }))
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "chat", revision: 8 } })) })
+  expect(el.querySelector("h1")!.textContent).toBe("Earlier chats")
+})
+
 it("tells the Mac only about places it knows", () => {
   expect([viewOf({ area: "home" }), viewOf({ area: "home", page: "chat", id: "t" }), viewOf({ area: "home", page: "needs" }), viewOf({ area: "mail" }), viewOf({ area: "settings" })]).toEqual(["home", "chat", null, "inbox", "settings"])
 })

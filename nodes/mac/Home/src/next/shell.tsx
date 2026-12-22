@@ -27,6 +27,7 @@ import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
 import { Connections } from "./connections"
 import { Dock, onScreen } from "./dock"
+import { codeClient } from "@/bridge/code"
 import { HomeArea, HomeSide, placeFor } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
@@ -117,12 +118,10 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
   useLayoutEffect(() => setPeek(false), [place])
 
-  const stop = useCallback(async () => {
-    const [cloud, answer] = await Promise.all([client.stopRun(), run({ type: "stop" })])
-    if (!answer) return
-    const left = answer.unconfirmed?.map((id) => store.read().threads.find((t) => t.id === id)?.title ?? "one task") ?? []
-    if (left.length || cloud === undefined) toast.error(left.length ? "Couldn’t confirm " + left.join(", ") + " stopped" : "Couldn’t confirm everything stopped")
-    else toast("Stopped everything")
+  const stop = useCallback(() => {
+    const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
+    const shared = run({ type: "stop" }).then((answer) => answer && (answer.unconfirmed ?? []).map((id) => store.read().threads.find((t) => t.id === id)?.title ?? "one task"))
+    import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
   }, [client, run, store])
 
   useEffect(() => {
@@ -134,7 +133,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       const act = e.key === "k" ? () => setPalette((p) => !p) : inDialog ? undefined
         : e.ctrlKey && e.metaKey && e.code === "KeyS" ? toggleSide
         : e.key === "j" ? () => setDock((d) => !d)
-        : e.key === "." ? () => void stop()
+        : e.key === "." ? stop
         : e.key === "n" ? () => route.go(route.read().area === "code" ? { area: "code" } : { area: "home", page: "new" })
         : e.key === "," ? () => route.go({ area: "settings" })
         : e.key === "[" ? () => route.step(-1) : e.key === "]" ? () => route.step(1)
@@ -160,7 +159,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       case "home": return <HomeArea route={route} preview={dayPreview} container={root} />
       case "code": return <Code route={route} container={root} native={native} />
       case "bots": return <Bots route={route} container={root} />
-      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} /> : <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go({ area: "home", page: "new" })} /></div>
+      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} /> : <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat"))} /></div>
       case "calendar": return <CalendarView />
       case "contacts": return <ContactsView />
       case "notes": return <NotesArea route={route} />
@@ -179,7 +178,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
         <motion.span initial={false} animate={{ width: sideOpen && !narrow ? Math.max(0, SIDE - 118) : 4 }} transition={spring} className="shrink-0" />
         <div className="min-w-0 flex-1"><Title route={route} /></div>
-        <Bar route={route} search={() => setPalette(true)} stop={() => void stop()} dock={dock} setDock={setDock} />
+        <Bar route={route} search={() => setPalette(true)} stop={stop} dock={dock} setDock={setDock} />
       </header>
       <OfflineNotice />
       <ConnectionProgress />
@@ -204,7 +203,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       <DetailHost container={root} go={(v) => route.go(placeFor(v))} />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={() => void stop()} dock={() => setDock(true)} feedback={() => setFeedback(true)} mail={mail && ((q) => mail.find(q, () => route.go({ area: "mail" })))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => setDock(true)} feedback={() => setFeedback(true)} mail={mail && ((q) => mail.find(q, () => route.go({ area: "mail" })))} />
     </div>
   )
 }
