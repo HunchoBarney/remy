@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound, Phone, PhoneCall, PhoneRequest } from "@/bridge/types"
 import { CallDetail } from "@/components/call-detail"
@@ -19,6 +19,11 @@ delete (Element.prototype as Partial<Element>).animate
 
 const AT = new Date(2026, 11, 21, 14, 0).getTime()
 const unmounts: (() => void)[] = []
+/** The parts the shell loads by itself, so a slow machine's first load isn't what a test waits for. */
+beforeAll(() => Promise.all([
+  import("./chat"), import("./tasks"), import("./inbox"), import("./activity"), import("./devices"), import("./settings"),
+  import("@/components/phone-cards"), import("@/components/call-detail"), import("@/components/details"), import("@/components/plan-sheet"), import("@/components/feedback"),
+]), 60_000)
 beforeEach(() => { vi.useFakeTimers({ now: AT }) })
 afterEach(() => {
   unmounts.splice(0).forEach((unmount) => unmount())
