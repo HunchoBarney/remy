@@ -10872,3 +10872,103 @@ for (const [body, reminder] of [["I got an email from Ada", "get milk"], ["Hi", 
     });
   }
 }
+
+const cutOff = (f: { access(): any }) => f.access().transcript.page({ limit: 20 }).turns.filter((turn: any) => turn.who === "remy" && /^I (restarted|lost)/.test(turn.text)).map(({ text, again }: any) => ({ text, again }));
+const questionOf = (f: { access(): any }, text: string) => f.access().transcript.page({ limit: 20 }).turns.find((turn: any) => turn.who === "you" && turn.text === text)?.id;
+
+test("a question the Brain was answering when it restarted is said to be cut off, once, with receipts on", async (t) => {
+  const f = droppedMac(t);
+  const ws = await f.mac();
+  const run = await f.ask(ws);
+  ws.readyState = 3;
+  f.restart();
+  const back = await f.mac();
+  await f.frame(back, "request.status", { request: f.request });
+  assert.deepEqual(back.sent.slice(-3).map((message) => message.type), ["request.receipt", "turn", "reply"]);
+  assert.deepEqual(receipt(back), { type: "request.receipt", request: f.request, run, state: "accepted" });
+  const text = "I restarted before I could answer “Plan tomorrow”.";
+  assert.deepEqual({ id: back.last("reply")!.id, state: back.last("reply")!.state, text: back.last("reply")!.text }, { id: run, state: "error", text });
+  const told = [{ text, again: questionOf(f, "Plan tomorrow") }];
+  assert.ok(told[0].again);
+  assert.deepEqual(cutOff(f), told);
+  f.restart();
+  assert.deepEqual(cutOff(f), told);
+  await f.frame(back, "stop");
+});
+
+test("without receipts a restart says the same, and a Mac still on 0.2.0 finds it in the chat", async (t) => {
+  const f = plainMac(t);
+  const ws = await f.mac();
+  await f.ask(ws);
+  ws.readyState = 3;
+  f.restart();
+  const back = await f.mac();
+  await f.frame(back, "history.get", { id: "h", limit: 20 });
+  const { turns } = back.last("history")!;
+  assert.deepEqual(turns.map(({ who, text }: any) => [who, text]), [["you", "Plan tomorrow"], ["remy", "I restarted before I could answer “Plan tomorrow”."]]);
+  assert.equal(turns[1].again, turns[0].id);
+  await f.frame(back, "request.resume", { id: f.id });
+  assert.equal(back.last("reply")!.id, f.id);
+  assert.equal(back.last("reply")!.state, "error");
+});
+
+test("a restart says a question still waiting its turn was cut off too", async (t) => {
+  const f = droppedMac(t, false);
+  f.env.RUN_LIMITS = JSON.stringify({ owner: 1, trial: 1, standard: 1, max: 1, pro: 1 });
+  const ws = await f.mac();
+  for (const text of ["First question", "Second question"]) void f.frame(ws, "request", { id: crypto.randomUUID(), text, via: "typed" });
+  await f.asked;
+  while (!questionOf(f, "Second question")) await new Promise((done) => setTimeout(done, 1));
+  assert.ok([...f.access().runs.values()].some((run: any) => run.queued), "one waits");
+  ws.readyState = 3;
+  f.restart();
+  assert.deepEqual(cutOff(f), ["First question", "Second question"].map((text) => ({ text: `I restarted before I could answer “${text}”.`, again: questionOf(f, text) })));
+});
+
+test("a restart says nothing about a question he stopped, had answered or deleted", async (t) => {
+  for (const how of ["stopped", "answered", "deleted"]) {
+    const f = droppedMac(t);
+    const ws = await f.mac();
+    await f.ask(ws);
+    if (how === "stopped") await f.frame(ws, "stop");
+    if (how === "answered") { f.held.resolve("Lunch at noon."); await f.drain(); }
+    if (how === "deleted") await f.frame(ws, "history.delete", { id: "d", turns: [questionOf(f, "Plan tomorrow")] });
+    f.restart();
+    assert.deepEqual(cutOff(f), [], how);
+  }
+});
+
+test("a card lost by a restart, or while the Brain slept, is said to be neither approved nor sent, and its question can be asked again", async (t) => {
+  const f = await mailFixture(t);
+  const card = await f.ask();
+  f.restart();
+  assert.deepEqual(cutOff(f), [{ text: "I lost the card for “Email Ada”. It wasn’t approved, so nothing on it was sent or changed.", again: questionOf(f, "Email Ada") }]);
+  assert.deepEqual(f.ws.sent.slice(-2).map(({ type, id, outcome, turn }) => [type, id ?? turn.who, outcome]), [["confirm.cleared", card, "expired"], ["turn", "remy", undefined]], "a Mac still connected sees it at once");
+  await f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  await f.drain();
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.ws.last("confirm.cleared")!.outcome, "expired");
+});
+
+for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how} may already have gone through, and says so`, async (t) => {
+  const dispatched = Promise.withResolvers<void>();
+  const f = await mailFixture(t, () => { dispatched.resolve(); return new Promise(() => {}); });
+  const card = await f.ask();
+  if (how === "a tap") void f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  else void f.frame(f.ws, "request", { id: "yes", text: "Yes", via: "typed" });
+  await dispatched.promise;
+  assert.deepEqual(f.sent, ["Ada@example.test"]);
+  f.restart();
+  assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Email Ada”. A change may already have gone through, so check before asking again.", again: questionOf(f, "Email Ada") }]);
+});
+
+test("a card he declined or that ran leaves nothing for a restart to say", async (t) => {
+  for (const yes of [true, false]) {
+    const f = await mailFixture(t);
+    await f.frame(f.ws, "confirm.answer", { id: await f.ask(), source: "tap", yes });
+    await f.drain();
+    assert.equal(f.sent.length, yes ? 1 : 0);
+    f.restart();
+    assert.deepEqual(cutOff(f), []);
+  }
+});
