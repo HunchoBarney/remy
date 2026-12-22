@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils";
 
 export const HomeEventDetails = React.createContext<{
   requestDelete: (eventId: string) => void;
+  /** It can't be saved without a connection: a stored event is then read-only */
+  offline: (event: object) => boolean;
 } | null>(null);
 
 /** Main text: values, the title, the header's kind */

@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils"
 import { dayLabel } from "@/lib/format"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, Pick, priorities, Priority, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, Pick, priorities, Priority, useLine, useMinute } from "../bits"
 import { keptChoice, projectChoice } from "../nav"
 import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
@@ -126,18 +126,16 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const [cursor, setCursor] = useState<string>()
   const [menu, setMenu] = useState<Menu>()
   const [adding, setAdding] = useState(false)
-  const [title, setTitle] = useState("")
+  const [title, setTitle, sendTitle] = useLine()
   const issues = useMemo(() => matching(work.issues, show, project?.id, todos), [work.issues, show, project, todos])
   const at = Math.max(0, issues.findIndex((i) => i.id === cursor))
   const current = issues[at]
   const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
-  const create = async () => {
-    const text = title.trim()
-    if (!text) return
-    setTitle("")
+  const create = () => sendTitle(async (text) => {
     const answer = await run({ type: "issue.create", title: text, patch: todos ? { assignee: "me" } : { ...(show === "mine" && { assignee: "me" }), project: project?.id ?? work.projects[0]?.id } })
     if (answer?.id) setCursor(answer.id)
-  }
+    return answer
+  })
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement

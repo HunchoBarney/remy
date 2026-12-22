@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
@@ -27,6 +27,18 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   const q = query.trim().toLowerCase()
   const has = (...text: (string | undefined)[]) => Boolean(q) && text.join(" ").toLowerCase().includes(q)
   const then = (fn: () => void) => { onOpenChange(false); fn() }
+  const typed = useRef("")
+  typed.current = query.trim()
+  const asking = useRef(new Set<string>())
+  /** It closes once the thread has started, unless the box holds other words by then. */
+  const ask = async () => {
+    const text = typed.current
+    if (asking.current.has(text)) return
+    asking.current.add(text)
+    const a = await run({ type: "thread.start", text, agent: "remy" })
+    asking.current.delete(text)
+    if (a?.id && typed.current === text) then(() => route.go({ area: "home", page: "chat", id: a.id! }))
+  }
   const { shown } = arrange(layoutChoice.read())
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search Remy" description="Find anything, or run a command" className="sm:max-w-[620px]">
@@ -43,7 +55,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
           {open && <EventSearch query={query} run={then} openCalendar={() => route.go({ area: "calendar" })} />}
           {q && <PaletteGroup heading="Notes" items={matchingNotes(notes, q)}>{(n) => <CommandItem key={n.id} value={"note " + n.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "note", id: n.id }))}><NotebookText /><span className="truncate">{noteTitle(n)}</span></CommandItem>}</PaletteGroup>}
           <PaletteGroup heading="What Remy knows" items={facts.filter((f) => has(f.text))}>{(f) => <CommandItem key={f.id} value={"fact " + f.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "fact", id: f.id }))}><NotebookText /><span className="truncate">{f.text}</span></CommandItem>}</PaletteGroup>
-          {q && <CommandGroup heading="Remy"><CommandItem value={"ask " + q} keywords={["ask"]} onSelect={() => then(async () => { const a = await run({ type: "thread.start", text: query.trim(), agent: "remy" }); if (a?.id) route.go({ area: "home", page: "chat", id: a.id }) })}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span></CommandItem></CommandGroup>}
+          {q && <CommandGroup heading="Remy"><CommandItem value={"ask " + q} keywords={["ask"]} onSelect={() => void ask()}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span></CommandItem></CommandGroup>}
           <CommandGroup heading="Go to">{[...areas, settingsArea].map(({ area, label, icon: Icon }) => { const at = shown.findIndex((s) => s.area === area); return <CommandItem key={area} value={"go " + label} onSelect={() => then(() => route.go(route.last(area)))}><Icon /> {label}{at >= 0 && <CommandShortcut>⌘{at + 1}</CommandShortcut>}</CommandItem> })}{inbox && <CommandItem value="go Inbox" onSelect={() => then(inbox)}><Inbox /> Inbox</CommandItem>}</CommandGroup>
           <CommandGroup heading="Do">
             <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat<CommandShortcut>⌘N</CommandShortcut></CommandItem>

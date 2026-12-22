@@ -87,6 +87,30 @@ it("keeps his words when sending fails", async () => {
   expect(keys[2]).not.toBe(keys[0])
 })
 
+it("leaves the search box open on words he typed while a question was still going", async () => {
+  const { source, route, press } = await open()
+  const started: ((value: { id: string }) => void)[] = []
+  const run = vi.spyOn(source, "run").mockImplementation(() => new Promise((done) => { started.push(done as never) }))
+  const box = () => document.querySelector<HTMLInputElement>("[cmdk-input]")
+  const write = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box()!, text)
+    box()!.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const ask = () => act(async () => { [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith("Ask Remy “"))!.click() })
+  await press("k")
+  await write("what is due this week")
+  await ask()
+  await write("what is due next week")
+  await act(async () => started[0]({ id: "first" }))
+  expect(box()?.value).toBe("what is due next week")
+  expect(route.read()).toEqual({ area: "home" })
+  await ask()
+  expect(run).toHaveBeenCalledTimes(2)
+  await act(async () => started[1]({ id: "second" }))
+  expect(box()).toBeNull()
+  expect(route.read()).toMatchObject({ page: "chat", id: "second" })
+})
+
 it("answers a request from Home and stops everything with one key", async () => {
   const { el, source, pass, button, press } = await open()
   const card = el.querySelector('main article[aria-label="Send to Mike Alvarez"]')!

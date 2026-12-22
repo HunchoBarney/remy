@@ -934,6 +934,7 @@ function CalendarStateProvider({
   onEventSelect,
   onVisibleRangeChange,
   loading = false,
+  takeDraft,
   renderEventContent,
   renderEventDetails,
   children,
@@ -1962,6 +1963,12 @@ function CalendarStateProvider({
   /** Asks for the draft's title to be focused, and reports it as selected */
   const presentEventDraft = React.useCallback(
     (draft: CalendarEvent) => {
+      if (takeDraft?.(draft)) {
+        closeEventDraft();
+        setDraftOriginId(null);
+        setSelectedEventId(null);
+        return;
+      }
       setTitleFocusEventId(draft.id);
       onEventSelect?.(draft.id);
       announce(
@@ -1972,7 +1979,7 @@ function CalendarStateProvider({
         ),
       );
     },
-    [onEventSelect, announce, hourCycle, locale, displayTimeZone],
+    [takeDraft, closeEventDraft, onEventSelect, announce, hourCycle, locale, displayTimeZone],
   );
 
   const startEventDraft = React.useCallback(

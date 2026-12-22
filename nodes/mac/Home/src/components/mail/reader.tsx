@@ -13,7 +13,7 @@ import { lastWritten, replyPeople } from "@/lib/mail-compose"
 import { mailText } from "@/lib/mail-html"
 import { conversationOf, mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
-import { labelColor, leaf, mailboxColor, nameOf } from "@/lib/mail-words"
+import { labelColor, leaf, mailboxColor, nameOf, when, who } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Act } from "./act"
@@ -220,6 +220,18 @@ function Conversation({ thread, row, drafting, ...handOff }: { thread: MailThrea
   )
 }
 
+/** A conversation that was never opened, as far as the list has it. */
+function Listed({ row }: { row: MailRow }) {
+  return (
+    <div className="mx-auto max-w-[760px] px-3 pt-1">
+      <h2 dir="auto" className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] text-pretty wrap-anywhere select-text">{row.subject || "(No subject)"}</h2>
+      <p className="mt-3 text-small text-muted-foreground">{who(row).text} · {when(row.at, clock())}</p>
+      <p dir="auto" className="mt-2 text-body wrap-anywhere select-text">{row.snippet}</p>
+      <p role="status" className="mt-4 text-small text-muted-foreground">Offline. The rest of this conversation needs a connection.</p>
+    </div>
+  )
+}
+
 export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolean; onLabel: () => void } & MailHandOff) {
   const desk = useDesk()
   const place = useMail((state) => state.open)!
@@ -244,7 +256,9 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
   }, [desk, key, newest])
 
   const messages = row?.messages.join()
-  useEffect(() => { void desk.thread(place.account, place.id) }, [desk, place.account, place.id, messages])
+  const { connection } = useRemyState()
+  const offline = connection !== "online"
+  useEffect(() => { void desk.thread(place.account, place.id) }, [desk, place.account, place.id, messages, offline])
 
   const next = useMail((state) => { const at = state.list.rows.findIndex((one) => mailKey(one) === key); return at < 0 ? undefined : state.list.rows[at + 1] })
   useEffect(() => { if (thread) desk.prefetch(next) }, [desk, thread, next])
@@ -269,6 +283,8 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
             <Conversation key={key} thread={thread} row={row} drafting={place.draft} {...handOff} />
             {held.error && <div className="mx-auto max-w-[760px] px-3"><InlineError message={held.error} onRetry={() => void desk.thread(place.account, place.id, true)} /></div>}
           </>
+        ) : held.error && row && offline ? (
+          <Listed row={row} />
         ) : held.error ? (
           <div role="status" className="flex flex-col items-center gap-2 pt-[18vh] text-muted-foreground"><p>{held.error}</p><Button size="sm" variant="outline" className="rounded-full" onClick={() => void desk.thread(place.account, place.id, true)}>Retry</Button></div>
         ) : (
