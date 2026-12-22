@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils";
 
 export const HomeEventDetails = React.createContext<{
   requestDelete: (eventId: string) => void;
-  /** Nothing can be saved: a stored event is read-only and a draft stays one */
-  offline: boolean;
+  /** It can't be saved yet: a stored event is read-only and a draft stays one */
+  held: (event: object) => boolean;
 } | null>(null);
 
 /** Main text: values, the title, the header's kind */

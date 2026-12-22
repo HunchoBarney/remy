@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -117,6 +117,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const client = useClient()
   const { settings, connection } = useRemyState()
   const offline = connection !== "online"
+  // The Mac writes its own calendars without a connection
+  const held = useCallback((event: object) => offline && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [offline, fallback])
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -150,13 +152,13 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         calendars={infos}
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
-        holdDrafts={offline}
+        holdDraft={held}
         heldDraft={client.heldEvent}
         onVisibleRangeChange={setRange}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline }}>
+        <HomeEventDetails.Provider value={{ requestDelete, held }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />

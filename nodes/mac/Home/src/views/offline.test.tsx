@@ -114,7 +114,7 @@ function calendar() {
   const api = {} as { calendar: ReturnType<typeof useCalendar>; draft: ReturnType<typeof useCalendarEventDraft> }
   function Probe() { api.calendar = useCalendar(); api.draft = useCalendarEventDraft(); return null }
   const at = (offline: boolean) => <CalendarProvider defaultEvents={[{ id: "review", title: "Review", start: new Date(day(15, 10)), end: new Date(day(15, 11)) }]}
-    holdDrafts={offline} heldDraft={box} onEventCreate={onEventCreate}><Probe /></CalendarProvider>
+    holdDraft={() => offline} heldDraft={box} onEventCreate={onEventCreate}><Probe /></CalendarProvider>
   const view = mount(at(true))
   /** Draws an event on an empty hour and names it, then presses Enter. */
   const type = (title: string) => {

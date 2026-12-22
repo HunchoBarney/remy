@@ -391,7 +391,7 @@ interface EventDraftState {
   /** Whether a drag is still drawing it */
   isDrawing: boolean;
   /**
-   * A save of it was held back (`holdDrafts`): it stays on the calendar with
+   * A save of it was held back (`holdDraft`): it stays on the calendar with
    * what was typed until he saves or deletes it
    */
   held?: boolean;
@@ -942,7 +942,7 @@ function CalendarStateProvider({
   onEventSelect,
   onVisibleRangeChange,
   loading = false,
-  holdDrafts = false,
+  holdDraft,
   heldDraft,
   renderEventContent,
   renderEventDetails,
@@ -1081,10 +1081,11 @@ function CalendarStateProvider({
     heldDraft.current =
       draftState &&
       (draftState.held ||
-        (holdDrafts && isEventDraftEdited(draftState.event, draftState.base)))
+        (holdDraft?.(draftState.event) &&
+          isEventDraftEdited(draftState.event, draftState.base)))
         ? draftState
         : null;
-  }, [heldDraft, draftState, holdDrafts]);
+  }, [heldDraft, draftState, holdDraft]);
   /**
    * ID of the latest draft, kept after it is saved. While that event stays
    * selected the views' draft layer keeps hosting its details popover, so
@@ -1403,7 +1404,7 @@ function CalendarStateProvider({
   const saveEventDraft = React.useCallback(
     (event: CalendarEvent) => {
       const held = draftStateRef.current;
-      if (holdDrafts && held) {
+      if (held && holdDraft?.(event)) {
         const next = { ...held, event, held: true };
         draftStateRef.current = next;
         setDraftState(next);
@@ -1424,7 +1425,7 @@ function CalendarStateProvider({
       );
     },
     [
-      holdDrafts,
+      holdDraft,
       closeEventDraft,
       setEvents,
       onEventCreate,

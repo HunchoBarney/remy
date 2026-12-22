@@ -284,8 +284,9 @@ export function EventDetailPanel<
   onTitleAutoFocused,
 }: EventDetailPanelProps<TEvent>) {
   const isHome = React.useContext(HomeEventDetails);
+  const held = isHome?.held(event);
   // Offline a change to a stored event would be lost, so none is taken
-  const onEventChange = isHome?.offline && !onTitlePreview ? undefined : change;
+  const onEventChange = held && !onTitlePreview ? undefined : change;
   const kind = event.kind ?? "event";
   const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
   const [hoveredOther, setHoveredOther] = React.useState(false);
@@ -601,7 +602,7 @@ export function EventDetailPanel<
             EVENT_DETAIL_INPUT_CLASS,
           )}
         />
-        {isHome?.offline && (
+        {held && (
           <p role="status" className="px-[7px] text-small text-muted-foreground">
             {onTitlePreview
               ? "Offline. This isn’t saved yet."

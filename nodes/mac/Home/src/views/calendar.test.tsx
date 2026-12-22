@@ -13,10 +13,11 @@ import { CalendarView } from "./calendar"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
+const provider = vi.hoisted(() => ({ holdDraft: (_: object) => false }))
 vi.mock("@/components/calendar-provider", async (load) => ({
   ...await load<typeof import("@/components/calendar-provider")>(),
-  CalendarProvider: ({ onVisibleRangeChange, events }: { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[] }) =>
-    <button onClick={() => onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {events.map(e => e.title).join(", ")}</button>,
+  CalendarProvider: ({ onVisibleRangeChange, events, holdDraft }: { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[]; holdDraft: typeof provider.holdDraft }) =>
+    (provider.holdDraft = holdDraft) && <button onClick={() => onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {events.map(e => e.title).join(", ")}</button>,
 }))
 
 const at = (hour: number, minute = 0) => new Date(2026, 11, 15, hour, minute).getTime()
@@ -362,4 +363,13 @@ it("keeps card receipts but checks both ranges when a card creates an event else
   expect(await result).toMatchObject({ made })
   expect(button("Hold")).toBeUndefined()
   expect(reads().slice(-2).map(m => m.from)).toEqual([at(0), at(7 * 24)])
+})
+
+it("holds a new event offline, except on the Mac's own calendars, which it can write", () => {
+  const { push } = open()
+  expect(provider.holdDraft({ calendarId: work.id })).toBe(false)
+  push({ type: "connection", state: "offline" })
+  expect(provider.holdDraft({ calendarId: work.id })).toBe(true)
+  expect(provider.holdDraft({ calendarId: "mac:home" })).toBe(false)
+  expect(provider.holdDraft({})).toBe(true)
 })
