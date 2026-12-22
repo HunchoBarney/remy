@@ -186,6 +186,42 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.deepEqual(inputs(run), [RUNS_ON, "Second."]);
   });
 
+  for (const crashed of [false, true]) {
+    test(`a message behind a task he stopped before it began waits for him${crashed ? ", also when he stopped it after a crash" : ""}`, async () => {
+      const run = scratch();
+      const one = ["--max-running", "1"];
+      let helper = await start(run, one);
+      const blocker = await helper.task(RUNS_ON);
+      await reached(run, RUNS_ON);
+      const { turnId, threadId } = await helper.task("Second.", { commandId: "second" });
+      const { turnId: later } = await helper.say(threadId, "After that.", "queue");
+      if (crashed) await crash(helper);
+      else assert.equal((await helper.ok("turn.stop", { turnId }, 60_000)).stopped, true);
+      if (crashed) {
+        helper = await start(run, one);
+        assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["second"] }, 60_000), { stopped: true });
+      } else await helper.ok("turn.stop", { turnId: blocker.turnId }, 60_000);
+      const shown = async () => {
+        const { status, queue } = await helper.thread(threadId);
+        return [status, queue];
+      };
+      const waits = ["stopped", [{ turnId: later, text: "After that." }]];
+      assert.deepEqual(await shown(), waits);
+      await sleep(2_000);
+      await helper.ok("shutdown", {}, 60_000);
+      await helper.exited;
+      helper = await start(run, one);
+      assert.deepEqual(await shown(), waits);
+      await sleep(2_000);
+      assert.deepEqual(inputs(run), [RUNS_ON]);
+      const { turnId: next } = await helper.say(threadId, "Go on.", "steer");
+      assert.equal(await helper.ended(next), "completed");
+      assert.equal(await helper.ended(later), "completed");
+      assert.deepEqual(inputs(run), [RUNS_ON, "Go on.", "After that."]);
+      assert.equal(existsSync((await helper.thread(threadId)).path), true);
+    });
+  }
+
   test("a message the agent hadn't read when Remy was closed is shown once while it waits for a place", async () => {
     const run = scratch();
     let helper = await start(run);

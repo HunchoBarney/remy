@@ -758,15 +758,17 @@ export class Harness {
 
   /**
    * Removes a task nothing ever ran in, with its worktree and branch. One whose folder holds anything
-   * but what was put there stays, as a stopped task. A repeated start is still told its ids, unless `receipt` is false.
+   * but what was put there stays, as a stopped task. So does one with messages behind the first, which wait until he does
+   * something. A repeated start is still told its ids, unless `receipt` is false.
    */
   async abandon(threadId: string, receipt = true) {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
-    if (await this.undo(task)) return this.state.dropTask(threadId, receipt);
+    const undone = await this.undo(task);
     const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
-    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
+    if (undone && !later?.length) return this.state.dropTask(threadId, receipt);
+    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: !undone, launched: !undone, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
   /** `read` is a message that needs nothing more. */
