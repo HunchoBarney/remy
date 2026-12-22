@@ -11,7 +11,7 @@ REMY_RIG_NO_BUILD= node -e 'Promise.all([import("./rig.mjs"), import("./lib/clou
 rm -rf .cache/journeys
 export REMY_RIG_NO_BUILD=1
 # The slowest first, so none of them starts when the others are nearly done.
-slow=(chat next voice voice-receipts shell limits mail)
+slow=(waiting-card limits chat next voice voice-receipts mail shell owner-limits)
 { printf 'journeys/%s.test.mjs\n' "${slow[@]}"; ls journeys/*.test.mjs; } | awk '!seen[$0]++' | grep -vxF journeys/code.test.mjs | xargs -P 6 -I{} bash -c '
   name=$(basename "$1" .test.mjs)
   export REMY_RIG_CACHE_LOCAL="$PWD/.cache/journeys/$name"
