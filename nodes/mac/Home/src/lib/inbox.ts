@@ -29,7 +29,7 @@ export function inboxItems(state: RemyState) {
   }
   /** What he said needs him stays, even beside a card about the same email. */
   const said = new Set(state.mail?.filter((row) => row.needed === "said").map(({ id }) => id))
-  const feed = state.feed.filter((item) => !answering(item, state) && (!reviewMail(item) || said.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
+  const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && (!reviewMail(item) || said.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   /** What waits on him alone: neither what others owe him, nor updates and offers he can leave. */
   const needs = feed.filter((item) => !theirs(item) && !item.bundle).length + state.confirms.length

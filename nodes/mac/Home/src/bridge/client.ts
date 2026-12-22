@@ -45,6 +45,8 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  /** Feed items hidden during their Undo window, by id, with the time each snoozes until. */
+  snoozed: Record<string, number>
   /** The newest mail in every connected mailbox, all kinds, or null until the brain first sends it. */
   mail: MailRow[] | null
   /** His inbox holds more than `mail` lists. */
@@ -139,6 +141,7 @@ const initial: RemyState = {
   deviceStates: {},
   deviceCode: null,
   feed: [],
+  snoozed: {},
   mail: null,
   mailMore: false,
   mailSearch: null,
@@ -218,6 +221,8 @@ const SAVE_MS = 500
 const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
+/** How long a snoozed row can be brought back before the brain is told. */
+const SNOOZE_UNDO_MS = 6_000
 /** How long Connect waits for an app's sign-in page. The brain asks the app service several things first, each allowed 60 s. */
 const CONNECT_ANSWER_MS = 90_000
 /** How long Home waits for a feed the brain said is on its way before it asks again. */
@@ -276,6 +281,8 @@ export class RemyClient {
   /** The place and start each travel.get asked about, so an answer is only used while the event still matches. */
   private travelAsked = new Map<string, { place: string; start: number }>()
   private feedDetailPreviews = new Map<string, FeedItem>()
+  /** Snoozes waiting out their Undo window, by feed item. */
+  private snoozes = new Map<string, { timer: ReturnType<typeof setTimeout>; notice: string | number }>()
   private writes = new Map<string, (message?: Inbound) => void>()
   /** Lets go of the bots read in flight, so the next connection can ask again instead of waiting out its timer. */
   private dropBotsRead?: () => void
@@ -483,6 +490,7 @@ export class RemyClient {
       }
     }
     this.feedDetailPreviews.clear()
+    this.dropSnoozes()
     this.onFreshFeed.splice(0).forEach((run) => run(false))
     this.sending.clear()
     this.sentReplies.clear()
@@ -491,7 +499,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -957,6 +965,7 @@ export class RemyClient {
 
   dispose() {
     this.cancelSignIns()
+    this.dropSnoozes()
     clearTimeout(this.connectTimer)
     this.contacts.clear()
     this.mail.clear()
@@ -1399,6 +1408,47 @@ export class RemyClient {
 
   actOnSuggestion(suggestion: string, action: "accept" | "dismiss" | "snooze" | "never", extra: { until?: number; draft?: string } = {}) {
     this.once({ type: "suggestion.act", suggestion, action, ...extra }, `suggestion-${suggestion}`)
+  }
+
+  /** Hides a feed item now and tells the brain when the Undo window ends; Undo brings it back without telling it. */
+  snooze(item: string, until: number, said: string): boolean {
+    const target = `feed-${item}`
+    if (this.snoozes.has(item) || this.state.writing[target]) return false
+    if (this.heldForStale({ type: "feed.act", item, action: "snooze", until })) return false
+    const generation = this.state.homeGeneration
+    const settle = (send: boolean) => {
+      const held = this.snoozes.get(item)
+      if (!held) return
+      this.snoozes.delete(item)
+      clearTimeout(held.timer)
+      toast.dismiss(held.notice)
+      if (generation !== this.state.homeGeneration) return
+      if (!send) return this.unsnooze(item)
+      void this.write({ type: "feed.act", item, action: "snooze", until }, target, "feed").then(() => {
+        if (generation === this.state.homeGeneration) this.unsnooze(item)
+      })
+    }
+    const notice = toast(said, { duration: Infinity, action: { label: "Undo", onClick: () => settle(false) }, onDismiss: () => settle(true) })
+    const timer = setTimeout(() => settle(true), SNOOZE_UNDO_MS)
+    this.snoozes.set(item, { timer, notice })
+    this.set({ snoozed: { ...this.state.snoozed, [item]: until } })
+    return true
+  }
+
+  /** Drops every snooze waiting out its Undo window, without sending any. */
+  private dropSnoozes() {
+    const held = [...this.snoozes.values()]
+    this.snoozes.clear()
+    for (const { timer, notice } of held) {
+      clearTimeout(timer)
+      toast.dismiss(notice)
+    }
+  }
+
+  private unsnooze(item: string) {
+    if (!(item in this.state.snoozed)) return
+    const { [item]: _, ...snoozed } = this.state.snoozed
+    this.set({ snoozed })
   }
 
   completeTask(task: string, done: boolean) {

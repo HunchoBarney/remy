@@ -105,10 +105,30 @@ export function record(row: Recorded, agents: Pick<CoreAgent, "id" | "old_bot">[
   return { ...row, agent: now(row.agent), item: row.item?.kind === "agent" && row.item.id ? { ...row.item, id: now(row.item.id) } : row.item }
 }
 
+/** What he picked for an answered request, with its question when there is more than one to tell apart. */
+function answered(r: CoreRequest): string {
+  if (r.state !== "answered" || !r.answers) return r.title
+  const picked = (r.questions ?? []).flatMap((q) => {
+    const choice = r.answers?.[q.id]?.filter(Boolean) ?? []
+    if (!choice.length) return []
+    const one = choice.join(", ")
+    return [q.text === r.title || r.questions?.length === 1 ? one : q.text + " — " + one]
+  })
+  const said = picked.length ? picked : Object.values(r.answers).flat().filter(Boolean)
+  return said.length ? r.title + " — " + said.join(" · ") : r.title
+}
+
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. */
 export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>): Entry[] {
   const out: Entry[] = []
   const steps = new Map<string, { entry: Extract<Entry, { kind: "steps" }>; at: number }>()
+  const results = new Map<string, Result>()
+  for (const { body } of events) if (body.type === "result") {
+    const result = from.get("result", body.result)
+    if (result) results.set(result.id, result)
+  }
+  const diffs = [...results.values()].filter((r) => r.kind === "diff" && r.stats)
+  const statsOf = (result: Result) => result.stats ?? newest(diffs.filter((r) => r.run === result.run))?.stats
   for (const { log, seq, at, run, body } of events) {
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
@@ -134,14 +154,17 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         else out.push({ id, at, kind: "team", text: "", threads: [body.thread] })
         break
       case "request": {
-        const title = from.get("request", body.request)?.title
+        const asked = from.get("request", body.request)
         if (body.state === "open") out.push({ id, at, kind: "request", request: body.request })
-        else if (title) out.push({ id, at, kind: "notice", text: ({ approved: "You said yes: ", declined: "You said no: ", answered: "You answered: ", expired: "No answer in time: ", canceled: "No longer needed: " })[body.state] + title })
+        else if (asked) out.push({ id, at, kind: "notice", text: ({ approved: "You said yes: ", declined: "You said no: ", answered: "You answered: ", expired: "No answer in time: ", canceled: "No longer needed: " })[body.state] + (body.state === "answered" ? answered(asked) : asked.title) })
         break
       }
       case "result": {
         const result = from.get("result", body.result)
-        if (result && result.kind !== "diff") out.push({ id, at, kind: "made", title: result.title, text: result.summary, url: result.url })
+        if (result && result.kind !== "diff") {
+          const stats = result.kind === "pull_request" ? statsOf(result) : undefined
+          out.push({ id, at, kind: "made", title: result.title, text: result.summary, url: result.url, ...(result.kind === "pull_request" && { pull: pull(result), ...(stats && { stats }) }) })
+        }
         break
       }
       case "run":
