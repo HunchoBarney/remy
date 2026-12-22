@@ -87,7 +87,7 @@ test("a question about an app that isn't connected offers to connect it", { todo
 test("with receipts on, a dropped connection costs neither the answer nor a second question", async () => {
   await me.close()
   await rig.stop()
-  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: { PC_SIGN_IN: "on" } })
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } })
   me = await person(rig)
   await me.go("Chat")
   assert.ok(rig.mac.features.includes("request.receipts.v1"))
