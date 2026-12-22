@@ -251,11 +251,13 @@ export class Work {
     if (who.read_only || (who.tools !== "all" && !who.tools.includes("code"))) return `${who.name} can't write code, so it can't take ${issue}. Give it to Remy or a coding bot.`;
   }
 
-  /** Where `project` is on `runner`: a folder it lists now, or else one it had, which it can say is gone. */
-  private folderOn(runner: string, project?: Project): string | undefined {
-    const here = project?.folders.filter((folder) => folder.runner === runner) ?? [];
-    const listed = this.store.need("runner", runner).folders ?? [];
-    return (here.find(({ folder }) => listed.some((one) => one.folder === folder)) ?? here[0])?.folder;
+  /** Where `project` is on `runner`: a folder it lists now, or else one it had, which it can say is gone. Never one that is known to have another repository than `repo`. */
+  private folderOn(runner: string, project?: Project, repo?: string): string | undefined {
+    const listed = new Map(this.store.need("runner", runner).folders?.map((one) => [one.folder, one]));
+    const at = ({ folder, repo }: Project["folders"][number]) => (listed.get(folder)?.repo ?? repo)?.toLowerCase();
+    const here = project?.folders.filter((folder) => folder.runner === runner && (!repo || !at(folder) || at(folder) === repo.toLowerCase())) ?? [];
+    const rank = (folder: Project["folders"][number]) => (listed.has(folder.folder) ? 2 : 0) + (repo && at(folder) ? 1 : 0);
+    return here.sort((a, b) => rank(b) - rank(a))[0]?.folder;
   }
 
   /** Hands a queued run to its device. */
@@ -265,8 +267,9 @@ export class Work {
     const agent = store.need("agent", run.agent);
     const project = thread.project ? store.get("project", thread.project) : undefined;
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
-    const folder = this.folderOn(run.runner!, project);
     const settled = thread.workspace?.runner === run.runner;
+    const repo = settled ? thread.workspace!.repo : run.repo;
+    const folder = this.folderOn(run.runner!, project, repo);
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });
     // The agent or the issue may have changed while this waited.
@@ -276,7 +279,7 @@ export class Work {
     this.order(store.set("run", run, { sent: true, reason: undefined }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
-      project: project && { id: project.id, name: project.name, repos: repos! }, folder,
+      project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo,
       ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
     });
   }

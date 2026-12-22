@@ -1,4 +1,4 @@
-import type { Command, Down, RunEvent, RunnerInfo, RunSpec, Up } from "./protocol.ts";
+import type { Command, Down, Folder, FolderSpec, QuestionPart, RunEvent, RunnerInfo, RunSpec, Up } from "./protocol.ts";
 
 /**
  * The runner's messages as the Brain's core speaks them: `runner.v1`, in docs/core-protocol.md and the end of
@@ -11,11 +11,17 @@ export interface CoreWireOptions {
   /** The engine for a run, which the Brain doesn't name. */
   engine: string;
   /** The run as this runner has it. */
-  spec(runId: string): RunSpec | undefined;
+  spec(runId: string): RunSpec | FolderSpec | undefined;
 }
 
 const PART = 200_000;
 const HELD = 1_000;
+const FOLDERS = 200;
+/** The longest message. */
+const WORDS = 64_000;
+const LINE = 500;
+const line = (value: unknown) => String(value ?? "").trim().slice(0, LINE);
+const same = (one: string | undefined, other: string | undefined) => one?.toLowerCase() === other?.toLowerCase();
 
 export class CoreWire {
   private readonly options: CoreWireOptions;
@@ -23,6 +29,8 @@ export class CoreWire {
   private readonly replies = new Map<string, (reply: Extract<Up, { type: "reply" }>) => Json[]>();
   /** Runs too old to list, with the last event the Brain said it has. */
   private unlisted: Record<string, number> = {};
+  /** What he has on this computer, if it is his own. */
+  private folders?: Folder[];
 
   constructor(options: CoreWireOptions) { this.options = options; }
 
@@ -33,12 +41,24 @@ export class CoreWire {
       this.replies.delete(message.key);
       return reply;
     }
+    if (message.type === "begin") return [this.begin(message)];
     const active = (run: { state: string }) => !["done", "failed", "stopped"].includes(run.state);
-    const owed = (run: (typeof message.runs)[number]) => active(run) || run.seen < run.seq;
+    const owed = (run: (typeof message.runs)[number]) => active(run) || run.begun !== undefined || run.seen < run.seq;
     const runs = [...message.runs].sort((a, b) => Number(owed(a)) - Number(owed(b)));
     this.unlisted = Object.fromEntries(runs.splice(0, Math.max(0, runs.length - HELD)).map(({ runId, seen }) => [runId, seen]));
     const { name, engines, parallel }: RunnerInfo = message.runner;
-    return [{ type: "runner.hello", name, engines, parallel, folders: [], runs: runs.map((run) => ({ run: run.runId, active: active(run) })) }];
+    this.folders = message.folders?.slice(0, FOLDERS).map(({ folder, name, repo, branch }) => ({ folder, name: line(name) || folder, ...(repo && { repo }), ...(branch && { branch: line(branch) }) }));
+    return [{ type: "runner.hello", name, engines, parallel, folders: this.folders ?? [], runs: runs.map((run) => ({ run: run.runId, active: active(run), ...(run.begun !== undefined && { begun: run.begun }) })) }];
+  }
+
+  /** The Brain drops one with a field that doesn't fit, and with it everything the run reports, so each is made to fit. */
+  private begin({ runId, thread, title, parentRunId, reason, by, prompt, folder, access, model, effort }: Extract<Up, { type: "begin" }>): Json {
+    return {
+      type: "runner.begin", run: runId, thread, title: line(title) || "Work on this computer",
+      ...(parentRunId && { parent: parentRunId }), ...(line(reason) && { reason: line(reason) }), ...(by && { by }),
+      ...(prompt && { text: prompt.slice(0, WORDS) }), ...(folder && { folder }), ...(access && { access }),
+      ...(model && model.length <= 80 && { model }), ...(["low", "medium", "high"].includes(effort!) && { effort }),
+    };
   }
 
   /** What the runner should do, and what to say at once. */
@@ -84,9 +104,11 @@ export class CoreWire {
       }
       case "message": return send({ type: "command", key, method: "run.say", params: { runId, text: command.text } }, ({ accepted }) => (accepted ? undefined : "That work already ended."));
       case "answer": {
-        if (typeof command.yes !== "boolean") return { error: "This runner only asks for a yes or a no." };
+        const { yes, answers } = command;
+        // The parts went out numbered from 1.
+        const said = typeof yes === "boolean" ? { allow: yes } : { answers: Object.keys(answers).sort((a, b) => Number(a) - Number(b)).map((part) => answers[part] as string[]) };
         // One that is no longer asked changes nothing, and its run has already said so.
-        return send({ type: "command", key, method: "run.answer", params: { runId, requestId: `${runId}.${String(command.request).slice(1)}`, allow: command.yes } }, () => undefined);
+        return send({ type: "command", key, method: "run.answer", params: { runId, requestId: `${runId}.${String(command.request).slice(1)}`, ...said } }, () => undefined);
       }
       case "stop": {
         this.replies.set(key, (reply) => {
@@ -108,29 +130,51 @@ export class CoreWire {
     }
   }
 
-  private spec(start: Json): RunSpec | string {
+  private spec(start: Json): RunSpec | FolderSpec | string {
     const { workspace } = start;
     const repos: Json[] = start.project?.repos ?? [];
-    const repo: string | undefined = workspace?.repo ?? repos[0]?.repo;
-    const known = repos.find((one) => one.repo.toLowerCase() === repo?.toLowerCase());
-    if (!repo) return "This work has no repository.";
-    if (start.include_uncommitted) return "Uncommitted changes are only on his own computer.";
-    const words = String(start.title).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "") || "work";
-    return {
-      runId: start.run, repo, engine: this.options.engine, prompt: start.text || start.title, access: start.access,
+    // On his own computer a copy with no known repository has none, whatever its project lists.
+    const repo: string | undefined = workspace?.repo ?? (this.folders ? (workspace ? undefined : start.repo ?? repos[0]?.repo) : repos[0]?.repo);
+    const known = repos.find((one) => same(one.repo, repo));
+    const run = {
+      runId: start.run, engine: this.options.engine, prompt: start.text || start.title, access: start.access,
       ...(start.context && { context: start.context }),
-      base: workspace?.base ?? start.base ?? known?.default_branch ?? "main",
-      branch: workspace?.branch ?? `remy/${words}-${String(start.thread).slice(-6)}`,
       ...(workspace && { workspace: workspace.id }),
       ...(start.parent && { parentRunId: start.parent }),
       ...(start.model && { model: start.model }), ...(start.effort && { effort: start.effort }),
       ...(start.agent?.instructions && { instructions: start.agent.instructions }),
       ...(known?.setup && { setup: known.setup }), ...(known?.checks?.length && { checks: known.checks }),
     };
+    if (this.folders) {
+      const why = !workspace && this.misplaced(start.folder, repo);
+      // One it has already goes on, whatever became of the folder since.
+      if (why && !this.options.spec(start.run)) return why;
+      const base = workspace?.base ?? start.base;
+      return {
+        ...run, thread: start.thread, title: start.title,
+        ...(!workspace && { folder: start.folder }), ...(repo && { repo }), ...(base && { base }), ...(workspace?.branch && { branch: workspace.branch }),
+        ...(start.include_uncommitted && { includeUncommitted: true }),
+      };
+    }
+    if (!repo) return "This work has no repository.";
+    if (start.include_uncommitted) return "Uncommitted changes are only on his own computer.";
+    const words = String(start.title).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "") || "work";
+    return {
+      ...run, repo,
+      base: workspace?.base ?? start.base ?? known?.default_branch ?? "main",
+      branch: workspace?.branch ?? `remy/${words}-${String(start.thread).slice(-6)}`,
+    };
+  }
+
+  /** Why new work can't start in that folder. It never starts in a folder of another repository than the one he sent it for. */
+  private misplaced(id: string | undefined, repo: string | undefined): string | undefined {
+    if (!id) return repo ? `${repo} isn't one of the projects on this computer.` : "This work has no folder on this computer.";
+    const folder = this.folders!.find((one) => one.folder === id);
+    if (!folder) return "That folder isn't in Remy on this computer any more.";
+    if (repo && folder.repo && !same(folder.repo, repo)) return `This work is for ${repo}, but ${folder.name} is ${folder.repo}.`;
   }
 
   private report({ runId, seq, kind, data }: RunEvent): Json {
-    const line = (value: unknown) => String(value ?? "").trim().slice(0, 500);
     const step = (title: string, ok = true, more: Json = {}) => ({ type: "step", key: `e${seq}`, title: line(title) || "Working", state: ok ? "done" : "failed", ...more });
     switch (kind) {
       case "state": {
@@ -144,16 +188,26 @@ export class CoreWire {
         // A request is what makes a run wait for him, so the run itself just carries on.
         return { type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }) };
       }
-      case "text": return String(data.text).trim() ? { type: "message", text: data.text } : step("Thinking");
+      case "text": return String(data.text).trim() ? { type: "message", text: String(data.text).slice(0, WORDS), ...(data.from === "me" && { from: "me" }) } : step("Thinking");
       case "step": return step(String(data.title), true, {
         ...(data.command !== undefined && { tool: "command", detail: String(data.command).slice(0, 4_000) }),
         ...(Array.isArray(data.files) && { detail: data.files.join("\n").slice(0, 4_000) }),
         ...(typeof data.ms === "number" && { ms: data.ms }),
       });
-      case "request": return {
-        type: "request", key: `q${seq}`, kind: "approval", title: line(data.title) || "Codex needs a yes",
-        ...(data.detail !== undefined && { details: [{ label: "What", value: String(data.detail).slice(0, 8_000) }] }),
-      };
+      case "request": {
+        const parts = data.questions as QuestionPart[] | undefined;
+        const details = data.detail === undefined ? [] : [{ label: "What", value: String(data.detail).slice(0, 8_000) }];
+        // The Brain says no by itself to a question it can't show, such as one with too many parts. A long one is there in full.
+        const questions = parts?.map(({ text, options, several, open }, at) => {
+          const id = String(at + 1);
+          if (text.trim().length > LINE) details.push({ label: `Question ${id}`, value: text.slice(0, 8_000) });
+          return { id, text: text.trim().length > LINE ? `${line(text).slice(0, -1)}…` : line(text), ...(options?.length && { options, ...(several && { several }), ...(open && { open }) }) };
+        });
+        return {
+          type: "request", key: `q${seq}`, kind: questions ? "question" : "approval", title: line(data.title) || (questions ? "Codex has a question" : "Codex needs a yes"),
+          ...(details.length > 0 && { details }), ...(questions && { questions }),
+        };
+      }
       case "answered": return { type: "request.closed", key: `q${String(data.requestId).split(".").at(-1)}` };
       case "check": return step(`Check: ${data.name}`, data.ok === true, { ms: data.ms });
       case "commit": {
