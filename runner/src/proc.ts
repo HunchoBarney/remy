@@ -1,9 +1,9 @@
-import { spawn, execFile } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn, execFile } from "node:child_process";
 import { createWriteStream, readdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const WINDOWS = process.platform === "win32";
-/** Names the run in every process it starts, by its worktree: two runners on one computer may use the same run ids. */
+/** Names the run in every process it starts, by its clone: two runners on one computer may use the same run ids. */
 export const RUN_MARK = "REMY_RUN_TREE";
 
 export interface Identity { uid: number; gid: number }
@@ -12,7 +12,7 @@ export interface RunOptions {
   cwd: string;
   env: Record<string, string>;
   signal?: AbortSignal;
-  /** The unprivileged user the command runs as, where the runner itself is root in its own container. */
+  /** The user the command runs as, where the runner itself is root in its own container. */
   as?: Identity;
   /** Everything it printed goes here, cut at 16 MiB. */
   log?: string;
@@ -95,36 +95,59 @@ export async function endGroup(pid: number | undefined, graceMs = 2_000): Promis
 }
 
 /**
- * Kills whatever still carries a run's mark, wherever it moved in the process tree: a daemon that left its group still
- * has the environment it was started with. True once none is left. False if one won't die, or if one that runs as
- * `uid` hides its environment. Only Linux shows this, so elsewhere it is always true.
+ * Ends whatever a run left behind, wherever it moved in the process tree. True once nothing is left. A run with a user
+ * of its own is found by that. Otherwise by the mark in its environment, which only Linux shows, so elsewhere it is
+ * always true.
  */
-export async function sweep(tree: string, uid?: number): Promise<boolean> {
+export async function sweep(tree: string, user?: Identity): Promise<boolean> {
   if (process.platform !== "linux") return true;
   for (let i = 0; i < 40; i++) {
-    const { found, hidden } = marked(tree, uid);
-    if (!found.length) return !hidden;
+    const found = left(tree, user);
+    if (!found.length) return true;
     for (const pid of found) try { process.kill(pid, "SIGKILL"); } catch {}
     await sleep(25);
   }
   return false;
 }
 
-function marked(tree: string, uid?: number): { found: number[]; hidden: boolean } {
-  const found: number[] = [];
-  let hidden = false;
-  for (const name of readdirSync("/proc")) {
-    const pid = Number(name);
-    if (!Number.isInteger(pid) || pid === process.pid) continue;
+function left(tree: string, user?: Identity): number[] {
+  return readdirSync("/proc").map(Number).filter((pid) => {
+    if (!Number.isInteger(pid) || pid === process.pid) return false;
     try {
       const status = readFileSync(`/proc/${pid}/status`, "latin1");
-      if (/^State:\s+[ZX]/m.test(status)) continue;
-      try {
-        if (readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(`${RUN_MARK}=${tree}`)) found.push(pid);
-      } catch (error) {
-        if (uid !== undefined && (error as NodeJS.ErrnoException).code === "EACCES" && Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]) === uid) hidden = true;
-      }
-    } catch {}
+      if (/^State:\s+[ZX]/m.test(status)) return false;
+      if (user) return /^Uid:\s+(.*)/m.exec(status)![1]!.split(/\s+/).includes(String(user.uid));
+      return readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(`${RUN_MARK}=${tree}`);
+    } catch { return false; }
+  });
+}
+
+type Side = Pick<RunOptions, "cwd" | "env" | "as"> & { input?: string };
+
+/** One program's output into another, each as its own user. */
+export async function pipe(from: [string, ...string[]], a: Side, to: [string, ...string[]], b: Side, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const [source, sink] = ([[from, a], [to, b]] as const).map(([command, side]) => {
+    const child = spawn(command[0], command.slice(1), { cwd: side.cwd, env: side.env, detached: !WINDOWS, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], ...side.as });
+    let said = "";
+    child.stderr.on("data", (chunk: Buffer) => (said = (said + chunk).slice(-500)));
+    child.stdin.on("error", () => {});
+    const done = new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => (code === 0 ? resolve() : reject(new Error(`${command.find((word, i) => i > 0 && !word.startsWith("-") && !word.includes("="))}: ${said.trim() || `exit ${code}`}`))));
+    });
+    return { child, done };
+  }) as [{ child: ChildProcessWithoutNullStreams; done: Promise<void> }, { child: ChildProcessWithoutNullStreams; done: Promise<void> }];
+  sink.child.stdout.resume();
+  source.child.stdout.pipe(sink.child.stdin);
+  source.child.stdin.end(a.input);
+  const abort = () => { for (const { child } of [source, sink]) void endGroup(child.pid); };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const [first, second] = await Promise.allSettled([source.done, sink.done]);
+    signal.throwIfAborted();
+    for (const one of [first, second]) if (one.status === "rejected") throw one.reason;
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
-  return { found, hidden };
 }

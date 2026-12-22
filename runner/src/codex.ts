@@ -18,8 +18,7 @@ export interface CodexOptions {
   /** Extra `-c key=value` settings, such as another model provider. */
   config?: string[];
   model?: string;
-  /** The user commands run as, and the one Codex itself does, which owns `home`. Two, so a command can't read the sign-in. */
-  as?: Identity;
+  /** The user Codex itself runs as, which owns `home`. A run's commands have another, so they can't read the sign-in. */
   self?: Identity;
   /** How long Codex may take to start. */
   startMs?: number;
@@ -108,8 +107,8 @@ interface Commands { url: string; token: string; end(): Promise<boolean> }
 
 /**
  * OpenAI's Codex, unmodified and signed in as itself, for a runner that has a container to itself. One app-server holds
- * the sign-in and every conversation, because OpenAI allows a sign-in one process at a time. Commands run elsewhere: each run has its own
- * `codex-exec-server`, in the run's process group and as the user `as`.
+ * the sign-in and every conversation, because OpenAI allows a sign-in one process at a time. Commands run elsewhere:
+ * each run has its own `codex-exec-server`, in the run's process group and as the run's user.
  */
 export class Codex implements Engine {
   private readonly options: CodexOptions;
@@ -118,7 +117,8 @@ export class Codex implements Engine {
   constructor(options: CodexOptions) {
     this.options = options;
     ownHome(options.home, options.self);
-    mkdirSync(options.scratch, { recursive: true, mode: 0o711 });
+    mkdirSync(options.scratch, { recursive: true });
+    chmodSync(options.scratch, 0o711);
   }
 
   async run(run: EngineRun): Promise<{ summary: string }> {
@@ -268,7 +268,7 @@ export class Codex implements Engine {
   }
 
   private async commands(run: EngineRun): Promise<Commands> {
-    const { as } = this.options;
+    const { as } = run;
     const token = randomBytes(32).toString("base64url");
     const file = join(this.options.scratch, `${run.spec.runId}.token`);
     rmSync(file, { force: true });

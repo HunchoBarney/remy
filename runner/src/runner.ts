@@ -1,16 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Engine } from "./engine.ts";
 import { Journal, replace } from "./journal.ts";
 import { Link, type LinkOptions } from "./link.ts";
-import { type Identity, run, RUN_MARK, sweep } from "./proc.ts";
+import { run, RUN_MARK, sweep } from "./proc.ts";
 import {
   checkRunId, checkSpec, type Command, type Down, ENDED, type ErrorCode, type EventKind, PROTOCOL, RunnerError, type RunnerInfo, type RunSpec, type RunState,
 } from "./protocol.ts";
-import { type Author, Workspaces } from "./workspace.ts";
+import { type Author, type Users, Workspaces } from "./workspace.ts";
 
 export interface RunnerOptions {
-  /** The runner's own folder: journals, repositories and worktrees. */
+  /** The runner's own folder: journals, repositories and clones. */
   root: string;
   info: Omit<RunnerInfo, "engines">;
   engines: Record<string, Engine>;
@@ -19,7 +19,10 @@ export interface RunnerOptions {
   author: Author;
   /** The whole environment runs get. The runner's own is never passed on. */
   env: Record<string, string>;
-  as?: Identity;
+  /** Where the runner is root in a container of its own: each run gets a user of its own. */
+  users?: Users;
+  /** Settings for the git commands that reach `remote`. A run can't see them. */
+  remoteEnv?: Record<string, string>;
 }
 
 const ATTEMPTS = 3;
@@ -49,7 +52,7 @@ interface Live {
   recovered: boolean;
 }
 
-/** Takes runs from the Brain, does each in its own worktree and process group, and reports them. */
+/** Takes runs from the Brain, does each in its own clone and process group, and reports them. */
 export class Runner {
   private readonly options: RunnerOptions;
   private readonly runs = new Map<string, Journal>();
@@ -68,8 +71,9 @@ export class Runner {
 
   constructor(options: RunnerOptions) {
     this.options = options;
-    mkdirSync(options.root, { recursive: true, mode: options.as ? 0o711 : 0o700 });
-    this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, author: options.author, env: options.env, as: options.as });
+    mkdirSync(options.root, { recursive: true });
+    chmodSync(options.root, options.users ? 0o711 : 0o700);
+    this.workspaces = new Workspaces({ root: join(options.root, "work"), remote: options.remote, remoteEnv: options.remoteEnv, author: options.author, env: options.env, users: options.users });
     const kept = (name: string) => (existsSync(join(options.root, name)) ? JSON.parse(readFileSync(join(options.root, name), "utf8")) : []);
     this.closedRuns = kept("closed.json");
     this.answers = new Map(kept("answers.json"));
@@ -213,7 +217,7 @@ export class Runner {
       const live = this.live.get(journal.id);
       live?.abort.abort(new Stopped("stop"));
       await live?.finished;
-      return (await sweep(this.workspaces.tree(journal.id), this.options.as?.uid)) ? [] : [journal.id];
+      return (await this.sweep(journal.saved.spec)) ? [] : [journal.id];
     }))).flat();
     return { stopped: unconfirmed.length === 0, unconfirmed };
   }
@@ -221,7 +225,7 @@ export class Runner {
   private async read(journal: Journal, params: { what: "diff" | "log"; name?: string }): Promise<{ text: string; truncated: boolean }> {
     const cut = (text: string) => ({ text: text.slice(0, READ_LIMIT), truncated: text.length > READ_LIMIT });
     if (params.what === "diff") {
-      if (!journal.saved.from || !existsSync(this.workspaces.tree(journal.id))) return cut("");
+      if (!journal.saved.from || !existsSync(this.workspaces.tree(journal.saved.spec))) return cut("");
       return cut(await this.workspaces.diff(journal.saved.spec, journal.saved.from, READ_LIMIT + 1, AbortSignal.timeout(60_000)));
     }
     const names = ["setup", ...(journal.saved.spec.checks ?? []).map((check) => check.name)];
@@ -238,7 +242,7 @@ export class Runner {
     if (!commit) return { pushed: false, reason: "The run has no commit." };
     if (pushed === commit) return { pushed: true };
     try {
-      await this.workspaces.push(spec, AbortSignal.timeout(120_000));
+      await this.workspaces.push(spec, journal.saved.from!, commit, AbortSignal.timeout(120_000));
       journal.update({ pushed: commit });
       this.emit(journal, "push", { branch: spec.branch, commit, ok: true });
       return { pushed: true };
@@ -256,7 +260,7 @@ export class Runner {
     if (!anyway && spec.access === "write" && from && await this.workspaces.unsaved(spec, pushed ?? from, AbortSignal.timeout(60_000))) {
       return { closed: false, reason: "Its work isn't pushed yet." };
     }
-    await this.workspaces.remove(journal.saved.spec);
+    this.workspaces.remove(journal.saved.spec);
     this.closedRuns.push(journal.id);
     this.closedRuns.splice(0, this.closedRuns.length - CLOSED_KEPT);
     writeFileSync(join(this.options.root, "closed.json"), JSON.stringify(this.closedRuns));
@@ -264,6 +268,8 @@ export class Runner {
     journal.delete();
     return { closed: true };
   }
+
+  private sweep(spec: RunSpec): Promise<boolean> { return sweep(this.workspaces.tree(spec), this.workspaces.user(spec)); }
 
   // One run
 
@@ -287,9 +293,11 @@ export class Runner {
       this.working++;
       void this.work(live).then((summary) => ({ summary }), (error: unknown) => error).then(async (outcome) => {
         // Nothing a run started outlives it, however it ended.
-        if (!(await sweep(this.workspaces.tree(live.journal.id), this.options.as?.uid))) this.emit(live.journal, "step", { title: "Something it started may still be running" });
+        const clean = await this.sweep(live.journal.saved.spec);
         this.working--;
-        this.end(live, outcome);
+        if (!clean) this.emit(live.journal, "step", { title: "Something it started may still be running" });
+        // `stopped` promises that nothing is left.
+        this.end(live, !clean && outcome instanceof Stopped && outcome.why === "stop" ? new Error("It was stopped, but something it started may still be running.") : outcome);
         this.next();
       });
     }
@@ -315,11 +323,12 @@ export class Runner {
     const { spec } = journal.saved;
     const { signal } = abort;
     const limit = setTimeout(() => abort.abort(new Stopped("time")), (spec.minutes ?? 240) * 60_000);
-    const cwd = this.workspaces.tree(spec.runId);
-    const env = { ...this.options.env, [RUN_MARK]: cwd };
+    const cwd = this.workspaces.tree(spec);
+    const as = this.workspaces.user(spec);
+    const env = { ...this.options.env, ...this.workspaces.env(spec), [RUN_MARK]: cwd };
     try {
       if (journal.saved.attempts >= ATTEMPTS) throw new Error("The runner restarted too many times during this run.");
-      if (live.recovered && !(await sweep(cwd, this.options.as?.uid))) throw new Error("Something from before the runner restarted wouldn't stop.");
+      if (live.recovered && !(await this.sweep(spec))) throw new Error("Something from before the runner restarted wouldn't stop.");
       signal.throwIfAborted();
       journal.update({ attempts: journal.saved.attempts + 1 });
       this.state(journal, "running");
@@ -327,13 +336,13 @@ export class Runner {
       if (!journal.saved.from) {
         if (spec.setup) {
           this.emit(journal, "step", { title: "Setting up" });
-          const setup = await run(spec.setup, { cwd, env, signal, as: this.options.as, log: journal.log("setup") });
+          const setup = await run(spec.setup, { cwd, env, signal, as, log: journal.log("setup") });
           if (setup.code !== 0) throw new Error(`Setup failed (exit ${setup.code}).`);
         }
         journal.update({ from });
       }
       const { summary } = await this.options.engines[spec.engine]!.run({
-        spec, cwd, env, signal,
+        spec, cwd, env, as, signal,
         session: journal.saved.session,
         saveSession: (session) => journal.update({ session }),
         emit: (kind, data) => this.emit(journal, kind, data),
@@ -346,7 +355,7 @@ export class Runner {
       live.heard = "done";
       signal.throwIfAborted();
       const checks = await Promise.all((spec.checks ?? []).map(async (check) => {
-        const ran = await run(check.command, { cwd, env, signal, as: this.options.as, log: journal.log(check.name) });
+        const ran = await run(check.command, { cwd, env, signal, as, log: journal.log(check.name) });
         this.emit(journal, "check", { name: check.name, ok: ran.code === 0, code: ran.code, ms: ran.ms });
         return { name: check.name, ok: ran.code === 0 };
       }));
@@ -370,7 +379,7 @@ export class Runner {
     journal.update({ commit });
     this.emit(journal, "commit", { branch: spec.branch, commit, ...(await this.workspaces.stat(spec, from, signal)) });
     try {
-      await this.workspaces.push(spec, signal);
+      await this.workspaces.push(spec, from, commit, signal);
     } catch (error) {
       signal.throwIfAborted();
       this.emit(journal, "push", { branch: spec.branch, commit, ok: false });
