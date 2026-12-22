@@ -35,7 +35,7 @@ async function prepareCode({ folder, ...options }, dir) {
 const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars, owner = false } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, brainVars, keysVars, owner = false } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())
@@ -60,7 +60,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const panel = { folder: coding?.folder, allow: true, asked: [] }
   // An app from before 0.2.1 doesn't say which card a typed yes is for.
   const namesCard = readFileSync(join(from.home, "nodes/mac/Sources/Remy/BrainLink.swift"), "utf8").includes('frame["card"]')
-  const makeMac = (name = "mac", options = {}) => new Mac({ next, namesCard, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
+  const makeMac = (name = "mac", options = {}) => new Mac({ next, namesCard, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), talk, log, ...options })
   const invite = async (name = ME.name) => {
     if (owner) return { code: (await cloud.admin("/admin/owner-code", { method: "POST" })).json.code, account: { id: "owner" } }
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })
