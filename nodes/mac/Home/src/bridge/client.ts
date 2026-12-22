@@ -1849,8 +1849,9 @@ export class RemyClient {
         if (!message.usage) {
           if (!message.spending) return
           const { percent, limit } = message.spending
-          const key = `${message.resets_at}:${limit}:${percent < 100 ? "near" : "reached"}`
-          if (this.spendingSeen === key || (s.planEvent?.kind === "spending" && s.planEvent.key === key && s.planEvent.percent === percent)) return
+          const cap = `${message.resets_at}:${limit}`
+          const key = `${cap}:${percent < 100 ? "near" : "reached"}`
+          if (this.spendingSeen === key || this.spendingSeen === `${cap}:reached` || (s.planEvent?.kind === "spending" && s.planEvent.key === key && s.planEvent.percent === percent)) return
           return this.set({ planEvent: { kind: "spending", percent, key, resets_at: message.resets_at, at: Date.now() } })
         }
         if (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan)) return

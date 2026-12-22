@@ -686,6 +686,7 @@ describe("RemyClient", () => {
     expect(shown()).toBe(101)
     ok()
     notice(102)
+    notice(97)
     expect(shown()).toBeUndefined()
     notice(80, 9_000)
     expect(shown()).toBe(80)

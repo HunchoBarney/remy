@@ -2221,7 +2221,7 @@ export class Home extends DurableObject<Env> {
   private spendingSeen(percent: number, limit: number, now = new Date()): void {
     if (percent < NOTICE_PERCENT || this.wiped) return;
     const event = JSON.stringify({ type: "usage.notice", spending: { percent, limit }, resets_at: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) });
-    for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) ws.send(event);
+    for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.pushToSocket(ws, event);
   }
 
   /**

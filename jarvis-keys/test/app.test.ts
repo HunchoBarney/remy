@@ -2704,21 +2704,22 @@ describe("brain admin interface (KAR-213)", () => {
   it("knows what the owner's home spent before this and while it was rolled back, and leaves out a device a member has now", async () => {
     const h = harness({ GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "10000", MEMBER_MONTHLY_CENTS: "10000" });
     const { admin } = adminOf(h);
-    const [owner, old, member] = [await h.register(), await h.register(), await h.register()];
-    for (const { token } of [owner, old]) await admin.setTier(token, "developer");
+    const [owner, old, member, removed] = [await h.register(), await h.register(), await h.register(), await h.register()];
+    for (const { token } of [owner, old, removed]) await admin.setTier(token, "developer");
     await admin.setTier(member.token, "member");
     for (const { installID } of [old, member]) h.db.prepare("INSERT INTO install_devices (install_id, device) VALUES (?, 'shared')").run(installID);
-    for (const { token } of [owner, old, member]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    for (const { token } of [owner, old, member, removed]) expect((await h.request("/v1/jev", { token, body: jev })).status).toBe(200);
+    for (const { installID } of [old, removed]) h.local.setRevoked({ installID, revoked: true, now: h.now() });
     h.local.addLiveUsage({ installID: owner.installID, sessionID: "live_a", weightedSeconds: 60, cents: 50, now: h.now() });
     h.db.exec("DROP TABLE owner_days");
     const sql = { all: (query: string, ...params: any[]) => h.db.prepare(query).all(...params) as any[] };
     const restart = () => new Ledger(sql, h.config.metering);
-    for (let i = 0; i < 2; i++) expect(restart().usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 150 }]);
+    for (let i = 0; i < 2; i++) expect(restart().usage(h.now()).ownerMonths).toEqual([{ month: "2026-11", cents: 250 }]);
     const reserved = { tokenHash: hashed(owner.token), route: "responses" as const, limits: h.config.limits, now: h.now(), reserveCents: 90, inFlight: "r1", reservationID: "r1" };
     expect(restart().admit(reserved)).toMatchObject({ owner: true });
     h.db.exec("DROP TABLE owner_days");
     restart().settle({ reservationID: "r1", spentCents: 0 });
-    expect(restart().usage(h.now()).ownerMonths, "a refund never leaves less than was spent").toEqual([{ month: "2026-11", cents: 150 }]);
+    expect(restart().usage(h.now()).ownerMonths, "a refund never leaves less than was spent").toEqual([{ month: "2026-11", cents: 250 }]);
   });
 
   it("takes the limits of a Worker from before the owner had any", async () => {

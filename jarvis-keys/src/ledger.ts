@@ -1162,24 +1162,27 @@ export class Ledger {
 
   /**
    * Marks the days the owner's installs spent on without this code: before it
-   * was first deployed, or while it was rolled back. Leaves out a device that
-   * someone else has an install on, whose days can't be told apart.
+   * was first deployed, or while it was rolled back. A device whose only
+   * installs in use are his counts whole, and so does one he removed that
+   * nobody else has had. One that someone else has now is left out, since
+   * its days can't be told apart.
    */
   private markOwnerDays(): void {
     this.sql.all(
       `WITH known AS (
-        SELECT COALESCE('device:' || d.device, i.id) AS scope, b.account_id AS brain,
+        SELECT COALESCE('device:' || d.device, i.id) AS scope, i.revoked_at IS NULL AS used, b.account_id IS NULL AS alone,
           COALESCE(CASE WHEN l.install_id IS NULL THEN t.tier ELSE a.tier END, 'none') AS tier
         FROM installs i
         LEFT JOIN install_devices d ON d.install_id = i.id
         LEFT JOIN install_tiers t ON t.install_id = i.id
         LEFT JOIN install_accounts l ON l.install_id = i.id
         LEFT JOIN accounts a ON a.id = l.account_id
-        LEFT JOIN install_brain_accounts b ON b.install_id = i.id
-        WHERE i.revoked_at IS NULL),
-      his AS (
-        SELECT scope FROM known GROUP BY scope
-        HAVING SUM(brain IS NULL AND tier = 'developer') > 0 AND SUM(brain IS NOT NULL OR tier NOT IN ('developer', 'none')) = 0)
+        LEFT JOIN install_brain_accounts b ON b.install_id = i.id),
+      counted AS (
+        SELECT scope, SUM(alone AND tier = 'developer') AS mine, SUM(used AND alone AND tier = 'developer') AS mine_used,
+          SUM(NOT alone OR tier NOT IN ('developer', 'none')) AS theirs, SUM(used AND (NOT alone OR tier NOT IN ('developer', 'none'))) AS theirs_used
+        FROM known GROUP BY scope),
+      his AS (SELECT scope FROM counted WHERE theirs_used = 0 AND (mine_used > 0 OR (mine > 0 AND theirs = 0)))
       INSERT OR IGNORE INTO owner_days (scope, day)
       SELECT his.scope, s.day FROM his JOIN spend s ON s.scope IN (his.scope, 'live:' || his.scope)`);
   }
