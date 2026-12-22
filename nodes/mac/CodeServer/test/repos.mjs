@@ -1,10 +1,11 @@
 // Repositories shaped like the ones people really have, each made from scratch in a folder of its own.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const home = mkdtempSync(join(tmpdir(), "remy-person-"));
 process.on("exit", () => rmSync(home, { recursive: true, force: true }));
@@ -281,6 +282,43 @@ export const plantRepository = (parent, path, name) => {
   for (const [key, value] of [["path", name], ["url", "./x"], ["ignore", "none"]]) git(path, "config", "-f", ".gitmodules", `submodule.${name}.${key}`, value);
   git(path, "-c", "advice.addEmbeddedRepo=false", "update-index", "--add", name);
   write(root, { "src/a.txt": "changed\n" });
+};
+
+/** GitHub's Git address, played by Git's own web server: only the token it is given gets in. */
+export const gitServer = async (parent, bare, token) => {
+  const backend = join(git(parent, "--exec-path"), "git-http-backend");
+  const server = { token, seen: [], refuse: undefined };
+  const http = createHttpServer((request, response) => {
+    const { authorization } = request.headers;
+    server.seen.push(authorization);
+    const password = Buffer.from(authorization?.replace(/^Basic /, "") ?? "", "base64").toString().split(":")[1];
+    if (password !== server.token) {
+      response.writeHead(authorization ? 403 : 401, { "www-authenticate": 'Basic realm="x"' });
+      return response.end();
+    }
+    const url = new URL(request.url, "http://x");
+    const child = spawn(backend, {
+      env: {
+        ...PERSON, GIT_PROJECT_ROOT: join(bare, ".."), GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname.replace(/^\/[^/]+\/[^/]+/, `/${basename(bare)}`), QUERY_STRING: url.search.slice(1),
+        REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", REMOTE_USER: "x", REMOTE_ADDR: "127.0.0.1",
+        ...(request.headers["content-encoding"] ? { HTTP_CONTENT_ENCODING: request.headers["content-encoding"] } : {}),
+      },
+    });
+    request.pipe(child.stdin);
+    const out = [];
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.on("close", () => {
+      const all = Buffer.concat(out);
+      const end = all.indexOf("\r\n\r\n");
+      const headers = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((line) => line.split(": ")));
+      response.writeHead(Number(headers.Status?.split(" ")[0] ?? 200), headers);
+      response.end(all.subarray(end + 4));
+    });
+  });
+  await new Promise((done) => http.listen(0, "127.0.0.1", done));
+  server.host = `127.0.0.1:${http.address().port}`;
+  server.close = () => http.close();
+  return server;
 };
 
 const walk = (folder, skip, out = []) => {

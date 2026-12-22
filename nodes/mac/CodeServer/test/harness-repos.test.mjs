@@ -338,7 +338,10 @@ test("remote addresses are read without their passwords", () => {
   ]) {
     assert.deepEqual(parseRemote("origin", url), { name: "origin", ...plain }, url);
   }
-  for (const url of ["/local/path", "../elsewhere", "file:///x/y"]) assert.equal(parseRemote("origin", url), undefined, url);
+  assert.equal(parseRemote("origin", "git@github.com-work:a/b.git").host, "github.com", "an SSH name for a second account");
+  assert.equal(parseRemote("origin", "https://github.com-evil.example/a/b").host, "github.com-evil.example");
+  assert.equal(parseRemote("origin", "git@github.com.evil.example:a/b").host, "github.com.evil.example");
+  for (const url of ["/local/path", "../elsewhere", "file:///x"]) assert.equal(parseRemote("origin", url), undefined, url);
 });
 
 test("his tools are found where version managers put them, without his shell", () => {

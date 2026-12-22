@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react"
-import { addDays, format, isValid, parseISO, startOfDay } from "date-fns"
 import { toast } from "sonner"
 import { BadgeCheck, BedDouble, CalendarCheck, CalendarClock, Car, CircleAlert, Mail, Plane, Receipt, RefreshCw, Ticket, Undo2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -62,23 +61,26 @@ export function TicketDate({ s, feedback }: { s: Suggestion; feedback: ReactNode
   return <TicketPicker key={JSON.stringify([settings?.epoch, settings?.account_key, s.at])} s={s} feedback={feedback} />
 }
 
+const isoDay = (day: Date) => [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, "0")).join("-")
+const fullDay = new Intl.DateTimeFormat("en-US", { dateStyle: "full" })
+
 function TicketPicker({ s, feedback }: { s: Suggestion; feedback: ReactNode }) {
   const [date, setDate] = useState("")
-  const day = parseISO(date)
-  const today = startOfDay(Date.now())
-  const valid = isValid(day) && day >= today && format(day, "yyyy-MM-dd") === date
-  const end = valid ? addDays(day, 1).getTime() : 0
+  const day = new Date(date + "T00:00")
+  const today = new Date(new Date(Date.now()).setHours(0, 0, 0, 0))
+  const valid = day >= today && isoDay(day) === date
+  const end = valid ? new Date(day).setDate(day.getDate() + 1) : 0
   const card: TypedCard = {
     version: 1, type: "event", title: s.title, subtitle: s.detail, facts: [], sources: [], ends_at: end,
     steps: valid ? [{
-      id: "ticket-day", kind: "event", label: "Add to calendar", detail: `All day · ${format(day, "PPPP")}`, checked: true,
+      id: "ticket-day", kind: "event", label: "Add to calendar", detail: `All day · ${fullDay.format(day)}`, checked: true,
       events: [{ title: "Ticketed event", start: day.getTime(), end, all_day: true, notes: cardRef(s.id) }],
     }] : [],
   }
   return <TypedCardView s={s} card={card} feedback={feedback} dateField={
     <label className="flex flex-wrap items-center gap-2 text-small">
       Visit date
-      <Input className="w-auto max-w-full" type="date" min={format(today, "yyyy-MM-dd")} value={date} onChange={(e) => setDate(e.target.value)} />
+      <Input className="w-auto max-w-full" type="date" min={isoDay(today)} value={date} onChange={(e) => setDate(e.target.value)} />
       {date && !valid && <span role="alert">Choose today or a future date.</span>}
     </label>
   } />
@@ -115,7 +117,7 @@ export function TypedCardView({ s, card, feedback, dateField }: { s: Suggestion;
   const add = async () => {
     if (waitingForDestination || unavailable) return
     if (busy || !count) return
-    if (dateField && (card.steps[0]?.events?.[0]?.start ?? 0) < startOfDay(Date.now()).getTime()) return
+    if (dateField && (card.steps[0]?.events?.[0]?.start ?? 0) < new Date(Date.now()).setHours(0, 0, 0, 0)) return
     if (dateField) {
       const state = client.state
       if (expired() || state.connection !== "online" || state.proactive?.on === false || !state.suggestions.includes(s)
