@@ -9,6 +9,7 @@ export function PressRow({ onPress, detail, label, className, style, children }:
   const morph = detail && morphId(detail)
   const press = () => (detail ? openDetail(detail) : onPress?.())
   const separate = detail?.kind === "feed" || detail?.kind === "task" || detail?.kind === "suggestion"
+  const opens = Boolean(detail || onPress)
   const key = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return
     e.preventDefault()
@@ -17,7 +18,7 @@ export function PressRow({ onPress, detail, label, className, style, children }:
   return (
     <div
       data-press-row=""
-      {...(separate ? {} : { "data-morph": morph, role: "button", tabIndex: 0, "aria-label": label, onClick: press, onKeyDown: key })}
+      {...(separate || !opens ? {} : { "data-morph": morph, role: "button", tabIndex: 0, "aria-label": label, onClick: press, onKeyDown: key })}
       style={{ borderRadius: 10, ...style }}
       inert={!present}
       onClickCapture={present ? undefined : (event) => event.stopPropagation()}

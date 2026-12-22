@@ -12,7 +12,7 @@ import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
 import { NextStep, useHere } from "./code/here"
-import { CheckMark, PullIcon, WorkPane, type Pane } from "./pane"
+import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, type Route } from "./route"
@@ -56,7 +56,23 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   const work = useWork()
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
-  if (entry.kind === "made") return <div className="ml-8 rounded-card border bg-card px-3 py-2 text-body"><p className="font-medium wrap-anywhere">{entry.url ? <WebLink url={entry.url}>{entry.title}</WebLink> : entry.title}</p>{entry.text && <p className="mt-0.5 whitespace-pre-wrap text-pretty text-muted-foreground wrap-anywhere">{entry.text}</p>}</div>
+  if (entry.kind === "made") return (
+    <div className="ml-8 rounded-card border bg-card px-3 py-2 text-body">
+      <div className="flex items-start gap-2">
+        {entry.pull && <PullIcon pull={entry.pull} className="mt-0.5 shrink-0" />}
+        <p className="min-w-0 flex-1 font-medium wrap-anywhere">{entry.url ? <WebLink url={entry.url}>{entry.title}</WebLink> : entry.title}</p>
+      </div>
+      {entry.text && <p className="mt-0.5 whitespace-pre-wrap text-pretty text-muted-foreground wrap-anywhere">{entry.text}</p>}
+      {(entry.pull || entry.stats) && (
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 text-small text-muted-foreground">
+          {entry.pull && entry.pull.number > 0 && <span className="tabular">#{entry.pull.number}</span>}
+          {entry.pull && <span>{pullState[entry.pull.state]}</span>}
+          {entry.stats && <span className="tabular">{entry.stats.files} {entry.stats.files === 1 ? "file" : "files"}</span>}
+          {entry.stats && <span className="tabular"><span className="text-event-green">+{entry.stats.added}</span> <span className="text-event-red">−{entry.stats.removed}</span></span>}
+        </p>
+      )}
+    </div>
+  )
   if (entry.kind === "notice") return <p className="text-center text-small text-muted-foreground">{entry.text}</p>
   const request = entry.kind === "request" && work.requests.find((r) => r.id === entry.request)
   if (entry.kind === "request" && !request) return null

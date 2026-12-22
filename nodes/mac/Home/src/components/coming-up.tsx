@@ -67,7 +67,7 @@ export function ComingUp() {
                   <span className="shrink-0 text-small text-muted-foreground tabular">{at <= now ? "Now" : dayOf(at, now, s.card.zone)}</span>
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", shown && "rotate-90")} aria-hidden />
                 </button>
-                {opened.has(s.id) && <div hidden={!shown} className="px-3 py-1"><TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} /></div>}
+                {opened.has(s.id) && <div hidden={!shown} className="px-3 py-1"><TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} inline /></div>}
               </Row>
             )
           })}

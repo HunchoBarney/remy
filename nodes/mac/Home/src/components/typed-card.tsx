@@ -87,7 +87,7 @@ function TicketPicker({ s, feedback }: { s: Suggestion; feedback: ReactNode }) {
 }
 
 /** A typed card in From Remy: the facts for its kind, a preselected checklist, and one yes that adds the checked items, with Undo for a day. */
-export function TypedCardView({ s, card, feedback, dateField }: { s: Suggestion; card: TypedCard; feedback: ReactNode; dateField?: ReactNode }) {
+export function TypedCardView({ s, card, feedback, dateField, inline }: { s: Suggestion; card: TypedCard; feedback: ReactNode; dateField?: ReactNode; inline?: boolean }) {
   const client = useClient()
   const { calendar, tasks, settings, stale, connection, homeGeneration } = useRemyState()
   const account = settings?.epoch
@@ -153,7 +153,7 @@ export function TypedCardView({ s, card, feedback, dateField }: { s: Suggestion;
     if (!failed) { setApplied(undefined); saveApplied({ suggestion: s.id, remove: true }) } else { setApplied(next); saveApplied(next) }
   }
   return (
-    <PressRow label={label + ": " + card.title} detail={{ kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+    <PressRow label={label + ": " + card.title} detail={inline ? undefined : { kind: "suggestion", id: s.id }} className="h-full gap-3 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       {feedback}
       <div className="flex min-w-0 flex-1 flex-col self-stretch">
         <p className="flex items-center gap-1.5 text-meta text-muted-foreground"><Icon className="size-3.5 shrink-0" aria-hidden />{label}<span className="text-faint">·</span><Mail className="size-3 shrink-0" aria-hidden />{appName(app)}</p>

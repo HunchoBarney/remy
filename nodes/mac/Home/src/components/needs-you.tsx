@@ -172,8 +172,8 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const send = () => {
     if (draft?.trim()) void client.sendReplies([{ item: item.id, text: draft.trim() }], target)
   }
-  const later = async () => {
-    if (await client.write({ type: "feed.act", item: item.id, action: "snooze", until: tomorrowAt9() }, target, "feed")) toast("Snoozed until tomorrow 9 AM")
+  const later = () => {
+    client.snooze(item.id, tomorrowAt9(), "Snoozed until tomorrow 9 AM")
   }
   const edit = (caret = draft?.length) => openDetail({ kind: "feed", id: item.id, caret })
   const editAt = (e: MouseEvent<HTMLButtonElement>) => {
@@ -285,13 +285,12 @@ function useTriageKeys(on: boolean) {
       run(row.dataset.item)
       if (leaves) setTimeout(() => focus(next), 0)
     }
-    const tomorrow = () => { const t = new Date(clock()); t.setDate(t.getDate() + 1); t.setHours(9, 0, 0, 0); return t.getTime() }
     return tinykeys(window, {
       j: move(1),
       k: move(-1),
       r: onRow((id) => openDetail({ kind: "feed", id })),
       e: onRow((id) => { void client.write({ type: "feed.act", item: id, action: "done" }, `feed-${id}`, "feed").then((result) => { if (result) toast("Cleared from Inbox") }) }, true),
-      h: onRow((id) => { void client.write({ type: "feed.act", item: id, action: "snooze", until: tomorrow() }, `feed-${id}`, "feed").then((result) => { if (result) toast("Snoozed until tomorrow 9 AM") }) }, true),
+      h: onRow((id) => { client.snooze(id, tomorrowAt9(), "Snoozed until tomorrow 9 AM") }, true),
     })
   }, [on, client])
 }

@@ -226,6 +226,8 @@ it("answers questions and approvals once, and puts a refused one's truth on scre
   expect(h.read().requests.find((r) => r.id === yes.id)).toMatchObject({ yes: "Approve", facts: [{ label: "To", value: "Pizza Roma" }], agent: "remy", thread: id })
   await h.store.run({ type: "request.answer", request: question.id, answers: { q: ["Pizza"] } })
   expect(h.core.store.need("request", question.id)).toMatchObject({ state: "answered", answers: { q: ["Pizza"] } })
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.at(-1)).toMatchObject({ kind: "notice", text: "You answered: Which place? — Pizza" }))
   h.core.handle({ type: "core.change", id: "p", key: "from-his-phone", command: { op: "request.answer", request: yes.id, yes: false } }, "phone")
   await h.store.run({ type: "request.answer", request: yes.id, yes: true })
   expect(h.error).toHaveBeenCalledWith("That was already answered.")
@@ -652,10 +654,19 @@ it("shows a pull request and how much changed from what the run made", async () 
   const h = await open()
   await h.connect()
   const id = await h.start("Ship it")
-  const made = (result: Partial<Result>) => h.core.change(() => h.core.store.add("result", { id: "res_" + result.kind, thread: id, run: h.runOf(id).id, ...result }))
+  const made = (result: Partial<Result>) => h.core.change(() => h.core.store.add("result", { id: "res_" + result.kind, thread: id, run: h.runOf(id).id, ...result })).value
   made({ kind: "diff", title: "Changes", stats: { files: 2, added: 17, removed: 2 } })
   made({ kind: "pull_request", title: "Reconnect at once", url: "https://github.com/HunchoBarney/remy/pull/512", pull_request: { state: "open", checks: "failing" } })
   await vi.waitFor(() => expect(h.read().threads[0]).toMatchObject({ added: 17, removed: 2, pull: { number: 512, state: "open", checks: [{ state: "fail" }] } }))
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)).toBeDefined())
+  h.core.change(() => {
+    for (const result of h.core.store.all("result", { thread: id })) h.core.store.append(id, { type: "result", result: result.id }, result.run)
+  })
+  await vi.waitFor(() => expect(h.source.entries(id)?.find((entry) => entry.kind === "made")).toMatchObject({
+    title: "Reconnect at once", url: "https://github.com/HunchoBarney/remy/pull/512",
+    pull: { number: 512, state: "open", checks: [{ name: "Checks", state: "fail" }] }, stats: { files: 2, added: 17, removed: 2 },
+  }))
 })
 
 it("marks a conversation unread only when something came while he wasn't looking", async () => {

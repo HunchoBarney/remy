@@ -19,6 +19,7 @@ export function CheckMark({ state, className }: { state: Check["state"]; classNa
 export const PullIcon = ({ pull, className }: { pull: Pull; className?: string }) => pull.state === "merged"
   ? <GitMerge className={cn("size-3.5 text-event-purple", className)} />
   : <GitPullRequest className={cn("size-3.5", checksState(pull) === "fail" ? "text-destructive" : checksState(pull) === "running" ? "text-muted-foreground" : "text-lime-600 dark:text-lime-500", className)} />
+export const pullState: Record<Pull["state"], string> = { draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" }
 
 function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
   const client = useClient()
@@ -27,7 +28,7 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
   return (
     <div className="space-y-5 text-body">
       <div>
-        <p className="flex items-center gap-1.5 text-small text-muted-foreground"><PullIcon pull={pull} /> {repo}#{pull.number} · {{ draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" }[pull.state]}
+        <p className="flex items-center gap-1.5 text-small text-muted-foreground"><PullIcon pull={pull} /> {repo}#{pull.number} · {pullState[pull.state]}
           {pull.url && <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Open on GitHub" title="Open on GitHub" onClick={() => client.send({ type: "open", target: pull.url! })}><ExternalLink /></Button>}</p>
         <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>
         {pull.body && <p className="mt-1.5 text-pretty text-foreground/85">{pull.body}</p>}
