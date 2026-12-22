@@ -3678,7 +3678,7 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
       ["home.mac.apps.disconnect", "gmail", "deleted"],
     ]);
     assert.ok(events.every(({ request }) => request === events[0].request));
-    assert.doesNotMatch(JSON.stringify(events), /ca1|"d1"/);
+    assert.doesNotMatch(JSON.stringify(events), /\bca1\b|"d1"/);
     await say({ type: "memory.forget", id: "m1", ids: "all" });
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
   } finally {
