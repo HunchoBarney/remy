@@ -5,6 +5,8 @@ import { join, resolve } from "node:path"
 
 export const repo = resolve(import.meta.dirname, "../..")
 export const cache = process.env.REMY_RIG_CACHE_LOCAL ?? join(repo, "e2e/.cache")
+/** The checkout each part comes from: this one, unless REMY_RIG_BRAIN, REMY_RIG_KEYS or REMY_RIG_HOME names another. */
+export const from = { brain: resolve(process.env.REMY_RIG_BRAIN ?? repo), "jarvis-keys": resolve(process.env.REMY_RIG_KEYS ?? repo), home: resolve(process.env.REMY_RIG_HOME ?? repo) }
 
 const run = (command, args, cwd) => {
   const done = spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, CI: "1", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", WRANGLER_SEND_METRICS: "false" } })
@@ -13,12 +15,12 @@ const run = (command, args, cwd) => {
 
 /** Installs each part's packages, and again whenever its lockfile has changed since. */
 export function install() {
-  for (const [part, lockfile, command, ...args] of [["brain", "pnpm-lock.yaml", "corepack", "pnpm", "install", "--frozen-lockfile"],
-    ["jarvis-keys", "pnpm-lock.yaml", "corepack", "pnpm", "install", "--frozen-lockfile"], ["nodes/mac/Home", "package-lock.json", "npm", "ci"]]) {
-    const lock = readFileSync(join(repo, part, lockfile), "utf8")
-    const installed = join(repo, part, "node_modules/.rig-lock")
+  for (const [part, root, lockfile, command, ...args] of [["brain", from.brain, "pnpm-lock.yaml", "corepack", "pnpm", "install", "--frozen-lockfile"],
+    ["jarvis-keys", from["jarvis-keys"], "pnpm-lock.yaml", "corepack", "pnpm", "install", "--frozen-lockfile"], ["nodes/mac/Home", from.home, "package-lock.json", "npm", "ci"]]) for (const checkout of new Set([repo, root])) {
+    const lock = readFileSync(join(checkout, part, lockfile), "utf8")
+    const installed = join(checkout, part, "node_modules/.rig-lock")
     if (existsSync(installed) && readFileSync(installed, "utf8") === lock) continue
-    run(command, args, join(repo, part))
+    run(command, args, join(checkout, part))
     writeFileSync(installed, lock)
   }
 }
@@ -32,7 +34,7 @@ const varsOf = (text) => {
 
 const bundle = async (name, exportsFrom) => {
   const { readFileSync } = await import("node:fs")
-  const root = join(repo, name)
+  const root = join(from[name], name)
   const out = join(cache, name)
   mkdirSync(out, { recursive: true })
   const entry = join(out, "entry.ts")
@@ -57,7 +59,7 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     workers: [
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
-        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ACCOUNT_SIGN_OUT: "on", ...brainVars },
+        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ...(process.env.REMY_RIG_LIVE ? { WEB_SEARCH_SOURCES: "on" } : { ACCOUNT_SIGN_OUT: "on" }), ...brainVars },
         durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
