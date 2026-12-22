@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -87,4 +87,37 @@ test("a page crosses the engine's own parts without losing or repeating an item"
     before = page.items[0].id;
   }
   assert.deepEqual(seen, text.map((shown) => shown.text));
+});
+
+test("a message taken back while its turn is being readied never runs, and the next one does", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-queue-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const path = join(root, "task");
+    adapter.harness.folder = () => path;
+    const queue = ["first", "second"].map((turnId) => ({ turnId, text: turnId }));
+    adapter.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed", queue });
+    const lookups = [];
+    adapter.modelSelection = () => new Promise((done) => lookups.push(() => done({ instanceId: "codex", model: "m", options: [] })));
+    const launched = [];
+    adapter.launch = async (_, turn) => void launched.push(turn.turnId);
+    const until = async (ready) => {
+      for (const end = Date.now() + 5_000; !ready() && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+      assert.ok(ready());
+    };
+    adapter.resumeQueues(adapter.harness);
+    await until(() => lookups.length === 1);
+    assert.equal(await adapter.unqueue(adapter.harness, "first"), true);
+    lookups[0]();
+    await until(() => lookups.length === 2);
+    lookups[1]();
+    await until(() => launched.length > 0);
+    assert.deepEqual(launched, ["second"]);
+    assert.deepEqual(adapter.harness.state.task("task").queue, [queue[1]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

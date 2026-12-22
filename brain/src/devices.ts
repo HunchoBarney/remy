@@ -3,7 +3,8 @@
  * when other devices are online, and which device a request names ("on my PC").
  */
 
-export type Kind = "mac" | "windows" | "tv" | "ios";
+/** `line` is a phone call with Remy (src/phone/), which only the Brain itself connects: no hello may claim it. */
+export type Kind = "mac" | "windows" | "tv" | "ios" | "line";
 
 /** Each kind's tool prefix, the short word the person and Remy use for it, and its system. */
 export const KIND: Record<Kind, { prefix: string; label: string; os: string }> = {
@@ -11,6 +12,7 @@ export const KIND: Record<Kind, { prefix: string; label: string; os: string }> =
   windows: { prefix: "pc", label: "PC", os: "Windows" },
   tv: { prefix: "tv", label: "TV", os: "TV" },
   ios: { prefix: "iphone", label: "iPhone", os: "iOS" },
+  line: { prefix: "line", label: "phone call", os: "phone" },
 };
 
 /** The kinds the Mac can also reach itself (iPhone Mirroring, the Fire TV over adb), so naming one that isn't connected isn't an error. */
@@ -41,6 +43,7 @@ const ALLOWED: Record<Kind, Set<string>> = {
   windows: new Set(["computer", "open_app", "open_url", "media", "list_windows", "focus_window"]),
   ios: new Set(["reminder_add", "event_add", "alarm_set", "timer_set"]),
   tv: new Set(),
+  line: new Set(),
 };
 
 /** Whether another device's tool reaches the agent: one its kind may offer, with a small schema. */
@@ -83,6 +86,7 @@ const WORDS: Record<Kind, RegExp> = {
   windows: /\b(?:pc|windows)\b/i,
   tv: /\b(?:tv|television)\b/i,
   ios: /\biphone\b/i,
+  line: /(?!)/,
 };
 
 /** Another device's input schema without the text it describes itself with, which would reach the model as that device's words. */
@@ -115,6 +119,7 @@ const SAID: Record<Kind, RegExp> = {
   mac: /\b(?:on|in|to|at|from|using)\s+(?:my|the|this)\s+(?:mac(?:book)?(?:\s+(?:pro|air))?|laptop)\b/i,
   tv: /\b(?:on|to)\s+(?:my|the)\s+(?:fire\s?)?(?:tv|television)\b/i,
   ios: /\b(?:on|in|to|from|using)\s+(?:my|the|this)\s+iphone\b/i,
+  line: /(?!)/,
 };
 
 /** The kind of device a request names ("on my PC", "on the Mac"), if any. */
@@ -153,6 +158,7 @@ export function target(text: string, requester: Device, others: Device[]): Devic
  */
 export function deviceNote(text: string, requester: Device, others: Device[], remoteYes = false): string {
   const here = requester.kind === "mac" ? ""
+    : requester.kind === "line" ? "He's talking to you on a phone call and can't see a screen: answer in a sentence or two that sound right read aloud, with no links, lists or ids. No device tools exist here. "
     : "He's talking to his " + requester.label + " (" + KIND[requester.kind].os + "): act on it with its own tools; the Mac tools your instructions name don't exist there. ";
   const picked = named(text, [requester, ...others]);
   const kind = namedKind(text);

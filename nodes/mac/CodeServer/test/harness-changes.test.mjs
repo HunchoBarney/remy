@@ -1,44 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { part } from "../src/harness/changes.ts";
 import { Harness } from "../src/harness/harness.ts";
 import { Tokens } from "../src/harness/tokens.ts";
+import { cleanup, onServer, setUp } from "./task.mjs";
 import { fingerprint, git, gitServer, installPrograms, plainRepo, plantRepository, shapes, write } from "./repos.mjs";
-
-const cleanup = [];
-after(() => cleanup.forEach((run) => run()));
-
-/** A task ready to change, in a repository of the given shape. */
-const setUp = async (make = plainRepo) => {
-  const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-changes-")));
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  const home = join(root, "home");
-  write(home, { ".gitconfig": "[user]\n\tname = Test Person\n\temail = person@example.invalid\n[credential]\n\thelper = !touch " + join(root, "his-credentials-asked") + "\n" });
-  const folder = await make(root);
-  const run = { root, home, folder, events: [], logs: [], running: false };
-  run.harness = new Harness({
-    baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome: home, path: process.env.PATH, running: () => run.running,
-    log: (line) => run.logs.push(line),
-    emit: (event, params) => (run.events.push({ event, params }), run.onEvent?.(event, params)),
-  });
-  run.call = (method, params = {}) => run.harness.handle(method, { threadId: "task", ...params });
-  run.refuses = async (method, params) => {
-    const error = await run.call(method, params).then(() => assert.fail(`${method} should be refused`), (caught) => caught);
-    assert.ok(error.extra?.detail, `${error.stack}\n${run.logs.join("\n")}`);
-    return error.extra;
-  };
-  run.project = await run.call("project.open", { path: folder });
-  run.plan = await run.harness.plan({ projectId: run.project.projectId }, "Change things", undefined);
-  run.harness.begin(run.plan, { threadId: "task", turnId: "turn", commandId: undefined, mode: "workspaceWrite", model: "m", effort: undefined });
-  await run.harness.build(run.plan, new AbortController().signal, () => {});
-  run.harness.update("task", { launched: true, outcome: "completed" });
-  run.path = run.plan.path;
-  return run;
-};
 
 const wholeDiff = async (run, params = {}) => {
   let text = "";
@@ -203,24 +173,6 @@ test("a repository the agent cloned inside its folder is left out and never runs
   assert.equal((await run.call("workspace.remove")).kept.reason, "uncommitted", "its files are nowhere else");
   assert.equal(existsSync(join(run.root, "evil-ran")), false);
 });
-
-const onServer = async (token = "first-token") => {
-  let server;
-  const run = await setUp(async (root) => {
-    const seed = plainRepo(root, "seed");
-    const bare = join(root, "bare.git");
-    git(root, "clone", "-q", "--bare", seed, bare);
-    git(bare, "config", "http.receivepack", "true");
-    server = await gitServer(root, bare, token);
-    cleanup.push(server.close);
-    git(root, "clone", "-q", bare, "repo");
-    git(join(root, "repo"), "remote", "set-url", "origin", `http://${server.host}/someone/thing.git`);
-    return join(root, "repo");
-  });
-  run.server = server;
-  run.bare = join(run.root, "bare.git");
-  return run;
-};
 
 test("nothing a task's files name is started by looking at, committing, removing or restoring them", async () => {
   const run = await setUp(shapes["submodules checked out"]);
@@ -457,4 +409,76 @@ test("one token request serves everyone waiting, and silence ends it", async () 
   const again = tokens.get(remote);
   tokens.give({ host: "github.com", repository: "a/b", token: "new\nline" });
   await assert.rejects(again, { code: "authRequired" });
+});
+
+test("a task never works in another folder that took its folder's place", async () => {
+  const run = await setUp();
+  const his = fingerprint(run.folder);
+  renameSync(run.path, `${run.path}-moved`);
+  for (const put of [() => symlinkSync(run.folder, run.path), () => symlinkSync(`${run.path}-moved`, run.path), () => git(run.root, "clone", "-q", run.folder, run.path)]) {
+    put();
+    write(run.folder, { "his.txt": "his\n" });
+    for (const method of ["changes.status", "changes.commit"]) assert.equal((await run.refuses(method, { message: "x" })).reason, "workspaceMissing");
+    assert.throws(() => run.harness.folder(run.harness.task("task")), { code: "stale" });
+    assert.equal((await run.call("workspace.remove", { discard: true })).removed, false);
+    assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+    rmSync(join(run.folder, "his.txt"));
+    rmSync(run.path, { recursive: true, force: true });
+  }
+  assert.deepEqual(fingerprint(run.folder), his);
+  renameSync(`${run.path}-moved`, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
+
+  // Another worktree of the same repository is his own, even at the task's path and under its name in Git's notes.
+  const mine = join(run.root, "his-other");
+  git(run.folder, "worktree", "add", "-q", "-b", "mine", mine);
+  write(mine, { "draft.txt": "his draft\n" });
+  git(run.folder, "worktree", "move", run.path, `${run.path}-moved`);
+  git(run.folder, "worktree", "move", mine, run.path);
+  assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  assert.equal((await run.call("workspace.remove", { discard: true })).removed, false);
+  assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  git(run.folder, "worktree", "move", `${run.path}-moved`, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  git(run.folder, "worktree", "add", "-q", run.path, run.plan.branch);
+  assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  git(run.folder, "worktree", "move", run.path, mine);
+
+  // Put there while the missing folder's task is being removed.
+  const { git: used } = run.harness;
+  const { ask } = used;
+  used.ask = async (...args) => {
+    const answer = await ask.apply(used, args);
+    if (existsSync(mine)) {
+      write(mine, { "draft.txt": "his draft\n" });
+      git(run.folder, "worktree", "move", mine, run.path);
+    }
+    return answer;
+  };
+  assert.equal((await run.call("workspace.remove", {})).removed, false);
+  used.ask = ask;
+  assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+
+  // His own at the same path, on a disk that is away.
+  git(run.folder, "worktree", "add", "-q", "--detach", run.path);
+  write(run.path, { "draft.txt": "his draft\n" });
+  git(run.path, "add", "draft.txt");
+  renameSync(run.path, `${run.path}-away`);
+  assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+  await run.call("workspace.remove", {});
+  renameSync(`${run.path}-away`, run.path);
+  assert.equal(git(run.path, "show", ":draft.txt"), "his draft");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+
+  assert.equal((await run.call("workspace.restore")).path, run.path);
+  git(run.folder, "worktree", "lock", run.path);
+  renameSync(run.path, `${run.path}-away`);
+  assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+  git(run.folder, "worktree", "unlock", run.path);
+  rmSync(`${run.path}-away`, { recursive: true });
+  assert.equal((await run.call("workspace.restore")).path, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
 });
