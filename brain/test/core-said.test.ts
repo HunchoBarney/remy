@@ -10,6 +10,7 @@ const email = (to: string) => use("apps", { action: "run", tool: "GMAIL_SEND_EMA
 async function talking(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1], env = {}) {
   const it = lab(t, answer, env);
   const ws = await it.open(["core.v1", "app-only.voice.v1"]);
+  t.after(() => { for (const { abort } of it.home.hearing.values()) abort.abort(); });
   const send = (message: object) => it.home.webSocketMessage(ws, JSON.stringify(message));
   const looks = (talk?: unknown, logs: string[] = []) => send({ type: "core.watch", id: crypto.randomUUID(), logs, talk });
   const speak = async (text: string, id = `mac-${crypto.randomUUID()}`) => {

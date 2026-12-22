@@ -764,6 +764,13 @@ const PARTIAL_MS = 100;
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
+/** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for and leaving his window as it was. */
+function pcSetup(env: Env): { command: string; script: string } | undefined {
+  if (!env.BRAIN_URL || !URL.canParse(env.BRAIN_URL)) return undefined;
+  const { origin, protocol } = new URL(env.BRAIN_URL);
+  if (protocol !== "https:" && protocol !== "http:") return undefined;
+  return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
+}
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */
 const PASSPORT_WITHHELD = "I don't need or save passport numbers. For travel checks, share only the issuing country.";
@@ -824,6 +831,11 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (pathname === "/pc" && runnerGate(env)) {
+      if (request.method !== "GET" && request.method !== "HEAD") return new Response("GET only\n", { status: 405, headers: { allow: "GET, HEAD" } });
+      const setup = pcSetup(env);
+      if (setup) return new Response(setup.script, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
@@ -2498,11 +2510,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** Stops the calls Remy is making for him and says so; "" when there were none. `later`: also the calls to him set for later. */
   private async hangUp(ws: WebSocket, later: boolean): Promise<string> {
     const { home, timeZone } = attached(ws);
-    const line = home === OWNER ? this.phoneLine() : undefined;
-    const calls = line && await (async () => line.stopCalls({ later }))().catch(() => undefined);
-    if (line && !calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
+    if (home !== OWNER || !this.mayApprove(ws)) return "";
+    const calls = await (async () => await this.phoneLine()?.stopCalls({ later }) ?? [])().catch(() => undefined);
+    if (!calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
     const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
-    return (calls ?? []).map(({ who, dialed, at }) => at ? `I won't call you ${clock(at)}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
+    return calls.map(({ who, dialed, at }) => at ? `I won't call you ${clock(at)}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
   }
 
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
@@ -5586,9 +5598,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return this.pushDevices();
       }
       case "runners.invite": {
-        const gate = runnerGate(this.env);
-        if (!gate || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
-        return send({ type: "runners.invite", id: message.id, ...(await gate.invite(home)) });
+        const gate = runnerGate(this.env), setup = pcSetup(this.env);
+        if (!gate || !setup || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
+        const invited = await gate.invite(home);
+        return send({ type: "runners.invite", id: message.id, ...invited, ...("code" in invited && { command: setup.command }) });
       }
       case "runners.remove": {
         const gate = runnerGate(this.env);
@@ -7854,7 +7867,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** "Stop everything" while a card waits in Chat reaches the threads and calls too. */
   private async stopsRest(ws: WebSocket, text: string): Promise<string> {
-    return stopsEverything(text) && this.mayApprove(ws) ? [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ") : "";
+    return stopsEverything(text) ? [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ") : "";
   }
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
@@ -8021,7 +8034,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (!selected.length) return void await this.steer(ws, id, text, via, { kind: "clarify" });
       return void await this.say(ws, id, text, via, [dispatched ? warning : withheld ?? "Okay, I won't do that.", await this.stopsRest(ws, text)].filter(Boolean).join(" "));
     }
-    if (captured != null && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
+    if (captured != null && !stopsEverything(text) && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
       return void await confirmationChanged();
     }
     if (clarification && !clarification.recipient) {
@@ -8177,7 +8190,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (response && ingress) {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
-      if (!card || card.id !== ingress.confirmation || !waiting()) return void await confirmationChanged();
+      if (!card || card.id !== ingress.confirmation || !waiting()) {
+        if (stopsEverything(text) && "runs" in response && response.runs?.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: response.runs });
+        return void await confirmationChanged();
+      }
       if (response.kind !== "decline") return void await this.steer(ws, id, text, via, response);
       const dispatched = this.retireQuestion(ws, card);
       const warning = "That step has already started and may still finish.";
@@ -8194,12 +8210,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (confirmId && !resuming && !tappedMac && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
     if (!archive && archiveAnswer === "yes") return void await this.say(ws, id, text, via, "I'm already running that Gmail cleanup.");
     if (archive && stopsEverything(text)) {
-      const kept = "Okay, I didn't archive anything.";
-      this.clearConfirm();
-      ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "no" }));
       const runs = steerable().map((run) => run.id);
-      if (runs.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs }, `${kept} `);
-      return void await this.say(ws, id, text, via, [kept, await this.stopsRest(ws, text)].filter(Boolean).join(" "));
+      const his = archive.id === ingress?.confirmation;
+      if (!his && !runs.length) return void await confirmationChanged();
+      if (his) {
+        this.clearConfirm();
+        ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "no" }));
+      }
+      const kept = his ? "Okay, I didn't archive anything. " : "";
+      if (runs.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs }, kept);
+      return void await this.say(ws, id, text, via, (kept + await this.stopsRest(ws, text)).trim());
     }
     if (archive && archiveAnswer) {
       if (!this.cleanupLive()) {
@@ -9147,7 +9167,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
 /** Every card's id is a crypto.randomUUID(); an answer naming anything else was never about a card. */
 const CARD_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+const CARD_GONE = "That card had already gone, so this press did nothing. Check whether it went through before asking me again.";
 /** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 
