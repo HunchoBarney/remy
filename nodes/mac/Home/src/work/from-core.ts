@@ -1,4 +1,4 @@
-import type { ActivityItem, ConnectedApp, Task, TaskList } from "@/bridge/types"
+import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
 import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
@@ -96,7 +96,12 @@ export const task = (t: Task, lists: TaskList[]): Issue => ({
   id: TASK + t.id, key: "", title: t.title, body: t.notes, state: t.done ? "done" : "todo", priority: { high: 3, medium: 2, low: 1 }[t.priority as "high"] ?? 0,
   labels: [], assignee: "me", threads: [], due: t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy",
 })
-export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, undo: a.undoable, undone: a.undone })
+export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, state: a.verified === false ? "unconfirmed" : undefined, undo: a.undoable, undone: a.undone })
+/** A row of the brain's record. A bot copied from today's app keeps its face on what it did before. */
+export function record(row: Recorded, agents: Pick<CoreAgent, "id" | "old_bot">[]): Did {
+  const now = (id: string) => agents.find((a) => a.old_bot === id)?.id ?? id
+  return { ...row, agent: now(row.agent), item: row.item?.kind === "agent" && row.item.id ? { ...row.item, id: now(row.item.id) } : row.item }
+}
 
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. */
 export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>): Entry[] {

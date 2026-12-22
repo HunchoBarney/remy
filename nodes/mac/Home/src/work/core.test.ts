@@ -13,6 +13,7 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
   createThread(draft: { issue: string }): { id: string }
+  createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
@@ -46,13 +47,14 @@ async function home() {
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
-  const mac = { online: false, deaf: false, sent: [] as CoreInbound[], runners: [] as { type: string; id?: string; runner?: string }[] }
+  const mac = { online: false, deaf: false, sent: [] as CoreInbound[], runners: [] as { type: string; id?: string; runner?: string }[], record: [] as { type: string; id?: string; before?: number; activities?: string[] }[] }
   const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false })
   const client = new RemyClient({
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound) => {
       const message = raw as unknown as CoreInbound
       if (raw.type.startsWith("runners.")) return void mac.runners.push(raw)
+      if (raw.type === "did.get" || raw.type === "activity.undo") return void mac.record.push(raw)
       if (!message.type.startsWith("core.")) return
       mac.sent.push(message)
       if (!mac.online) return queueMicrotask(() => push({ type: "error", id: message.id, error: "offline" }))
@@ -125,6 +127,52 @@ it("follows a conversation from his words through the work to the answer", async
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Find the lease", "2 steps", "It’s in Dana’s email from Monday."]))
   expect(h.source.entries(id)![1]).toMatchObject({ items: [{ text: "Searched Gmail", output: "4 found" }, { text: "Read 2 emails" }] })
   expect(h.read().threads[0]).toMatchObject({ state: "done", step: undefined, started_at: undefined })
+})
+
+it("shows the brain's record of what was done, adding only the receipts it never has, and reads and undoes its rows", async () => {
+  const h = await open()
+  await h.connect([CORE, "did.get"])
+  const bot = h.core.change((work) => work.createAgent({ name: "Coder", instructions: "Code" }, "old-bot")).value.id
+  await settle()
+  const row = (id: string, at: number, more: object = {}) => ({ id, at, agent: "remy", text: `Row ${id}`, state: "done", ...more })
+  h.push({ type: "activity", item: { id: "turn-1", at: 4000, app: "gmail", text: "Done: Gmail: reply to thread (message body ZEBRA)", undoable: false } })
+  h.push({ type: "activity", item: { id: "mac-1", at: 3000, app: "Calendar", text: "Moved an event", undoable: false } })
+  h.push({ type: "did", id: h.mac.record[0].id, items: [row("core:a", 5000, { agent: "old-bot", item: { kind: "agent", id: "old-bot" }, undo: true }), row("core:b", 2000, { state: "failed" })], more: true })
+  const shown = () => h.read().did.map((d) => [d.id, d.agent, d.state])
+  await vi.waitFor(() => expect(shown()).toEqual([["core:a", bot, "done"], ["mac-1", "remy", undefined], ["core:b", "remy", "failed"]]))
+  expect(h.read().did[0].item).toEqual({ kind: "agent", id: bot })
+  expect(JSON.stringify(h.read().did)).not.toContain("ZEBRA")
+  expect(h.read().moreDid).toBe(true)
+  h.source.olderDid()
+  expect(h.mac.record.at(-1)).toMatchObject({ type: "did.get", before: 2000 })
+  h.push({ type: "did", id: h.mac.record.at(-1)!.id, items: [row("core:c", 1000)], more: false })
+  await vi.waitFor(() => expect(shown().at(-1)).toEqual(["core:c", "remy", "done"]))
+  expect(h.read().moreDid).toBe(false)
+  const undone = h.store.run({ type: "did.undo", did: "core:a" })
+  expect(h.mac.record.at(-1)).toMatchObject({ type: "activity.undo", activities: ["core:a"] })
+  h.push({ type: "undone", id: h.mac.record.at(-1)!.id, undone: ["core:a"] })
+  await undone
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it("shows no receipt that can hold his words, even without a record, and no unchecked add as done", async () => {
+  const h = await open()
+  await h.connect([CORE])
+  h.push({ type: "activity", item: { id: "turn-1", at: 2000, app: "gmail", text: "Replied to Sam: \"ZEBRA\"", undoable: false } })
+  h.push({ type: "activity", item: { id: "mac-1", at: 1000, app: "Calendar", text: "Added an event", undoable: false, verified: false } })
+  await vi.waitFor(() => expect(h.read().did.map((d) => [d.id, d.state])).toEqual([["mac-1", "unconfirmed"]]))
+})
+
+it("reads the newest page again when that is what failed", async () => {
+  const h = await open()
+  await h.connect([CORE, "did.get"])
+  h.push({ type: "did", id: h.mac.record[0].id, items: [{ id: "a", at: 2000, agent: "remy", text: "Row a", state: "done" }], more: true })
+  h.client.loadDid()
+  h.push({ type: "error", id: h.mac.record.at(-1)!.id!, error: "Couldn't read that." })
+  await vi.waitFor(() => expect(h.read().didError).toBeTruthy())
+  h.source.olderDid()
+  expect(h.mac.record).toHaveLength(3)
+  expect(h.mac.record.at(-1)).not.toHaveProperty("before")
 })
 
 it("never shows someone else's words as his or Remy's", async () => {
