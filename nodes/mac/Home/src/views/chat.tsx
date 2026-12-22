@@ -189,7 +189,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                               <SourceChips sources={turn.sources} className="mt-2" />
                               {openCode && <UseInCode text={turn.text} openCode={openCode} />}
                               <Actions actions={turn.actions} />
-                              {i === turns.length - 1 && !working.length && <ConnectHere turn={turn} />}
+                              {i === turns.length - 1 && !working.length && <ConnectHere turn={turn} asked={turns.filter((one) => one.who === "you" && one.conversation === turn.conversation).at(-1)?.text} />}
                             </div>
                           </div>
                         )}

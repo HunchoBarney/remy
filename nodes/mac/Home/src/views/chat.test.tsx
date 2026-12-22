@@ -106,11 +106,30 @@ it("connects the app an answer needed, then goes on with the question by itself"
   expect(requests()).toEqual([])
   act(() => client.loadApps())
   apps({ slug: "googlecalendar", name: "Google Calendar", status: "connected" })
-  expect(requests()).toMatchObject([{ text: "I connected Google Calendar. Go on with what I asked." }])
+  expect(requests()).toMatchObject([{ text: "I connected Google Calendar. Go on with what I asked: “Plan tomorrow”" }])
   act(() => client.loadApps())
   apps({ slug: "googlecalendar", name: "Google Calendar", status: "connected" })
   expect(requests()).toHaveLength(1)
   expect(button()).toBeUndefined()
+})
+
+it("never goes on in another home with what he connected for this one", () => {
+  const { client, el, sent, push } = open()
+  const apps = (...list: object[]) => push({ type: "apps", id: (sent.filter((m) => m.type === "apps.list").at(-1) as { id: string }).id, apps: list })
+  const answer = { type: "turn", turn: { id: "30", conversation: "c", at: 30, who: "remy", text: "Slack isn’t connected. Connect it in Settings." } }
+  push({ type: "connection", state: "online" })
+  apps()
+  push(answer)
+  act(() => [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect Slack")!.click())
+  const home = client.state.homeGeneration
+  push({ type: "connection", state: "offline" })
+  push({ type: "snapshot.clear" })
+  push({ type: "connection", state: "online" })
+  expect(client.state.homeGeneration).toBeGreaterThan(home)
+  apps({ slug: "slack", name: "Slack", status: "connected" })
+  push(answer)
+  expect(sent.filter((m) => m.type === "request")).toEqual([])
+  expect(el.textContent).not.toMatch(/Go on with this/)
 })
 
 it("offers to go on when he connected the app somewhere else, and nothing for one that works", () => {

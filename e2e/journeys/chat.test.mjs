@@ -77,6 +77,6 @@ test("a question about an app that isn't connected offers to connect it, then go
   await me.page.getByRole("main").getByRole("button", { name: "Connect Google Calendar" }).click({ timeout: 4_000 })
   for (let tries = 0; !rig.opened.length && tries < 100; tries++) await settle(50)
   await me.signInPage()
-  await me.sees("I connected Google Calendar. Go on with what I asked.", 20_000)
-  await me.sees(/Design review/, 20_000)
+  await me.sees("I connected Google Calendar. Go on with what I asked: “What's on my calendar tomorrow?”", 20_000)
+  await me.sees(/Lunch with Jordan/, 20_000)
 })
