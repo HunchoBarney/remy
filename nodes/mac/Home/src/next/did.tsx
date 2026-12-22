@@ -66,7 +66,7 @@ export function Done({ route, narrow }: { route: Route; narrow?: boolean }) {
   const limit = narrow ? 4 : 8
   const fresh = work.did.filter((d) => away(d.at))
   const others = work.did.filter((d) => !away(d.at) && (!narrow || d.at > opened))
-  const rest = others.slice(0, narrow ? limit : Math.max(limit - fresh.length, 3))
+  const rest = others.slice(0, Math.max(limit - fresh.length, narrow ? 2 : 3))
   const part = (title: string, rows: Did[], more = 0) => (
     <section aria-label={title} className="pl-1">
       <h3 className="mb-1 flex items-center justify-between pl-2 text-small font-semibold">{title} <Button size="xs" variant="ghost" className="font-normal text-muted-foreground" onClick={() => route.go({ area: "home", page: "did" })}>{more ? <><span className="tabular">{more}</span> more</> : "All"} <ArrowRight /></Button></h3>
