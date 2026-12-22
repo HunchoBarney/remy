@@ -760,7 +760,10 @@ export class ComposioApps implements Apps {
   }
 
   async activeAccounts(signal?: AbortSignal, strict = false): Promise<AccountRoute[]> {
-    const rows = await this.accountRows(signal, strict);
+    return this.active(await this.accountRows(signal, strict), strict);
+  }
+
+  private active(rows: ConnectedRow[], strict = false): AccountRoute[] {
     const active = rows.flatMap((row) => {
       const app = row.toolkit?.slug;
       const id = row.id;
@@ -808,13 +811,17 @@ export class ComposioApps implements Apps {
    * stops on a token's normal expiry. A sign-in that was started and never finished is no connection, working or lost,
    * and Composio expires an abandoned one too, so an account only reads as stopped once Remy has seen it working; a
    * failed sign-in that never worked is an error for legacy callers only. Home never treats it as a reconnect.
+   * `seen` is told which accounts work.
    */
-  async list(mode: "legacy" | "home" | "accounts" = "legacy"): Promise<AppStatus[]> {
-    return this.statuses(await this.accountRows(), mode);
+  async list(mode: "legacy" | "home" | "accounts" = "legacy", seen?: (active: AccountRoute[]) => Promise<void>): Promise<AppStatus[]> {
+    const rows = await this.accountRows();
+    await seen?.(this.active(rows));
+    return this.statuses(rows, mode);
   }
 
-  async removalInventory() {
+  async removalInventory(seen?: (active: AccountRoute[]) => Promise<void>) {
     const rows = await this.accountRows(undefined, "removal");
+    await seen?.(this.active(rows));
     const apps = this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX) ? [] : await this.statuses(rows, "accounts");
     return { apps, ids: new Set(rows.map(({ id }) => id)), project: await sha256(this.apiKey) };
   }

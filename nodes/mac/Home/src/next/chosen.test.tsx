@@ -17,7 +17,7 @@ vi.mock("@/views/home", () => ({ Home: () => null }))
 vi.mock("@/shell", () => ({ Shell: () => <p>today</p> }))
 
 let root: Root | undefined
-const posted: { type: string; view?: string | null; revision?: number | null }[] = []
+const posted: { type: string; view?: string | null; revision?: number | null; thread?: string }[] = []
 beforeEach(() => { localStorage.clear(); posted.length = 0; vi.stubGlobal("webkit", { messageHandlers: { remy: { postMessage: (m: typeof posted[number]) => posted.push(m) } } }) })
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.unstubAllGlobals() })
 
@@ -102,4 +102,35 @@ it("starts another home with nothing he typed in the last one", async () => {
 
 it("tells the Mac only about places it knows", () => {
   expect([viewOf({ area: "home" }), viewOf({ area: "home", page: "chat", id: "t" }), viewOf({ area: "home", page: "needs" }), viewOf({ area: "mail" }), viewOf({ area: "settings" })]).toEqual(["home", "chat", null, "inbox", "settings"])
+})
+
+it("opens the conversation a notification is about, also while the shared record is still loading", async () => {
+  const { el, sent, push, online } = await open()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("header")).toBeTruthy(), 5000)
+  const press = (detail: object) => act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "home", needs: true, revision: 9, ...detail } })) })
+  const last = () => posted.filter((m) => m.type === "view.rendered").at(-1)
+  await press({ thread: "t1" })
+  expect(el.querySelector("h1")!.textContent).toBe("Needs you")
+  const { id } = sent.filter((m) => (m as { query?: { op: string } }).query?.op === "open").at(-1) as unknown as { id: string }
+  await push({ type: "core", id, revision: 1, changes: [
+    { kind: "agent", object: { kind: "remy", id: "remy", name: "Remy", instructions: "", avatar: 0, revision: 1, tools: "all", connections: "all" } },
+    { kind: "thread", object: { id: "t1", title: "Kitchen quote", agent: "remy", created_at: 1, updated_at: 1, revision: 1 } }] })
+  expect(last()).toEqual({ type: "view.rendered", view: "chat", revision: 9, thread: "t1" })
+  await press({})
+  expect(last()).toEqual({ type: "view.rendered", view: "", revision: 9 })
+  expect(el.querySelector("h1")!.textContent).toBe("Needs you")
+})
+
+it("goes where the Mac asked while the new app was still being chosen or loaded, once", async () => {
+  const { el, online } = await open()
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "home", needs: true, revision: 4 } })) })
+  expect(el.querySelector("header")).toBeNull()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("h1")?.textContent).toBe("Needs you"), 5000)
+  act(() => root!.unmount())
+  const again = await open()
+  await again.online(["core.v1"])
+  await vi.waitFor(() => expect(again.el.querySelector("header")).toBeTruthy(), 5000)
+  expect(again.el.querySelector("h1")!.textContent).not.toBe("Needs you")
 })
