@@ -29,7 +29,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 |---|---|
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
 | `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?}` |
-| `core.watch {id, logs}` | `core {id, revision, heads}` |
+| `core.watch {id, logs, talk?}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
 Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
@@ -52,6 +52,17 @@ The brain also sends, with no `id`:
 3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
 4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
 5. A log's `seq` goes up by one. Drop an event you already have. If you see a gap, ask for `{op: "events", log, after}`.
+
+## Talking
+
+A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. `brain/src/core/said.ts` does the rest.
+
+- Which thread they go to is settled as they arrive, and so is what was waiting or going there: nothing that happens before they are handled changes what they mean. The same request sent again keeps its first answer and starts nothing.
+- His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.
+- **A spoken yes approves nothing.** While an approval waits in that thread, only a clear no gets past it, and it turns down only the approval that was there when he spoke, when nothing else waits. Anything else is answered with what to tap and goes nowhere, so it can't be taken as a yes. With work going and nothing waiting, words that begin with a yes aren't passed on either, and what does go to work on a device says that it was spoken and approves nothing. A question isn't answered by voice: his words go in the thread like any others.
+- "Stop" stops what was going in that thread and what it started. He hears that it stopped, that it had already finished, or that it hasn't said so yet. "Stop everything" and "hang up" work as in Chat.
+  A `stop` or `request.stop` for the spoken request stops the run that took his words, also when they reached a run that ended first and another took them over.
+- The spoken `reply` is the last message of the run that took his words, a request that opened, or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
 
 ## Changing things
 
