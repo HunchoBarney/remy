@@ -203,9 +203,9 @@ export class CoreSource implements WorkSource {
     this.changed()
   }
 
-  /** `had` says which computers were here before `changes`. One more, or one that came and went, used the code. */
+  /** `had` says which computers were here before `changes`. One more, or one that came and went, used the code, or the one before it if the next is on its way. */
   private spend(changes: Reply["changes"] = [], had: (id: string) => boolean) {
-    for (const change of changes) if (this.code && change.kind === "runner") {
+    for (const change of changes) if ((this.code || this.inviting) && change.kind === "runner") {
       const id = "gone" in change ? change.gone : change.object.id
       if (had(id) || !from.isAdded(id)) continue
       this.code = undefined

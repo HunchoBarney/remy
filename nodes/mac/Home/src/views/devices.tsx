@@ -274,8 +274,9 @@ function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether 
 function AddPanel({ onDone, pc }: { onDone: () => void; pc?: ReactNode }) {
   const [picked, setPicked] = useState<"remy" | "pc">()
   const way = pc ? picked : "remy"
-  // What he was in the middle of isn't offered any more. The other way isn't what he asked for.
-  const over = picked === "pc" && !pc
+  // Where he had a choice and one way is gone, the other isn't what he asked for.
+  const [chose] = useState(pc !== undefined)
+  const over = chose && !pc
   const done = useEffectEvent(onDone)
   useEffect(() => { if (over) done() }, [over])
   if (over) return null
