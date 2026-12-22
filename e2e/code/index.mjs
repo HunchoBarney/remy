@@ -56,8 +56,8 @@ const seedSignIn = (base, email) => {
 const quote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
 export async function startCode({
-  dir, account, signedIn = false, onSnapshot = () => {}, pickFolder = () => null, confirm = () => false, onOpen = () => {}, log = () => {},
-  email = "person@example.invalid", editing = false, idleExitSeconds, slowSeconds,
+  dir, account, signedIn = false, onSnapshot = () => {}, onUpdate = () => {}, onTerminal = () => {}, harness = false, githubToken, pickFolder = () => null, confirm = () => false, onOpen = () => {}, log = () => {},
+  email = "person@example.invalid", editing = false, idleExitSeconds, slowSeconds, maxRunning,
 }) {
   const at = built();
   mkdirSync(dir, { recursive: true });
@@ -70,6 +70,9 @@ export async function startCode({
     helperBase: join(directory, account.toUpperCase(), "Helper"), workspaces: join(directory, account.toUpperCase(), "workspaces"),
   };
   if (signedIn) seedSignIn(paths.helperBase, email);
+  const home = join(rig, "home");
+  paths.worktrees = join(root, "worktrees");
+  if (harness && !existsSync(join(home, ".gitconfig"))) writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Rig Person\n\temail = " + email + "\n");
 
   const openai = await startOpenAI({ tls: at.tls, email, log: (line) => appendFileSync(join(rig, "network.log"), line + "\n") });
   const helper = join(rig, "remy-code-server");
@@ -83,12 +86,14 @@ export async function startCode({
     "#!/bin/sh",
     ...Object.entries(environment).map(([name, value]) => "export " + name + "=" + quote(value)),
     "exec " + quote(at.node) + " " + quote(at.adapter) + ' "$@" --server-entry ' + quote(at.serverEntry) +
-      (idleExitSeconds === undefined ? "" : " --idle-exit-seconds " + Number(idleExitSeconds)) + " 2>>" + quote(paths.helperLog),
+      (idleExitSeconds === undefined ? "" : " --idle-exit-seconds " + Number(idleExitSeconds)) +
+      (maxRunning === undefined ? "" : " --max-running " + Number(maxRunning)) + " 2>>" + quote(paths.helperLog),
   ].join("\n") + "\n");
   chmodSync(helper, 0o755);
 
-  const bridge = spawn(at.bridge, ["--directory", directory, "--account", account, "--helper", helper, ...(editing ? ["--editing"] : [])], {
-    cwd: rig, env: { PATH: "/usr/bin:/bin", HOME: join(rig, "home"), LANG: "C.UTF-8" }, stdio: ["pipe", "pipe", "pipe"],
+  const place = harness ? ["--worktrees", paths.worktrees, "--user-home", home, ...(githubToken ? ["--github-token", githubToken] : [])] : [];
+  const bridge = spawn(at.bridge, ["--directory", directory, "--account", account, "--helper", helper, ...(editing ? ["--editing"] : []), ...place], {
+    cwd: rig, env: { PATH: "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8" }, stdio: ["pipe", "pipe", "pipe"],
   });
   bridge.stderr.pipe(createWriteStream(join(rig, "bridge.log"), { flags: "a" }));
   let complaint = "";
@@ -140,6 +145,8 @@ export async function startCode({
       if (message.error) reply?.fail(new Error(message.error));
       else reply?.done({ ...message.snapshot, ...(message.rejection === undefined ? {} : { rejection: message.rejection }) });
     } else if (message.snapshot) onSnapshot(message.snapshot);
+    else if (message.update) onUpdate(message.update);
+    else if (message.terminals) for (const output of message.terminals) onTerminal(output);
   });
 
   const processes = () => {
@@ -187,6 +194,8 @@ export async function startCode({
     paths,
     processes,
     close,
+    /** A page that has seen nothing yet is open now, so the next state goes out whole. */
+    documentChanged: () => { if (!ended) send({ op: "document" }); },
     /** One page request, {command, revision, turnId?}: the snapshot, with a rejection when Code refused it. */
     perform: (request) =>
       new Promise((done, fail) => {

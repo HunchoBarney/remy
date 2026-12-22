@@ -168,6 +168,7 @@ export class Harness {
     if (typeof commandId !== "string" || commandId === "" || commandId.length > 200) return fail("invalid", "commandId must be a short string.");
     await this.recover();
     const known = this.state.command(commandId);
+    if (known?.revoked) return fail("stale", "This was stopped before it began.", { reason: "revoked" });
     if (known) return { result: known, after: () => this.toldAgain(known.runId) };
     const running = this.inFlight.get(commandId);
     if (running) return { result: await running };
@@ -182,6 +183,20 @@ export class Harness {
     } finally {
       this.inFlight.delete(commandId);
     }
+  }
+
+  /** The turns these commands began. One that never came is noted, so it does nothing when it still does. */
+  async revoke(commandIds: readonly string[]): Promise<{ threadId: string; turnId: string }[]> {
+    await this.recover();
+    const turns = await Promise.all(
+      commandIds.map(async (commandId) => {
+        await this.inFlight.get(commandId)?.catch(() => {});
+        const known = this.state.command(commandId);
+        if (!known) this.state.saveCommand(commandId, { revoked: true });
+        return typeof known?.turnId === "string" && typeof known.threadId === "string" ? [{ threadId: known.threadId, turnId: known.turnId }] : [];
+      }),
+    );
+    return turns.flat();
   }
 
   /**
