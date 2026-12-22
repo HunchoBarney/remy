@@ -19,6 +19,12 @@ export function putAway(desk: MailDesk, rows = targets(desk)) {
   change(desk, label === "TRASH" ? "untrash" : label === "SPAM" ? "not_spam" : rows.some((row) => inLabel(row, "INBOX")) ? "archive" : "inbox", rows)
 }
 
+/** Dropped on Inbox: out of Trash or Spam where it was in one. */
+export function toInbox(desk: MailDesk, rows: MailRow[]) {
+  const from = (row: MailRow): MailChange => inLabel(row, "TRASH") ? "untrash" : inLabel(row, "SPAM") ? "not_spam" : "inbox"
+  for (const what of new Set(rows.map(from))) change(desk, what, rows.filter((row) => from(row) === what))
+}
+
 export function star(desk: MailDesk, rows = targets(desk)) {
   change(desk, rows.every((row) => row.starred) ? "unstar" : "star", rows)
 }

@@ -408,6 +408,23 @@ describe("sending", () => {
   })
 })
 
+it("moves a draft still being saved to the mailbox he picks, and leaves none behind", async () => {
+  const t = setup()
+  t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", touched: true })
+  void t.desk.saveDraft(composeOf(t.desk.snapshot().composers.k1))
+  const first = t.last("mail.draft.save").id
+  t.desk.from("k1", "home")
+  void t.desk.saveDraft(composeOf(t.desk.snapshot().composers.k1))
+  t.say({ type: "mail.draft", id: first, draft: "d1" })
+  await flush()
+  expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1" })
+  expect(t.last("mail.draft.save").compose).toMatchObject({ account: "home" })
+  expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+  t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
+  await flush()
+  expect(t.desk.snapshot().composers.k1).toMatchObject({ account: "home", draft: "d2", saved: "saved" })
+})
+
 describe("writing", () => {
   const reply = async (keys = ["work"]) => {
     const t = setup(keys)

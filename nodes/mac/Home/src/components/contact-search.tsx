@@ -13,13 +13,13 @@ export function useDirectory() {
   return { ...data, people: all, events, contacts }
 }
 
-export function ContactSearch({ query, openContacts, fallback }: { query: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
+export function ContactSearch({ query, heading = "Contacts", openContacts, fallback }: { query: string; heading?: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
   const { people } = useDirectory()
   const matches = useMemo(() => query.trim() ? findContacts(people, query) : [], [people, query])
   if (!query.trim()) return null
   if (!openContacts || !matches.length) return fallback ?? null
   return (<>
-    <PaletteGroup heading="Contacts" items={matches}>
+    <PaletteGroup heading={heading} items={matches}>
       {(person, index) => (
         <CommandItem key={person.id} value={`contact ${index} ${query}`} keywords={[person.name]} onSelect={() => openContacts(person.id)}>
           <UserRound aria-hidden />
