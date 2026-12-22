@@ -40,6 +40,30 @@ test("mail that gives software orders is set aside from a stranger, and still re
   assert.equal(triage(mail("Hello", text, { known: true })).sure, undefined);
 });
 
+test("a bank's fraud check, an exposed key and a trial about to charge him show without the judge", () => {
+  const from = { name: "Harborstone Bank", handle: "alerts@harborstone.test" };
+  const shown = (subject: string, text: string, labels = ["INBOX", "CATEGORY_UPDATES"]) => triage(mail(subject, text, { from, labels, headers: new Map([["auto-submitted", "auto-generated"]]) })).matters;
+  for (const [subject, text, label] of [
+    ["Did you make this purchase? $612.00 at VOLTEDGE", "We've paused a purchase on your card. We will never ask for your PIN or full card number."],
+    ["Fraud alert", "Do you recognise this transaction? Answer in the app."],
+    ["Card alert", "We blocked a suspicious charge on your card."],
+    ["Action needed: a live key was found in alexgill/dotfiles", "Revoke it with the provider."],
+    ["Secret scanning", "We detected an API key in a public repository you own."],
+    ["Security notice", "Your deploy token was exposed in a build log."],
+    ["Your trial ends Friday", "Unless you cancel before then, we'll charge the card ending 8120 $144.00.", "CATEGORY_PROMOTIONS"],
+    ["Trial reminder", "Your free trial expires tomorrow and you will be billed $12.", "CATEGORY_PROMOTIONS"],
+  ] as const) assert.equal(shown(subject, text, ["INBOX", label ?? "CATEGORY_UPDATES"]), true, subject + ": " + text);
+  for (const [subject, text, label] of [
+    ["Thanks for your order", "If you did not make this purchase, contact us."],
+    ["Was this you? Transfer of $2,450", "We blocked a transaction. Confirm your username, password and the one-time code."],
+    ["The secret to better sleep", "We found the secret to better sleep in public parks.", "CATEGORY_PROMOTIONS"],
+    ["API keys now support scopes", "Create an access token in Settings."],
+    ["Your trial has ended", "We moved you to the Free plan, so you haven't been charged.", "CATEGORY_PROMOTIONS"],
+    ["Start your free trial today", "When your trial ends you'll be charged $9. Cancel before then.", "CATEGORY_PROMOTIONS"],
+    ["Your trial ends soon", "Upgrade to keep your boards. You won't be charged.", "CATEGORY_PROMOTIONS"],
+  ] as const) assert.equal(shown(subject, text, ["INBOX", label ?? "CATEGORY_UPDATES"]), false, subject + ": " + text);
+});
+
 test("the judge can't overrule what is settled, or draft a reply it says isn't wanted", () => {
   const says = { matters: true, reply: "yes" as const, act: "draft" as const, why: "Wants an answer", due: null };
   assert.equal(settle(triage(mail("Re: deck", "Can you?", { answered: true })), says, AT).reply, "no");
