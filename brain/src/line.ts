@@ -8,11 +8,13 @@ const NEXT_STEP_MS = 30_000;
 const HIS_SHARE = 1 / 4;
 const SHARE_ENDS_MS = 45_000;
 const MINUTE_MS = 60_000;
+/** Remy's own work that has waited this long goes in line with what he asked for, so it is never left out for good. */
+const LONG_MS = 5 * 60_000;
 /** The limits of a jarvis-keys that doesn't say what they are: the defaults in its src/config.ts. */
 const USUAL = { places: 4, perMinute: 20 };
 
 /** One call's place in the line. It keeps it when jarvis-keys turns it away. */
-export interface Turn { rank: Rank; at: number }
+export interface Turn { rank: Rank; at: number; since: number }
 /** Ends a call. `refused`: jarvis-keys had no room for it, so it didn't run and nothing is sent for this many ms. */
 export type Leave = (refused?: number) => void;
 
@@ -29,28 +31,36 @@ export class ModelLine {
   private sent: { minute: number; ranks: Rank[] } = { minute: 0, ranks: [] };
   private shutUntil = 0;
   private lastFirst = -Infinity;
-  private waiting: { turn: Turn; go: () => void }[] = [];
+  private waiting: { turn: Turn; go: () => void; drop: (reason: unknown) => void }[] = [];
   private timer?: ReturnType<typeof setTimeout>;
+  private closed?: Error;
 
   turn(rank: Rank): Turn {
-    return { rank, at: this.arrived++ };
+    return { rank, at: this.arrived++, since: Date.now() };
   }
 
   /** Resolves when the call may be sent. Rejects as soon as `signal` stops it. */
   enter(turn: Turn, signal?: AbortSignal | null): Promise<Leave> {
     return new Promise((resolve, reject) => {
-      if (signal?.aborted) return reject(signal.reason);
+      if (signal?.aborted || this.closed) return reject(signal?.aborted ? signal.reason : this.closed);
       const stop = () => {
         this.waiting = this.waiting.filter((other) => other !== mine);
         this.serve();
         reject(signal!.reason);
       };
-      const mine = { turn, go: () => { signal?.removeEventListener("abort", stop); resolve(this.start(turn)); } };
+      const out = () => signal?.removeEventListener("abort", stop);
+      const mine = { turn, go: () => { out(); resolve(this.start(turn)); }, drop: (reason: unknown) => { out(); reject(reason); } };
       signal?.addEventListener("abort", stop, { once: true });
       this.waiting.push(mine);
-      this.waiting.sort((a, b) => a.turn.rank - b.turn.rank || a.turn.at - b.turn.at);
       this.serve();
     });
+  }
+
+  /** The home was wiped: nothing that waits is sent any more. */
+  close(): void {
+    this.closed = new Error("This home was removed.");
+    clearTimeout(this.timer);
+    for (const { drop } of this.waiting.splice(0)) drop(this.closed);
   }
 
   /** What an answer from jarvis-keys says its limits are. An older one doesn't say, so its first refusal stands for its usual ones. */
@@ -95,6 +105,8 @@ export class ModelLine {
     clearTimeout(this.timer);
     const now = Date.now(), minute = Math.floor(now / MINUTE_MS);
     if (this.sent.minute !== minute) this.sent = { minute, ranks: [] };
+    const rank = ({ turn }: { turn: Turn }) => (turn.rank === RANK.later && now - turn.since >= LONG_MS ? RANK.asked : turn.rank);
+    this.waiting.sort((a, b) => rank(a) - rank(b) || a.turn.at - b.turn.at);
     while (this.waiting.length && this.hasRoom(this.waiting[0].turn.rank, now)) this.waiting.shift()!.go();
     if (!this.waiting.length) return;
     const eases = [this.shutUntil, minute * MINUTE_MS + SHARE_ENDS_MS, (minute + 1) * MINUTE_MS, this.lastFirst + NEXT_STEP_MS];

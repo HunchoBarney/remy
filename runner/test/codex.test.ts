@@ -61,7 +61,7 @@ test("a run carries on in the same Codex conversation when the runner restarts",
   const { remote, brain, model, start } = await withCodex(t, { two: [{ cmd: fixIt }, { cmd: "echo more > more.txt" }, "Both done"] });
   model.delayMs = 1_500;
   const first = start();
-  await brain.command("run.start", codexSpec("a", "two"));
+  await brain.command("run.start", { ...codexSpec("a", "two"), context: "The issue: more is missing" });
   await brain.event("a", (event) => event.kind === "step");
   await first.close();
   model.delayMs = 0;
@@ -70,6 +70,7 @@ test("a run carries on in the same Codex conversation when the runner restarts",
   assert.equal(git(remote, "show", "remy/a:more.txt"), "more");
   assert.equal(model.outputs.get("two")!.length, 2, "the first command wasn't run again");
   assert.match(model.sent, /computer running this task restarted/);
+  assert.equal(model.sent.slice(model.sent.lastIndexOf('{"model"')).split("more is missing").length, 2, "the issue is there once");
 });
 
 test("a model that is away is waited for, and one that refuses fails the run in its own words", { skip }, async (t) => {
