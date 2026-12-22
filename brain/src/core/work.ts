@@ -159,21 +159,24 @@ export class Work {
     return this.store.set("thread", thread, changed);
   }
 
-  /** What he had on screen as he said something to `run`. `command` is what carries those words to a run already going. */
-  saw(run: string, about: About, command?: string): void {
-    this.store.setBody(`${run}:saw`, JSON.stringify([...this.seen(run), { about, command }]));
+  /** What he had on screen as he said `words` to `run`. `command` is what carries them to a run already going. */
+  saw(run: string, about: About, words: string, command?: string): void {
+    const { agent, thread } = this.store.need("run", run);
+    // Work another bot was already doing here is not given what he had open.
+    if (agent !== this.store.need("thread", thread).agent) return;
+    this.store.setBody(`${run}:saw`, JSON.stringify([...this.seen(run), { about, words, command }]));
   }
 
-  seen(run: string): { about: About; command?: string }[] {
+  seen(run: string): { about: About; words: string; command?: string }[] {
     return JSON.parse(this.store.body(`${run}:saw`) || "[]");
   }
 
-  /** The email conversations he handed to whoever does `run`: its thread's own, those linked to its issue, then any he had open as he wrote to it. */
+  /** The email conversations he handed to whoever does `run`: its thread's own, any he had open as he wrote to it, then those linked to its issue. Links come last, so one added while it works doesn't renumber what it was told. */
   handed(run: Run): { account: string; thread: string }[] {
     const about = this.store.get("thread", run.thread)?.about;
     const links = (run.issue ? this.store.get("issue", run.issue)?.links : undefined) ?? [];
     const mail = (one?: About) => (one?.kind === "mail" && one.account ? [{ account: one.account, thread: one.id }] : []);
-    const all = [...mail(about), ...links.flatMap((link) => (link.kind === "mail" ? [{ account: link.account, thread: link.thread }] : [])), ...this.seen(run.id).flatMap((one) => mail(one.about))];
+    const all = [...mail(about), ...this.seen(run.id).flatMap((one) => mail(one.about)), ...links.flatMap((link) => (link.kind === "mail" ? [{ account: link.account, thread: link.thread }] : []))];
     return all.filter((one, at) => all.findIndex((other) => other.account === one.account && other.thread === one.thread) === at);
   }
 
@@ -419,8 +422,7 @@ export class Work {
       else if (late.length && state !== "stopped") {
         const owed = late.map(({ command }) => command);
         const made = this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed });
-        const open = this.seen(name).filter(({ command }) => command && owed.includes(command)).at(-1);
-        if (open) this.saw(made.id, open.about);
+        for (const { about, words, command } of this.seen(name)) if (command && owed.includes(command)) this.saw(made.id, about, words);
       }
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);

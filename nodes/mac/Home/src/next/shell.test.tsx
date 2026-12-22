@@ -113,6 +113,42 @@ it("leaves words typed in the panel in front of him when his chats arrive after 
   expect(beside().getAttribute("aria-label")).toBe("Ask Remy")
 }, 30_000)
 
+it("leaves Home's words where they are when the chat still holds a reply nothing answered", async () => {
+  const { el, source, pass, press, route } = await open()
+  const chat = latestChat(source.read())!
+  const box = () => el.querySelector<HTMLTextAreaElement>("main textarea:not([hidden])")!
+  const enter = async () => { await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) }); await pass(500) }
+  await act(async () => route.go(threadPlace(chat)))
+  await pass(500)
+  source.failing = true
+  await type(box(), "move it to Friday")
+  await enter()
+  await act(async () => route.go({ area: "home" }))
+  await pass(500)
+  const home = () => el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Remy"]')!
+  await type(home(), "and book the room")
+  await press("j")
+  await pass(500)
+  expect(route.read()).toEqual(threadPlace(chat))
+  expect([...el.querySelectorAll("textarea")].map((t) => t.value)).toContain("move it to Friday")
+  await act(async () => route.go({ area: "home" }))
+  await pass(500)
+  expect(home().value).toBe("and book the room")
+}, 30_000)
+
+it("drops a chat from the panel once it is a bot's", async () => {
+  const { el, source, pass, press, route } = await open()
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  const first = latestChat(source.read())!
+  await act(async () => source["set"]({ threads: source.read().threads.map((t) => (t.id === first.id ? { ...t, agent: "scout" } : t)) }))
+  const next = latestChat(source.read())
+  expect(next?.id).not.toBe(first.id)
+  const panel = el.querySelector('aside[aria-label="Remy"]')!
+  expect(panel.textContent).not.toContain(first.title)
+}, 30_000)
+
 it("keeps his words when sending fails", async () => {
   const { el, source, route, errors, pass } = await open()
   source.failing = true

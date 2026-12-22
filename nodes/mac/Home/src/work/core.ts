@@ -467,6 +467,9 @@ export class CoreSource implements WorkSource {
       this.bodies.clear()
       this.shown.clear()
       this.told = undefined
+      // Where his words went was the last home's.
+      if (this.to !== undefined) this.to = null
+      this.beside = undefined
       this.code = this.joined = undefined
       this.unused = false
       this.revision = this.past = undefined
@@ -519,7 +522,9 @@ export class CoreSource implements WorkSource {
       this.changed()
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
-      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
+      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
+        // His latest chat with Remy may be older than everything opened.
+        ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }

@@ -31,10 +31,10 @@ const drafts = homeCache(() => {
 })
 /** Whether words wait in the box at `place`. */
 export const typed = (client: RemyClient, place: string) => Boolean(drafts(client).get(place).text)
-/** Takes the words typed at one place to another's box, after any already there. A press the brain didn't answer stays where he made it. */
+/** Takes the words typed at one place to another's box, after any already there. Neither side of a press the brain didn't answer is touched, so sending it again is still that press. */
 export function carry(client: RemyClient, from: string, to: string) {
   const all = drafts(client), here = all.get(from), there = all.get(to)
-  if (!here.text || here.sent) return
+  if (!here.text || here.sent || there.sent) return
   all.set(to, { ...there, text: [there.text, here.text].filter(Boolean).join("\n"), sent: undefined, pressed: undefined })
   all.set(from, { ...here, text: "", pressed: undefined })
 }

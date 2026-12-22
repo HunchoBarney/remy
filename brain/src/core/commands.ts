@@ -162,7 +162,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       work.say(command.thread, command.text, "me", going, undefined, from === "me");
       const carries = going && work.steer(going, command.text);
       const run = going ?? work.startRun(command.thread, { text: command.text });
-      if (command.on_screen) work.saw(run.id, command.on_screen, carries);
+      if (command.on_screen) work.saw(run.id, command.on_screen, command.text, carries);
       return { made: command.thread };
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };

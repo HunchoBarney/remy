@@ -729,6 +729,21 @@ it("shows nothing of one home in the next", async () => {
   expect(JSON.stringify([h.read(), h.source.entries(id)])).not.toContain("Private plan")
 })
 
+it("tells the next home nothing of where his words went in the last one", async () => {
+  const h = await open()
+  await h.connect([CORE, "core.on_screen"])
+  const id = await h.start("Plan my trip")
+  h.source.talk(id, { kind: "mail", id: "m1", label: "Lease", account: "a" })
+  await settle()
+  const from = h.mac.sent.length
+  h.push({ type: "snapshot.clear" })
+  h.drop()
+  await h.connect([CORE, "core.on_screen"])
+  const sent = JSON.stringify(h.mac.sent.slice(from))
+  expect(sent).not.toContain("Lease")
+  expect(sent).not.toContain(id)
+})
+
 it("says what he has open beside a conversation, only to a brain that takes it", async () => {
   const h = await open()
   await h.connect()

@@ -305,7 +305,7 @@ export class Agents {
 
   /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
   private opening({ run, text }: Job): unknown[] {
-    const seen = this.hub.work.seen(run.id).filter(({ command }) => !command).at(-1);
+    const seen = this.hub.work.seen(run.id).filter(({ command }) => !command);
     const { store } = this.hub;
     const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
     const own = said.map((body) => body.text === text).lastIndexOf(true);
@@ -317,7 +317,8 @@ export class Agents {
     const { about: open } = store.need("thread", run.thread);
     const about = [
       open ? this.looking(open, run) : "",
-      seen ? this.looking(seen.about, run, "He had this open as he wrote what comes next, so \"this\" there means it") : "",
+      // Messages that waited for this run arrive as one, so each says which words it goes with.
+      ...seen.map(({ about, words }) => this.looking(about, run, `He had this open as he wrote ${JSON.stringify(short(words))}, so "this" there means it`)),
       issue ? this.hub.work.brief(issue) : "",
       project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
@@ -331,8 +332,10 @@ export class Agents {
     const thread = kind === "thread" ? store.get("thread", id) : undefined;
     const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${short(body.text)}`] : [])).join("\n") : "";
     const given = kind === "mail" && account ? this.hub.work.handed(run).findIndex((one) => one.account === account && one.thread === id) + 1 : 0;
-    const how = kind === "mail" ? `an email conversation. Read it with ${given ? `the gmail tool, as given:${given}. Without that tool, use ` : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
-      : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
+    // These stand outside the quoted block, so they keep nothing that could read as a sentence.
+    const [named, from] = [id, account ?? ""].map((value) => value.replace(/[\s"'`<>]/g, ""));
+    const how = kind === "mail" ? `an email conversation. Read it with ${given ? `the gmail tool, as given:${given}. Without that tool, use ` : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${named}"${from ? ` and account "${from}"` : ""}`
+      : kind === "event" ? `a calendar event, id "${named}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${named}"`;
     return `${lead}: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
   }
 

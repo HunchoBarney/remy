@@ -62,6 +62,8 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
   if (chat === undefined && latest) setChat(typed(client, "dock:" + key) ? null : latest)
   const thread = chat ?? undefined
   const shown = work.threads.find((t) => t.id === thread)
+  // One handed to a bot is no longer his to go on with here.
+  if (shown && shown.agent !== "remy") setChat(undefined)
   const Icon = about ? icons[about.kind] : areaInfo(place.area).icon
   useBeside(thread, about, setChat)
   const box = thread ? "thread:" + thread : "dock:" + key

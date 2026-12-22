@@ -219,7 +219,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, on_screen, the
   work.say(thread, text, "me", taker);
   const command = taker && work.steer(taker, taker.runner === BRAIN_RUNNER ? text : ALOUD + text);
   const { id: run } = taker ?? work.startRun(thread, { text });
-  if (on_screen) work.saw(run, on_screen, command);
+  if (on_screen) work.saw(run, on_screen, text, command);
   return { thread, run, ...(command ? { command } : {}), from, old };
 }
 
