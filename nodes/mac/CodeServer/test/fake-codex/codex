@@ -3,7 +3,7 @@
 // stdio JSON-RPC, so the real T3 server runs turns without a model or an account.
 // T3 shares one app-server between threads, so each native thread keeps its own cursor.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -18,6 +18,9 @@ if (args[0] !== "app-server" || args.includes("--help")) {
   process.exit(0);
 }
 
+// A busy computer starts Codex slowly.
+if (process.env.FAKE_CODEX_START_MS) await new Promise((done) => setTimeout(done, Number(process.env.FAKE_CODEX_START_MS)));
+
 const RECORDED_CWD = "/home/replay-user/t3code/packages/effect-codex-app-server";
 const fixtures = process.env.FAKE_CODEX_FIXTURES ?? "";
 const scenarios = (process.env.FAKE_CODEX_SCENARIOS ?? "").split(",").filter(Boolean);
@@ -25,6 +28,8 @@ const log = process.env.FAKE_CODEX_LOG;
 const trace = (direction, frame) => {
   if (log) appendFileSync(log, `${JSON.stringify({ pid: process.pid, direction, frame })}\n`);
 };
+
+if (log) trace("start", { args, git: spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim() });
 
 const load = (name) => {
   const entries = readFileSync(join(fixtures, name, "codex_transcript.ndjson"), "utf8")
@@ -135,6 +140,15 @@ const startTurn = (message) => {
   void play(thread, message.id);
 };
 
+// The recording goes on once the message it was given is in. One without a steer takes any message quietly.
+const steerTurn = (message) => {
+  const thread = threads.get(message.params.threadId);
+  if (!thread) return send({ id: message.id, error: { code: -32600, message: "unknown thread" } });
+  if (thread.entries[thread.cursor]?.frame.method !== "turn/steer") return send({ id: message.id, result: { turnId: thread.turnId } });
+  thread.cursor++;
+  void play(thread, message.id);
+};
+
 const interruptTurn = (message) => {
   const thread = threads.get(message.params.threadId);
   if (!thread) return send({ id: message.id, result: {} });
@@ -172,6 +186,8 @@ const handle = (message) => {
       return startThread(message);
     case "turn/start":
       return startTurn(message);
+    case "turn/steer":
+      return steerTurn(message);
     case "turn/interrupt":
       return interruptTurn(message);
     default: {

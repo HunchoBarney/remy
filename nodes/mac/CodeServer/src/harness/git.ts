@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, realpathSync, statSync, utimesSync } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
+import { firstOnPath } from "./tools.ts";
 
 export class GitError extends Error {
   readonly exitCode: number | null;
@@ -67,33 +68,31 @@ export const configEnv = (entries: ReadonlyArray<readonly [string, string]>): No
 };
 
 /**
- * The Git that T3 and Codex find first. Under `folder`, where tasks work, it answers as if there
- * were no repository; anything else goes to the person's Git. Only the sandboxed agent and this
- * helper, with the settings above, use Git on a task's files.
+ * The Git that T3 and Codex find first. It gives its version and otherwise answers that there is
+ * no repository: only the sandboxed agent and this helper, with the settings above, use Git.
  */
-export const engineGit = (folder: string, git: string | undefined): string => {
-  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-  const under = `${quote(`${folder}/`)}*`;
-  return `#!/bin/sh
-under() (
-  while :; do
-    case "$(pwd -P)/" in ${under}) exit 0 ;; esac
-    while [ "$#" -gt 0 ] && [ "$1" != -C ]; do
-      case "$1" in -c | --git-dir | --work-tree | --namespace | --exec-path | --config-env) shift ;; -*) ;; *) exit 1 ;; esac
-      [ "$#" -eq 0 ] || shift
-    done
-    [ "$#" -gt 1 ] || exit 1
-    cd -P -- "$2" 2>/dev/null || exit 0
-    shift 2
-  done
-)
-case "$* $GIT_DIR $GIT_WORK_TREE" in *${under}) named=1 ;; *) named= ;; esac
-if [ "$named" ] || under "$@"; then
-  echo "fatal: not a git repository (or any of the parent directories): .git" >&2
-  exit 128
+const engineGit = (git: string | undefined): string => `#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  ${git === undefined ? "exit 127" : `exec '${git.replaceAll("'", "'\\''")}' --version`}
 fi
-${git === undefined ? "exit 127" : `exec ${quote(git)} "$@"`}
+echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+exit 128
 `;
+
+/**
+ * The `PATH`s T3 and Codex run with: their own finds the Git above first, written into `bin`, and
+ * the agent's sandboxed commands get `path` as it is. Throws when they would find another Git.
+ */
+export const engineEnvironment = (bin: string, path: string, git: string | undefined): NodeJS.ProcessEnv => {
+  const [file, fresh] = [join(bin, "git"), join(bin, "git.new")];
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  rmSync(fresh, { recursive: true, force: true });
+  writeFileSync(fresh, engineGit(git), { flag: "wx" });
+  chmodSync(fresh, 0o700);
+  renameSync(fresh, file);
+  const engines = `${bin}${delimiter}${path}`;
+  if (firstOnPath("git", engines) !== file) throw new Error("T3 and Codex would find another Git first.");
+  return { PATH: engines, REMY_AGENT_PATH: path };
 };
 
 export interface GitEnvironment {
@@ -227,6 +226,47 @@ export const real = (path: string): string => {
 
 export const inside = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+const CLAIM = "remy-task";
+
+/** What Git keeps about a linked worktree, when `path` is one of `commonDir`'s by its own path. */
+const entryOf = ({ path, commonDir }: { path: string; commonDir: string }): string | undefined => {
+  try {
+    if (realpathSync(path) !== path) return undefined;
+    const entry = realpathSync(resolve(path, readFileSync(join(path, ".git"), "utf8").replace(/^gitdir: /, "").trimEnd()));
+    if (dirname(entry) !== join(realpathSync(commonDir), "worktrees")) return undefined;
+    return real(resolve(entry, readFileSync(join(entry, "gitdir"), "utf8").trimEnd())) === join(path, ".git") ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export const isLinked = (place: { path: string; commonDir: string }): boolean => entryOf(place) !== undefined;
+
+/** The task a worktree was made for, from Git's notes about it. */
+export const claimOf = (entry: string): string | undefined => {
+  try {
+    return readFileSync(join(entry, CLAIM), "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
+/** Says in Git's own notes about a new worktree which task it was made for. They go with it when it is moved or removed. */
+export const claimWorktree = (task: { path: string; commonDir: string; threadId: string }) => {
+  const entry = entryOf(task);
+  if (entry === undefined) throw new Error("the new worktree isn't there");
+  writeFileSync(join(entry, CLAIM), task.threadId);
+};
+
+/**
+ * Whether a task's folder is still the worktree made for it. Something else can be there since, such
+ * as a link to the person's own checkout or another worktree of his, and nothing may run or change in that.
+ */
+export const isWorktree = (task: { path: string; commonDir: string; threadId: string }): boolean => {
+  const entry = entryOf(task);
+  return entry !== undefined && claimOf(entry) === task.threadId;
+};
 
 export const absolute = (from: string, path: string): string => (isAbsolute(path) ? path : resolve(from, path));
 

@@ -23,12 +23,18 @@ function words(tool: string, name?: string): { app: string; say: Words } {
   return { app: name || apps[slug] || slug[0].toUpperCase() + slug.slice(1), say: drafts ? draft : say }
 }
 
+/** Remy's own tools that arrive as their id, such as "add_task: done". */
+const own: Record<string, string> = { add_task: "Added a to-do", add_event: "Added to your calendar" }
+
 const TOOL = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
 
 /** What Remy did, for the chip under an answer. Only a plain "done" reads as done: a step that stopped or got part of the way keeps the words that say so. */
 export function actionWords(summary: string): { app?: string; text: string } {
   const tool = TOOL.exec(summary)
-  if (!tool) return { text: summary.replace(/: done$/, "") }
+  if (!tool) {
+    const text = summary.replace(/: done$/, "")
+    return { text: own[text] ?? text.replace(/^[a-z]+(?:_[a-z]+)+(?=:|$)/, (id) => id[0].toUpperCase() + id.slice(1).replaceAll("_", " ")) }
+  }
   const before = summary.slice(0, tool.index).trim()
   const after = summary.slice(tool.index + tool[0].length)
   const { app, say } = words(tool[0], before.replace(/: asked to$/, "") || undefined)
@@ -48,4 +54,20 @@ export function stepWords(step: string): string {
   if (!tool || !Object.hasOwn(apps, tool[1])) return TOOL.test(step) ? step.replace(TOOL, (id) => { const { app, say } = words(id); return `${say.doing} ${app}` }) : step
   const { app, say } = words(tool[1] + tool[2])
   return `${say.doing} ${app}`
+}
+
+const SIGNED_OUT = /not connected|no (?:active )?connected account|\b401\b|unauthori[sz]ed|invalid_grant|(?:token|connection) (?:has |is )?(?:expired|inactive|been revoked)/i
+const UNREACHED = /(?:n[’']t|not|no longer) (?:yet )?connected|\b(?:re)?connect (?:it|your|the)\b|signed (?:Remy |me )?out|sign in there/i
+
+/** The app an answer needed and couldn't reach: the one whose tool said so, or the one its words name. */
+export function missingApp({ text, actions = [] }: { text: string; actions?: { summary: string }[] }): { slug: string; name: string } | undefined {
+  for (const { summary } of actions) {
+    const [tool] = TOOL.exec(summary) ?? []
+    if (!tool || !SIGNED_OUT.test(summary.split(": failed")[1] ?? "")) continue
+    const slug = tool.split("_")[0].toLowerCase()
+    return { slug, name: apps[slug] ?? words(tool, summary.slice(0, summary.indexOf(tool)).trim()).app }
+  }
+  if (!UNREACHED.test(text)) return undefined
+  const found = Object.entries(apps).filter(([, name]) => new RegExp(`\\b${name}\\b`).test(text))
+  return found.length === 1 ? { slug: found[0][0], name: found[0][1] } : undefined
 }

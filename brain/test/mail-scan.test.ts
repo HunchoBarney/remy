@@ -89,6 +89,28 @@ test("the 14-day mail read follows cursors after empty pages and reports a repea
   assert.deepEqual(calls.filter(([, token]) => token).map(([, token]) => token), ["second"]);
 });
 
+test("a scan that stops at its limit knows about every email since the last one it got to, and one that failed doesn't claim to", async () => {
+  const mailbox = (count: number, fail: (page: number, query: string) => boolean = () => false) => async (_tool: string, args: Record<string, unknown>) => {
+    const query = String(args.query);
+    const from = Number(args.page_token ?? 0);
+    if (fail(from / 50, query)) throw new Error("Gmail is down");
+    if (!query.startsWith(`after:${(NOW - 14 * DAY) / 1000} `)) return { resultSizeEstimate: 0 };
+    const rows = Array.from({ length: Math.min(50, count - from) }, (_, n) => message("m" + (from + n), "Note", (from + n) * 14 / count, "lee@example.test"));
+    return { messages: rows, ...(count > from + 50 ? { nextPageToken: String(from + 50) } : {}) };
+  };
+  const whole = await scanHomeMail(mailbox(120), NOW);
+  assert.deepEqual([whole.partial, whole.since], [false, whole.cutoff]);
+  const huge = await scanHomeMail(mailbox(4_000), NOW);
+  assert.deepEqual([huge.partial, huge.read], [true, 2_000]);
+  assert.equal(huge.since, NOW - 1_950 * 14 * DAY / 4_000);
+  const failed = await scanHomeMail(mailbox(4_000, (page) => page === 2), NOW);
+  assert.deepEqual([failed.partial, failed.since], [true, undefined]);
+  const older = await scanHomeMail(mailbox(120, (_, query) => query.includes("subject:invitation")), NOW);
+  assert.deepEqual([older.partial, older.since], [true, undefined]);
+  assert.equal((await scanHomeMail(mailbox(4_000), NOW, { recentOnly: true })).since, undefined);
+  assert.equal((await scanHomeMail(mailbox(4_000, (page) => page === 0), NOW)).since, undefined);
+});
+
 test("a busy mailbox's first scan reads the whole window in stretches at once, misses nothing and reports as it goes", async () => {
   const all = Array.from({ length: 430 }, (_, n) => message("m" + n, "Note " + n, n * 14 / 430, "lee@example.test"));
   const at = (row: { messageTimestamp: string }) => Date.parse(row.messageTimestamp) / 1000;

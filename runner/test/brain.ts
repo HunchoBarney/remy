@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
+import type { Grant } from "../src/gateway.ts";
 import type { Commands, Method, RunEvent, Up } from "../src/protocol.ts";
 
 type Hello = Extract<Up, { type: "hello" }>;
@@ -13,6 +15,13 @@ export class Brain extends EventEmitter {
   /** Every event frame that arrived, repeats included. */
   frames = 0;
   tokens = new Set(["ticket"]);
+  /** A code that adds a computer, and what each one's gateway shows to ask about Git. */
+  code = "AAAA-BBBB-CCCC";
+  readonly joined: { name: string; kind: string; runner: string }[] = [];
+  /** How many more answers to a join break off halfway. */
+  broken = 0;
+  private readonly secrets = new Map<string, string>();
+  grant: (runId: string, refused: boolean) => Promise<Grant | string> = async () => "Remy isn't running that.";
   private readonly waiting = new Map<string, { frame: string; settle: (reply: Extract<Up, { type: "reply" }>) => void }>();
   private server: Server | undefined;
   private sockets = new Set<WebSocket>();
@@ -25,10 +34,10 @@ export class Brain extends EventEmitter {
   }
 
   async listen(port = this.port, host = "127.0.0.1"): Promise<this> {
-    const server = createServer();
+    const server = createServer((request, response) => void this.serve(request, response));
     const wss = new WebSocketServer({ noServer: true });
     server.on("upgrade", (request, socket, head) => {
-      if (!this.tokens.has(String(request.headers.authorization).replace("Bearer ", ""))) return void socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      if (!this.knows(request, "key")) return void socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
       wss.handleUpgrade(request, socket, head, (ws) => this.accept(ws));
     });
     server.listen(port, host);
@@ -36,6 +45,47 @@ export class Brain extends EventEmitter {
     this.port = (server.address() as AddressInfo).port;
     this.server = server;
     return this;
+  }
+
+  /** Whether it shows a sign-in's secret: the runner's `key`, or its gateway's `git`. */
+  private knows(request: IncomingMessage, which: "key" | "git"): boolean {
+    const token = String(request.headers.authorization).replace("Bearer ", "");
+    if (which === "key" && this.tokens.has(token)) return true;
+    const [runner, secret = ""] = token.split(".");
+    return this.secrets.get(`${runner} ${which}`) === createHash("sha256").update(secret).digest("hex");
+  }
+
+  /** A computer he took away in Remy. */
+  remove(runner: string): void {
+    for (const which of ["key", "git"]) this.secrets.delete(`${runner} ${which}`);
+    for (const ws of this.sockets) ws.close(4001, "removed");
+  }
+
+  private async serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let text = "";
+    for await (const chunk of request) text += chunk;
+    const say = (status: number, body: unknown) => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (request.url === "/v1/runner") return say(this.knows(request, "key") ? 426 : 401, {});
+    const asked = JSON.parse(text);
+    if (request.url === "/v1/runner/join") {
+      if (asked.code !== this.code) return say(404, { error: "unknown_code" });
+      const again = this.joined.find(({ runner }) => this.secrets.get(`${runner} key`) === asked.key);
+      const runner = again?.runner ?? `rnr_${String(this.joined.length + 1).padStart(32, "0")}`;
+      if (!again) this.joined.push({ name: asked.name, kind: asked.kind, runner });
+      for (const which of ["key", "git"]) this.secrets.set(`${runner} ${which}`, asked[which]);
+      if (this.broken-- > 0) {
+        response.writeHead(201, { "content-type": "application/json", "content-length": 100 });
+        response.write('{"runner":', () => response.destroy());
+        return;
+      }
+      return say(201, { runner });
+    }
+    if (request.url !== "/v1/runner/git") return say(404, {});
+    if (!this.knows(request, "git")) return say(401, { detail: "Unknown runner." });
+    try {
+      const grant = await this.grant(asked.run, asked.refused === true);
+      return typeof grant === "string" ? say(404, { detail: grant }) : say(200, grant);
+    } catch { return say(503, { detail: "Later." }); }
   }
 
   get url(): string { return `ws://127.0.0.1:${this.port}/v1/runner`; }

@@ -207,6 +207,18 @@ const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(val
 /** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
 let streams = true;
 
+/** jarvis-keys runs a few calls at once for each install, his requests and Remy's own reading together. One past that asks again this often, for this long. */
+const PLACE_EVERY_MS = 400;
+const PLACE_WAIT_MS = 2 * 60_000;
+
+/** Waits, or stops as soon as `signal` does. */
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const stop = () => { clearTimeout(timer); reject(signal.reason); };
+  const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, ms);
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
+});
+
 /** Reads a streamed answer to its end, telling `words` the whole message so far each time it grows, and returns it as if it had come whole. */
 async function whole(reply: Response, words: (text: string) => void): Promise<Response> {
   const reader = reply.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -323,6 +335,12 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
             await reply.body?.cancel();
             continue;
           }
+        }
+        if (options?.retry !== false && reply.status === 429 && Date.now() - started < PLACE_WAIT_MS
+          && (await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null)?.error?.code === "too_many_in_flight") {
+          await reply.body?.cancel();
+          await pause(PLACE_EVERY_MS, request.signal);
+          continue;
         }
         const wait = Number(reply.headers.get("retry-after")) || 2;
         if (options?.retry === false || attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
