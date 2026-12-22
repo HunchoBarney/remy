@@ -44,7 +44,7 @@ const FAILURES = new Set([
   "not_found", "element_not_found", "timeout", "page_timeout", "denied", "permission_denied", "not_allowed", "app_busy", "app_failed", "app_error",
   "app_not_running", "no_window", "cancelled", "invalid_arguments", "unknown_tool", "rate_limited", "tool_failed", "run_failed",
   "open_item_unconfirmed", "outlook_source_unavailable", "remy_views_unavailable", "unconfirmed", "user_stopped",
-  "daily_limit", "monthly_limit", "service_daily_limit", "revoked", "beta_daily_limit", "beta_service_limit", "plan_monthly_limit", "plan_big_job",
+  "daily_limit", "monthly_limit", "owner_monthly_limit", "service_daily_limit", "revoked", "beta_daily_limit", "beta_service_limit", "plan_monthly_limit", "plan_big_job",
   "trial_ended", "billing_plan_required", "billing_plan_ended", "billing_status_unavailable",
 ]);
 const FAMILIES = new Set(["agent", "judge", "simple", "mail", "mail-research"]);
