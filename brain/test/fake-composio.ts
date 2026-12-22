@@ -57,7 +57,6 @@ export function fakeComposio(accounts: FakeAccount[], user = "owner") {
   const calls: { tool: string; account?: string; arguments: any }[] = [];
   const row = (account: FakeAccount) => ({ id: account.id, user_id: user, status: account.status ?? "ACTIVE", toolkit: { slug: account.app },
     ...(account.name ? { state: { val: { displayName: account.name } } } : {}) });
-  const payload = (mail: FakeMail) => ({ headers: [{ name: "From", value: mail.from }, ...mail.headers ?? []] });
   const gmail = (account: FakeAccount, tool: string, args: any) => {
     const shape = (mail: FakeMail, whole = true) => ({ messageId: mail.id, threadId: mail.thread ?? mail.id, sender: mail.from, to: mail.to ?? "me@example.test", subject: mail.subject,
       ...(whole ? { messageText: mail.text } : {}), preview: { subject: mail.subject, body: mail.text.slice(0, 200) }, labelIds: mail.labels, messageTimestamp: new Date(mail.at).toISOString(), attachmentList: [] });
@@ -66,10 +65,10 @@ export function fakeComposio(accounts: FakeAccount[], user = "owner") {
       const found = all.filter((mail) => gmailMatches(String(args.query ?? ""), mail, Date.now()));
       const from = Number(args.page_token ?? 0);
       const next = from + Number(args.max_results ?? 10);
-      return { messages: found.slice(from, next).map((mail) => ({ ...shape(mail, args.verbose !== false), ...(args.include_payload === true ? { payload: payload(mail) } : {}) })), resultSizeEstimate: found.length, ...(next < found.length ? { nextPageToken: String(next) } : {}) };
+      return { messages: found.slice(from, next).map((mail) => shape(mail, args.verbose !== false)), resultSizeEstimate: found.length, ...(next < found.length ? { nextPageToken: String(next) } : {}) };
     }
     const mail = all.find((one) => one.id === args.message_id);
-    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mail) return mail.whole === false && args.format === "full" ? {} : { ...shape(mail), payload: payload(mail) };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mail) return mail.whole === false && args.format === "full" ? {} : { ...shape(mail), payload: { headers: [{ name: "From", value: mail.from }, ...mail.headers ?? []] } };
     if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: all.filter((one) => (one.thread ?? one.id) === args.thread_id).map((mail) => shape(mail)) };
     return {};
   };

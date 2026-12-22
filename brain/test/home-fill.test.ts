@@ -396,21 +396,26 @@ test("a question the first read found behind newer promotions opens before any s
   assert.match(JSON.stringify(sent.find(({ id }: any) => id === "open")), /confirm the start date/);
 });
 
-test("people behind a full page of newer automated mail are found with one more search and no call per email, and a mailing list among them isn't", async (t) => {
-  const read = async (updates: number) => {
-    const { inside, calls } = await window(t, [{ app: "gmail", id: "ca_mail", mail: [
-      ...Array.from({ length: updates }, (_, n) => mail("update" + n, `City ${n} <noreply@city${n}.test>`, `Notice ${n}`, "Your account was updated.", (n + 1) * 60_000, ["INBOX", "UNREAD", "CATEGORY_UPDATES"])),
-      ...Array.from({ length: 20 }, (_, n) => ({ ...mail("person" + n, `Priya ${n} <priya${n}@studio.test>`, `Question ${n}`, "Can you confirm the date?", (40 + n) * HOUR),
-        ...(n === 3 ? { headers: [{ name: "List-Unsubscribe", value: "<mailto:leave@studio.test>" }] } : {}) }))] }]);
+test("people behind a full page of newer automated mail are found with one light search and at most 20 header reads, once, and a mailing list among them isn't", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { inside, calls } = await window(t, [{ app: "gmail", id: "ca_mail", mail: [
+    ...Array.from({ length: 30 }, (_, n) => mail("update" + n, `City ${n} <noreply@city${n}.test>`, `Notice ${n}`, "Your account was updated.", (n + 1) * 60_000, ["INBOX", "UNREAD", "CATEGORY_UPDATES"])),
+    ...Array.from({ length: 25 }, (_, n) => ({ ...mail("person" + n, `Priya ${n} <priya${n}@studio.test>`, `Question ${n}`, "Can you confirm the date?", (40 + n) * HOUR),
+      ...(n === 3 ? { headers: [{ name: "List-Unsubscribe", value: "<mailto:leave@studio.test>" }] } : {}) }))] }]);
+  const look = async () => {
+    const before = calls.length;
     const { run, gmail } = await inside.cloudReads("owner", false);
     const { items } = await inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail);
-    t.mock.restoreAll();
-    return { titles: items.map(({ title }: any) => title), searches: calls.filter(({ arguments: args }) => /category:primary$/.test((args as any).query)).length, single: calls.filter(({ tool }) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length };
+    const made = calls.slice(before);
+    return { titles: items.map(({ title }: any) => title), searches: made.map(({ arguments: args }) => args as any).filter(({ query }) => /category:primary$/.test(query)),
+      headers: made.filter(({ tool }) => tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID").length };
   };
-  const behindPage = await read(30);
-  assert.deepEqual([behindPage.searches, behindPage.single, behindPage.titles.length, behindPage.titles.includes("Question 3")], [1, 0, 19, false]);
-  const onPage = await read(10);
-  assert.deepEqual([onPage.searches, onPage.single, onPage.titles.length], [0, 20, 19]);
+  const first = await look();
+  assert.deepEqual(first.searches.map(({ include_payload, verbose }) => [include_payload, verbose]), [[false, false]]);
+  assert.deepEqual([first.headers, first.titles.length, first.titles.includes("Question 0"), first.titles.includes("Question 3")], [20, 19, true, false]);
+  t.mock.timers.tick(2 * HOUR);
+  const again = await look();
+  assert.deepEqual([again.searches.length, again.headers, again.titles.length], [1, 0, 19]);
 });
 
 test("a question only the scan found still shows after he teaches that its sender doesn't need him, and what she only told him goes", async (t) => {

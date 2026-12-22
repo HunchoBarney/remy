@@ -485,14 +485,11 @@ export const SOURCES: Record<string, {
       if (!Array.isArray(inbox?.messages) && inbox?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
       const recent = list(sent?.messages);
       const people = inbox?.nextPageToken || inbox?.next_page_token
-        ? await run("GMAIL_FETCH_EMAILS", { query: `${GMAIL_UNREAD} category:primary`, max_results: GMAIL_REPLY_MAX, include_payload: true, verbose: true }).catch((error) => {
+        ? await run("GMAIL_FETCH_EMAILS", { query: `${GMAIL_UNREAD} category:primary`, max_results: 30, include_payload: false, verbose: false }).catch((error) => {
           console.error(JSON.stringify({ event: "feed_people_failed", app: "gmail", ...feedFailure(error) }));
           return undefined;
         }) as { messages?: unknown } | null | undefined : null;
-      const first = new Set(list(inbox?.messages).map(({ messageId }) => String(messageId)));
-      const further = list(people?.messages).filter(({ messageId, payload }) => !first.has(String(messageId)) && Array.isArray(payload?.headers) && gmailHeaders(payload.headers).has("from"))
-        .map(({ messageText: _whole, ...message }) => message);
-      const unread = [...list(inbox?.messages), ...further];
+      const unread = [...new Map([...list(inbox?.messages), ...list(people?.messages)].map((message) => [String(message.messageId), message])).values()];
       const { verified, incomplete: unsure } = await gmailReplies(run, now, cache, { messages: unread }, recent);
       const incomplete = unsure || people === undefined;
       const replied = new Set(verified.map((item) => item.ref?.thread));
