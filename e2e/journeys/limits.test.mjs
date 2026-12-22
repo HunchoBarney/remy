@@ -27,6 +27,9 @@ test(`${TASKS} tasks and a question in Chat, on the limits jarvis-keys sets: Cha
   }
   rig.model.thinks = 2_000
   rig.model.override = (body) => JSON.stringify(body.input).includes("Job number") ? "Finished" : undefined
+  // The limits count by the minute, and in its last 15 seconds the tasks may use all that is left of it.
+  const second = (Date.now() / 1_000) % 60
+  if (second > 25) await wait((60 - second) * 1_000 + 500)
   const started = Date.now()
   const made = await Promise.all(Array.from({ length: TASKS }, async (_, i) => {
     const { made } = await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: `Job ${i}`, text: `Job number ${i}` } })
