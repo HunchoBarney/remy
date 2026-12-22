@@ -24,6 +24,8 @@ const link = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("url"), url, title: line(300).optional() }),
 ]);
 const about = z.strictObject({ kind: z.enum(["mail", "event", "thread", "issue", "agent"]), id: line(800), label: z.string().trim().max(500), account: line(200).optional() });
+/** Where a window says his spoken words go. */
+const talk = z.union([id, about]).nullable().optional();
 const issue = z.strictObject({
   title: line(300),
   body: z.string().max(64_000).optional(),
@@ -131,7 +133,7 @@ const query = z.discriminatedUnion("op", [
 export const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("core.get"), id, query }),
   z.object({ type: z.literal("core.change"), id, key: z.string().min(8).max(80), command: command as unknown as z.ZodType<CoreCommand> }),
-  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8) }),
+  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8), talk }),
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
