@@ -5959,6 +5959,58 @@ test("KAR-556: app-only reconnect keeps typed receipts and Stop without re-enabl
   assert.ok(!ws.last("call") && !next.last("call"));
 });
 
+for (const receipts of [true, false]) for (const how of ["a second draft", "a draft he edits before the tap"]) {
+  test(`app-only.tools.v1: ${how} takes a tap on its own card, ${receipts ? "with receipts" : "without receipts"}, and each card runs once`, async (t) => {
+    const { connect, frame, drain, hooks, models } = fixture(t, receipts);
+    const second = how === "a second draft";
+    const ws = await connect("mac-1", { hello: { device: "mac", appOnly: true, screen: false, runs: true, tools: [{ name: "mail_send" }],
+      capabilities: ["app-only.tools.v1", "consent.tiers.v1", ...(receipts ? [CAP, PIPELINE] : [])] } });
+    const send = (draft: number) => modelReply([{ type: "function_call", id: `send-${draft}`, call_id: `send-${draft}`, name: "mail", status: "completed",
+      arguments: JSON.stringify({ action: "send", draft_id: draft }) }], models());
+    hooks.model = async () => models() === 1 ? send(1) : second && models() === 2 ? send(2)
+      : modelReply([{ type: "message", id: "msg", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Sent.", annotations: [] }] }], models());
+    /** The Mac: a question for each draft as it reads now, spent by its own token. */
+    const sent: string[] = [];
+    let body = "Noon?", asked = 0, open: { token: string; draft: string } | undefined;
+    const deliver = ws.send.bind(ws);
+    t.mock.method(ws, "send", (raw: string) => {
+      deliver(raw);
+      const call = JSON.parse(raw);
+      if (call.type !== "call") return;
+      const draft = `Draft ${call.args.draft_id}: ${body}`;
+      const released = open !== undefined && call.args.approval === open.token && draft === open.draft;
+      if (released) {
+        sent.push(draft);
+        open = undefined;
+      } else open = { token: `question-${++asked}`, draft };
+      queueMicrotask(() => void frame(ws, "result", { id: call.id, ...(released ? { ok: true, text: "Sent it.", effect: "confirmed" }
+        : { ok: false, consent: `Send ${draft}`, consent_token: open!.token, consent_tier: "tap" }) }));
+    });
+    const tap = async (card: string, request: string) => {
+      await frame(ws, "confirm.answer", { id: card, yes: true, source: "tap", request });
+      await drain();
+    };
+    const id = crypto.randomUUID();
+    await frame(ws, "request", { id, text: second ? "Send both drafts" : "Send that draft", via: "typed", ...(receipts ? { reserve: true } : {}) });
+    await drain();
+    const first = ws.last("confirm")!;
+    if (!second) body = "One o'clock?";
+    await tap(first.id as string, "tap-1");
+    const next = ws.last("confirm")!;
+    assert.notEqual(next.id, first.id);
+    assert.deepEqual([first.question, next.question], ["question-1", "question-2"]);
+    assert.deepEqual(sent, second ? ["Draft 1: Noon?"] : []);
+    await tap(first.id as string, "tap-1-again");
+    assert.equal(sent.length, second ? 1 : 0, "the first card is used up");
+    await tap(next.id as string, "tap-2");
+    const all = second ? ["Draft 1: Noon?", "Draft 2: Noon?"] : ["Draft 1: One o'clock?"];
+    assert.deepEqual(sent, all);
+    await tap(next.id as string, "tap-2-again");
+    assert.deepEqual(sent, all);
+    assert.equal(asked, 2);
+  });
+}
+
 function droppedMac(t: TestContext, receipts = true) {
   const f = fixture(t, receipts);
   const held = Promise.withResolvers<string>();
