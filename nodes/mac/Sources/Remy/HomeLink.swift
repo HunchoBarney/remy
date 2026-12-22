@@ -19,14 +19,17 @@ final class HomeLink {
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
-        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
+        "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "runners.invite", "runners.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.change", "mail.send", "mail.unsend",
+        "mail.outbox", "mail.outbox.item", "mail.outbox.clear", "mail.draft.save", "mail.draft.discard", "mail.upload", "mail.help",
         "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
         "phone.call.reply", "phone.request.answer",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "feed.find", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get",
+                                              "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.outbox", "mail.file"]
 
     let window: HomeWindow
     /// `card`: the waiting card he was looking at as he typed.
@@ -123,6 +126,8 @@ final class HomeLink {
     private var signedIn: SettingsSnapshot.SignedIn?
     /// The Mac's calendars and Reminders, and the range Home last showed.
     private let eventKit: HomeEventKit
+    /// Files on their way into a mail he's writing.
+    private let mailFiles = HomeMailFiles()
     /// The drive to the next event's place, for Home's Leave by.
     var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
@@ -143,6 +148,7 @@ final class HomeLink {
         self.forward = forward ?? brain.forward
         self.defaults = defaults
         self.eventKit = eventKit ?? HomeEventKit(defaults: defaults)
+        mailFiles.say = { [weak self] message in self?.window.send(message) }
         window.onMessage = { [weak self] message in self?.receive(message) }
         window.savedHomeKey = { [weak self] in self?.savedHomeKey() }
         window.notes.identity = { [weak self] in self?.notesIdentity() }
@@ -467,7 +473,7 @@ final class HomeLink {
     }
 
     func fromBrain(_ message: JSONValue) {
-        guard var object = message.foundation as? [String: Any] else { return }
+        guard var object = message.foundation as? [String: Any], !mailFiles.answered(object) else { return }
         brainSpeaks = true
         made = []
         switch object["type"] as? String {
@@ -568,6 +574,13 @@ final class HomeLink {
             window.send(["type": "history.deleted", "id": id, "turns": turns.compactMap { $0["id"] as? String }])
             return
         }
+        if type == "mail.attach" {
+            guard let request = mailFiles.take(message) else { return window.send(["type": "error", "id": id, "error": "That file can't be attached"]) }
+            return forward(request) { [weak self] in
+                self?.mailFiles.drop(id)
+                self?.window.send(["type": "error", "id": id, "error": "Remy can't reach its home right now."])
+            }
+        }
         if Self.toBrain.contains(type) || (brainSpeaks && type == "confirm.answer") {
             if paused, BrainLink.startsCoreWork(message) || (type == "bots.change" && (message["command"] as? [String: Any])?["op"] as? String != "stop") {
                 return window.send(["type": "error", "id": id, "error": "Remy is paused."])
@@ -606,6 +619,13 @@ final class HomeLink {
         switch type {
         case "apps.disconnect":
             window.send(["type": "error", "id": id, "error": "Choose one account in Settings to remove."])
+        case "mail.attach.stop":
+            mailFiles.drop(id)
+        case "mail.save":
+            guard let bytes = HomeMailFiles.bytes(message["data"]) else { return window.send(["type": "error", "id": id, "error": "Couldn't save that file."]) }
+            window.save(bytes, name: message["name"] as? String ?? "File") { [weak self] saved in
+                if saved { self?.ok(id) } else { self?.window.send(["type": "error", "id": id, "error": "Couldn't save that file."]) }
+            }
         case "contacts.mac":
             guard !id.isEmpty, let page = window.webView, held?() != true else {
                 window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
@@ -627,6 +647,21 @@ final class HomeLink {
                     window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
                 }
             }
+        case "contacts.photo", "contacts.messages":
+            guard !id.isEmpty, let page = window.webView, held?() != true else { return }
+            let session = homeSession
+            let contact = message["contact"] as? String, handle = message["handle"] as? String
+            Task { [weak page] in
+                let answer: [String: Any] = type == "contacts.photo" ? await HomeContacts.photo(contact ?? "").map { ["photo": $0] } ?? [:]
+                    : ["messages": await HomeContacts.messages(contact: contact, handle: handle)]
+                guard let page, page === window.webView, session == homeSession, held?() != true else { return }
+                window.send(answer.merging(["type": type, "id": id]) { $1 })
+            }
+        case "contacts.open":
+            guard let link = ContactLink.url(message["how"] as? String ?? "", to: message["to"] as? String), NSWorkspace.shared.open(link) else {
+                return window.send(["type": "error", "id": id, "error": "Couldn't open that on this Mac."])
+            }
+            ok(id)
         case "hello":
             showingContacts = false
             hello()
@@ -849,6 +884,7 @@ final class HomeLink {
     /// Signed out: nothing from the home it left (its chats, runs and their screenshots, its place) shows again.
     private func forgetHome() {
         showingContacts = false
+        mailFiles.clear()
         forgetSavedHome()
         homeSession += 1
         homeEpoch = UUID().uuidString
@@ -934,6 +970,7 @@ final class HomeLink {
             "wake": listens,
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
+            "contacts": HomeContacts.allowed,
         ]
         if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }

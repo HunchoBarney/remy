@@ -1,17 +1,62 @@
-import type { ConnectedApp, ContactWork, MacContact, NodeIn, NodeOut } from "./types"
+import type { MailRow } from "@/lib/mail"
+import { clock } from "@/lib/clock"
+import { directory, mailWork, meetingWork, type Contact } from "@/lib/contacts"
+import type { ContactSources } from "./contact-sources"
+import { homeKey } from "./snapshot"
+import type { CalEvent, CalendarSource, ChatMessage, ConnectedApp, ContactWork, Inbound, MacContact, NodeIn, NodeOut } from "./types"
 
-interface Directory {
+/** What one source has said so far: rows show while it is asked again, and a failure keeps them. */
+export interface Read<T> { rows: T[]; state: "loading" | "ready" | "failed"; at: number }
+
+export interface Directory {
   work?: ContactWork[] | null
   mac: MacContact[]
   status: "off" | "reading" | "ready" | "denied" | "unavailable"
   pinned: string[]
   focus?: { id: string; revision: number }
+  meetings?: Read<CalEvent>
+  calendars: CalendarSource[]
+  sent?: Read<MailRow>
+  /** Each opened person's mail, by the search that found it. */
+  mail: Record<string, Read<MailRow>>
+  /** Each opened person's texts, by card id or handle. */
+  chats: Record<string, ChatMessage[]>
+  /** Each opened card's photo, "" when it has none. */
+  photos: Record<string, string>
 }
 
-const empty: Directory = { mac: [], status: "off", pinned: [] }
+/** Where he was in Contacts, kept while Home is open so coming back lands on the same person and the same scroll. */
+interface Place { scope?: "all" | "recent" | "pinned" | `org:${string}` | `app:${string}`; query: string; id?: string; /** Unset when the list should find its person instead. */ list?: number; pages: Map<string, number>; focused?: number }
+const start = (): Place => ({ query: "", list: 0, pages: new Map() })
+
+export interface Everyone { all: Contact[]; events: CalEvent[] }
+
+const empty: Directory = { mac: [], status: "off", pinned: [], calendars: [], mail: {}, chats: {}, photos: {} }
+
+export const FRESH_MS = 5 * 60_000
+
+/** A pin is saved as a mark of the person's id, so no address is written to disk. */
+export function mark(id: string) {
+  const hash = (seed: number) => {
+    for (const char of id) seed = Math.imul(seed ^ char.codePointAt(0)!, 0x01000193) >>> 0
+    return seed.toString(36)
+  }
+  return hash(0x811c9dc5) + "." + hash(0x9e3779b9)
+}
+
+const pinsKey = () => { const key = homeKey(); return key && `remy.contacts.pins.${key}` }
+function savedPins(): string[] {
+  try {
+    const pins = JSON.parse(localStorage.getItem(pinsKey() ?? "") ?? "[]")
+    return Array.isArray(pins) ? pins.filter(pin => typeof pin === "string") : []
+  } catch { return [] }
+}
+
+type Send = (message: Extract<NodeOut, { type: "contacts.mac" | "contacts.photo" | "contacts.messages" }> | { type: "calendar.get"; id: string; from: number; to: number }) => void
 
 export class ContactDirectory {
-  private state = empty
+  private state: Directory = { ...empty, pinned: savedPins() }
+  place = start()
   private listeners = new Set<() => void>()
   private request?: string
   private changedApps = new Set<string>()
@@ -21,9 +66,13 @@ export class ContactDirectory {
   private active?: Set<string>
   private sequence = 0
   private timer?: ReturnType<typeof setTimeout>
-  private send: (message: Extract<NodeOut, { type: "contacts.mac" }>) => void
+  private readAt = 0
+  /** What the open Contacts area asks for, made by that area so Home starts without it. */
+  sources?: ContactSources
+  private known?: { from: unknown[]; people: Everyone }
+  readonly send: Send
 
-  constructor(send: ContactDirectory["send"]) {
+  constructor(send: Send) {
     this.send = send
   }
 
@@ -34,7 +83,7 @@ export class ContactDirectory {
 
   snapshot = () => this.state
 
-  private set(change: Partial<Directory>) {
+  set(change: Partial<Directory>) {
     this.state = { ...this.state, ...change }
     this.listeners.forEach(listener => listener())
   }
@@ -90,17 +139,68 @@ export class ContactDirectory {
     this.set({ focus: { id, revision: (this.state.focus?.revision ?? 0) + 1 } })
   }
 
-  pin(id: string) {
-    const pinned = this.state.pinned
-    this.set({ pinned: pinned.includes(id) ? pinned.filter(key => key !== id) : [...pinned, id] })
+  pin(person: Pick<Contact, "ids">) {
+    const marks = person.ids.map(mark)
+    const others = this.state.pinned.filter(pin => !marks.includes(pin))
+    const pinned = others.length < this.state.pinned.length ? others : [...others, ...marks]
+    this.set({ pinned })
+    const key = pinsKey()
+    try { if (key) localStorage.setItem(key, JSON.stringify(pinned)) } catch { /* private mode */ }
   }
 
-  readMac() {
+  /** Everyone from every source, worked out once for as long as those sources stay as they are. */
+  people(apps: ConnectedApp[]): Everyone {
+    const { mac, work, meetings, calendars, sent } = this.state
+    const live = apps.filter(app => app.status === "connected")
+    const keys = live.map(app => [app.slug, app.name, ...app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? ["any"]].join(" "))
+    const today = new Date(clock()).setHours(0, 0, 0, 0)
+    const from = [mac, work, meetings?.rows, calendars, sent?.rows, keys.join("\n"), today]
+    if (this.known?.from.every((part, i) => part === from[i])) return this.known.people
+    const events = this.liveEvents(live)
+    const all = directory(mac, [...work ?? [], ...mailWork(this.liveMail(sent?.rows ?? [], live)), ...meetingWork(events, calendars)], apps, clock())
+    const people = { all, events }
+    this.known = { from, people }
+    return people
+  }
+
+  /** Rows from mailboxes that are still connected. */
+  liveMail(rows: MailRow[], apps: ConnectedApp[]) {
+    const gmail = apps.find(app => app.slug === "gmail" && app.status === "connected")
+    if (!gmail) return []
+    const accounts = gmail.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key)
+    return accounts ? rows.filter(row => accounts.includes(row.account)) : rows
+  }
+
+  private liveEvents(apps: ConnectedApp[]) {
+    const calendars = new Map(this.state.calendars.map(calendar => [calendar.id, calendar]))
+    return (this.state.meetings?.rows ?? []).filter(event => {
+      const calendar = calendars.get(event.calendar)
+      const app = apps.find(app => app.slug === calendar?.source)
+      return app && (!calendar?.connection_key || !app.accounts || app.accounts.some(a => a.key === calendar.connection_key && a.status === "connected" && !a.removal))
+    })
+  }
+
+  /** A meeting this directory has read, for the event card. */
+  meeting(id: string) {
+    return this.state.meetings?.rows.find(event => event.id === id)
+  }
+
+  /** Reads Mac Contacts without asking for anything, when macOS already allows it. */
+  openMac(allowed?: boolean) {
+    const { status } = this.state
+    if (allowed && (status === "off" || status === "denied" || (status === "ready" && Date.now() - this.readAt > FRESH_MS))) this.readMac(false)
+  }
+
+  answer(message: Inbound) {
+    this.sources?.answer(message)
+  }
+
+  readMac(ask = this.state.status !== "ready") {
     if (this.request) return
     const id = `contacts-${Date.now()}-${++this.sequence}`
     this.request = id
-    const requestAccess = this.state.status !== "ready"
-    this.set({ status: "reading" })
+    const requestAccess = ask
+    if (ask || this.state.status !== "denied") this.set({ status: "reading" })
     this.timer = setTimeout(() => this.receive({ type: "contacts.mac", status: "unavailable", id }), 60_000)
     this.send({ type: "contacts.mac", id, requestAccess })
   }
@@ -110,10 +210,13 @@ export class ContactDirectory {
     this.request = undefined
     clearTimeout(this.timer)
     const status = message.type === "contacts.revoked" ? "denied" : message.status
-    this.set({ status, mac: "entries" in message && status === "ready" ? message.entries : [] })
+    this.readAt = Date.now()
+    this.set({ status, mac: "entries" in message && status === "ready" ? message.entries : [], ...(status !== "ready" && { photos: {}, chats: {} }) })
+    if (status !== "ready") this.sources?.drop("photo", "chat")
   }
 
-  clear() {
+  /** forget: this home was signed out, so its pins go with it. */
+  clear(forget = false) {
     this.changedApps.clear()
     this.refreshing.clear()
     this.retiredMail.clear()
@@ -121,7 +224,12 @@ export class ContactDirectory {
     this.active = undefined
     this.request = undefined
     clearTimeout(this.timer)
-    this.state = empty
+    this.sources?.forget()
+    this.known = undefined
+    this.place = start()
+    const key = forget && pinsKey()
+    try { if (key) localStorage.removeItem(key) } catch { /* private mode */ }
+    this.state = { ...empty, pinned: savedPins() }
     this.listeners.forEach(listener => listener())
   }
 }
