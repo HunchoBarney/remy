@@ -117,9 +117,7 @@ export class Codex implements Engine {
 
   constructor(options: CodexOptions) {
     this.options = options;
-    mkdirSync(options.home, { recursive: true });
-    chmodSync(options.home, 0o700);
-    if (options.self) chownSync(options.home, options.self.uid, options.self.gid);
+    ownHome(options.home, options.self);
     mkdirSync(options.scratch, { recursive: true, mode: 0o711 });
   }
 
@@ -302,6 +300,14 @@ export class Codex implements Engine {
       rmSync(file, { force: true });
     }
   }
+}
+
+/** Codex's folder, closed to everyone else. In a container, root may change its mode only while the folder is root's. */
+export function ownHome(home: string, self?: Identity): void {
+  mkdirSync(home, { recursive: true });
+  if (self) chownSync(home, process.getuid!(), process.getgid!());
+  chmodSync(home, 0o700);
+  if (self) chownSync(home, self.uid, self.gid);
 }
 
 /** True for a broken connection or a server that is down, not for a refusal. */
