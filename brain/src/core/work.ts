@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -91,6 +91,8 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   /** What he chose on the device where he started it. */
   access?: Run["access"];
   scheduled?: true;
+  /** The message in the thread that asks for it. */
+  said?: number;
   /** He already asked for this, so it waits while its agent is paused instead of being refused: the commands that never reached the run he said it to. */
   owed?: string[] }
 
@@ -193,10 +195,11 @@ export class Work {
     store.remove("thread", name);
   }
 
-  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, typed = false, instruction?: string): void {
+  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, typed = false, instruction?: string): number {
     const { store } = this;
-    store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(typed ? { typed } : {}), ...(instruction ? { instruction } : {}), text }, run?.id);
+    const { seq } = store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(typed ? { typed } : {}), ...(instruction ? { instruction } : {}), text }, run?.id);
     store.set("thread", store.need("thread", name), { preview: firstLine(text, 160), last_at: store.now });
+    return seq;
   }
 
   /**
@@ -226,7 +229,7 @@ export class Work {
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
-  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, owed }: NewRun = {}): Run {
+  startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, scheduled, said, owed }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
     const who = this.agent(agent ?? thread.agent);
@@ -248,7 +251,11 @@ export class Work {
     store.setBody(run, text);
     // What an agent hands to itself is part of the run he said yes to.
     if (above?.agent === who.id) store.setBody(yesTo(run), store.body(yesTo(above.id)));
-    for (const command of owed ?? []) store.keep(`took:${command}`, "run", run);
+    if (said) store.takes(name, said, run);
+    for (const command of owed ?? []) {
+      store.keep(`took:${command}`, "run", run);
+      store.passOn(name, command, run);
+    }
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
@@ -358,6 +365,7 @@ export class Work {
     const { store } = this;
     const [text, added] = JSON.parse(next) as [string, [string, string][]];
     const made = this.startRun(run.thread, { agent: run.agent, title: run.title, text, parent: store.get("run", run.parent ?? "")?.id, issue: run.issue, runner: run.runner, scheduled: run.scheduled, owed: added.map(([command]) => command) });
+    store.passOn(run.thread, run.id, made.id);
     // It keeps its place before what he sent after it.
     store.set("run", made, { repo: run.repo, created_at: run.created_at });
     store.setBody(yesTo(made.id), yes);
@@ -371,16 +379,16 @@ export class Work {
     if (yes && (agent.ask_always || yes !== this.reach(agent))) this.store.setBody(yesTo(run.id), NO_LONGER);
   }
 
-  /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
-  steer(run: Run, text: string): string | undefined {
+  /** What he adds to a run that is going, as the message `said` in its thread, and the command that takes it there. One nothing has started takes it with the rest of its text. */
+  steer(run: Run, text: string, said: number): string | undefined {
     if (run.issue) this.expectCoder(run.issue, run.agent);
+    let command: string | undefined;
     if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
-    else if (!run.sent && run.runner) {
-      const command = crypto.randomUUID();
-      this.store.order(run.runner, { command, run: run.id, op: "message", text });
-      return command;
-    } else return this.order(run, { op: "message", text });
+    else if (!run.sent && run.runner) this.store.order(run.runner, { command: (command = crypto.randomUUID()), run: run.id, op: "message", text });
+    else command = this.order(run, { op: "message", text });
+    this.store.takes(run.thread, said, run.id, command);
+    return command;
   }
 
   /** Tells each of these runs of `project` the same thing. One that can't take it now misses it, whatever goes on in its thread later. */
@@ -535,6 +543,49 @@ export class Work {
 
   activeRuns(thread?: string): Run[] {
     return this.store.all("run", { state: ACTIVE, thread });
+  }
+
+  /** Work that didn't start: it still waits, or he turned it down or stopped it first. */
+  private unbegun(run: Run): boolean {
+    return !run.started_at && (run.state === "stopped" || (run.state === "queued" && (!run.sent || Boolean(run.stopping))));
+  }
+
+  /**
+   * Whether `run` may not know of `other`, so it can't do what is another run's to do, or nobody's. In its own thread, and
+   * those of the runs it helps, that is all work that didn't start. Elsewhere it is what its own agent has no yes for.
+   */
+  withheld(run: Run, other: Run): boolean {
+    if (other.id === run.id || !this.unbegun(other)) return false;
+    for (let at: Run | undefined = run; at; at = at.parent ? this.store.get("run", at.parent) : undefined) if (at.thread === other.thread) return true;
+    if (other.agent !== run.agent) return false;
+    return isActive(other) ? this.start(other) !== "yes" : Boolean(this.store.get("agent", other.agent)?.ask_always || this.startRequest(other));
+  }
+
+  /** One page of a log without what was said to work that is `withheld` from `run`. */
+  readable(run: Run, page: readonly CoreEvent[]): CoreEvent[] {
+    const takers = this.store.takers(page);
+    const hidden = new Set([...new Set(takers.values())].filter((name) => {
+      const other = this.store.get("run", name);
+      return other && this.withheld(run, other);
+    }));
+    return page.filter(({ seq }) => !hidden.has(takers.get(seq) ?? ""));
+  }
+
+  /** Whether `run` may read the title of `thread`. One that began with work it may not know of is named after that. */
+  named(run: Run, thread: string): boolean {
+    const { events } = this.store.events(thread, { after: 0, limit: 1 });
+    return this.readable(run, events).length === events.length;
+  }
+
+  /** Whether `run` may read the preview of `thread`, which is the last thing said in it. */
+  previewed(run: Run, thread: string): boolean {
+    for (let before: number | undefined; ;) {
+      const { events, more } = this.store.events(thread, { before });
+      const last = events.filter(({ body }) => body.type === "message").at(-1);
+      if (last) return this.readable(run, [last]).length > 0;
+      if (!more) return true;
+      before = events[0].seq;
+    }
   }
 
   /** The run at work on `issue`, other than `except`. An issue has one at a time. */

@@ -38,6 +38,14 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_folders (runner TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (runner, folder)) WITHOUT ROWID",
 ], [
   "CREATE TABLE core_imported (log TEXT NOT NULL, message TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (log, message)) WITHOUT ROWID",
+], [
+  "ALTER TABLE core_events ADD COLUMN taker TEXT",
+  "ALTER TABLE core_events ADD COLUMN command TEXT",
+  // What he said to a run names it. What started one was saved right before it, in the same change.
+  `UPDATE core_events AS said SET taker = coalesce(iif(json_extract(body, '$.from') = 'me', run, NULL), (
+    SELECT run FROM core_events AS next WHERE next.log = said.log AND next.seq = said.seq + 1 AND next.at = said.at
+      AND json_extract(next.body, '$.type') = 'run' AND json_extract(next.body, '$.state') = 'queued'
+  )) WHERE json_extract(body, '$.type') = 'message'`,
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -250,6 +258,25 @@ export class CoreStore {
       log, after ?? 0, before ?? Number.MAX_SAFE_INTEGER, ...(run ? [run] : []), size + 1).toArray();
     const page = rows.slice(0, size).map((row): CoreEvent => ({ log, seq: Number(row.seq), at: Number(row.at), ...(row.run ? { run: String(row.run) } : {}), body: JSON.parse(String(row.body)) }));
     return { events: forward ? page : page.reverse(), more: rows.length > size };
+  }
+
+  /** The message `seq` is work for `run`, which gets it with `command` if it was already handed over. */
+  takes(log: string, seq: number, run: string, command?: string): void {
+    void this.open;
+    this.sql.exec("UPDATE core_events SET taker = ?, command = ? WHERE log = ? AND seq = ?", run, command ?? null, log, seq);
+  }
+
+  /** `run` does what `from`, a run or a command, was to do. */
+  passOn(log: string, from: string, run: string): void {
+    void this.open;
+    this.sql.exec("UPDATE core_events SET taker = ?, command = NULL WHERE log = ? AND (taker = ? OR command = ?)", run, log, from, from);
+  }
+
+  /** The run each message in one page of a log is work for, by its number. What was only said has none. */
+  takers(page: readonly CoreEvent[]): Map<number, string> {
+    if (!page.length) return new Map();
+    return new Map(this.sql.exec("SELECT seq, taker FROM core_events WHERE log = ? AND seq BETWEEN ? AND ? AND taker IS NOT NULL", page[0].log, page[0].seq, page.at(-1)!.seq)
+      .toArray().map((row) => [Number(row.seq), String(row.taker)]));
   }
 
   dropLog(log: string): void {

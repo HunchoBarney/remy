@@ -151,8 +151,8 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
       const { id: made, title } = work.createThread(command);
       if (command.text !== undefined) {
-        work.say(made, command.text, "me", undefined, undefined, from === "me");
-        work.startRun(made, { text: command.text, ...(command.issue ? { title } : {}) });
+        const said = work.say(made, command.text, "me", undefined, undefined, from === "me");
+        work.startRun(made, { text: command.text, said, ...(command.issue ? { title } : {}) });
       }
       return { made };
     }
@@ -160,9 +160,9 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.delete": work.deleteThread(command.thread); return {};
     case "thread.send": {
       const going = command.queue ? undefined : work.taker(command.thread);
-      work.say(command.thread, command.text, "me", going, undefined, from === "me");
-      if (going) work.steer(going, command.text);
-      else work.startRun(command.thread, { text: command.text });
+      const said = work.say(command.thread, command.text, "me", going, undefined, from === "me");
+      if (going) work.steer(going, command.text, said);
+      else work.startRun(command.thread, { text: command.text, said });
       return { made: command.thread };
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
