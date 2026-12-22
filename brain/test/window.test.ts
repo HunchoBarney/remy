@@ -4390,6 +4390,32 @@ test("JARA-139-12: a retried or thrown model call settles its hold once, and a r
   assert.equal(stats.usage.length, 1);
 });
 
+test("a model call that finds every place taken gets the next free one, however long the others run, and stops waiting when it is stopped", async () => {
+  let taken = 5, calls = 0;
+  const KEYS = { fetch: async () => {
+    calls++;
+    return taken-- > 0 ? Response.json({ error: { code: "too_many_in_flight", message: "Try again in a moment." } }, { status: 429, headers: { "retry-after": "5" } })
+      : Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } });
+  } };
+  const client = (options?: { retry?: boolean }) => keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, undefined, undefined, options);
+  const ask = { model: "gpt-6.2-sol", input: "hi" };
+  const started = Date.now();
+  assert.equal((await client().responses.create(ask)).id, "r1");
+  assert.equal(calls, 6);
+  assert.ok(Date.now() - started < 4_000, "it looks again sooner than the 5 seconds it was told");
+
+  taken = Infinity;
+  const stop = new AbortController();
+  const waiting = client().responses.create(ask, { signal: stop.signal });
+  setTimeout(() => stop.abort(), 600);
+  await assert.rejects(waiting);
+  const before = calls;
+  await assert.rejects(client({ retry: false }).responses.create(ask));
+  assert.equal(calls, before + 1, "a call that may not be repeated isn't");
+  await new Promise((done) => setTimeout(done, 600));
+  assert.equal(calls, before + 1, "nothing asks again after a stop");
+});
+
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => Response.json({})) as typeof fetch;
