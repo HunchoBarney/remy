@@ -166,7 +166,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
 
   /** Refuses work on `issue` that another thread has, that waits for others, or whose email this agent wasn't given. */
   const checkIssue = (issue: Issue): void => {
-    const busy = store.all("run", { issue: issue.id }).find((other) => isActive(other) && other.id !== run?.id);
+    const busy = core.work.worker(issue.id, run?.id);
     if (busy) throw new CoreError("conflict", `${issue.id} is already being worked on in thread ${busy.thread}.`);
     if (!handed(issue.links, [run?.issue])) throw new CoreError("refused", `${issue.id} has an email linked that isn't shared with ${agent.name}. He can start it.`);
     if (issue.blocked_by.some((id) => !["done", "canceled"].includes(store.need("issue", id).state))) throw new CoreError("refused", `${issue.id} waits for ${issue.blocked_by.join(", ")}.`);

@@ -1169,6 +1169,7 @@ export class Directory extends DurableObject<Env> {
     if (this.env.PC_SIGN_IN !== "on" && !pending && !this.pcJoins.pending().some((ticket) => ticket.issuer === install && ticket.authorization)) {
       if (this.accounts.home(install) !== home) return "not_found";
       if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
+      if (adminRemoval && !(await this.leftHome(home, install))) return "unavailable";
       this.accounts.unbind(install);
       this.devices.forget([install]);
       if (adminRemoval) await dropApprovals(this.deps(), [install]);
@@ -1176,10 +1177,21 @@ export class Directory extends DurableObject<Env> {
       return "removed";
     }
     if (!this.accounts.startDeviceRemoval(install, home)) return "not_found";
-    return await this.removeDevice(home, install, !pending) ? "removed" : "unavailable";
+    return await this.removeDevice(home, install, !pending, false, adminRemoval) ? "removed" : "unavailable";
   }
 
-  private removeDevice(home: string, install: string, justStarted = false, recovering = false): Promise<boolean> {
+  /** Has `home` retire an install it didn't remove itself, connected or not; false when it couldn't yet. */
+  private async leftHome(home: string, install: string): Promise<boolean> {
+    try {
+      await this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install);
+      return true;
+    } catch {
+      console.error(JSON.stringify({ event: "device_removal_close_failed", install: install.slice(0, 12) }));
+      return false;
+    }
+  }
+
+  private removeDevice(home: string, install: string, justStarted = false, recovering = false, adminRemoval = false): Promise<boolean> {
     const existing = this.removalFlights.get(install);
     if (existing) return existing;
     const operation = Promise.resolve().then(async () => {
@@ -1195,10 +1207,10 @@ export class Directory extends DurableObject<Env> {
         const state = await this.env.KEYS_ADMIN.revoke({ tokenHash: install }).catch(() => null);
         if (!(state?.ok ? state.revoked : state?.error === "unknown_install")) return false;
       }
+      if ((recovering || adminRemoval) && !(await this.leftHome(home, install))) return false;
       this.accounts.finishDeviceRemoval(install, home);
       this.devices.forget([install]);
       this.ctx.waitUntil(dropApprovals(this.deps(), [install]));
-      if (recovering) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install).catch(() => {}));
       console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
       return true;
     }).finally(() => this.removalFlights.delete(install));
@@ -4316,7 +4328,7 @@ export class Home extends DurableObject<Env> {
         const github = this.gitHub(home);
         const live = () => attached(ws).node === node && attached(ws).home === home && this.gitHubMac(ws);
         if (!github || !node || !live() || (message.type !== "github.status" && !(await this.admitted(ws, true))) || !live()) throw new Refusal("Reconnect this Mac to use GitHub.");
-        if (message.type === "github.disconnect") {
+        if (message.type === "github.disconnect" && message.removed !== true) {
           await this.apps(home, false).then((apps) => apps?.disconnect("github", connectorRemoval("home.mac.github.disconnect")))
             .catch((error) => console.error(JSON.stringify({ event: "github_old_connection_kept", error: error instanceof ComposioError ? error.summary : "error" })));
         }
