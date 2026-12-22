@@ -101,6 +101,24 @@ describe("App-only Home", () => {
     expect(el.textContent).not.toMatch(/listening/i)
   })
 
+  it("turns Hey Remy on only from its own switch, and says while it listens", () => {
+    const { el, sent, push } = mount(<><SettingsView section="voice" /><StatusLine onApps={() => {}} /></>)
+    push({ type: "connection", state: "online" })
+    push({ type: "settings", settings: { ...settings, talk: true, wake: { on: false } } })
+    const listen = () => el.querySelector<HTMLButtonElement>('[aria-label="Listen for “Hey Remy”"]')!
+    expect(listen().getAttribute("aria-checked")).toBe("false")
+    expect(el.textContent).toContain("Online")
+    expect(el.textContent).not.toContain("Opens this window from any app")
+    act(() => listen().click())
+    expect(sent.find((m) => m.type === "wake.settings")).toMatchObject({ on: true })
+    push({ type: "settings", settings: { ...settings, talk: true, wake: { on: true, listening: false } } })
+    expect(el.textContent, "on, but the microphone isn't open").not.toContain("Listening for you")
+    push({ type: "settings", settings: { ...settings, talk: true, wake: { on: true, listening: true } } })
+    expect(el.textContent).toContain("Listening for you")
+    push({ type: "settings", settings: { ...settings, wake: { on: true } } })
+    expect(el.textContent).not.toMatch(/Hey Remy|Listening/)
+  })
+
   it("shows the card a spoken request waits on beside the conversation, for the tap only it takes", () => {
     const { el, sent, push } = mount(<Chat />)
     push({ type: "connection", state: "online" })

@@ -34,6 +34,12 @@ export interface Task {
   readonly installs?: boolean;
   /** His uncommitted work that was put into its folder, as a tree. */
   readonly copied?: string;
+  /** His uncommitted work still has to be looked at for it. */
+  readonly includeUncommitted?: boolean;
+  /** The remote's branch it starts from. */
+  readonly fetch?: string;
+  /** Folders an earlier helper ended in while making them, which may hold someone's work. */
+  readonly left?: readonly Left[];
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
   /** Its pull request is being watched. */
@@ -41,6 +47,8 @@ export interface Task {
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
 }
+
+export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
 
 export interface Queued {
   readonly turnId: string;
