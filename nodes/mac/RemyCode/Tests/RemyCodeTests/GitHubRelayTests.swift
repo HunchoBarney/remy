@@ -5,7 +5,11 @@ import Testing
 @MainActor
 private final class Brain {
     var sent: [Fields] = []
-    private(set) lazy var relay = GitHubRelay(limit: .milliseconds(300)) { [unowned self] in sent.append($0) }
+    /// How long a question waits. Short only where nobody answers, or a busy machine is taken for a slow Brain.
+    private let limit: Duration
+    private(set) lazy var relay = GitHubRelay(limit: limit) { [unowned self] in sent.append($0) }
+
+    init(limit: Duration = .seconds(30)) { self.limit = limit }
 
     func say(_ frame: Fields) -> Bool { relay.receive(try! JSONSerialization.data(withJSONObject: frame)) }
 
@@ -59,10 +63,11 @@ private let request = GitHubTokenRequest(host: "github.com", repository: "acme/s
 }
 
 @Test @MainActor func aBrainThatIsSlowGoneOrRefusesLeavesNoQuestionOpen() async throws {
-    let brain = Brain()
+    let slow = Brain(limit: .milliseconds(100)), brain = Brain()
+    slow.relay.connected(features: ["github.app"])
+    await #expect(throws: GitHubTokenRefusal(error: "unavailable", detail: "Remy couldn’t reach GitHub. Try again.")) { _ = try await slow.relay.connect() }
     brain.relay.connected(features: ["github.app"])
     _ = try await brain.asked("github.status")
-    await #expect(throws: GitHubTokenRefusal(error: "unavailable", detail: "Remy couldn’t reach GitHub. Try again.")) { _ = try await brain.relay.connect() }
     let cut = Task { try await brain.relay.token(for: request) }
     _ = try await brain.asked("github.token")
     brain.relay.disconnected()

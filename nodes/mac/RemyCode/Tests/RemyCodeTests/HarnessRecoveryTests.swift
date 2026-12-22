@@ -635,6 +635,8 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await other.snapshot.working == ["Oldest"])
     try await other.run(["type": "stop", "threadId": oldest.id], turnId: await other.snapshot.thread(oldest.id)?.turnId)
     #expect(await other.snapshot.working.isEmpty)
+    #expect(trial.world.helper.calls("turn.stop").isEmpty, "this helper never heard of its turn")
+    #expect(trial.world.helper.calls("thread.stop").map { $0["threadId"] as? String } == [oldest.thread])
     #expect(await other.close())
 
     let again = try trial.sessions()

@@ -196,6 +196,34 @@ func aTurnThatEndedNeverStandsForTheYesOfAStop(_ method: String, _ endsFirst: Bo
     #expect(await sessions.close())
 }
 
+@Test func aHelperThatLeavesTakesAnUnconfirmedStopWithIt() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    let helper = trial.world.helper, stop = Held()
+    stop.hold(helper, "turn.stop")
+    let turn = await sessions.snapshot.thread(task.id)?.turnId
+    let stopping = Task { try await sessions.run(["type": "stop", "threadId": task.id], turnId: turn) }
+    try await eventually { stop.ids.count == 1 }
+    helper.finish(task.thread, "stopped")
+    try await sessions.until { $0.thread(task.id)?.status == .interrupted }
+    helper.on("turn.message") { helper, id, _ in helper.reply(id, ["turnId": "header", "threadId": task.thread]) }
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Do the header", "delivery": "steer"])
+    helper.reply(stop.ids[0], ["stopped": false])
+    await #expect(throws: CodeError.unconfirmed) { try await stopping.value }
+    helper.event("turn.thread", ["turnId": "header", "threadId": task.thread])
+    helper.event("turn.finished", ["turnId": "header", "outcome": "completed"])
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    #expect(await sessions.snapshot.working == ["Fix the cart"])
+    helper.exitIdle()
+    try await sessions.until { $0.working.isEmpty }
+    #expect(await sessions.snapshot.thread(task.id)?.status == .completed)
+    #expect(trial.world.spawned.count == 1, "nothing runs, so none is started")
+    #expect(await sessions.close())
+}
+
 private struct JSONText: Sendable {
     let data: Data
     init(_ fields: Fields) { data = try! JSONSerialization.data(withJSONObject: fields) }
