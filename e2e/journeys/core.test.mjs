@@ -40,6 +40,21 @@ test("after losing the connection, a window catches up from where it was", async
   assert.match(JSON.stringify(caught.changes), /Made while away/)
 })
 
+test("he is told when a bot needs him, also after a restart, until he answers", async () => {
+  const waiting = () => rig.mac.frames.filter(({ message }) => message.type === "core.alerts").at(-1)?.message.open
+  const until = async (ready) => { for (let tries = 0; !ready() && tries < 200; tries++) await new Promise((done) => setTimeout(done, 50)); assert.ok(ready(), JSON.stringify(waiting())) }
+  const { made: agent } = await change({ op: "agent.create", agent: { name: "Morning list", instructions: "Say what is due.", ask_always: true } })
+  const { made: thread } = await change({ op: "thread.create", agent, text: "My secret plan" })
+  await until(() => waiting()?.length === 1)
+  const [alert] = waiting()
+  assert.deepEqual({ ...alert, id: undefined, at: undefined }, { id: undefined, at: undefined, thread, agent, text: "Morning list needs your OK" })
+  await rig.restart()
+  await online()
+  await until(() => waiting()?.[0]?.id === alert.id)
+  await change({ op: "request.answer", request: alert.id, yes: false })
+  await until(() => waiting().length === 0)
+})
+
 test("everything is still there after quitting and opening Remy again", async () => {
   await rig.restart()
   await online()
