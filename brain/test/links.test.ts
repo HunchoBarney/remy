@@ -521,6 +521,8 @@ test("devices: every device hears the home's list on each connect and disconnect
   const gone = last(mac, "devices").devices[1];
   assert.equal(gone.online, false);
   assert.ok(gone.seen_at > 0, "and when it was last online");
+  await connect(PC, { kind: "windows", name: "Desk PC", computer: "DESK-1" });
+  assert.equal(last(mac, "devices").devices[1].computer, "DESK-1", "a PC that is known already can start to say its computer's name");
 });
 
 test("devices.link mints a code with its page and app link; the minting device alone is asked to allow a join, again when it reconnects, and its Allow tells the home", async () => {

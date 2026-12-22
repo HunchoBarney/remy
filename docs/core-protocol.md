@@ -105,6 +105,17 @@ What the brain does:
 - `context` on a `start` is the issue the work is for, with its description. Give it to the engine ahead of `text`, in the first run of a conversation and whenever it changed. What came from another app is marked as data in it.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 
+### Adding a computer that only runs work
+
+A PC or a cloud machine that isn't one of his signed-in devices gets a sign-in of its own (`brain/src/runner-gate.ts`). It opens `/v1/runner` and nothing else. Only `runner.*` messages pass, in both directions, so it can't read his chat, mail or any other part of his home. Off until `RUNNERS` is `on` as well as `CORE`.
+
+1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires}`. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
+2. **Join.** The computer makes a secret of 32 random bytes and sends `POST /v1/runner/join {code, name, kind: "pc" | "cloud", key}`, where `key` is the SHA-256 of the secret in base64url, as lowercase hex. It gets `201 {runner}`. Asking again with the same code and key gets the same answer. Errors: `404 unknown_code`, `410 used_up`, `429 rate_limited`, `400 invalid`.
+3. **Connect.** A WebSocket to `/v1/runner` with `Authorization: Bearer <runner>.<secret>`, then `runner.hello`. The text `ping` is answered `pong`. It closes with 4000 when a newer connection took its place, 4001 when he removed the computer, and 1013 when a message wasn't taken: connect again and send what wasn't acknowledged. A sign-in that was removed gets 401. The same request without a WebSocket gets 426 while the sign-in is good, so a computer can tell the two apart.
+4. **Remove.** `runners.remove {id, runner}` gets `{type: "ok", id}`. It cuts the computer off at once and fails its runs.
+
+All his devices see a notice in Activity when a computer is added. It is in the core's `runner` objects from then on, offline until it connects.
+
 ## Agents on the Brain
 
 Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). They use Chat's model client, memory, connected apps, calendar and tasks (`brain/src/core/body.ts`).
@@ -113,7 +124,11 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **Approvals.** A change that Chat would ask about becomes a `request` with the exact action in `details`. A yes runs that action once, as shown. The agent isn't held up: it goes on, and the answer reaches it as news. If he writes in the thread instead, the open approval is canceled.
 - **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
 - **At once:** 16 runs. One that waits for him or its helpers gives up its place.
-- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you. A schedule's runs share one thread. If he gives that thread to another agent, the schedule gets a new one.
+- **`ask_always`** asks before every run, whoever starts it: a schedule, he himself or another agent. The run stays `queued` with a request whose `id` starts with `<run>:start` until he says yes, and a no ends it. His yes is for exactly what the request shows: if the work, or what the bot does or may use, changes first, that request is canceled and a new one takes its place. When such a change comes while a run is going, the run stops. What a bot hands to itself is part of the run he said yes to. A device can't begin a run for such a bot.
+- **`read_only`** on an agent keeps it from changing anything, whatever its tools and connections. Work it starts is read only too.
+- **`glance`** cuts what an agent sees of his to-dos and calendars to titles and times: open to-dos, and events from now until the end of tomorrow, 25 of each at most.
+- **Bots from before the core** (`bots.*`) are copied in when a client first sends `open` (`brain/src/core/old-bots.ts`), with their instructions, daily time and pause. A copy can do no more than the old bot: it is `read_only`, only glances at Remy's own tasks and calendar, and has `ask_always` if the old one asked. `old_bot` is the bot a copy came from: its earlier runs stay in `bots.get`. A daily bot that had no time asks at 8:00. From then on the core runs their schedules. With `CORE` off the old ones run them again, as they were, and what was due on a day is done once, by either. When he gives a copy a new time, it runs at that time too, also on a day it already ran. New old bots, and what he changes in the old ones, come over when he makes the change or, if `CORE` was off, before anything runs once it is on again. Where he changed the same thing in both, the copy keeps his change, except that access he took from the old bot is taken from the copy too. A copy he deleted stays deleted.
 
 ## Phone calls
 

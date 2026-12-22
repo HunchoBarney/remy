@@ -49,6 +49,8 @@ export interface Thread {
   added?: number
   removed?: number
   runner?: string
+  /** The computer `runner` names. */
+  runner_id?: string
   unread?: boolean
   about?: About
 }
@@ -106,7 +108,7 @@ export interface Issue {
   /** `name` is what another app called whoever wrote it. */
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
-export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string }
+export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
 export interface Connection {
   id: string
   slug: string
