@@ -80,7 +80,7 @@ test("what he writes offline stays where he wrote it", async () => {
   await area("Calendar")
   await shown("Lunch with Jordan")
   const grid = await page.getByRole("region", { name: "Calendar grid" }).boundingBox()
-  const x = grid.x + grid.width * 0.62, y = grid.y + grid.height * 0.86
+  const x = grid.x + grid.width * 0.55, y = grid.y + grid.height * 0.48
   await page.mouse.move(x, y)
   await page.mouse.down()
   await page.mouse.move(x, y + 30, { steps: 6 })
