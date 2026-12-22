@@ -547,6 +547,7 @@ test("new mail that couldn't be read at first shows at the next look, in every w
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
   const { say, settle, feeds, calls, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   const other: any[] = [];
   let link: unknown = { home: "owner", node: "other", conn: "other", kind: "mac", mailActions: true, fed: { at: Date.now(), contacts: false, mail: true } };
   inside.ctx.getWebSockets().push({ readyState: 1, serializeAttachment: (value: unknown) => { link = value; }, deserializeAttachment: () => link, send: (message: string) => { other.push(JSON.parse(message)); }, close() {} });
@@ -566,10 +567,28 @@ test("new mail that couldn't be read at first shows at the next look, in every w
   assert.equal(calls.length - before, 1, "once read, a look is one list of ids again");
 });
 
-test("opening Remy answers at once with the list it had, then with the mail that came in since", async (t) => {
+for (const recovers of [true, false]) test(`mail whose reads failed still shows once Gmail works again, when the window asked for its apps during a retry that ${recovers ? "worked" : "failed"}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
   const { say, settle, feeds } = await digest(t, accounts);
+  const look = async (meanwhile?: () => Promise<unknown>) => { t.mock.timers.tick(45_000); await say({ type: "feed.get", id: "look", mail: true, check: true }); await meanwhile?.(); await settle(); };
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  accounts[0].reads = false;
+  await look();
+  accounts[0].delay = 2 * WAIT;
+  if (recovers) delete accounts[0].reads;
+  await look(async () => { await new Promise((resolve) => setTimeout(resolve, 3 * WAIT)); await say({ type: "apps.list", id: "apps" }); });
+  delete accounts[0].delay;
+  delete accounts[0].reads;
+  await look();
+  assert.deepEqual(titles(feeds().at(-1)), ["Contract question", "Quick question"]);
+});
+
+test("opening Remy answers at once with the list it had, then with the mail that came in since", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, feeds, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   for (let n = 0; n < 2; n++) {
     t.mock.timers.tick(60_000);
     await say({ type: "feed.get", id: "earlier", mail: true });
@@ -614,6 +633,7 @@ test("every open window hears of new mail, whichever one looked", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
   const { say, settle, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   const heard: any[] = [];
   let link: unknown = { home: "owner", node: "other", conn: "other", kind: "mac", mailActions: true, fed: { at: Date.now(), contacts: false, mail: true } };
   inside.ctx.getWebSockets().push({ readyState: 1, serializeAttachment: (value: unknown) => { link = value; }, deserializeAttachment: () => link, send: (message: string) => { heard.push(JSON.parse(message)); }, close() {} });
