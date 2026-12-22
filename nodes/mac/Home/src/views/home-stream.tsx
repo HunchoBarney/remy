@@ -40,9 +40,10 @@ function Checks() {
     const at = stale[key]
     if (at !== undefined && (errors[`load-${key}`] || !found.length) && !(key === "feed" && partial.length)) return null
     const status = found.some(read => read.status === "failed") ? "Couldn’t check" : found.some(read => read.status === "partial") ? "Check incomplete" : "Not checked"
+    const last = found.length && found.every(read => read.last) ? Math.min(...found.map(read => read.last!)) : undefined
     return (
       <div key={key} role="status" className="flex items-center justify-between gap-2 px-3 text-small">
-        <span className="min-w-0 wrap-anywhere">{failed ? `Couldn’t check ${name}` : `${found.map(read => read.label).join(", ")} · ${status}`}{at !== undefined && <span className="text-muted-foreground"> · Last updated {ago(at)}</span>}</span>
+        <span className="min-w-0 wrap-anywhere">{failed ? `Couldn’t check ${name}` : `${found.map(read => read.label).join(", ")} · ${status}`}{at !== undefined ? <span className="text-muted-foreground"> · Last updated {ago(at)}</span> : last !== undefined && <span className="text-muted-foreground"> · Last checked {ago(last)}</span>}</span>
         <Button size="xs" variant="ghost" aria-label={`Retry ${key}`} onClick={retry}><RotateCw /> Retry</Button>
       </div>
     )
