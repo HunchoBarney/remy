@@ -577,7 +577,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "calendar.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -2568,7 +2568,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "calendar.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -5887,6 +5887,40 @@ test("a capable Mac reads an accepted mail offer only through its originating Gm
   await say({ ...click, id: "capable" });
   assert.deepEqual(provider.calls, [{ tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", account: "ca-second" }]);
   assert.doesNotMatch(JSON.stringify(sent), /ca-second/);
+});
+
+test("calendar.find searches every connected Google account, only reads, and drops an account that left during the search", async (t) => {
+  const now = Date.now();
+  let leaves = false;
+  const provider = homeReadProvider((tool, args, account) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "calendar", primary: true, accessRole: "owner" }] });
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    assert.equal(args.query, "fixture");
+    if (leaves) provider.removeGmail("ca-two");
+    const days = account === "ca-two" ? 2 : 40;
+    return done({ items: "timeMin" in args ? [{ id: `event-${account}`, iCalUID: `event-${account}`, summary: "Fixture dinner",
+      start: { dateTime: new Date(now + days * DAY).toISOString() }, end: { dateTime: new Date(now + days * DAY + HOUR).toISOString() } }] : [] });
+  }, "ca-cal", "ca-two");
+  t.after(provider.restore);
+  const { say, sent } = home({ COMPOSIO_API_KEY: "fixture" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+  const find = async (id: string, query: string) => { await say({ type: "calendar.find", id, query }); return sent.find((frame) => frame.id === id); };
+
+  const found = await find("both", "  fixture  ");
+  assert.equal(found.type, "calendar.found");
+  assert.equal(found.failed, undefined);
+  assert.equal(found.events.length, 2);
+  assert.equal(found.events[1].id, googleEvent("ca-cal", "event-ca-cal"));
+  assert.doesNotMatch(JSON.stringify(found.events.map((event: any) => [event.connection_key, event.calendar_name])), /ca-cal|ca-two/);
+  assert.equal(sent.some((frame) => frame.type === "ask" || frame.type === "confirm"), false);
+
+  const reads = provider.calls.length;
+  assert.deepEqual((await find("blank", "   ")).events, []);
+  assert.equal(provider.calls.length, reads);
+
+  leaves = true;
+  assert.deepEqual((await find("left", "fixture")).events.map((event: any) => event.id), [googleEvent("ca-cal", "event-ca-cal")]);
 });
 
 test("a non-default Calendar is read-only and its ids and cache cannot write through the default route", async () => {

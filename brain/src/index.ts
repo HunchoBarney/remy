@@ -321,6 +321,7 @@ type Inbound =
   | { type: "calendar.create" | "calendar.update" | "calendar.delete"; id: string; event: Record<string, unknown>; dedupe?: boolean; key?: string; recheck?: boolean; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
+  | { type: "calendar.find"; id: string; query: string }
   | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
   | { type: "tasks.get"; id: string }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
@@ -652,6 +653,8 @@ const ALONE_MS = 10 * 60 * 1000;
 const UNHEARD_REPLIES = 50;
 /** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
+/** How long a calendar search waits for one read. */
+const CALENDAR_SEARCH_MS = 20_000;
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
 const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 /**
@@ -661,7 +664,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
  */
 const OPEN_WINDOW = new Set<string>([
   "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.find", "feed.mutes", "feed.unmute",
-  "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
+  "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "calendar.find", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "scan.status", "scan.retry", "catchup.get", "devices.list",
   "task.errand", "task.help",
 ]);
@@ -735,7 +738,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
+const FEATURES = ["feed.detail", "feed.find", "calendar.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
@@ -4252,6 +4255,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "calendar.update":
       case "calendar.delete":
       case "calendar.show":
+      case "calendar.find":
       case "event.rsvp":
       case "tasks.get":
       case "run.review":
@@ -5594,6 +5598,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (checkToday) calendar.calendars = calendar.calendars.map((source) => ({ ...source, manual: true }));
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
+      case "calendar.find": {
+        const query = String(message.query ?? "").trim().slice(0, 200);
+        const found = query ? await this.findEvents(home, query, timeZone) : { events: [], failed: false };
+        return send({ type: "calendar.found", id: message.id, events: found.events, ...(found.failed ? { failed: true } : {}) });
+      }
       case "calendar.create":
       case "calendar.update": {
         const card = message.type === "calendar.create" && message.dedupe === true;
@@ -6075,6 +6084,23 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       } : undefined,
       run: (tool, args) => client.execute(tool, args, signal),
     };
+  }
+
+  /** Searches every connected Google Calendar account, the selected one first, and drops what an account that left meanwhile returned. */
+  private async findEvents(home: string | undefined, query: string, timeZone: string) {
+    const client = await this.apps(home);
+    if (!client) return { events: [], failed: false };
+    const connected = async () => (await client.activeAccounts()).filter(({ app }) => app === "googlecalendar");
+    const accounts = await connected();
+    if (!accounts.length) return { events: [], failed: false };
+    const selected = await client.connectedAccount("googlecalendar").catch(() => undefined);
+    const routes = await Promise.all(accounts.sort((a, b) => Number(b.id === selected) - Number(a.id === selected)).map(async (account): Promise<GoogleCalendarRoute> => ({
+      account, key: await sha256(account.id), writable: account.id === selected,
+      run: (tool, args) => client.execute(tool, args, AbortSignal.timeout(CALENDAR_SEARCH_MS), account),
+    })));
+    const found = await this.calendar.find(routes, query, timeZone);
+    const still = new Set(await Promise.all((await connected()).map(({ id }) => connectionKey("googlecalendar", id))));
+    return { ...found, events: found.events.filter((event) => still.has(event.connection_key)) };
   }
 
   /** The brain's half of the calendar, for the range the window last asked for. */
