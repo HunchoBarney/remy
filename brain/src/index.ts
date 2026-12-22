@@ -4697,7 +4697,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         work.store.append(thread, { type: "result", result: id }, run.id);
       }),
       made: () => this.core().store.get("result", id)?.shortlist,
-      said: async () => [agent.instructions, ...hisWords(this.core().store, run), ...(may(agent, "memory") ? (await this.memoryFor(home).recall("Amazon store", 40)).filter((fact) => !fact.fromNote).map(({ text }) => text) : [])],
+      said: async () => [agent.instructions, ...hisWords(this.core().store, run), ...(may(agent, "memory") ? (await this.memoryFor(home).recall("Amazon store", 40).catch(() => [])).filter((fact) => !fact.fromNote).map(({ text }) => text) : [])],
     });
   }
 
