@@ -5,6 +5,7 @@ import { issues } from "@/bridge/connections"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { HomeMail } from "@/components/home-mail"
 import { ComingUp, dated } from "@/components/coming-up"
+import { CalendarOffer } from "@/components/calendar-offer"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
 import { later } from "@/components/later"
@@ -107,6 +108,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         {coming}
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
+        <div className="px-3 empty:hidden"><CalendarOffer home /></div>
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
           <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1
             ? <Button size="xs" variant="ghost" disabled={writing["stop-all"]} onClick={() => client.stopRun()}>{CodeHome || BotWork ? "Stop Remy runs" : "Stop all"}</Button>

@@ -1,5 +1,6 @@
 import { InlineError } from "@/components/inline-error"
 import { CalendarFilter, CalendarRail } from "@/components/calendar-rail"
+import { CalendarOffer } from "@/components/calendar-offer"
 import { CalendarCN } from "@/views/calendar-cn"
 import { useClient, useRemyState } from "@/state"
 
@@ -13,6 +14,7 @@ export function CalendarView() {
     <div className="flex h-full min-h-0 flex-col px-6 pt-1 pb-6">
       <InlineError message={errors["calendar-edit"] ?? errors.calendar} onDismiss={() => { client.clearError("calendar-edit"); client.clearError("calendar") }} />
       <InlineError message={errors["load-grid"]} onRetry={() => client.refreshCalendar()} />
+      <CalendarOffer />
       <div className="min-h-0 flex-1">
         <CalendarCN events={calendarGrid?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail />} filter={<CalendarFilter />} />
       </div>

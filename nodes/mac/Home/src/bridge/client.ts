@@ -667,7 +667,7 @@ export class RemyClient {
   private keepHidden(ids: string[]) {
     this.set({ hiddenNotices: ids })
     if (!this.key) return
-    try { localStorage.setItem(`remy.hidden.${this.key}`, JSON.stringify(ids.filter(id => /^[a-f0-9]{64}$/.test(id)))) } catch {}
+    try { localStorage.setItem(`remy.hidden.${this.key}`, JSON.stringify(ids.filter(id => id === "calendar-offer" || /^[a-f0-9]{64}$/.test(id)))) } catch {}
   }
 
   private resetConnections() {
