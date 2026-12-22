@@ -4483,11 +4483,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
-        const { home } = await this.coreSeat();
+        const { home, timeZone } = await this.coreSeat();
         const by = { agent: job.agent.id, name: job.agent.name, thread: job.run.thread, why: job.run.title };
         const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by) }) ?? apps.run(action, signal));
         const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);
         if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
+        if (result.ok) this.ctx.waitUntil(this.agentChanged(home, timeZone, action).catch((error) => console.warn(JSON.stringify({ event: "agent_change_push_failed", ...feedFailure(error) }))));
         return result;
       },
       wait: (work) => this.ctx.waitUntil(work),
@@ -4501,6 +4502,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
       due: ({ old_bot, schedule }, at) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, localDay(at, schedule.time_zone))); },
     };
+  }
+
+  /** What an agent changed in his mail or calendar is read again, as after a yes in Chat, so what no longer waits for him leaves. */
+  private async agentChanged(home: string | undefined, timeZone: string, action: AppAction): Promise<void> {
+    if (appRead(action.tool, action.arguments)) return;
+    const app = action.tool === REMY_BULK ? String(action.arguments.app ?? "") : action.tool.split("_")[0].toLowerCase();
+    if (app === "gmail") return this.mailChanged(home);
+    if (app !== "googlecalendar") return;
+    const key = action.account ? await sha256(action.account.id) : (await this.cloudReads(home)).google?.key;
+    if (key) await this.feed.moved("googlecalendar", key);
+    this.calendar.invalidate(app);
+    await this.feedChanged(home);
+    await Promise.all(this.ctx.getWebSockets().filter((ws) => this.reachable(ws)).map((ws) => this.changed(ws, home, timeZone, undefined, ["calendar"])));
   }
 
   /** Remy's phone, for work Remy itself does and he can see: not a bot's, a schedule's, a helper's or read-only work. */
