@@ -389,7 +389,7 @@ export class Work {
   }
 
   /** Asks him one thing. Its run waits in `needs_you` until it is answered. */
-  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "yes" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
+  ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "mail" | "yes" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
     if ((request.kind === "question") !== Boolean(request.questions?.length)) throw new CoreError("invalid", "A question needs something to answer.");
     const run = request.run ? store.need("run", request.run) : undefined;
@@ -446,17 +446,20 @@ export class Work {
   }
 
   /** His one answer. A second one, or one after it expired, is refused with what already happened. */
-  answer(name: string, answer: { yes: boolean } | { answers: Record<string, string[]> }): Request {
+  answer(name: string, answer: { yes: boolean; text?: string } | { answers: Record<string, string[]> }): Request {
     const request = this.store.need("request", name);
     if (request.state !== "open") {
       throw new CoreError("conflict", request.state === "expired" ? "That question expired. Ask Remy again." : "That was already answered.", { kind: "request", object: request });
     }
     if (("yes" in answer) !== (request.kind === "approval")) throw new CoreError("invalid", "That doesn't answer this question.");
     const run = request.run ? this.store.get("run", request.run) : undefined;
-    const tell = () => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };
+    const tell = (answer: { yes: boolean } | { answers: Record<string, string[]> }) => { if (run) this.order(run, { op: "answer", request: request.id.slice(run.id.length + 1), ...answer }); };
     if ("yes" in answer) {
-      tell();
-      return this.settle(request, answer.yes ? "approved" : "declined");
+      const { yes, text } = answer;
+      const edit = request.mail?.edit;
+      if (text !== undefined && (!yes || !edit)) throw new CoreError("invalid", "That can't be changed here.");
+      tell({ yes });
+      return this.settle(request, yes ? "approved" : "declined", text === undefined ? {} : { details: request.details.map((part) => (part.label === edit ? { ...part, value: text } : part)) });
     }
     const questions = request.questions ?? [];
     const fits = ({ id, options, several, open }: Question) => {
@@ -464,8 +467,8 @@ export class Work {
       return chosen.length > 0 && (several || chosen.length === 1) && (!options || open || chosen.every((choice) => options.includes(choice)));
     };
     if (Object.keys(answer.answers).length !== questions.length || !questions.every(fits)) throw new CoreError("invalid", "Answer each question with one of its choices.");
-    tell();
-    return this.settle(request, "answered", answer.answers);
+    tell(answer);
+    return this.settle(request, "answered", { answers: answer.answers });
   }
 
   /** Closes what nobody answered in time. */
@@ -474,9 +477,9 @@ export class Work {
       .map((request) => this.settle(request, "expired"));
   }
 
-  private settle(request: Request, state: Exclude<Request["state"], "open">, answers?: Request["answers"]): Request {
+  private settle(request: Request, state: Exclude<Request["state"], "open">, answer: Partial<Pick<Request, "answers" | "details">> = {}): Request {
     const { store } = this;
-    const settled = store.set("request", request, { state, answers, answered_at: store.now });
+    const settled = store.set("request", request, { state, ...answer, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
     if (run?.state === "queued" && request.id.startsWith(startOf(run)) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });

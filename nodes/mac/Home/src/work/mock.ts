@@ -101,7 +101,7 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
     ],
     requests: [
       { id: "r-words", agent: "patch", kind: "question", title: "What should it say while it retries?", detail: "Today it says Offline after 5 seconds, even on a normal launch.", yes: "Answer", questions: [{ id: "words", text: "What should it say while it retries?", options: ["Connecting…", "Reconnecting…"], open: true }], at: at(4 * MIN), thread: "reconnect-ui", issue: "i215" },
-      { id: "r-mike", agent: "juno", kind: "send", title: "Send to Mike Alvarez", detail: "Thanks Mike. $4,180 works if it includes the backsplash. Can you start the week of January 5?", yes: "Send", at: at(12 * MIN), thread: "kitchen" },
+      { id: "r-mike", agent: "juno", kind: "send", title: "Send to Mike Alvarez", facts: [{ label: "To", value: "mike@alvarezkitchens.example" }, { label: "Message", value: "Thanks Mike. $4,180 works if it includes the backsplash. Can you start the week of January 5?" }], mail: { edit: "Message", about: { kind: "mail", id: "kitchen", label: "Kitchen quote, final numbers?" }, names: { "mike@alvarezkitchens.example": "Mike Alvarez" } }, yes: "Send", at: at(12 * MIN), thread: "kitchen" },
       { id: "r-merge", agent: "patch", kind: "merge", title: "Merge remy#509 into main", detail: "Accept worktrees and detached folders · +214 −61 · all checks passed", yes: "Merge", at: at(5 * HOUR), thread: "folders", issue: "i209" },
     ],
     issues: [
@@ -208,7 +208,7 @@ export class MockWork implements WorkSource {
   delay = 180
   failing = false
   /** Told when he says yes, so the preview's mail can show what was sent. */
-  answered?: (request: Request) => void
+  answered?: (request: Request, text?: string) => void
 
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
@@ -342,7 +342,7 @@ export class MockWork implements WorkSource {
         if (!request.thread) return {}
         const no = "yes" in command && !command.yes
         const answer = "answers" in command ? Object.values(command.answers).flat().join(", ") : "yes"
-        if (!no) this.answered?.(request)
+        if (!no) this.answered?.(request, "text" in command ? command.text : undefined)
         this.add(request.thread, { kind: "notice", text: no ? "You said no: " + request.title : request.kind === "question" ? "You chose “" + answer + "”" : "You said yes: " + request.title })
         if (request.kind === "merge" && !no) {
           this.thread(request.thread, { state: "done", pull: { ...this.work.threads.find((t) => t.id === request.thread)!.pull!, state: "merged" } })
