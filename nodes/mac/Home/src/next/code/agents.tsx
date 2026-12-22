@@ -27,7 +27,7 @@ export function Usage({ threads }: { threads: Thread[] }) {
   const measured = threads.filter((t) => t.tokens !== undefined).length
   const tokens = threads.reduce((n, t) => n + (t.tokens ?? 0), 0)
   return <span className="text-small text-muted-foreground tabular" title="Input and output from the latest run shown per task">
-    {measured ? `${tokens.toLocaleString()} tokens${threads.length > 1 ? ` · ${measured} of ${threads.length} tasks reporting` : ""}` : "Tokens unavailable"}
+    {measured ? <>{threads.length > 1 ? "Latest reports" : "Latest report"} · <span>{tokens.toLocaleString()} tokens</span>{threads.length > 1 && ` · ${measured} of ${threads.length} tasks`}</> : "Tokens unavailable"}
   </span>
 }
 

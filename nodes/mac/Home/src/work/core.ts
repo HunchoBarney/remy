@@ -71,6 +71,7 @@ export class CoreSource implements WorkSource {
   private revision?: number
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
+  private history: Partial<Record<"run" | "result", string>> = {}
   /** The last code, until a computer joins: it is used then, by `joined`. */
   private code?: Invite
   /** He was given a code that no computer is known to have used. It outlives `code` when the next one is refused. */
@@ -158,6 +159,10 @@ export class CoreSource implements WorkSource {
       const cursor = await this.list({ op: "list", kind: "thread", limit: 200, ...past })
       this.past = cursor ? { cursor } : undefined
       this.changed()
+      if (this.copy.all("project").length) await Promise.all([
+        this.history.run && this.reports("run"),
+        this.history.result && this.reports("result"),
+      ])
     } : undefined
   }
 
@@ -507,7 +512,10 @@ export class CoreSource implements WorkSource {
       }
       if (turn !== this.starting) return
       if (fresh) this.copy.clear()
-      if (fresh) this.past = reply.more ? {} : undefined
+      if (fresh) {
+        this.past = reply.more ? {} : undefined
+        this.history = {}
+      }
       this.spend(reply.changes, (id) => had.has(id))
       // After this long nothing says whether a computer came and went.
       if (fresh) this.code = undefined
@@ -521,12 +529,17 @@ export class CoreSource implements WorkSource {
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([
         this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }),
-        this.list({ op: "list", kind: "result", limit: 200 }),
-        this.copy.all("project").length && this.list({ op: "list", kind: "run", limit: 200 }),
+        this.reports("result"),
+        this.copy.all("project").length && this.reports("run"),
       ])
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }
+  }
+
+  private async reports(kind: "run" | "result") {
+    const history = this.history
+    history[kind] = await this.list({ op: "list", kind, limit: 200, cursor: history[kind] })
   }
 
   private async list(query: CoreQuery) {

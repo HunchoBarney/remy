@@ -187,7 +187,7 @@ export function HomeArea({ route, preview, inbox, container }: { route: Route; p
   const place = useAreaPlace(route, "home")
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "new") return <NewChat route={route} />
-  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code" })} /></div>
+  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code", page: "local" })} /></div>
   if (place.page === "inbox" && inbox) return inbox
   if (place.page === "needs") return <NeedsPage route={route} />
   if (place.page === "todos") return <Issues todos route={route} container={container} />

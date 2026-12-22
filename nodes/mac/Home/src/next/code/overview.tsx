@@ -62,13 +62,13 @@ function Projects() {
   }, [project?.id, adding])
   if (adding) return <NewProject cancel={() => setAdding(false)} />
   return (
-    <div className="flex items-center gap-3">
-      <nav aria-label="Projects" className="flex flex-1 items-center gap-1 overflow-x-auto py-1">
+    <div className="flex items-start gap-3">
+      <nav aria-label="Projects" className="flex max-h-24 min-w-0 flex-1 flex-wrap items-center gap-1 overflow-y-auto py-1">
         {[{ id: "", name: "All projects" }, ...work.projects].map((p) => {
           const selected = (project?.id ?? "") === p.id
           const busy = p.id && work.threads.some((t) => t.project === p.id && live(t.state))
           return (
-            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-56 shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-card/60")} onClick={() => projectChoice.set(p.id)}>
+            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-card/60")} onClick={() => projectChoice.set(p.id)}>
               {p.id ? <Folder className="size-4 shrink-0 fill-current/15" /> : <Layers className="size-4" />}
               <span className="truncate">{p.name}</span>
               {busy && <span className="size-1.5 shrink-0 rounded-full bg-blue-500" />}
@@ -76,7 +76,7 @@ function Projects() {
           )
         })}
       </nav>
-      <Button size="sm" className="rounded-full" onClick={() => setAdding(true)} disabled={work.offline}><Plus />New project</Button>
+      <Button size="sm" className="mt-2.5 rounded-full" onClick={() => setAdding(true)} disabled={work.offline}><Plus />New project</Button>
     </div>
   )
 }
@@ -85,10 +85,11 @@ function Outcomes({ threads, inspect, route }: { threads: Thread[]; inspect: Ins
   const work = useWork()
   const now = useMinute()
   const [changes, setChanges] = useState(false)
+  const [limit, setLimit] = useState(5)
   const shown = threads.filter((t) => changes ? t.diff || t.added !== undefined || t.pull : !live(t.state)).sort((a, b) => b.at - a.at)
   return (
-    <Panel title={changes ? "Latest changes" : "Outcomes"} action={<Button size="xs" variant="ghost" onClick={() => setChanges(!changes)}>{changes ? "Outcomes" : "Changes"} <ArrowRight /></Button>}>
-      {shown.length ? <Sheet>{shown.map((t) => (
+    <Panel title={changes ? "Latest changes" : "Outcomes"} action={<Button size="xs" variant="ghost" onClick={() => { setChanges(!changes); setLimit(5) }}>{changes ? "Outcomes" : "Changes"} <ArrowRight /></Button>}>
+      {shown.length ? <Sheet>{shown.slice(0, limit).map((t) => (
         <div key={t.id} className="flex flex-wrap items-center gap-x-2 px-3 py-2">
           <button className="flex min-w-[min(100%,210px)] flex-1 items-center gap-2 rounded-md text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => route.open(t)}>
             <Face agent={agentOf(work, t.agent)} size={23} />
@@ -104,6 +105,7 @@ function Outcomes({ threads, inspect, route }: { threads: Thread[]; inspect: Ins
           <Results thread={t} inspect={inspect} />
         </div>
       ))}</Sheet> : <p className="px-1 text-body text-muted-foreground">{changes ? "No changes yet" : "Nothing finished yet"}</p>}
+      {shown.length > limit && <Button className="mt-1" size="xs" variant="ghost" onClick={() => setLimit(limit + 10)}>Show more</Button>}
     </Panel>
   )
 }
@@ -113,16 +115,20 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
   const project = useProject()
   const place = useAreaPlace(route, "code")
   const [pane, setPane] = useState<Pane>()
-  const [message, setMessage] = useState<string>()
   const threads = work.threads.filter((t) => t.project && (!project || t.project === project.id))
   const target = project ?? work.projects[0]
   const waiting = work.requests.filter((r) => threads.some((t) => t.id === r.thread))
-  const recipient = threads.find((t) => t.id === message)
-  const looking = work.threads.find((t) => t.id === place.id)
+  const recipient = place.page === "message" ? threads.find((t) => t.id === place.id) : undefined
+  const looking = place.page === "changes" || place.page === "pull" ? work.threads.find((t) => t.id === place.id) : undefined
   const here = useHere(looking)
   const inspect: Inspect = (t, page) => { setPane(undefined); route.go({ area: "code", page, id: t.id }) }
   const decisions = useRef<HTMLDivElement>(null)
-  useEffect(() => { setMessage(undefined) }, [project?.id])
+  const start = useRef<HTMLDivElement>(null)
+  const started = (thread: Pick<Thread, "id" | "project">) => {
+    if (!thread.project) return route.go(threadPlace(thread))
+    if (project && thread.project !== project.id) projectChoice.set(thread.project)
+    start.current?.scrollIntoView({ block: "start" })
+  }
   const local = native && <Button size="sm" variant="ghost" onClick={() => route.go({ area: "code", page: "local" })}>On this Mac <ArrowRight /></Button>
   if (work.loading) return null
   if (!target && !threads.length) return (
@@ -142,20 +148,30 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
       <div className="mx-auto max-w-[1280px]">
         <Projects />
         <div className="mt-4 grid items-start gap-5 @min-[916px]:grid-cols-[minmax(0,1fr)_minmax(324px,32%)]">
-          <div className="min-w-0 space-y-5">
+          <div ref={start} className="min-w-0 space-y-5 scroll-mt-16">
             <Panel title={active ? "Agents" : "New task"} action={threads.length > 0 && <div className="flex flex-wrap items-center gap-2">
               {waiting.length > 0 && <Button size="xs" variant="pill" className="@min-[916px]:hidden" onClick={() => decisions.current?.scrollIntoView({ block: "start" })}>{waiting.length} to answer</Button>}
               <Usage threads={threads} />
             </div>}>
-              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => setMessage(t.id) }} />}
-              <div className={active ? "mt-3" : ""}>
+              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }) }} />}
+              <div className={active ? "mt-3" : "agent-map rounded-[22px] border px-5 py-8"}>
+                {!active && !recipient && <div className="mb-7 flex flex-wrap items-center justify-center gap-5">
+                  {work.agents.filter((a) => a.id === "remy" || a.project === target?.id).map((a) => (
+                    <button key={a.id} onClick={() => route.go({ area: "bots", id: a.id })} className="flex max-w-40 flex-col items-center gap-2 rounded-lg text-body font-semibold outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring">
+                      <Face agent={a} size={46} /><span className="max-w-full truncate">{a.name}</span>
+                    </button>
+                  ))}
+                  <button className="flex flex-col items-center gap-2 rounded-lg text-body text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" onClick={() => route.go({ area: "bots", page: "new" })}>
+                    <span className="grid size-[46px] place-items-center rounded-full border border-dashed border-current/40 bg-card"><Plus className="size-5" /></span>New bot
+                  </button>
+                </div>}
                 {recipient ? <>
-                  <div className="mb-1 flex items-center gap-2 px-2 text-small font-medium"><Face agent={agentOf(work, recipient.agent)} /><span className="truncate">{agentOf(work, recipient.agent)?.name} · {recipient.title}</span><Button variant="ghost" className="ml-auto" size="icon-xs" aria-label="New task" onClick={() => setMessage(undefined)}><X /></Button></div>
-                  <Ask key={recipient.id} place={"thread:" + recipient.id} thread={recipient.id} autoFocus placeholder={"Message " + agentOf(work, recipient.agent)?.name} />
-                </> : target && <Ask key={target.id} place={"code:" + target.id} project={target.id} autoFocus={!active} placeholder="What should we work on?" onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+                  <div className="mb-1 flex items-center gap-2 px-2 text-small font-medium"><Face agent={agentOf(work, recipient.agent)} /><span className="truncate">{agentOf(work, recipient.agent)?.name} · {recipient.title}</span><Button variant="ghost" className="ml-auto" size="icon-xs" aria-label="New task" onClick={() => route.go({ area: "code" })}><X /></Button></div>
+                  <Ask key={recipient.id} place={"thread:" + recipient.id} thread={recipient.id} autoFocus placeholder={(live(recipient.state) ? "Message " : "Continue with ") + agentOf(work, recipient.agent)?.name} />
+                </> : target && <Ask key={target.id} place={"code:" + target.id} project={target.id} autoFocus={!active} placeholder="What should we work on?" onStarted={started} onAddDevice={() => route.go(addDevice)} />}
               </div>
             </Panel>
-            {threads.length > 0 && <Outcomes route={route} threads={threads} inspect={inspect} />}
+            {threads.length > 0 && <Outcomes key={project?.id} route={route} threads={threads} inspect={inspect} />}
           </div>
           <div ref={decisions} className="min-w-0 space-y-6">
             {waiting.length > 0 && <Panel title="Needs you"><div className="space-y-2">{waiting.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div></Panel>}

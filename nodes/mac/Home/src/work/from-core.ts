@@ -55,7 +55,7 @@ function pull(result: Result): Pull {
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
 export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean): Thread {
-  const run = newest(runs.filter(active)) ?? newest(runs)
+  const run = newest(runs.filter(active)) ?? runs.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const going = run && active(run)
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
@@ -65,8 +65,8 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, files: diff.stats?.files },
-    detached: going && !!t.parent && (!run.parent || (from.get("run", run.parent)?.thread ?? t.parent) !== t.parent),
-    stopping: run?.stopping, tokens: run?.usage && run.usage.input + run.usage.output,
+    detached: !!t.parent && !!run && (!run.parent || (from.get("run", run.parent)?.thread ?? t.parent) !== t.parent),
+    stopping: run?.stopping, tokens: run?.usage && (run.usage.input + run.usage.output || undefined),
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
   }

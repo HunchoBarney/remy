@@ -68,7 +68,7 @@ function Code({ route, container, native }: { route: Route; container: HTMLEleme
 function NotesArea({ route }: { route: Route }) {
   const { page, id } = useAreaPlace(route, "notes")
   const target = useMemo(() => (page === "find" ? { id: "", query: id, tab: "notes" as const } : id ? { id, ...(page === "note" && { tab: "notes" as const }) } : undefined), [page, id])
-  return <NotesView target={target} openCode={() => route.go({ area: "code" })} />
+  return <NotesView target={target} openCode={() => route.go({ area: "code", page: "local" })} />
 }
 
 /** The name of what is open, for the bar. Conversations carry their own title. */
