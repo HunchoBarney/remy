@@ -66,6 +66,22 @@ it("keeps what isn't email one press from Home, and brings Mail forward to write
   await until(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("ana@example.com"))
 })
 
+it("finds a person from the search over everything, and opens their page", async () => {
+  const { el, route, client, until } = await open()
+  await act(async () => client.contacts.set({ status: "ready", mac: [{ id: "m", name: "Zoë Marsh", organization: "", emails: ["zoe@example.com"], phones: [] }] }))
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })) })
+  const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "zoe")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const option = () => [...document.querySelectorAll<HTMLElement>("[role=dialog] [role=option]")].find((one) => one.textContent!.includes("Zoë Marsh"))
+  await until(() => expect(option()).toBeDefined())
+  await act(async () => option()!.click())
+  expect(route.read()).toEqual({ area: "contacts" })
+  await until(() => expect(el.querySelector("[aria-label='Contact details'] h2")?.textContent).toBe("Zoë Marsh"))
+})
+
 it("shows today's Inbox there until the brain offers Mail", async () => {
   const { el, route, press } = await open(false)
   await press("Open Inbox")

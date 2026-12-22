@@ -11,6 +11,7 @@ import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
 import { IssueCard } from "./issue-card"
 import { useProject } from "./side"
+import { TodosSide } from "./todos-side"
 
 type Show = "all" | "mine" | "bots" | "done"
 const shows: { show: Show; label: string }[] = [{ show: "all", label: "Open" }, { show: "mine", label: "Yours" }, { show: "bots", label: "With bots" }, { show: "done", label: "Done" }]
@@ -172,7 +173,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
           <Button size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
         </form>
       )}
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1">
+        <div className="min-w-0 flex-1">
         {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
           <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className="h-full overflow-y-auto px-2 pb-8">
             {issues.map((i, n) => {
@@ -187,6 +189,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
             {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
           </div>
         )}
+        </div>
+        {todos && !board && <TodosSide done={show === "done" ? [] : matching(work.issues, "done", undefined, true)} route={route} />}
       </div>
       <IssueCard id={place.page === page ? place.id : undefined} route={route} container={container} />
     </div>

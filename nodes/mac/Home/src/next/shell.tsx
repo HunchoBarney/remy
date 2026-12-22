@@ -3,7 +3,7 @@ import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
 import { ConnectionProgress } from "@/components/connection-progress"
-import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
+import { OfflineNotice } from "@/components/connection-notice"
 import { DetailHost } from "@/components/details"
 import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
@@ -27,7 +27,6 @@ import { Bar } from "./bar"
 import { CodeOverview, Pulls } from "./code/overview"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
-import { Connections } from "./connections"
 import { Dock, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { HomeArea, HomeSide, placeFor } from "./home"
@@ -45,7 +44,7 @@ const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then
 const People = retryableLazy<{ route: Route }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
-const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
+const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 
 /** What the mail area brings: its sidebar, its view, what it has open, and how many wait for him. Until it is on, the area is today's Inbox. */
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean }>; useOn: () => boolean; useOpen: () => Omit<About, "kind"> | undefined; useWaiting: () => number }
@@ -108,7 +107,11 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const { link, confirms } = useRemyState()
   const [feedback, setFeedback] = useState(false)
   useEffect(() => {
-    const find = (event: Event) => { event.preventDefault(); route.go({ area: "notes", page: "find", id: (event as CustomEvent<string>).detail }) }
+    const find = (event: Event) => {
+      event.preventDefault()
+      const { detail } = event as CustomEvent<string | { id: string } | { fact: string }>
+      route.go({ area: "notes", ...(typeof detail === "string" ? { page: "find", id: detail } : "fact" in detail ? { page: "fact", id: detail.fact } : { page: "note", id: detail.id }) })
+    }
     window.addEventListener("remy:find-note", find)
     return () => window.removeEventListener("remy:find-note", find)
   }, [route])
@@ -176,7 +179,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       case "contacts": return <People route={route} />
       case "notes": return <NotesArea route={route} />
       case "devices": return <Devices route={route} />
-      case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={go} /></div>
+      case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
     }
   }
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
@@ -194,7 +197,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       </header>
       <OfflineNotice />
       <ConnectionProgress />
-      {(place.area === "home" || place.area === "mail") && <BrokenApps />}
       <div className="flex min-h-0 flex-1">
         <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}

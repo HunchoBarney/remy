@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { CalendarDays, CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
+import { ContactSearch } from "@/components/contact-search"
 import { MailSearch } from "@/components/mail-search"
 import { PaletteGroup } from "@/components/palette-group"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
@@ -36,6 +37,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
           <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>
           {open && <MailSearch query={query} run={then} />}
+          {open && <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />}
           <PaletteGroup heading="Bots" items={work.agents.filter((a) => has(a.name, a.role))}>{(a) => <CommandItem key={a.id} value={"bot " + a.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "bots", id: a.id }))}><Face agent={a} size={18} /> {a.name}<CommandShortcut className="truncate pl-6 tracking-normal">{a.role}</CommandShortcut></CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Projects" items={work.projects.filter((p) => has(p.name, p.repo))}>{(p) => <CommandItem key={p.id} value={"project " + p.id} keywords={[q]} onSelect={() => then(() => { projectChoice.set(p.id); route.go({ area: "code" }) })}><Folder /> {p.name}</CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Today" items={agenda.filter((e) => has(e.title, e.place))}>{(e) => <CommandItem key={e.id} value={"event " + e.id} keywords={[q]} onSelect={() => then(() => openDetail({ kind: "event", id: e.id }))}><CalendarDays /><span className="truncate">{e.title}</span><CommandShortcut className="tracking-normal">{timeOf(e.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
@@ -47,7 +49,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
             <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat<CommandShortcut>⌘N</CommandShortcut></CommandItem>
             <CommandItem value="Issues list" onSelect={() => then(() => route.go({ area: "code", page: "issues" }))}><CircleDot /> Issues</CommandItem>
             <CommandItem value="Ask Remy about this" onSelect={() => then(dock)}><MessageCircle /> Ask Remy about this<CommandShortcut>⌘J</CommandShortcut></CommandItem>
-            {!appOnly && settings && <CommandItem value="Talk to Remy" disabled={paused || settings.wake?.on === false} onSelect={() => then(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
+            {(appOnly ? settings?.talk : settings) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => then(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
             {turns.length > 0 && <CommandItem value="Earlier chats" onSelect={() => then(() => route.go({ area: "home", page: "earlier" }))}>Earlier chats</CommandItem>}
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => then(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => then(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>

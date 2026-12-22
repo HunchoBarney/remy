@@ -3,11 +3,11 @@ import type { CalEvent, ContactWork, Fact, FeedItem, Task } from "@/bridge/types
 import { noteText, noteTitle, type Note } from "@/bridge/notes"
 import type { MailRow } from "@/lib/mail"
 import { emailKey, fold, phoneKey, values, type Contact } from "./contacts"
-import { taskDeadline } from "./format"
+import { ago, dayLabel, taskDeadline } from "./format"
 import { EMAIL_PATTERN } from "./email"
 
 export interface MailLine { key: string; title: string; snippet?: string; at: number; unread?: boolean; files?: boolean; reply?: boolean; draft?: boolean; thread?: { account: string; thread: string }; feed?: string }
-export interface Owed { key: string; title: string; note: string; late?: boolean; detail: { kind: "feed" | "task"; id: string } }
+export interface Owed { key: string; app?: string; title: string; note?: string; at?: string; late?: boolean; detail: { kind: "feed" | "task"; id: string } }
 export interface Mention { key: string; title: string; text: string; at: number; note?: string; fact?: string }
 
 export const letterOf = (person: Contact) => (person.sort[0] === "0" ? String.fromCodePoint(person.sort.codePointAt(1)!).toUpperCase() : "#")
@@ -99,30 +99,33 @@ export function mailLines(person: Contact, found: MailRow[] | undefined, seen: M
   return lines.sort((a, b) => b.at - a.at)
 }
 
-export function meetingsWith(person: Contact, events: CalEvent[], now: number) {
-  const theirs = events.filter(event => event.attendees?.some(p => !p.you && isTheirs(person, p.email, p.name)))
+/** What they are invited to, and what is named after them. */
+export function meetingsWith(person: Contact, events: CalEvent[], about: (text: string) => boolean, now: number) {
+  const theirs = events.filter(event => event.attendees?.some(p => !p.you && isTheirs(person, p.email, p.name)) || about(event.title))
   return {
     next: theirs.filter(event => event.end > now).sort((a, b) => a.start - b.start),
     past: theirs.filter(event => event.end <= now).sort((a, b) => b.start - a.start),
   }
 }
 
-const notes: Partial<Record<FeedItem["kind"], string>> = { reply: "Wants a reply", promised: "You promised", waiting: "Waiting for them", review: "Wants your review" }
-
-/** What is still open between them: answers he owes, what he promised, what he's waiting for, and his to-dos about them. */
-export function owedBetween(person: Contact, { feed, tasks }: Pick<RemyState, "feed" | "tasks">, about: (text: string) => boolean, now: number): Owed[] {
+/** What is still open between them: what they need from him, what he promised, what he's waiting for, and his to-dos about them. */
+export function owedBetween(person: Contact, { feed, tasks }: Pick<RemyState, "feed" | "tasks">, about: (text: string) => boolean, now: number) {
   const work = new Set(person.work.map(row => row.id))
   const theirs = (from?: { name: string; email?: string; handle?: string }) => Boolean(from) && isTheirs(person, address(from!), from!.name)
-  const items = feed.filter(item => notes[item.kind] && !item.bundle && (item.kind !== "reply" || item.reply_expected === true || item.draft !== undefined) && (work.has(item.id) || theirs(item.from)))
+  const items = feed.filter(item => !item.bundle && (item.kind !== "reply" || item.reply_expected !== false || item.draft !== undefined) && (work.has(item.id) || theirs(item.from)))
+    .sort((a, b) => (a.due_at ?? Infinity) - (b.due_at ?? Infinity) || b.at - a.at)
   const open = (tasks?.tasks ?? []).filter((task: Task) => !task.done && (theirs(task.source?.from) || about(`${task.title}\n${task.notes ?? ""}`)))
-  return [
-    ...items.sort((a, b) => (a.due_at ?? Infinity) - (b.due_at ?? Infinity) || b.at - a.at)
-      .map(item => ({ key: item.id, title: item.title, note: item.chip ? `${notes[item.kind]} · ${item.chip}` : notes[item.kind]!, late: item.due_at !== undefined && item.due_at < now, detail: { kind: "feed" as const, id: item.id } })),
-    ...open.sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity)).map(task => {
+  const rows = (kept: (kind: FeedItem["kind"]) => boolean): Owed[] => items.filter(item => kept(item.kind)).map(item => ({
+    key: item.id, app: item.app, title: item.title, note: item.ask ?? (item.snippet === item.title ? undefined : item.snippet),
+    at: item.chip ?? (item.due_at ? dayLabel(item.due_at, now) : ago(item.at, now)), late: item.due_at !== undefined && item.due_at < now, detail: { kind: "feed", id: item.id },
+  }))
+  return {
+    needs: rows(kind => kind !== "promised" && kind !== "waiting"), promised: rows(kind => kind === "promised"), waiting: rows(kind => kind === "waiting"),
+    todos: open.sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity)).map((task): Owed => {
       const due = taskDeadline(task.due, task.due_all_day, now)
-      return { key: task.id, title: task.title, note: due?.label ?? "To do", late: due?.overdue, detail: { kind: "task" as const, id: task.id } }
+      return { key: task.id, title: task.title, at: due?.label, late: due?.overdue, detail: { kind: "task", id: task.id } }
     }),
-  ]
+  }
 }
 
 const texts = new WeakMap<Note, string>()
