@@ -74,6 +74,7 @@ describe("adding to a task", { timeout: 300_000 }, () => {
     await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
     const say = (commandId, text) => helper.ok("turn.message", { threadId, text, delivery: "steer", commandId }, 60_000);
     assert.deepEqual(await say("got", "Say this instead."), { turnId, threadId });
+    const queued = await helper.say(threadId, "And after that.", "queue");
     helper.child.kill("SIGKILL");
     await helper.exited;
     // As if it had died before it could note an answer, and before another message got to the engine.
@@ -90,13 +91,17 @@ describe("adding to a task", { timeout: 300_000 }, () => {
     const again = await say("got", "Say this instead.");
     if (went === undefined) assert.deepEqual([status, again.turnId], ["stopped", turnId], "the agent had read it");
     else assert.deepEqual([["running", "queued"].includes(status), again.turnId], [true, went], "T3 ran it");
-    if (went !== undefined) assert.equal(await helper.ended(went), "completed");
+    if (went !== undefined) {
+      assert.equal(await helper.ended(went), "completed");
+      assert.equal(await helper.ended(queued.turnId), "completed");
+    }
     const later = await say("lost", "Never got there.");
     assert.ok(![turnId, went].includes(later.turnId));
     assert.deepEqual(await say("lost", "Never got there."), later);
     assert.equal(await helper.ended(later.turnId), "completed");
+    assert.equal(await helper.ended(queued.turnId), "completed");
     const { items } = await helper.ok("thread.read", { threadId });
-    assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["[replay:message_steering] Begin.", "Say this instead.", "Never got there."]);
+    assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["[replay:message_steering] Begin.", "Say this instead.", ...(went === undefined ? ["Never got there.", "And after that."] : ["And after that.", "Never got there."])]);
     assert.equal(JSON.parse(readFileSync(file, "utf8")).tasks[threadId].joining, undefined);
   });
 

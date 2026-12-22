@@ -852,6 +852,8 @@ export class Adapter {
   /** Runs a task's next queued message, unless what came before it didn't end well. */
   private advance(harness: Harness, threadId: string) {
     this.ask(threadId, async (task, still) => {
+      const begin = await this.adopt(harness, task);
+      if (begin) return begin();
       const next = task.queue?.[0];
       if (!next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
       (await this.queuedTurn(harness, task, next, still))?.after?.();
