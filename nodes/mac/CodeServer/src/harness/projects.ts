@@ -28,7 +28,8 @@ export interface ProjectInfo {
   readonly branch?: string;
   readonly head: string;
   readonly defaultBranch?: string;
-  readonly remote?: RemoteAddress;
+  /** The repository its tasks are pushed to, by the repository's own name. */
+  readonly remote?: { readonly host: string; readonly owner: string; readonly name: string; readonly url: string };
   readonly linkedWorktree: boolean;
   readonly dirty: { readonly staged: number; readonly unstaged: number; readonly untracked: number };
   readonly submodules: number;
@@ -218,7 +219,7 @@ export const inspect = async (git: Git, path: unknown, saved: (projectId: string
     ...(branch ? { branch } : {}),
     head,
     ...(defaultBranch ? { defaultBranch } : {}),
-    ...(remote ? { remote } : {}),
+    ...(remote ? { remote: { host: remote.host, owner: remote.owner, name: remote.repo, url: remote.url } } : {}),
     linkedWorktree: gitDir !== commonDir,
     dirty: status,
     submodules: gitlinks,

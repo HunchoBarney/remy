@@ -58,6 +58,7 @@ const onHub = async () => {
 
 test("a pull request opens once, for pushed commits, to the branch the task began from", async () => {
   const run = await onHub();
+  assert.deepEqual(run.project.remote, { host: run.server.host, owner: "someone", name: "thing", url: `http://${run.server.host}/someone/thing` });
   assert.deepEqual(await run.call("pr.get"), {});
   assert.deepEqual(await run.call("pr.comments"), { comments: [] });
   write(run.path, { "x.txt": "x\n" });
