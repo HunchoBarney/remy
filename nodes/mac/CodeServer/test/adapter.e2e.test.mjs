@@ -53,6 +53,25 @@ const assertAllGone = async (pids) => {
 
 const lineIndex = (helper, predicate) => helper.lines.findIndex(predicate);
 
+test("a Codex that starts slowly is waited for, when it opens and after signing out", { timeout: 120_000 }, async () => {
+  const run = scratch();
+  const helper = start(run, { env: { FAKE_CODEX_START_MS: "4000" } });
+  assert.deepEqual((await greet(helper)).auth, { state: "connected", account: "replay@example.invalid" });
+  assert.deepEqual(await helper.ok("auth.disconnect", {}, 60_000), { state: "signedOut" });
+  assert.deepEqual(helper.events("auth").map(({ params }) => params.state).filter((state) => state === "unavailable"), []);
+});
+
+test("a question that is declined lets the turn go on", { timeout: 120_000 }, async () => {
+  const run = scratch();
+  const helper = start(run, { env: { FAKE_CODEX_SCENARIOS: "plan_questions" } });
+  await greet(helper);
+  const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: "Ask me.", mode: "readOnly" }, 60_000);
+  const { params } = await helper.event("turn.approval", (event) => event.turnId === turnId, 60_000);
+  assert.deepEqual([params.kind, "questions" in params], ["question", false]);
+  assert.deepEqual(await helper.ok("turn.answer", { turnId, approvalId: params.approvalId, allow: false }), { accepted: true });
+  assert.equal((await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000)).params.outcome, "completed");
+});
+
 describe("an answer as it is written", { timeout: 120_000 }, () => {
   test("arrives in parts while Codex writes it, and whole at the end", async () => {
     const run = scratch();

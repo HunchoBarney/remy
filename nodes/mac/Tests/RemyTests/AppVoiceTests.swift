@@ -1,0 +1,350 @@
+import Foundation
+import XCTest
+@testable import Remy
+
+/// The talk button (`AppVoice`) with a stand-in for the microphone and Live, over the real brain link and window bridge.
+@MainActor
+final class AppVoiceTests: XCTestCase {
+    private final class Engine: TalkEngine {
+        var wakes = true
+        var instructions = ""
+        var armed = false
+        var onRequest: ((String, String, String, SpeechTrust) -> Void)?
+        var onState: ((RemyState) -> Void)?
+        var onHeard: ((LiveTranscriptDelta, Bool) -> Void)?
+        var onSpoke: ((LiveTranscriptDelta) -> Void)?
+        var onDelegated: (() -> Void)?
+        var fails = false
+        var said: [String] = []
+
+        func arm(allowSpeechAuthorization: Bool) throws {
+            if fails { throw VoiceError("fixture") }
+            armed = true
+        }
+        func listenNow() -> Bool { armed }
+        func disarm() { armed = false }
+        func reply(to id: String, text: String, quiet: Bool, brain: [BrainCallTiming]) { if !quiet { said.append(text) } }
+        func timeSent(_ id: String) {}
+        func timeBrain(_ id: String, _ marks: BrainMarks) {}
+        func drop(_ message: String) {
+            armed = false
+            onState?(.error(message))
+        }
+    }
+
+    @MainActor
+    private final class Rig {
+        let brain = BrainLink()
+        let engine = Engine()
+        let talk: AppVoice
+        let sent = Box()
+        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = [] }
+
+        init(offer: Bool = true) {
+            let engine = engine, sent = sent
+            brain.offerVoice = offer
+            talk = AppVoice(brain: brain) { engine }
+            talk.microphone = { true }
+            talk.settleAfter = .milliseconds(20)
+            talk.onShown = { sent.shown.append($0) }
+            brain.frames = { sent.frames.append($0) }
+            let talk = talk
+            brain.onFeatures = { _ in talk.brainChanged() }
+            brain.onReply = { id, text, state, _, quiet, brain in talk.replied(id, text: text, state: state, quiet: quiet, brain: brain) }
+        }
+
+        func connect(voice: Bool = true, receipts: Bool = false) {
+            brain.handle(.object(["type": .string("ready")]))
+            let types = ["app-only.v1"] + (voice ? [AppVoice.capability] : [])
+                + (receipts ? [BrainLink.receiptsCapability, BrainLink.pipelineCapability] : [])
+            brain.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+        }
+    }
+
+    private func delta(_ text: String, _ start: Int, _ end: Int) -> LiveTranscriptDelta { .init(text: text, startMs: start, endMs: end) }
+    private let clear = SpeechTrust.final(quiet: true, confirmation: nil)
+
+    func testOnlyAMacThatOffersSpeechAndABrainThatTakesItCanTalk() async {
+        for (offer, takes) in [(false, true), (true, false), (true, true)] {
+            let rig = Rig(offer: offer)
+            let hello = await rig.brain.hello()
+            XCTAssertEqual((hello["capabilities"] as? [String])?.contains(AppVoice.capability), offer)
+            XCTAssertEqual((hello["tools"] as? [Any])?.count, 0)
+            let early = await rig.talk.start()
+            XCTAssertNotNil(early, "nothing opens before the brain answers")
+            rig.connect(voice: takes)
+            XCTAssertEqual(rig.talk.available, offer && takes)
+            let reason = await rig.talk.start()
+            XCTAssertEqual(reason == nil, offer && takes)
+            XCTAssertEqual(rig.engine.armed, offer && takes)
+            rig.sent.frames = []
+            rig.brain.request(id: "said", text: "hello", speech: clear)
+            XCTAssertEqual(rig.sent.frames.compactMap { $0["via"] as? String }, offer && takes ? ["voice"] : [])
+        }
+    }
+
+    func testNoMicrophoneNoConversation() async {
+        let rig = Rig()
+        rig.connect()
+        rig.talk.microphone = { false }
+        let denied = await rig.talk.start()
+        XCTAssertEqual(denied, AppVoice.allowMicrophone)
+        rig.talk.microphone = { true }
+        rig.engine.fails = true
+        let broken = await rig.talk.start()
+        XCTAssertNotNil(broken)
+        rig.talk.blocked = { "Resume Remy to talk." }
+        let paused = await rig.talk.start()
+        XCTAssertEqual(paused, "Resume Remy to talk.")
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertTrue(rig.sent.shown.isEmpty)
+    }
+
+    func testClosingTheWindowDuringThePermissionPromptOpensNothing() async {
+        let rig = Rig()
+        rig.connect()
+        let talk = rig.talk
+        talk.microphone = {
+            talk.stop()
+            return true
+        }
+        _ = await talk.start()
+        XCTAssertFalse(rig.engine.armed)
+    }
+
+    func testARequestIsAskedAndAnsweredOutLoudAndAnApprovalWaitsForATap() async throws {
+        let rig = Rig()
+        rig.connect(receipts: true)
+        _ = await rig.talk.start()
+        XCTAssertFalse(rig.engine.wakes)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.engine.onHeard?(delta("Email Sam", 0, 600), false)
+        XCTAssertEqual(rig.talk.shown.partial, "Email Sam")
+        rig.engine.onDelegated?()
+        rig.engine.onRequest?("d1", "Email Sam", "someone else talking", clear)
+        XCTAssertEqual(rig.talk.shown, .init(phase: .thinking))
+        let request = try XCTUnwrap(rig.sent.frames.last)
+        XCTAssertEqual(request["via"] as? String, "voice")
+        XCTAssertEqual(request["reserve"] as? Bool, true, "a spoken request skips the reserve round trip")
+        for field in ["aside", "apps", "quiet", "voice_confirmation"] { XCTAssertNil(request[field], field) }
+        rig.brain.handle(.object(["type": .string("reply"), "id": .string(try XCTUnwrap(request["id"] as? String)),
+                                  "text": .string("Send it to Sam?"), "state": .string("confirm")]))
+        XCTAssertEqual(rig.engine.said, ["Send it to Sam? " + AppVoice.tapToApprove])
+        rig.engine.onSpoke?(delta("Send it to Sam?", 1000, 1010))
+        XCTAssertEqual(rig.talk.shown.phase, .speaking)
+        rig.engine.onHeard?(delta("Wait", 1200, 1300), false)
+        XCTAssertEqual(rig.talk.shown.phase, .listening, "he can talk over Remy")
+        XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "confirm.answer" })
+    }
+
+    func testStoppingTheTalkLeavesTheWorkGoing() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
+        rig.talk.stop()
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.shown, .init())
+        XCTAssertFalse(rig.sent.frames.contains { ["stop", "request.stop"].contains($0["type"] as? String) })
+        rig.brain.handle(.object(["type": .string("reply"), "id": .string("d1"), "text": .string("Found three."), "state": .string("done")]))
+        XCTAssertTrue(rig.engine.said.isEmpty)
+    }
+
+    func testABrainThatStopsTakingSpeechEndsTheTalkAndGetsNoSpeech() async throws {
+        let rig = Rig()
+        rig.connect(receipts: true)
+        _ = await rig.talk.start()
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
+        let request = try XCTUnwrap(rig.sent.frames.last?["id"] as? String)
+        rig.brain.disconnect(message: "gone", closeSocket: false, reconnecting: true)
+        XCTAssertTrue(rig.engine.armed, "a short drop doesn't end the talk")
+        rig.engine.onRequest?("d2", "And chairs", "", clear)
+        rig.sent.frames = []
+        rig.brain.handle(.object(["type": .string("ready")]))
+        rig.talk.stop()
+        let early = await rig.talk.start()
+        XCTAssertNotNil(early, "an earlier connection's answer opens nothing")
+        rig.connect(voice: false, receipts: true)
+        XCTAssertFalse(rig.engine.armed)
+        rig.brain.handle(.object(["type": .string("request.receipt"), "request": .string(request), "state": .string("unsent")]))
+        XCTAssertEqual(rig.sent.frames.compactMap { $0["type"] as? String }, ["request.status"])
+    }
+
+    func testLosingSpeechWhileTalkingClosesTheMicrophone() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.connect()
+        XCTAssertTrue(rig.engine.armed)
+        rig.connect(voice: false)
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.shown, .init())
+    }
+
+    func testADroppedVoiceSaysSoAndCanStartAgain() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.engine.drop("Remy's voice dropped.")
+        XCTAssertEqual(rig.talk.shown, .init(error: "Remy's voice dropped."))
+        let again = await rig.talk.start()
+        XCTAssertNil(again)
+        XCTAssertEqual(rig.talk.shown, .init(phase: .listening))
+    }
+
+    func testWhatLiveAnswersItselfJoinsTheChatOnce() async throws {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.engine.onHeard?(delta("How are you?", 0, 500), false)
+        rig.engine.onSpoke?(delta(" Good, thanks.", 600, 610))
+        for _ in 0..<100 where rig.talk.shown.phase != .listening { try await Task.sleep(for: .milliseconds(10)) }
+        rig.talk.stop()
+        let turns = rig.sent.frames.filter { $0["type"] as? String == "voice.turns" }.compactMap { $0["turns"] as? [[String: String]] }
+        XCTAssertEqual(turns, [[["who": "you", "text": "How are you?"], ["who": "remy", "text": "Good, thanks."]]])
+    }
+
+    func testRequestsAndTheirAnswersStayOutOfTheExchange() {
+        var exchange = SpokenExchange()
+        XCTAssertNil(exchange.heard(delta("What's on today?", 0, 800)))
+        exchange.spoke(delta("On it.", 900, 1100))
+        exchange.delegated()
+        exchange.replied()
+        exchange.spoke(delta("Lunch at noon,", 4000, 4800))
+        XCTAssertNil(exchange.heard(delta("Mm-hm", 4700, 4900)))
+        exchange.spoke(delta(" then the dentist.", 4850, 5600))
+        XCTAssertNil(exchange.settled())
+        exchange.spoke(delta("Anything else?", 9000, 9500))
+        XCTAssertEqual(exchange.end(), .init(you: "Mm-hm", remy: "Anything else?"))
+        XCTAssertNil(exchange.end())
+    }
+
+    func testWordsNobodyAnsweredNeverJoinALaterExchange() {
+        var exchange = SpokenExchange()
+        XCTAssertNil(exchange.heard(delta("Tell him the code is", 0, 1000)))
+        XCTAssertNil(exchange.heard(delta(" on the fridge.", 1200, 2000)))
+        XCTAssertNil(exchange.heard(delta("How are you?", 6000, 6500)))
+        exchange.spoke(delta("Good, thanks.", 6700, 7400))
+        XCTAssertEqual(exchange.end(), .init(you: "How are you?", remy: "Good, thanks."))
+    }
+
+    func testWordsARequestTookStayOutOfTheExchange() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        rig.engine.onHeard?(delta("Email Sam", 0, 600), false)
+        rig.engine.onDelegated?()
+        rig.engine.onHeard?(delta(" about lunch", 650, 900), true)
+        rig.engine.onSpoke?(delta("On it.", 1000, 1010))
+        rig.talk.stop()
+        XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
+    }
+
+    func testACrashedPageClosesTheMicrophone() {
+        let home = HomeLink(brain: BrainLink())
+        var closed = 0
+        home.window.onClose = { closed += 1 }
+        let page = home.window.page
+        home.window.pageCrashed()
+        XCTAssertEqual(closed, 1)
+        XCTAssertNotEqual(home.window.page, page, "a press the old page queued opens nothing")
+    }
+
+    func testATypedYesNamesTheCardHeWasLookingAtAndSpeechNeverDoes() {
+        let rig = Rig()
+        rig.connect()
+        rig.brain.request(id: "t", text: "yes", card: "c1")
+        XCTAssertEqual(rig.sent.frames.last?["card"] as? String, "c1")
+        rig.brain.request(id: "n", text: "yes")
+        XCTAssertTrue(rig.sent.frames.last?["card"] is NSNull)
+        rig.brain.request(id: "s", text: "yes", speech: clear, card: "c1")
+        XCTAssertEqual(rig.sent.frames.last?["via"] as? String, "voice")
+        XCTAssertNil(rig.sent.frames.last?["card"])
+        let home = HomeLink(brain: rig.brain)
+        var cards: [String?] = []
+        home.ask = { _, _, _, card in cards.append(card) }
+        home.window.onMessage?(["type": "request", "id": "1", "text": "yes", "via": "typed", "card": "c2"])
+        home.window.onMessage?(["type": "request", "id": "2", "text": "yes", "via": "typed"])
+        XCTAssertEqual(cards, ["c2", nil])
+    }
+
+    func testAClosedWindowsPressOpensNothing() async {
+        let home = HomeLink(brain: BrainLink())
+        var pressed: [Bool] = []
+        home.talk = (available: { true }, press: { on in
+            pressed.append(on)
+            return nil
+        })
+        home.window.onMessage?(["type": "voice.start", "id": "1"])
+        home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(pressed, [])
+        home.talk?.available = { false }
+        home.window.onMessage?(["type": "voice.stop", "id": "2"])
+        for _ in 0..<100 where pressed.isEmpty { await Task.yield() }
+        XCTAssertEqual(pressed, [false], "stopping always works")
+    }
+
+    func testTheWindowShowsAndPressesTheButtonOnlyWhereTheMacCanTalk() async {
+        let home = HomeLink(brain: BrainLink())
+        var pressed: [Bool] = []
+        var available = false
+        home.talk = (available: { available }, press: { on in
+            pressed.append(on)
+            return nil
+        })
+        home.window.onMessage?(["type": "voice.start", "id": "1"])
+        await Task.yield()
+        XCTAssertEqual(pressed, [])
+        available = true
+        home.window.onMessage?(["type": "voice.start", "id": "2"])
+        for _ in 0..<100 where pressed.isEmpty { await Task.yield() }
+        home.window.onMessage?(["type": "voice.stop", "id": "3"])
+        for _ in 0..<100 where pressed.count < 2 { await Task.yield() }
+        XCTAssertEqual(pressed, [true, false])
+        var closed = false
+        home.window.onClose = { closed = true }
+        home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        XCTAssertTrue(closed)
+    }
+
+    func testAMicrophoneThatDeliversNothingEndsTheTalk() {
+        var mic = MicHealth(now: 100)
+        XCTAssertFalse(Voice.deaf(mic, armedAt: 100, now: 104))
+        XCTAssertTrue(Voice.deaf(mic, armedAt: 100, now: 106), "no buffers at all")
+        mic.heard(silent: true, at: 107)
+        XCTAssertFalse(Voice.deaf(mic, armedAt: 100, now: 108), "a headset still starting")
+        mic.heard(silent: true, at: 109)
+        XCTAssertTrue(Voice.deaf(mic, armedAt: 100, now: 109), "only zeros")
+        mic.heard(silent: false, at: 110)
+        mic.heard(silent: true, at: 130)
+        XCTAssertFalse(Voice.deaf(mic, armedAt: 100, now: 130), "a quiet room isn't a dead microphone")
+    }
+
+    func testVoiceMessagesPointAtTheButtonWithoutHeyRemy() {
+        guard case .error(let wake?) = Voice.stateAfterLiveClosed(.connectionLost, listening: true),
+              case .error(let button?) = Voice.stateAfterLiveClosed(.connectionLost, listening: true, wakes: false) else { return XCTFail("no error") }
+        XCTAssertTrue(wake.contains("Hey Remy"))
+        XCTAssertFalse(button.contains("Hey Remy"))
+        XCTAssertFalse(AppVoice.instructions.contains("Hey Remy"))
+        guard case .error = Voice.stateAfterLiveClosed(.connectionLost, listening: true, working: true, wakes: false) else {
+            return XCTFail("a drop while Remy works is still said")
+        }
+    }
+
+    func testAQuietMicrophoneClosesEvenWhileRemyWorks() {
+        var quiet = TalkQuiet(since: 100)
+        XCTAssertFalse(quiet.over(at: 119, waiting: false))
+        XCTAssertTrue(quiet.over(at: 121, waiting: false))
+        XCTAssertFalse(quiet.over(at: 159, waiting: true))
+        XCTAssertTrue(quiet.over(at: 161, waiting: true))
+        quiet.said("  ", at: 115)
+        quiet.said("", at: 118)
+        XCTAssertTrue(quiet.over(at: 121, waiting: false), "an empty transcript isn't speech")
+        quiet.said("Wait", at: 119)
+        XCTAssertFalse(quiet.over(at: 130, waiting: false))
+        quiet.answered(at: 138)
+        XCTAssertFalse(quiet.over(at: 150, waiting: false))
+        XCTAssertTrue(quiet.over(at: 159, waiting: false))
+    }
+}

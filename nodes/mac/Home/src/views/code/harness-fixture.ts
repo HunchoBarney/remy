@@ -4,9 +4,9 @@ import type {
 
 export const harnessScenarios = [
   "harness: new task", "harness: streaming six", "harness: many tasks", "harness: starting", "harness: waiting", "harness: question", "harness: approval",
-  "harness: to commit", "harness: to open", "harness: github signed out", "harness: checks failing", "harness: fixing", "harness: ready to merge", "harness: merged",
+  "harness: to commit", "harness: to open", "harness: github signed out", "harness: sign-out unconfirmed", "harness: checks failing", "harness: fixing", "harness: ready to merge", "harness: merged",
   "harness: tests failed", "harness: failed", "harness: missing folder", "harness: unmerged work", "harness: loading", "harness: history", "harness: huge diff", "harness: long",
-  "harness: refused folder", "harness: parent folder", "harness: empty", "harness: offline", "harness: disconnected mid-action", "harness: signed out", "harness: earlier version",
+  "harness: refused folder", "harness: parent folder", "harness: empty", "harness: offline", "harness: disconnected mid-action", "harness: signed out", "harness: read-only", "harness: earlier version",
 ] as const
 export type HarnessScenario = typeof harnessScenarios[number]
 
@@ -102,14 +102,14 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
       options: [{ label: "Cart", description: "" }, { label: "Checkout", description: "" }, { label: "Receipt email", description: "" }] }] }
   if (is("approval")) selected = { ...task, status: "waiting", changes: undefined, queue: [{ turnId: "later-1", text: "Then update the receipt email the same way" }],
     approval: { id: "a1", kind: "command", detail: "npm view currency.js version\n\nRuns outside the sandbox, with your files and network access." } }
-  if (is("to open", "github signed out")) selected = { ...task, changes: committed }
+  if (is("to open", "github signed out", "sign-out unconfirmed")) selected = { ...task, changes: committed }
   if (is("checks failing")) selected = { ...task, changes: pushed, watching: { autoFix: false }, comments: [
     { id: "c1", author: "sam", body: "Can this use `formatMoney` instead?", path: "src/cart.ts", line: 14, url: "https://github.com/example/store/pull/128#c1", resolved: false, at: minutes(12) },
     { id: "c2", author: "alex", body: "Nice test.", url: "https://github.com/example/store/pull/128#c2", resolved: true, at: minutes(40) }],
     pullRequest: { ...pullRequest, unresolved: 1, review: "changesRequested", checks: { state: "failing", items: [{ name: "build", state: "passing" }, { name: "test", state: "failing", url: "https://github.com/example/store/actions/2" }, { name: "deploy preview", state: "pending" }] } } }
   if (is("fixing")) selected = { ...task, status: "running", changes: pushed, watching: { autoFix: true }, fixing: { turnId: "turn-1", reason: "The test check failed" },
     pullRequest: { ...pullRequest, checks: { state: "failing", items: [{ name: "test", state: "failing" }] } } }
-  if (is("ready to merge", "disconnected mid-action")) selected = { ...task, changes: pushed, pullRequest, comments: [], watching: { autoFix: true }, tests: { runId: "r1", state: "passed", command: "pnpm test cart", ms: 4200, scopeUsed: "affected", output: "8 passed" } }
+  if (is("ready to merge", "disconnected mid-action")) selected = { ...task, changes: pushed, pullRequest, comments: [], watching: { autoFix: true }, tests: { runId: "r1", state: "passed", command: "pnpm test cart", ms: 4200, scopeUsed: "affected", why: "Only the tests that import the 2 files this task changed.", output: "8 passed" } }
   if (is("merged")) selected = { ...task, changes: pushed, comments: [], pullRequest: { ...pullRequest, state: "merged" } }
   if (is("tests failed")) selected = { ...task, tests: { runId: "r1", state: "failed", command: "pnpm test cart", ms: 6100, scopeUsed: "affected", why: "Two files changed, and one test file covers them",
     output: "✓ adds two items\n✗ empty cart\n  expected 0, received NaN\n\n1 failed · 7 passed" } }
@@ -124,6 +124,8 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
   if (is("long")) selected = { ...task, title: "FixCheckoutAndRetainEveryLineItemIncludingDiscounts".repeat(4), branch: "remy/".repeat(30), changes: { ...changes, branch: "remy/".repeat(30), files: [
     { path: `packages/${"deeply/nested/".repeat(8)}AVeryLongComponentNameThatKeepsGoingUntilItCannotFit.test.tsx`, status: "renamed", oldPath: "packages/short.tsx", additions: 1200, deletions: 980, binary: false }, ...changes.files] },
     steps: [...steps, { kind: "tool", text: `pnpm vitest ${"--very-long-flag ".repeat(30)}\n${"output".repeat(400)}` }, { kind: "assistant", text: "A long answer. ".repeat(260) }], queue: [{ turnId: "later-1", text: "And then ".repeat(40) }] }
+  if (is("read-only")) selected = { ...task, mode: "ask", size: undefined, changes: { ...changes, files: [], uncommitted: 0 },
+    steps: [...steps.slice(0, 3), { kind: "assistant", text: "`total` fails on an empty list because `reduce` has no starting value. Giving it `0` fixes that." }] }
   if (is("earlier version")) selected = { ...task, readOnly: true, changes: undefined, size: undefined, title: "Task from before" }
 
   const streams: CodeThread[] = ["Fix the empty cart total", "Tidy the receipt email", "Speed up search", "Add gift cards", "Upgrade the test runner", "Sort the order history"].map((title, i) => ({
@@ -137,7 +139,8 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
 
   let state: CodeSnapshot = {
     harness: true, revision: 1, modes: ["ask", "edit"], codex: is("signed out") ? "signedOut" : "ready", codexAccount: is("signed out") ? undefined : "ChatGPT Plus",
-    claude: "unavailable", offline: is("offline"), github: { state: is("github signed out") ? "signedOut" : "connected", login: "alex-example" },
+    claude: "unavailable", offline: is("offline"), github: is("sign-out unconfirmed") ? { state: "signedOut", detail: "GitHub didn’t confirm that Remy signed out. Remove Remy in GitHub’s settings.", unconfirmed: true, unconfirmedId: "sign-out-1" } :
+      { state: is("github signed out") ? "signedOut" : "connected", login: "alex-example" },
     models: [
       { id: "gpt-5.5-codex", name: "GPT-5.5 Codex", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
       { id: "gpt-5.5-mini", name: "GPT-5.5 Mini", efforts: ["low", "medium"], defaultEffort: "low" }],
@@ -194,6 +197,7 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
       case "saveSetup": return push({ folders: state.folders.map(f => f.id === cmd.folderId ? { ...f, setup: { ...f.setup, install: cmd.install, test: cmd.test } } : f) })
       case "connect": return later(1500, () => push({ codex: "ready", codexAccount: "ChatGPT Plus" }))
       case "disconnect": return push({ codex: "signedOut", codexAccount: undefined })
+      case "gitHubRemoved": return push({ github: { state: "signedOut" } })
       case "connectGitHub": return later(1500, () => push({ github: { state: "connected", login: "alex-example" } }))
       case "terminalWrite": return terminal({ terminalId: cmd.terminalId, data: cmd.data.replace(/\r/g, "\r\nstore % ") })
       case "terminalClose": return push({ threads: state.threads.map(t => ({ ...t, terminals: t.terminals?.filter(x => x.id !== cmd.terminalId) })) })
