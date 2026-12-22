@@ -1,0 +1,70 @@
+import { expect, it } from "vitest"
+import type { CalendarSource, CalEvent, ConnectedApp, ContactWork, MacContact } from "@/bridge/types"
+import type { MailRow } from "@/lib/mail"
+import { directory, findContacts, mailWork, meetingWork, phoneKey } from "./contacts"
+import { byName, firstNames, isTheirs, letterOf, mailQuery, mentions } from "./person"
+
+const card = (id: string, name: string, more: Partial<MacContact> = {}): MacContact => ({ id, name, organization: "", emails: [], phones: [], ...more })
+const apps: ConnectedApp[] = ["gmail", "googlecalendar", "slack"].map(slug => ({ slug, name: slug, status: "connected", ...(slug === "gmail" && { account: "me@example.com" }) }))
+const mail = (id: string, handle: string, name: string, at = 1): ContactWork => ({ app: "gmail", id, handle, name, title: id, at })
+
+it("reads one number from the ways people write it, and never matches on the last digits alone", () => {
+  for (const same of ["+1 (415) 555-0106", "415.555.0106", "1 415 555 0106", "+14155550106 ext. 12", "(415) 555-0106 x9"]) expect(phoneKey(same)).toBe("+14155550106")
+  expect(phoneKey("+44 20 7946 0106")).toBe("+442079460106")
+  expect(phoneKey("555-0106")).toBe("5550106")
+  const people = directory([card("a", "Ana Ruiz", { phones: ["(415) 555-0106", "+1 415 555 0106"] }), card("b", "Ben Ito", { phones: ["555-0106"] })],
+    [{ app: "messages", id: "m", handle: "+14155550106", name: "", title: "Hi", at: 1 }], apps)
+  expect(people).toHaveLength(2)
+  expect(people[0]).toMatchObject({ name: "Ana Ruiz", phones: ["(415) 555-0106"], work: [{ id: "m" }] })
+})
+
+it("makes one person of a card, mail and a meeting that share an address, and two of a shared name", () => {
+  const calendars = [{ id: "c", source: "googlecalendar" }] as CalendarSource[]
+  const events = [{ id: "e", calendar: "c", title: "Lunch", start: 5, end: 6, attendees: [{ name: "ana", email: "Ana@Example.com" }, { name: "Me", email: "me@example.com", you: true }] }] as CalEvent[]
+  const people = directory([card("a", "Ana Ruiz", { emails: ["ana@example.com"] }), card("b", "Ana Ruiz", { emails: ["ruiz@example.org"] })],
+    [mail("m", "ANA@example.com ", "Ana"), mail("own", "me@example.com", "Me"), ...meetingWork(events, calendars)], apps, 10)
+  expect(people.map(person => [person.name, person.work.map(row => row.id)])).toEqual([["Ana Ruiz", ["e", "m"]], ["Ana Ruiz", []]])
+  expect(people[0].apps).toEqual(["mac", "googlecalendar", "gmail"])
+})
+
+it("gives an address on two cards to neither, and goes by the name it was used with", () => {
+  const people = directory([card("l", "Lena Park", { emails: ["parks@example.com"] }), card("t", "Theo Park", { emails: ["parks@example.com"] })], [mail("m", "parks@example.com", "Theo Park")], apps)
+  expect(people).toHaveLength(3)
+  const [shared, lena, theo] = people
+  expect(shared.cards?.map(holder => holder.name)).toEqual(["Lena Park", "Theo Park"])
+  expect(isTheirs(lena, "parks@example.com", "Theo Park")).toBe(false)
+  expect(isTheirs(theo, "Parks@example.com", "theo  park")).toBe(true)
+  expect([lena, theo].every(person => isTheirs(person, "parks@example.com", "The Parks"))).toBe(true)
+  expect(isTheirs(lena, undefined, "Lena Park")).toBe(false)
+})
+
+it("doesn't take everyone on a long recipient list for someone he knows", () => {
+  const row = { account: "k", id: "t", subject: "All hands", at: 1, people: Array.from({ length: 12 }, (_, i) => ({ name: `P${i}`, email: `p${i}@example.com` })) } as MailRow
+  const people = directory([card("a", "P Three", { emails: ["p3@example.com"] })], mailWork([row]), apps)
+  expect(people.map(person => [person.name, person.work.length])).toEqual([["P Three", 1]])
+})
+
+it("puts a name that starts with the search first and finds numbers however they are typed", () => {
+  const people = directory([card("1", "Diana Alder", { organization: "Ana Works" }), card("2", "José Ana"), card("3", "Ana Ruiz", { phones: ["+1 (415) 555-0106"] }), card("4", "李")], [], apps)
+  expect(findContacts(people, "ana").map(person => person.id)).toEqual(["mac:3", "mac:2", "mac:1"])
+  expect(findContacts(people, "jose")).toHaveLength(1)
+  expect(findContacts(people, "(415) 555").map(person => person.id)).toEqual(["mac:3"])
+  expect(findContacts(people, "nobody")).toEqual([])
+  expect(byName(people).map(letterOf)).toEqual(["A", "D", "J", "李"])
+})
+
+it("takes a first name for someone only when nobody else has it and it isn't an everyday word", () => {
+  const people = directory([card("1", "Ana Ruiz", { emails: ["ana@example.com"] }), card("2", "Ben Ito"), card("3", "Ben Osei"), card("4", "Will Marsh")], [], apps)
+  const about = (id: string) => mentions(people.find(person => person.id === id)!, firstNames(people))
+  expect(about("mac:1")("Ask Ana about it")).toBe(true)
+  expect(about("mac:1")("Banana bread, then Anatomy")).toBe(false)
+  expect(about("mac:1")("cc ANA@example.com")).toBe(true)
+  expect(about("mac:2")("Ben is out")).toBe(false)
+  expect(about("mac:2")("ben ito is out")).toBe(true)
+  expect(about("mac:4")("Will this work?")).toBe(false)
+})
+
+it("asks Gmail for plain addresses only", () => {
+  expect(mailQuery(["ana@example.com"])).toBe("{from:ana@example.com to:ana@example.com cc:ana@example.com}")
+  expect(mailQuery(["ana@example.com} in:trash", "a b@example.com", "", "nobody"])).toBe("")
+})

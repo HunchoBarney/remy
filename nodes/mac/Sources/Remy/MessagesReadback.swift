@@ -39,6 +39,21 @@ struct MessagesReadback {
         let inode: UInt64
     }
 
+    /// One text in a one-on-one chat, for the person's page in Contacts.
+    struct Text: Equatable, Sendable {
+        let id: Int64
+        let handle: String
+        let outgoing: Bool
+        let date: Date
+        let body: String
+
+        var fields: [String: Any] {
+            var fields: [String: Any] = ["id": String(id), "handle": handle, "at": Int(date.timeIntervalSince1970 * 1000), "text": body]
+            if outgoing { fields["you"] = true }
+            return fields
+        }
+    }
+
     static let maxBodyBytes = 16_384
     private static let maxRows = 64
     let path: URL
@@ -117,6 +132,47 @@ struct MessagesReadback {
         }
         guard try store() == mark.store else { throw Failure.unavailable }
         return result
+    }
+
+    /// The newest texts in his one-on-one chats with these handles, newest first. Reactions aren't texts, and one
+    /// that can't be read cleanly is left out.
+    func latest(with handles: [String], limit: Int = 20) throws -> [Text] {
+        _ = try store()
+        return try open { db in
+            var chats: [Int64: String] = [:]
+            for handle in Set(handles.filter { !$0.isEmpty }).prefix(24) {
+                try query(db, """
+                    SELECT c.ROWID, h.id FROM handle h JOIN chat_handle_join j ON j.handle_id = h.ROWID JOIN chat c ON c.ROWID = j.chat_id
+                    WHERE h.id = ? COLLATE NOCASE AND c.guid LIKE '%;-;%' AND (SELECT COUNT(*) FROM chat_handle_join WHERE chat_id = c.ROWID) = 1
+                    """, .text(handle)) { statement in
+                    while sqlite3_step(statement) == SQLITE_ROW {
+                        chats[sqlite3_column_int64(statement, 0)] = Self.bytes(statement, 1).flatMap { String(data: $0, encoding: .utf8) }
+                    }
+                }
+            }
+            var found: [Int64: Text] = [:]
+            for (chat, handle) in chats {
+                try query(db, """
+                    SELECT
+                      CASE WHEN length(CAST(m.text AS BLOB)) <= \(Self.maxBodyBytes) THEN CAST(m.text AS BLOB) END,
+                      CASE WHEN length(m.attributedBody) <= \(Self.maxBodyBytes) THEN m.attributedBody END,
+                      m.ROWID, m.is_from_me, m.date, NULL, NULL, NULL, NULL, length(CAST(m.text AS BLOB))
+                    FROM chat_message_join cm JOIN message m ON m.ROWID = cm.message_id
+                    WHERE cm.chat_id = ? AND COALESCE(m.associated_message_type, 0) = 0
+                    ORDER BY cm.message_date DESC LIMIT ?
+                    """, .integer(chat), .integer(Int64(limit * 2))) { statement in
+                    while sqlite3_step(statement) == SQLITE_ROW {
+                        guard let text = Self.body(statement).flatMap({ String(data: $0, encoding: .utf8) }) else { continue }
+                        let words = text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let id = sqlite3_column_int64(statement, 2)
+                        found[id] = Text(id: id, handle: handle, outgoing: sqlite3_column_int64(statement, 3) == 1,
+                                         date: Date(timeIntervalSinceReferenceDate: Double(sqlite3_column_int64(statement, 4)) / 1e9),
+                                         body: words.isEmpty ? "Attachment" : words)
+                    }
+                }
+            }
+            return Array(found.values.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(limit))
+        }
     }
 
     private func route(_ db: OpaquePointer, chat: String) throws -> Route? {

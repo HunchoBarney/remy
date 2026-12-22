@@ -399,7 +399,7 @@ export class RemyClient {
     this.closeCalendarGrid()
     this.todayRead = undefined
     this.resetConnections()
-    this.contacts.clear()
+    this.contacts.clear(true)
     this.mail.clear()
     this.mailboxes.clear()
     this.waitingRevision = -1
@@ -1419,6 +1419,7 @@ export class RemyClient {
         return
       }
     }
+    if (id?.startsWith("contacts-") && message.type !== "contacts.mac") return this.contacts.answer(message)
     if (message.type === "run" && this.retiredRuns.has(message.id)) return
     const replay = message.type === "run" && this.state.homeGeneration === 0
     const generation = id?.match(/^(?:(?:write|card)-)?home-(\d+)-ui-/)?.[1]
