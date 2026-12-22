@@ -377,12 +377,12 @@ final class Voice {
 
     /// Puts the brain's answer to one delegation into the conversation for
     /// Live to say. A quiet answer (a scroll that worked) is context only.
-    /// `brain`: the brain's model calls for it, kept in the turn's row.
-    func reply(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = []) {
+    /// `brain`: the brain's model calls for it, kept in the turn's row. `answers`: not Voice's own "say it again".
+    func reply(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = [], answers: Bool = true) {
         record(turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime, quiet: quiet))
         let delegated = working.remove(id) != nil
         lastActivity = ProcessInfo.processInfo.systemUptime
-        if !quiet { talkQuiet.answered(at: lastActivity) }
+        if answers, !quiet { talkQuiet.answered(at: lastActivity) }
         session?.send(LiveAppend(kind: quiet ? .thinking : .commentary, content: text, delegationID: delegated ? id : nil))
     }
 
@@ -824,7 +824,7 @@ final class Voice {
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
             guard !text.isEmpty else {
-                reply(to: request.id, text: "I didn't catch that. Say it again?")
+                reply(to: request.id, text: "I didn't catch that. Say it again?", answers: false)
                 return
             }
             turns.continued()

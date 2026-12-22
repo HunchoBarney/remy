@@ -1,9 +1,8 @@
 import { tool, type Tool } from "@openai/agents";
-import { FINAL, object, type Turn } from "../agent.ts";
+import { FINAL, type ForgetTarget, object, type Turn } from "../agent.ts";
 import type { Ask } from "../core/agents.ts";
 import { FACT_KINDS, type Fact, type FactKind, type Memory, SECRETS } from "../memory.ts";
 import { untrusted } from "../untrusted.ts";
-import { typeToForget } from "../app-voice.ts";
 import { passportInput } from "../mail-research.ts";
 
 export const MEMORY_GUIDE = `Memory: you remember facts across conversations; the ones that matter for this request come with it, each with its id. When the person tells you something worth keeping about themselves (a preference, a person, a place such as home or work, a routine) or says "remember", call remember with one short fact in the third person ("His sister is Priya."). If it updates a fact you already have, pass that fact's id in replaces. "Forget that" or "forget X" is forget with the ids of the facts it means; "forget everything about X" is forget with about: X, which also drops what you learned about X from conversations. Forget asks the person first; when they say "yes, forget it", call forget again and what they confirmed is forgotten. "What do you remember about me" is recall, then say the facts in a sentence or two. Before you ask him anything about himself (his home airport, car, a preference), look in the facts that came with the request and recall; ask only when you don't have it, ask once, and remember his answer. Passport country is opt-in: ask for the country only when needed and have him say “Remember my passport country is [country]” if he wants it saved. Never ask for or remember a passport number, password, code or card number.`;
@@ -24,7 +23,7 @@ export const forgetQuestion = (what: string) => `Forget ${what}? Say "yes, forge
 /** What Remy asks before forgetting everything. */
 export const FORGET_ALL_QUESTION = "That erases everything I remember about you and our conversation, for good. Say \"yes, forget everything\" to go ahead.";
 
-/** An action that waits for his yes: `{ids}`, the facts he saw. */
+/** An action that waits for his yes: `{ids}`, the facts he saw, and in Chat `about`, a topic, or `all`. */
 export const REMY_FORGET = "REMY_FORGET";
 
 /** Forgetting for an agent, whose yes comes from Needs you instead of his next words. */
@@ -41,6 +40,24 @@ export function forgetTool(memory: Memory, ask: (ask: Ask) => never): Tool {
       return ask({ title: facts.length === 1 ? "Forget this?" : `Forget these ${facts.length} things?`, yes: "Forget", details: facts.map((fact) => ({ label: "Fact", value: fact.text })), action: { tool: REMY_FORGET, arguments: { ids: facts.map((fact) => fact.id) } } });
     },
   });
+}
+
+/** Forgets what he said yes to, from this turn on: its own words about it go too. */
+export async function forgetIn(turn: Turn, memory: Memory, target: ForgetTarget | "all"): Promise<{ gone: Fact[]; about: string[] }> {
+  const gone = await memory.forget(target === "all" ? "all" : target.ids);
+  if (target === "all") {
+    turn.forgotAll = true;
+    if (!gone.length) return { gone, about: [] };
+  }
+  const topic = target === "all" ? undefined : target.about;
+  const about = topic && turn.canDispatch?.() !== false ? await memory.forgetAbout(topic) : [];
+  if (topic && about.length) {
+    turn.forgotten.push(topic, ...about);
+    turn.actions.push(`forgot what was about ${topic}`);
+  }
+  turn.forgotten.push(...gone.map((fact) => fact.text));
+  if (gone.length) turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
+  return { gone, about };
 }
 
 /** remember, forget and recall over the home's memory. */
@@ -93,23 +110,13 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
       execute: async (args: any) => {
         const all = args.all === true;
         const request = turn.request ?? "";
-        const asking = (question: string) => turn.tapOnly ? question.replace('Say "yes', 'In Chat, type "yes') : question;
         const confirmed = all ? turn.forgetAllAsked && FORGET_ALL_YES.test(request) : turn.forgetAsked !== undefined && FORGET_YES.test(request);
         if (!confirmed && !FORGET.test(request)) return "Not forgotten: the person didn't ask you to forget anything. Forget only when their own words ask you to.";
+        if (all && turn.forgetByCard) return turn.ask("That erases everything I remember about you and our conversation, for good. Should I go ahead?", { tool: REMY_FORGET, arguments: { all: true } }, "Memory");
         if (all && !confirmed) {
           turn.asksForgetAll = true;
-          turn.finalText = asking(FORGET_ALL_QUESTION);
-          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${turn.finalText}`;
-        }
-        if (confirmed && !all && turn.forgetAsked?.contested) {
-          turn.finalText = "You asked me to forget two things, so I didn't guess which one that yes was for. Tell me again what to forget.";
-          return `Nothing is forgotten. Say exactly: ${turn.finalText}`;
-        }
-        if (confirmed && turn.tapOnly) {
-          if (all) turn.asksForgetAll = true;
-          else turn.asksForget = turn.forgetAsked;
-          turn.finalText = typeToForget(all);
-          return `Nothing is forgotten. Say exactly: ${turn.finalText}`;
+          turn.finalText = FORGET_ALL_QUESTION;
+          return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${FORGET_ALL_QUESTION}`;
         }
         if (!confirmed) {
           const ids: number[] = Array.isArray(args.ids) ? args.ids.map(Number) : [];
@@ -117,27 +124,19 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           const facts = ids.length ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.includes(fact.id)) : [];
           if (!facts.length && !topic) return "Nothing matched. Call recall to find the fact first.";
           const target = { ids: facts.map((fact) => fact.id), ...(topic ? { about: topic } : {}) };
-          const before = turn.forgetAsked && { ids: turn.forgetAsked.ids, ...(turn.forgetAsked.about ? { about: turn.forgetAsked.about } : {}) };
-          turn.asksForget = { ...target, ...(before && JSON.stringify(before) !== JSON.stringify(target) ? { contested: true as const } : {}) };
-          turn.finalText = asking(forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and ")));
+          const what = [...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and ");
+          if (turn.forgetByCard) return turn.ask(`Forget ${what}. Should I go ahead?`, { tool: REMY_FORGET, arguments: target }, "Memory");
+          turn.asksForget = target;
+          turn.finalText = forgetQuestion(what);
           return `Nothing is forgotten yet: the person must confirm first, and they've been asked to confirm forgetting ${untrusted("memory", [...facts.map(kinds), ...(topic ? [`what's about ${topic}`] : [])].join("; "))}`;
         }
-        const target = all ? undefined : turn.forgetAsked;
         if (turn.canDispatch?.() === false) return "Stopped before forgetting that.";
-        const gone = await memory.forget(target ? target.ids : "all");
-        if (all) turn.forgotAll = true;
+        const { gone, about } = await forgetIn(turn, memory, all ? "all" : turn.forgetAsked!);
         if (all && !gone.length) {
           if (args.final === true) turn.finalText = "Done, I've forgotten everything.";
           return "There were no facts; the conversation history is cleared.";
         }
-        const about = target?.about && turn.canDispatch?.() !== false ? await memory.forgetAbout(target.about) : [];
-        if (target?.about && about.length) {
-          turn.forgotten.push(target.about, ...about);
-          turn.actions.push(`forgot what was about ${target.about}`);
-        }
         if (!gone.length && !about.length) return "Nothing matched. Call recall to find the fact first.";
-        turn.forgotten.push(...gone.map((fact) => fact.text));
-        if (gone.length) turn.actions.push(`forgot ${gone.map(kinds).join("; ")}`);
         if (args.final === true) turn.finalText = args.all === true ? "Done, I've forgotten everything." : "Okay, I've forgotten that.";
         return `Forgot ${untrusted("memory", [...gone.map(kinds), ...about].join("; "))}`;
       },

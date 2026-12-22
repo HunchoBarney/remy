@@ -27,7 +27,7 @@ it("shows the open microphone, and closes it, on a page without the composer and
   const root = createRoot(el)
   act(() => root.render(<TooltipProvider><RemyProvider client={client}><Shell native={false} /></RemyProvider></TooltipProvider>))
   unmount = () => { act(() => root.unmount()); el.remove(); client.dispose() }
-  const close = () => el.querySelector<HTMLButtonElement>('[aria-label="Close microphone"]')
+  const close = () => el.querySelector<HTMLButtonElement>('aside [aria-label="Close microphone"]')
   push({ type: "settings", settings: { hotkey: "", apps: [], appOnly: true, talk: true } satisfies Settings })
   push({ type: "connection", state: "online" })
   expect(close()).toBeNull()
@@ -36,6 +36,7 @@ it("shows the open microphone, and closes it, on a page without the composer and
     push({ type: "connection", state })
     expect(close(), state).not.toBeNull()
     expect(el.textContent).toContain("Listening")
+    expect(el.querySelector('[data-mic-alone] [aria-label="Close microphone"]'), "for a window too narrow for the sidebar").not.toBeNull()
   }
   act(() => close()!.click())
   expect(sent.at(-1)!.type).toBe("voice.stop")
