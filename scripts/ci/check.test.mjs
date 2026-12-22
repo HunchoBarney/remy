@@ -151,7 +151,7 @@ async function run(files, options) {
   try {
     mkdirSync(join(cwd, "test"))
     for (const [name, code] of Object.entries(files)) writeFileSync(join(cwd, "test", name), `import { test } from "node:test"\nimport assert from "node:assert/strict"\n${code}`)
-    const result = await runNodeTests({ cwd, files: Object.keys(files).map((f) => "test/" + f), idleMs: 500, stuckMs: 1000, log: (line) => lines.push(line), ...options })
+    const result = await runNodeTests({ cwd, files: Object.keys(files).map((f) => "test/" + f), log: (line) => lines.push(line), ...options })
     return { ...result, text: lines.join("\n") }
   } finally { rmSync(cwd, { recursive: true, force: true }) }
 }
@@ -190,7 +190,7 @@ test("a failure in one part of a split file fails the check and is named", async
 
 test("a file that passes but doesn't exit fails quickly and says what holds it", async () => {
   const started = Date.now()
-  const { ok, text } = await run({ "leak.test.mjs": "test('ok', () => { setTimeout(() => {}, 60_000) })" })
+  const { ok, text } = await run({ "leak.test.mjs": "test('ok', () => { setTimeout(() => {}, 60_000) })" }, { idleMs: 500 })
   assert.equal(ok, false)
   assert.match(text, /did not exit/)
   assert.match(text, /setTimeout 60000 ms[\s\S]*leak\.test\.mjs/)
@@ -203,10 +203,10 @@ test("a file that crashes, or stops before its tests finish, fails", async () =>
 })
 
 test("a test that never ends fails and is named", async () => {
-  const { ok, text } = await run({ "pending.test.mjs": "test('never', () => new Promise(() => { setInterval(() => {}, 100) }))" })
+  const { ok, text } = await run({ "pending.test.mjs": "test('never', () => new Promise(() => { setInterval(() => {}, 100) }))" }, { stuckMs: 1000 })
   assert.equal(ok, false)
   assert.match(text, /No test finished for 1 s. Still running: never/)
-  const quiet = await run({ "quiet.test.mjs": "test('never', (t) => { t.mock.method(console, 'error', () => {}); return new Promise(() => { setInterval(() => {}, 100) }) })" })
+  const quiet = await run({ "quiet.test.mjs": "test('never', (t) => { t.mock.method(console, 'error', () => {}); return new Promise(() => { setInterval(() => {}, 100) }) })" }, { stuckMs: 1000 })
   assert.match(quiet.text, /Still running: never/)
 })
 
