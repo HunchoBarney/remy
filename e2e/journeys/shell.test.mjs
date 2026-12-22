@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
@@ -58,6 +59,8 @@ test("apps whose items are on screen say they were checked", async () => {
 
 test("an event about to start keeps its guests inside its card", async () => {
   await stop()
+  // Late morning, so twelve minutes from now is still today whenever this runs.
+  setClock()
   rig = await startRig({ connected: ["googlecalendar"] })
   const review = rig.services.world.events.find(({ summary }) => summary === "Design review")
   review.start = Date.now() + 12 * 60_000

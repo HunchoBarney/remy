@@ -22,6 +22,28 @@ export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agen
   )
 }
 
+/** A line he types and sends. It empties at once, and gets the words back if they didn't go. */
+export function useLine(place = "") {
+  /** By place: the field's words, then any that didn't go while he had started others. */
+  const [lines, setLines] = useState<Record<string, string[]>>({})
+  const line = lines[place]?.[0] ?? ""
+  // Emptying the field brings up the words still waiting behind it
+  const write = (text: string) => setLines((all) => {
+    const kept = all[place]?.slice(1) ?? []
+    return { ...all, [place]: text || !kept.length ? [text, ...kept] : kept }
+  })
+  const send = async (go: (line: string) => Promise<unknown>) => {
+    if (!line.trim()) return
+    setLines((all) => ({ ...all, [place]: all[place].slice(1) }))
+    if (await go(line.trim())) return
+    setLines((all) => {
+      const [now, ...kept] = all[place] ?? []
+      return { ...all, [place]: now ? [now, line, ...kept] : [line, ...kept] }
+    })
+  }
+  return [line, write, send] as const
+}
+
 export const stateWords: Record<RunState, string> = { queued: "Queued", running: "Working", needs_you: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped" }
 const dots: Record<RunState, string> = { queued: "bg-faint", running: "bg-blue work-pulse", needs_you: "bg-coral", done: "bg-lime-600 dark:bg-lime-500", failed: "bg-destructive", stopped: "bg-faint" }
 export function Dot({ state, className }: { state: RunState; className?: string }) {

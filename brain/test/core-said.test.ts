@@ -131,7 +131,7 @@ test("stop ends the work in the conversation he is looking at and says which, an
 });
 
 test("work that takes long goes on, and he is told so before the microphone closes", async (t) => {
-  let release = () => {};
+  let release: (() => void) | undefined;
   const { it } = await talking(t, async () => { await new Promise<void>((resolve) => { release = resolve; }); return say("Here it is."); });
   await it.change({ op: "thread.create" });
   const aloud = new Set<string>();
@@ -139,7 +139,8 @@ test("work that takes long goes on, and he is told so before the microphone clos
   const heard = await said(it.core, { id: "mac-long", text: "Look into it", node: "n", shows: () => {}, aloud, stop: new AbortController().signal, gone: () => false }, 20);
   assert.match(heard!.text, /still working/);
   assert.equal(aloud.size, 0);
-  release();
+  await it.until(() => release, "the model to be asked");
+  release!();
   await it.ended("thr_said_mac-long");
   assert.deepEqual(it.said("thr_said_mac-long"), ["Here it is."]);
 });

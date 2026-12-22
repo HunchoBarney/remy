@@ -10,7 +10,7 @@ import { cantCode, closed, live } from "@/work/model"
 import { TASK } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
-import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useMinute } from "../bits"
+import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 
@@ -22,8 +22,8 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const work = useWork()
   const run = useRun()
   const now = useMinute()
-  const [text, setText] = useState("")
-  const [sub, setSub] = useState("")
+  const [text, setText, sendText] = useLine(id)
+  const [sub, setSub, sendSub] = useLine(id)
   const { source } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
@@ -89,13 +89,13 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
       </section>}
       <section aria-label="Smaller issues" className="mt-5">
         {children.map((c) => <button key={c.id} onClick={() => route.go(issuePlace(c))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={c.state} /><span className="text-small text-muted-foreground tabular">{c.key}</span><span className="min-w-0 flex-1 truncate">{c.title}</span><Face agent={agentOf(work, c.assignee)} size={18} /></button>)}
-        {issue.project && <form className="flex h-8 items-center gap-2.5" onSubmit={(e) => { e.preventDefault(); if (!sub.trim()) return; void run({ type: "issue.create", title: sub.trim(), patch: { parent: issue.id, project: issue.project } }); setSub("") }}>
+        {issue.project && <form className="flex h-8 items-center gap-2.5" onSubmit={(e) => { e.preventDefault(); void sendSub((title) => run({ type: "issue.create", title, patch: { parent: issue.id, project: issue.project } })) }}>
           <Plus className="size-4 text-faint" /><input aria-label="Add a smaller issue" placeholder="Add a smaller issue" value={sub} onChange={(e) => setSub(e.target.value)} className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
         </form>}
       </section>
       <section aria-label="Comments" className="mt-5 border-t pt-4">
         {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
-        <form onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; void run({ type: "issue.comment", issue: issue.id, text: text.trim() }); setText("") }}>
+        <form onSubmit={(e) => { e.preventDefault(); void sendText((text) => run({ type: "issue.comment", issue: issue.id, text })) }}>
           <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
       </section>

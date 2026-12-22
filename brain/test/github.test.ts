@@ -232,15 +232,16 @@ test("disconnecting while a renewal is running leaves nothing signed in, here or
   const f = setup();
   await f.connect();
   f.hub.now += 8 * HOUR - 20 * MINUTE;
-  let release!: () => void;
+  let release!: () => void, renewed!: () => void, left!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
+  const atGitHub = new Promise<void>((resolve) => { renewed = resolve; }), signInTaken = new Promise<void>((resolve) => { left = resolve; });
   const fetch = f.hub.fetch;
-  const slow = new GitHubApp({ sql: f.sql, base: BASE, key: KEY, changed: () => {}, now: () => f.hub.now, timeout: 5_000,
-    fetch: async (url, init) => { const reply = await fetch(url, init); if (url.endsWith(RENEW)) await held; return reply; } });
+  const slow = new GitHubApp({ sql: f.sql, base: BASE, key: KEY, changed: () => {}, leaving: () => left(), now: () => f.hub.now, timeout: 5_000,
+    fetch: async (url, init) => { const reply = await fetch(url, init); if (url.endsWith(RENEW)) { renewed(); await held; } return reply; } });
   const asked = assert.rejects(slow.asHim("GET", "/user"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await atGitHub;
   const gone = slow.disconnect();
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await signInTaken;
   release();
   await Promise.all([asked, gone]);
   assert.equal(slow.status().state, "signed_out");

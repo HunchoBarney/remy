@@ -163,7 +163,11 @@ export class MailOutbox {
       const found = await this.courier.sent(mail, earlier).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (!found) return this.set(mail.key, "unsure", NO_ANSWER);
-      if (found.copy) return this.sent(mail, found.copy.thread);
+      if (found.copy) {
+        // Stopped before the rest is done, a restart only looks in Sent again.
+        this.sql.exec("UPDATE mail_outbox SET state = 'sending' WHERE key = ?", mail.key);
+        return this.sent(mail, found.copy.thread);
+      }
     }
     const started = this.now();
     this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", started, mail.key);

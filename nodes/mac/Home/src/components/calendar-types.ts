@@ -1562,6 +1562,12 @@ interface CalendarProviderBaseProps<
    * Defaults to false
    */
   loading?: boolean;
+
+  /**
+   * Takes over a new event once it has been drawn, leaving no draft on the
+   * calendar; `false` drafts it here
+   */
+  takeDraft?: (event: CalendarEvent) => boolean;
   children?: React.ReactNode;
 }
 

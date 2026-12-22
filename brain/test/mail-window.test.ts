@@ -257,6 +257,8 @@ test("an older reply of the same words doesn't answer the newer email when the s
   for (let tries = 0; tries < 500 && !ended(); tries++) await new Promise((done) => setTimeout(done, 20));
   await settle();
   assert.ok(ended());
+  const outcome = sent.slice(from).flatMap((answer) => answer.type === "mail.outbox" ? answer.items ?? [] : []).filter((one: any) => one.key === "reply-0001").at(-1) as any;
+  assert.equal(outcome.state, "unsure");
   const [after] = (await say({ type: "feed.get", id: "3", mail: true })).filter((answer) => answer.type === "feed" && answer.id === "3");
   assert.deepEqual(after.mail.map((row: any) => [row.id.split(":").at(-1), row.answered, row.dealt]), [["a3", undefined, undefined]]);
 });

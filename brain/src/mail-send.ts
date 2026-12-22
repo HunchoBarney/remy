@@ -2,7 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { same } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import type { MailChange, MailCompose, MailUpload } from "./mail-contract.ts";
-import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageAt, messageId, threadId, threadMessages } from "./mail-read.ts";
+import { addresses, gmailId, jsonBytes, mailSubject, type MailRun, messageId, sentProof, threadId, threadMessages } from "./mail-read.ts";
 
 const RECIPIENTS_MAX = 100;
 /** Leaves room for everything else about a message in one answer to the Mac. */
@@ -11,8 +11,6 @@ const FILES_MAX = 100;
 export const FILES_MAX_BYTES = 20 * 1024 * 1024;
 const TOO_BIG = "Gmail takes up to 20 MB of files";
 const MIME = /^[\w.+-]+\/[\w.+-]+$/;
-/** How far before a send Gmail's copy may be stamped, for clocks that disagree. */
-const SLACK_MS = 2 * 60_000;
 type Raw = Record<string, any>;
 
 function emails(value: unknown, what: string): string[] {
@@ -94,12 +92,11 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
 
 const plain = (value: string) => value.replace(/^(?:\s*(?:re|fwd?)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
 
-/** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts. */
+/** Whether Gmail's Sent mail already holds it, and in which conversation: the answer to a send nobody confirmed. Only mail that is surely this one counts; throws when some may be. */
 export async function sentCopy(run: MailRun, mail: MailCompose, since: number): Promise<{ thread?: string } | undefined> {
-  const recent = (raw: Raw) => gmailLabels(raw).has("SENT") && messageAt(raw) >= since - SLACK_MS;
   if (mail.thread && !mail.forward) {
-    const found = (await threadMessages(run, mail.thread)).some((raw) => recent(raw) && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text)));
-    return found ? { thread: mail.thread } : undefined;
+    const copies = (await threadMessages(run, mail.thread)).filter((raw) => gmailLabels(raw).has("SENT") && (!mail.text.trim() || same(raw.messageText ?? raw.preview?.body, mail.text)));
+    return sentProof(copies, mail, since) ? { thread: mail.thread } : undefined;
   }
   const about = plain(mail.forward ? await mailSubject(run, mail.forward) : mail.subject);
   const data = await run("GMAIL_FETCH_EMAILS", { query: `in:sent to:${mail.to[0]}`, max_results: 20, include_payload: false, verbose: true }) as Raw | null;
@@ -107,8 +104,8 @@ export async function sentCopy(run: MailRun, mail: MailCompose, since: number): 
     if ((data?.resultSizeEstimate ?? data?.result_size_estimate) === 0) return undefined;
     throw new Error("Gmail did not list his sent mail");
   }
-  const found = data.messages.find((raw: Raw) => raw && messageId(raw) && recent(raw) && plain(String(raw.subject ?? "")) === about
-    && (!mail.forward || /^\s*fwd?\s*:/i.test(String(raw.subject))) && (!mail.text.trim() || same(raw.messageText, mail.text)));
+  const found = sentProof(data.messages.filter((raw: Raw) => raw && messageId(raw) && gmailLabels(raw).has("SENT") && plain(String(raw.subject ?? "")) === about
+    && (!mail.forward || /^\s*fwd?\s*:/i.test(String(raw.subject))) && (!mail.text.trim() || same(raw.messageText, mail.text))), mail, since);
   return found ? { ...(threadId(found) ? { thread: threadId(found) } : {}) } : undefined;
 }
 
