@@ -8,6 +8,7 @@ import { Ask } from "./ask"
 import { agentOf, Face } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
+import { useBeside } from "./talk"
 import { Line, Working } from "./thread"
 
 const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle, area: MessageCircle }
@@ -55,6 +56,7 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
   const shown = work.threads.find((t) => t.id === thread)
   const Icon = about ? icons[about.kind] : areaInfo(place.area).icon
   const take = (id: string) => setStarted((s) => ({ ...s, [key]: id }))
+  useBeside(thread, about, take)
   return (
     <aside aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">

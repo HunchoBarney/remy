@@ -1,5 +1,6 @@
 import AppKit
 import os
+import RemyCode
 
 /// The Mac's one outbound WebSocket to its home's brain. It says hello with
 /// the tools this Mac offers, forwards each spoken request, runs the tool
@@ -57,6 +58,8 @@ final class BrainLink {
     /// `brain`: the reply's per-call timing, token counts and reported service tier.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
     var onReplyWithoutHistory: ((String) -> Void)?
+    /// A spoken request is leaving, and what the brain will know it by.
+    var onSpoken: ((_ id: String, _ request: String) -> Void)?
     /// Voice timing (KAR-506), times only: a request's frame left for the brain; one of its tool calls ran here,
     /// on `ProcessInfo.systemUptime`; and the brain's own marks, which arrive just before its reply.
     var onRequestSent: ((_ id: String) -> Void)?
@@ -71,6 +74,8 @@ final class BrainLink {
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
     var onFeatures: (([String]) -> Void)?
+    /// GitHub for Code, once the coding harness wants it. Its frames stop here: one can hold a token.
+    private(set) var github: GitHubRelay?
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -362,6 +367,7 @@ final class BrainLink {
         attempt = nil
         unanswered = false
         connected = false
+        github?.disconnected()
         readsUnsure = false
         negotiated = false
         acknowledgedAppOnly = false
@@ -517,6 +523,7 @@ final class BrainLink {
         let startedAt = sentAt[id], drops = drops
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
+            if message["via"] as? String == "voice" { onSpoken?(id, id.lowercased()) }
             return send(message, failed: { [weak self] in
                 guard let self, sentAt[id] == startedAt, self.drops == drops else { return }
                 settle(id, "Remy can’t connect right now. Try again.")
@@ -525,6 +532,7 @@ final class BrainLink {
         let request = UUID().uuidString.lowercased()
         let frame = message.merging(["id": request]) { $1 }
         localOf[request] = id
+        if message["via"] as? String == "voice" { onSpoken?(id, request) }
         if pipelined, message["via"] as? String == "voice", message["clarification"] == nil {
             let reserving = frame.merging(["reserve": true]) { $1 }
             receiptOf[id] = Receipt(request: request, frame: reserving, sent: true, pipelined: true)
@@ -666,7 +674,8 @@ final class BrainLink {
             }
             send(["type": "request.status", "request": receipt.request])
         }
-        for (id, message) in held {
+        let now = ContinuousClock.now
+        for (id, message) in held.sorted(by: { (sentAt[$0.key] ?? now) < (sentAt[$1.key] ?? now) }) {
             held[id] = nil
             submit(id, message)
         }
@@ -880,7 +889,15 @@ final class BrainLink {
                 + (chatTools == nil ? [] : [ChatTools.capability])
             if chatTools != nil { frame["tools"] = ChatTools.offer }
         }
+        if github != nil { frame["capabilities"] = (frame["capabilities"] as? [String] ?? []) + [GitHubRelay.capability] }
         return frame
+    }
+
+    /// Offers this link to GitHub, from its next connection on.
+    func offerGitHub() -> GitHubRelay {
+        let relay = github ?? GitHubRelay { [weak self] in self?.send($0) }
+        github = relay
+        return relay
     }
 
     private func connect(_ generation: Int) async {
@@ -982,6 +999,7 @@ final class BrainLink {
     }
 
     func handle(_ message: JSONValue) {
+        if let github, message["type"]?.string.map({ $0 == "error" || $0.hasPrefix("github") }) == true, let frame = try? JSONEncoder().encode(message), github.receive(frame) { return }
         var message = message
         if case .object(var fields) = message, !localOf.isEmpty || !reviewable.isEmpty, fields["type"]?.string != "request.receipt" {
             for key in ["id", "run"] {
@@ -1105,6 +1123,7 @@ final class BrainLink {
             voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
+            github?.connected(features: types)
             onFeatures?(types)
             onHome?(message)
             resume(asking: types.contains(Self.resumeCapability))

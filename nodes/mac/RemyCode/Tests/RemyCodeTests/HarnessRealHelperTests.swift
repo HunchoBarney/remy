@@ -1,26 +1,29 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import RemyCode
 
 /// The real helper, real T3 and a stand-in for Codex, as `Tests/real-helper.mjs`
 /// prepares them. Without `REMY_REAL_HELPER` there is none to run.
 private struct RealHelper: Decodable {
-    let root, base, home, copies, repo, executable: String
+    let server, root, base, home, copies, repo, executable: String
     let arguments: [String]
     let environment: [String: String]
 
     static var prepared: String? { ProcessInfo.processInfo.environment["REMY_REAL_HELPER"] }
 
-    func sessions(_ account: UUID) throws -> HarnessSessions {
+    func sessions(_ account: UUID, _ more: [String] = [], repo: String? = nil, github: (any GitHubTokens)? = nil) throws -> HarnessSessions {
         let place = HarnessPlace(worktrees: URL(fileURLWithPath: root + "/worktrees"), userHome: URL(fileURLWithPath: home))
         let link = HelperLink {
             CodeHelper(channel: try HelperProcess(
                 executable: URL(fileURLWithPath: executable),
-                arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place),
+                arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place) + more,
                 environment: environment, directory: URL(fileURLWithPath: root)))
         }
-        return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link,
-                                   pick: { URL(fileURLWithPath: repo) }, confirm: { _ in true })
+        return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link, github: github,
+                                   pick: { [repo = repo ?? self.repo] in URL(fileURLWithPath: repo) })
     }
 }
 
@@ -55,6 +58,25 @@ func tasksOnTheRealHelperRunAndComeBackAfterARestart() async throws {
     let kinds = await again.snapshot.thread(task.id)?.steps.map(\.kind)
     #expect(kinds == [.user, .assistant, .tool, .assistant])
     #expect(await again.snapshot.thread(task.id)?.steps.first?.text == write)
+
+    try await again.run(["type": "changes", "threadId": task.id])
+    let file = try #require(await again.snapshot.thread(task.id)?.changes?.files.first?.path)
+    try await again.run(["type": "diff", "threadId": task.id, "path": file])
+    #expect(await again.snapshot.thread(task.id)?.diffs?[file]?.diff.contains("+") == true)
+    try await again.run(["type": "removeWorkspace", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.kept?.reason == .uncommitted)
+    try await again.run(["type": "commit", "threadId": task.id, "message": "Add the probe"])
+    #expect(await again.snapshot.thread(task.id)?.changes.map { $0.uncommitted == 0 && $0.ahead == 1 && !$0.pushed } == true)
+    try await again.run(["type": "push", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.changes?.pushed == true)
+    try FileManager.default.removeItem(atPath: try #require(task.path))
+    await #expect(throws: CodeRefusal.self) { try await again.run(["type": "changes", "threadId": task.id]) }
+    #expect(await again.snapshot.thread(task.id)?.workspaceMissing == true)
+    try await again.run(["type": "restoreWorkspace", "threadId": task.id])
+    try await again.run(["type": "changes", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.changes?.files.map(\.path) == [file])
+    try await again.run(["type": "removeWorkspace", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.workspaceMissing == true && FileManager.default.fileExists(atPath: task.path ?? "") == false)
     #expect(await again.close())
 }
 
@@ -70,5 +92,264 @@ func aKilledRealHelperLeavesOneTaskThatSaysWhatHappened() async throws {
     try await sessions.until(seconds: 60) { $0.thread(id)?.status == .interrupted }
     let after = await sessions.snapshot.threads.filter { !known.contains($0.id) }
     #expect(after.map(\.id) == [id])
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func stopOnTheRealHelperEndsATaskThatWaitsForAnAnswer() async throws {
+    let real = try JSONDecoder().decode(RealHelper.self, from: Data(try #require(RealHelper.prepared).utf8))
+    let sessions = try real.sessions(UUID())
+    let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
+    let known = Set(await sessions.snapshot.threads.map(\.id))
+    let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": write]).threads.first { !known.contains($0.id) }?.id)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+    #expect(await sessions.snapshot.thread(id)?.status == .interrupted)
+    #expect(await sessions.snapshot.working.isEmpty)
+    #expect(await sessions.close())
+}
+
+private let runsOn = "[replay:turn_interrupt] Run sleep 30, then answer."
+
+/// Sessions on the real helper with the project added, for a test about its own tasks only.
+private struct RealTrial {
+    let real: RealHelper
+    let account = UUID()
+    let sessions: HarnessSessions
+    let folder: String
+
+    init(_ more: [String] = []) async throws {
+        real = try JSONDecoder().decode(RealHelper.self, from: Data(try #require(RealHelper.prepared).utf8))
+        sessions = try real.sessions(account, more)
+        folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
+    }
+
+    func start(_ text: String, mode: String = "edit") async throws -> String {
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        let state = try await sessions.run(["type": "send", "folderId": folder, "text": text, "mode": mode])
+        return try #require(state.threads.first { !known.contains($0.id) }?.id)
+    }
+
+    /// Waits until Codex itself was given a message starting with these words, this many times.
+    func reached(_ text: String, _ times: Int = 1) async throws {
+        let log = URL(fileURLWithPath: real.root + "/codex.ndjson")
+        for _ in 0..<1200 {
+            let frames = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
+            if frames.count(where: { $0.contains("turn/start") && $0.contains(text) && $0.contains("\"in\"") }) >= times { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("Codex never got \(text)")
+    }
+
+    func said(_ id: String) async throws -> [String] {
+        try await sessions.run(["type": "open", "threadId": id])
+        return await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) ?? []
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aQuestionOnTheRealHelperIsAnsweredPartByPart() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let id = try await trial.start("[replay:plan_questions] Ask me.", mode: "ask")
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    let task = try #require(await sessions.snapshot.thread(id)), questions = try #require(task.questions)
+    #expect(!questions.isEmpty && questions.allSatisfy { !$0.options.isEmpty })
+    await #expect(throws: CodeRefusal.self) {
+        try await sessions.run(["type": "answerQuestion", "threadId": id, "approvalId": try #require(task.approval?.id), "answers": ["other": ["x"]]])
+    }
+    let answers = Dictionary(uniqueKeysWithValues: questions.map { ($0.id, [$0.options[0].label]) })
+    try await sessions.run(["type": "answerQuestion", "threadId": id, "approvalId": try #require(task.approval?.id), "answers": answers])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func messagesToARealTaskAreAddedQueuedTakenBackAndHeldByStop() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let steered = try await trial.start("[replay:message_steering] Begin.")
+    try await trial.reached("message_steering")
+    try await sessions.run(["type": "message", "threadId": steered, "text": "Say this instead.", "delivery": "steer"])
+    #expect(await sessions.snapshot.thread(steered)?.queue == nil)
+    try await sessions.until(seconds: 60) { $0.thread(steered)?.status == .completed }
+    #expect(try await trial.said(steered) == ["[replay:message_steering] Begin.", "Say this instead."])
+
+    let id = try await trial.start(write)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    let first = try #require(await sessions.snapshot.thread(id))
+    try await sessions.run(["type": "open", "threadId": id])
+    for text in [runsOn, "Third.", "Fourth."] { try await sessions.run(["type": "message", "threadId": id, "text": text, "delivery": "queue"]) }
+    let third = try #require(await sessions.snapshot.thread(id)?.queue?.first { $0.text == "Third." })
+    try await sessions.run(["type": "unqueue", "threadId": id, "turnId": third.turnId])
+    #expect(await sessions.snapshot.thread(id)?.queue?.map(\.text) == [runsOn, "Fourth."])
+    try await sessions.run(["type": "answer", "threadId": id, "approvalId": try #require(first.approval?.id), "allow": true], turnId: first.turnId)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.queue?.map(\.text) == ["Fourth."] && $0.thread(id)?.status == .running }
+    try await trial.reached("sleep 30")
+    try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+    try await Task.sleep(for: .seconds(1))
+    let held = try #require(await sessions.snapshot.thread(id))
+    #expect(held.status == .interrupted && held.queue?.map(\.text) == ["Fourth."])
+    try await sessions.run(["type": "message", "threadId": id, "text": "Do this first.", "delivery": "steer"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed && $0.thread(id)?.queue == nil }
+    #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == [write, runsOn, "Do this first.", "Fourth."])
+    #expect(try await trial.said(id) == [write, runsOn, "Do this first.", "Fourth."], "and the helper tells it the same way")
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func oneMoreRealTaskWaitsItsTurnAndGoesOnAfterRemyQuits() async throws {
+    let trial = try await RealTrial(["--max-running", "1"]), sessions = trial.sessions
+    let one = try await trial.start(runsOn)
+    try await sessions.until(seconds: 60) { $0.thread(one)?.status == .running }
+    // Two sent at the same moment may wait in either order.
+    let two = try await trial.start("Second.")
+    try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 }
+    let three = try await trial.start("Never.")
+    try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 && $0.thread(three)?.waitingFor?.position == 2 }
+    #expect(await sessions.snapshot.thread(two)?.waitingFor?.why == .limit)
+    try await sessions.run(["type": "stop", "threadId": three], turnId: await sessions.snapshot.thread(three)?.turnId)
+    #expect(await sessions.snapshot.thread(three)?.status.active != true)
+    try await sessions.run(["type": "message", "threadId": three, "text": "After all.", "delivery": "steer"])
+    try await sessions.until(seconds: 60) { $0.thread(three)?.error == "This task can’t go on. Start a new one." }
+    try await sessions.run(["type": "message", "threadId": one, "text": "Held.", "delivery": "queue"])
+    #expect(await sessions.close())
+
+    let again = try trial.real.sessions(trial.account, ["--max-running", "1"])
+    try await again.run(["type": "wake"])
+    try await again.until(seconds: 60) { $0.thread(two)?.status == .completed }
+    let back = await again.snapshot
+    #expect(back.thread(one)?.status == .interrupted && back.thread(one)?.queue?.map(\.text) == ["Held."])
+    #expect(back.thread(three) == nil, "a task nothing ran in leaves nothing")
+    try await again.run(["type": "open", "threadId": two])
+    #expect(await again.snapshot.thread(two)?.steps.filter { $0.kind == .user }.map(\.text) == ["Second."])
+    #expect(await again.stopAll())
+    #expect(await again.snapshot.thread(one)?.queue == nil)
+    #expect(await again.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func stopEverythingReachesTheAgentARealTaskStarted() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let id = try await trial.start("[replay:subagent_v2_approval] Start one that asks.")
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting && $0.threads.contains { $0.parentId == id } }
+    let child = try #require(await sessions.snapshot.threads.first { $0.parentId == id })
+    #expect(child.status.active && !child.title.isEmpty)
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "message", "threadId": child.id, "text": "x", "delivery": "steer"]) }
+    #expect(await sessions.stopAll())
+    #expect(await sessions.snapshot.thread(id)?.status == .interrupted)
+    #expect(await sessions.snapshot.thread(child.id)?.status == .interrupted)
+
+    let done = try await trial.start("[replay:subagent_v2] Start one.")
+    try await sessions.until(seconds: 60) { $0.thread(done)?.status == .completed }
+    let agent = try #require(await sessions.snapshot.threads.first { $0.parentId == done })
+    try await sessions.run(["type": "open", "threadId": agent.id])
+    #expect(await sessions.snapshot.thread(agent.id)?.steps.contains { $0.kind == .assistant } == true)
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func hisOwnTestCommandRunsOnTheRealHelperAndEndsWithIt() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let id = try await trial.start("Begin.")
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+    try await sessions.run(["type": "saveSetup", "folderId": trial.folder, "test": "echo all good"])
+    try await sessions.run(["type": "test", "threadId": id, "scope": "affected"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.state == .passed }
+    let passed = try #require(await sessions.snapshot.thread(id)?.tests)
+    #expect(passed.output?.contains("all good") == true && passed.command == "echo all good" && passed.why?.isEmpty == false)
+
+    try await sessions.run(["type": "saveSetup", "folderId": trial.folder, "test": "echo begun; sleep 60"])
+    try await sessions.run(["type": "test", "threadId": id, "scope": "all"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.output?.contains("begun") == true }
+    _ = await sessions.current?.ended()
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.state == .stopped }
+    try await sessions.run(["type": "wake"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.why?.isEmpty == false }
+    #expect(await sessions.snapshot.thread(id)?.tests?.state == .stopped)
+    try await sessions.run(["type": "saveSetup", "folderId": trial.folder])
+    #expect(await sessions.close())
+}
+
+/// `Tests/github-stand-in.mjs`, while a test holds it.
+private final class GitHubStandIn {
+    struct Place: Decodable { let host, repo: String }
+    static let token = "not-a-real-token"
+    let place: Place
+    private let process = Process()
+    private let input = Pipe()
+
+    init(_ real: RealHelper) throws {
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: real.executable)
+        process.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("github-stand-in.mjs").path,
+                             real.server, real.root]
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        var line = Data()
+        while let more = try output.fileHandleForReading.read(upToCount: 1), more != Data("\n".utf8), !more.isEmpty { line += more }
+        place = try JSONDecoder().decode(Place.self, from: line)
+    }
+
+    deinit {
+        try? input.fileHandleForWriting.close()
+        process.waitUntilExit()
+    }
+
+    @discardableResult
+    func call(_ path: String, _ body: [String: String] = [:]) async throws -> Data {
+        var request = URLRequest(url: try #require(URL(string: "http://\(place.host)/api/test/\(path)")))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(Self.token)", forHTTPHeaderField: "authorization")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await URLSession.shared.data(for: request).0
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aRealTasksPullRequestIsFollowedAndMergedOnlyAsHeSawIt() async throws {
+    let real = try JSONDecoder().decode(RealHelper.self, from: Data(try #require(RealHelper.prepared).utf8))
+    let hub = try GitHubStandIn(real), tokens = FakeGitHub()
+    tokens.result = .success(GitHubToken(host: hub.place.host, repository: "someone/thing", token: GitHubStandIn.token, expiresAt: nil, login: "sam"))
+    let sessions = try real.sessions(UUID(), repo: hub.place.repo, github: tokens)
+    let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
+    let known = Set(await sessions.snapshot.threads.map(\.id))
+    let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": write]).threads.first { !known.contains($0.id) }?.id)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    let task = try #require(await sessions.snapshot.thread(id))
+    try await sessions.run(["type": "answer", "threadId": id, "approvalId": try #require(task.approval?.id), "allow": true], turnId: task.turnId)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+
+    try await sessions.run(["type": "commit", "threadId": id, "message": "Add the probe"])
+    try await sessions.run(["type": "push", "threadId": id])
+    try await sessions.run(["type": "openPullRequest", "threadId": id, "title": "Probe", "body": "Why"])
+    let seen = try #require(await sessions.snapshot.thread(id)?.pullRequest)
+    #expect(seen.number == 1 && seen.base == "main" && seen.state == .open)
+    try await hub.call("comment", ["id": "c", "body": "Why?", "url": "https://github.test/c", "createdAt": "2026-01-01T00:01:00Z"])
+    try await sessions.run(["type": "comments", "threadId": id])
+    #expect(await sessions.snapshot.thread(id)?.comments?.map(\.body) == ["Why?"])
+
+    try await sessions.run(["type": "watch", "threadId": id, "autoFix": false])
+    try await hub.call("change", ["title": "Probe, renamed"])
+    tokens.sink.yield(.changed(repository: "someone/thing", number: 1, head: nil))
+    try await sessions.until(seconds: 20) { $0.thread(id)?.pullRequest?.title == "Probe, renamed" }
+
+    func merge() async throws {
+        try await sessions.run(["type": "merge", "threadId": id, "number": seen.number, "url": seen.url, "base": seen.base, "expectedHead": seen.headCommit])
+    }
+    for (field, value, was) in [("baseRefName", "release", seen.base), ("headRefOid", String(repeating: "1", count: 40), seen.headCommit),
+                                ("url", "https://github.test/someone/other/pull/1", seen.url)] {
+        try await hub.call("change", [field: value])
+        await #expect(throws: CodeRefusal.self) { try await merge() }
+        let now = await sessions.snapshot.thread(id)?.pullRequest
+        let shows = [now?.base, now?.headCommit, now?.url].contains(value)
+        #expect(shows, "he sees what it is now")
+        try await hub.call("change", [field: was])
+        try await sessions.run(["type": "pullRequest", "threadId": id])
+    }
+    #expect(try JSONDecoder().decode([String].self, from: await hub.call("merges")).isEmpty)
+    try await merge()
+    let after = await sessions.snapshot.thread(id)
+    #expect(after?.pullRequest?.state == .merged && after?.watching == nil)
+    #expect(try JSONDecoder().decode([String].self, from: await hub.call("merges")) == [seen.headCommit])
     #expect(await sessions.close())
 }
