@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { toast } from "sonner"
 import { Route } from "./route"
 import { NextShell } from "./shell"
 
@@ -96,4 +97,14 @@ it("answers a request from Home and stops everything with one key", async () => 
   await press(".")
   await pass(300)
   expect(source.read().threads.filter((t) => t.state === "running" || t.state === "queued")).toEqual([])
+})
+
+it("says which conversation didn't stop when he stops just one", async () => {
+  const { source, route, button } = await open()
+  const error = vi.spyOn(toast, "error").mockReturnValue(1)
+  vi.spyOn(source, "run").mockResolvedValue({ unconfirmed: ["reconnect"] })
+  await act(async () => route.go({ area: "home", page: "chat", id: "ship" }))
+  await act(async () => button("Stop").click())
+  const title = source.read().threads.find((t) => t.id === "reconnect")!.title
+  expect(error).toHaveBeenCalledWith(`Couldn’t confirm ${title} stopped.`)
 })

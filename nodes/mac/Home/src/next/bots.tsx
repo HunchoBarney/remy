@@ -9,12 +9,13 @@ import { cn } from "@/lib/utils"
 import { childrenOf, closed, live, type Access, type Agent, type NewAgent, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { AppMark, Dot, Face, lasted, Pick, stateWords, useMinute } from "./bits"
+import { AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
 import { draftBot } from "./bot-draft"
 import { DidRow } from "./did"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
 import { Side, SideItem } from "./side"
+import { useStopThread } from "./stop"
 import { UsersRound } from "lucide-react"
 
 /** What an agent is on right now: the thread that is live, or nothing. */
@@ -79,7 +80,7 @@ function Everyone({ route }: { route: Route }) {
                       <Dot state={thread.state!} /><span className="min-w-0 truncate text-body font-medium">{thread.title}</span>
                       <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{thread.step}</span>
                       {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={work.agents.find((x) => x.id === k.agent)} size={18} />)}</span>}
-                      {thread.started_at && <span className="shrink-0 text-small text-faint tabular">{lasted(thread.started_at, now)}</span>}
+                      {thread.started_at && <Since from={thread.started_at} />}
                     </button>
                   ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(a, now)}</p>}
                   {more > 0 && <p className="mt-0.5 text-small text-muted-foreground">and {more} more</p>}
@@ -131,6 +132,7 @@ function Instructions({ agent }: { agent: Agent }) {
 function Room({ agent, route }: { agent: Agent; route: Route }) {
   const work = useWork()
   const run = useRun()
+  const stop = useStopThread()
   const now = useMinute()
   const { thread } = nowOf(work, agent)
   const requests = work.requests.filter((r) => r.agent === agent.id)
@@ -154,8 +156,8 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
               <span className="block truncate text-body font-medium">{thread.title}</span>
               {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{thread.step ?? "Working"}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{thread.step ?? stateWords[thread.state!]}</span>}
             </button>
-            {thread.started_at && <span className="text-small text-faint tabular">{lasted(thread.started_at, now)}</span>}
-            {busy && <Button size="xs" variant="ghost" onClick={() => void run({ type: "stop", thread: thread.id })}><Square className="size-2.5! fill-current" /> Stop</Button>}
+            {thread.started_at && <Since from={thread.started_at} />}
+            {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
         <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={(t) => route.go(threadPlace(t))} />
