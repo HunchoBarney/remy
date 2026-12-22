@@ -86,7 +86,7 @@ function namesake(person: Contact, people: Contact[]) {
   if (!person.emails.length && !person.phones.length) {
     const app = person.id.slice(0, person.id.indexOf(":") + 1)
     if (others.some(other => other.ids.some(id => id.startsWith(app)))) return
-    const met = cards.filter(other => other.work.length)
+    const met = others.filter(other => other.work.length)
     if (cards.length > 1) return met.length === 1 ? met[0] : undefined
   } else if (cards.length > 1) return
   const found = cards[0] ?? others.find(other => other.emails.length || other.phones.length) ?? others[0]

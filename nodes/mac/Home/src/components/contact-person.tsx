@@ -90,10 +90,12 @@ function Meeting({ event, person, now }: { event: CalEvent; person: Contact; now
 
 const owedIcons: Record<string, LucideIcon> = { reply: Reply, promised: CircleDashed, waiting: Hourglass, task: Circle }
 
-export function ContactPage({ person, people, data, pinned, scroll, onScroll, openPerson, openCompany }: {
+/** `more` is what else the new app knows about them, in place of what is coming and what is open here. */
+export function ContactPage({ person, people, data, more, pinned, scroll, onScroll, openPerson, openCompany }: {
   person: Contact
   people: People
   data: ReturnType<typeof useDirectory>
+  more?: ReactNode
   pinned: boolean
   scroll: number
   onScroll: (top: number) => void
@@ -184,8 +186,9 @@ export function ContactPage({ person, people, data, pinned, scroll, onScroll, op
 
         <div className="mt-6 grid gap-x-8 gap-y-5 @[700px]/person:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-5">
-            <Section title="Next" rows={next} first={2} failed={lost && !past.length && !next.length} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
-            <Section title="Open" rows={owed}>{row => <Line key={row.key} icon={row.detail.kind === "task" ? Circle : owedIcons[feed.find(item => item.id === row.key)?.kind ?? ""] ?? Bell} detail={row.detail} title={row.title} text={row.note} late={row.late} />}</Section>
+            {more && <div className="px-2.5 [&>div>section:first-child]:mt-0">{more}</div>}
+            <Section title="Next" rows={more ? none : next} first={2} failed={lost && !past.length && !next.length} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
+            <Section title="Open" rows={more ? none : owed}>{row => <Line key={row.key} icon={row.detail.kind === "task" ? Circle : owedIcons[feed.find(item => item.id === row.key)?.kind ?? ""] ?? Bell} detail={row.detail} title={row.title} text={row.note} late={row.late} />}</Section>
             {colleagues.length > 0 && <Section title="People" rows={colleagues} first={6}>{other => (
               <li key={other.ids[0]}><button type="button" onClick={() => openPerson(other.id)} className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/60">
                 <ContactAvatar person={other} className="size-7" /><span className="min-w-0 flex-1 truncate text-body font-medium">{other.name}</span><span className="min-w-0 truncate text-small text-muted-foreground">{other.title}</span>

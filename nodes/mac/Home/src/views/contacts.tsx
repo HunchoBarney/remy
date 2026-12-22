@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react"
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
 import { BookUser, RotateCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ContactList, type ListItem } from "@/components/contact-list"
@@ -103,7 +103,7 @@ const Rows = ({ count }: { count: number }) => (
   </div>
 )
 
-function Directory({ focusId }: { focusId?: string }) {
+function Directory({ focusId, more }: { focusId?: string; more?: (person: Contact) => ReactNode }) {
   const client = useClient()
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
@@ -232,18 +232,19 @@ function Directory({ focusId }: { focusId?: string }) {
           : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
             : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}
       </section>
-      {shown ? <ContactPage key={shown.ids[0]} person={shown} people={people} data={data} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
+      {shown ? <ContactPage key={shown.ids[0]} person={shown} people={people} data={data} more={more?.(shown)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
         onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
         : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>
   )
 }
 
-export function ContactsView() {
+/** `more` adds what else the app knows about the person he opened. */
+export function ContactsView({ more }: { more?: (person: Contact) => ReactNode }) {
   const { contacts } = useClient()
   const { focus } = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
   const [first] = useState(() => contacts.place.focused)
   const fresh = focus && focus.revision !== first ? focus : undefined
   useEffect(() => { if (focus) contacts.place.focused = focus.revision }, [contacts, focus])
-  return <div className="@container/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} /></div>
+  return <div className="@container/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} more={more} /></div>
 }
