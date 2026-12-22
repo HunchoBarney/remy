@@ -97,13 +97,9 @@ Measured on 4 vCPU with a stand-in model that takes 1.5 s a step, 10 steps and o
 
 ## Setting up a Windows PC
 
-`pc/` is a setup he can run by himself, from a zip:
+In Remy, Devices, "Add a device" shows one command to type into PowerShell and a code. The command runs `pc/get.ps1`, which downloads this folder from GitHub's main branch and starts `pc/setup.ps1`. "Set up this PC.cmd" starts the same setup from a copy of the folder.
 
-```sh
-git archive --format=zip --prefix="Remy for this PC/" -o remy-pc.zip HEAD:runner src sandbox pc package.json
-```
-
-He needs Docker Desktop, a code from Remy, and his ChatGPT sign-in. "Set up this PC.cmd" then goes through six steps:
+He needs Docker Desktop, the code, and his ChatGPT sign-in. The setup goes through six steps:
 
 1. **Docker.** Starts it if it isn't running, and says what to do if it is missing, old or set to Windows containers.
 2. **The container.** Copies the runner to `%LOCALAPPDATA%\Remy\Runner` and builds it there. It may use three quarters of Docker's memory, and all but two of its processors.

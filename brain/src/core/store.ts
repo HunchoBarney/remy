@@ -323,6 +323,12 @@ export class CoreStore {
     this.sql.exec("DELETE FROM core_commands WHERE run = ?", run);
   }
 
+  /** Every command for a runner that won't be back. */
+  dropOrdersTo(runner: string): void {
+    void this.open;
+    this.sql.exec("DELETE FROM core_commands WHERE runner = ?", runner);
+  }
+
   /** The last report kept of `run`. */
   reported(run: string): number {
     return Number(this.sql.exec("SELECT seq FROM core_reports WHERE run = ?", run).toArray()[0]?.seq ?? 0);
