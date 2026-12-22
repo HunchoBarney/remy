@@ -4358,11 +4358,11 @@ export class Home extends DurableObject<Env> {
             continue;
           }
           const run: Execute = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
-          const answered = (proof: Proof, text: string) => {
+          const answered = (proof: Proof, text: string, recorded = false) => {
             this.feed.sure(item.id);
             this.feed.hide(item.id);
             sent.push(item.id);
-            this.did(rows.replied(`${message.id}:${item.id}`, item, "done", proof.proof?.url));
+            if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, "done", proof.proof?.url));
             const quoted = text.replace(/\s+/g, " ");
             this.activity(ws, {
               id: `${message.id}:${item.id}`, at: Date.now(), app: item.app, undoable: false, afterYes: true,
@@ -4372,7 +4372,8 @@ export class Home extends DurableObject<Env> {
           let work: Promise<Proof> | undefined;
           this.sending.add(item.id);
           try {
-            const earlier = this.feed.unsent(item.id) ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
+            const unsent = this.feed.unsent(item.id);
+            const earlier = unsent ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
               const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
               if (!found) {
@@ -4380,7 +4381,7 @@ export class Home extends DurableObject<Env> {
                 continue;
               }
               if (found.proof) {
-                answered(found.proof, earlier.text);
+                answered(found.proof, earlier.text, !unsent);
                 continue;
               }
               this.feed.sure(item.id);

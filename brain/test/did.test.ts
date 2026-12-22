@@ -82,6 +82,19 @@ test("a sent reply is in the record once, with no word of it, and still there af
   assert.deepEqual(await start().open().did(), [row]);
 });
 
+test("the same reply pressed again finds the one that went, and is one row", async (t) => {
+  const box = mailbox((args: any) => {
+    box.mail!.push({ id: "m9", thread: args.thread_id, from: "me@example.test", subject: "Re: Kitchen quote", text: args.message_body, at: Date.now(), labels: ["SENT"] });
+    return { id: "m9", threadId: args.thread_id, labelIds: ["SENT"] };
+  });
+  const { start, composio } = home(t, [box]);
+  const window = start().open();
+  await window.say({ type: "feed.get", id: "feed", mail: true });
+  for (const id of ["one", "two"]) assert.deepEqual((await window.say({ type: "feed.send", id, replies: [{ item: ITEM, text: "Yes" }] })).sent, [ITEM]);
+  assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
+  assert.deepEqual((await window.did()).map(({ id, text }) => [id, text]), [[`one:${ITEM}`, "Sent your reply to Dana Wu"]]);
+});
+
 test("a reply the app refused says so, one it never answered says that, and a later try that works replaces it", async (t) => {
   let answer: () => unknown = () => { throw new Error("refused"); };
   const account = mailbox(() => answer());
