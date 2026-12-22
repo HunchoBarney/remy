@@ -75,7 +75,7 @@ export type Entry = Base & (
   /** Someone outside, such as a store on the phone. Never his words, and never Remy's. */
   | { kind: "other"; name: string; text: string }
   /** Something it made: a draft, a file, a pull request. */
-  | { kind: "made"; title: string; text?: string; url?: string }
+  | { kind: "made"; title: string; text?: string; url?: string; pull?: Pull; stats?: { files: number; added: number; removed: number } }
 )
 export type RequestKind = "send" | "merge" | "spend" | "delete" | "access" | "command" | "call" | "question"
 /** One "needs you". Answered once, from anywhere it shows. */

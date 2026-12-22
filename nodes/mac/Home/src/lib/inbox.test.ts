@@ -5,7 +5,7 @@ import { inboxItems } from "./inbox"
 
 const invite = (id: string): FeedItem => ({ id, app: "googlecalendar", kind: "invite", title: "All hands", at: 0 })
 const offer = (event: string): Suggestion => ({ id: "calendar.connect:" + event, kind: "offer", title: "All hands", at: 0, rule: { id: "calendar.connect", label: "Upcoming Calendar invitations" }, source: [{ from: { name: "Google Calendar" }, app: "googlecalendar", text: "All hands", at: 0 }] })
-const state = (feed: FeedItem[], suggestions: Suggestion[]) => ({ feed, suggestions, confirms: [], stale: {}, writing: {}, replyEdits: {}, mail: null, proactive: null }) as unknown as RemyState
+const state = (feed: FeedItem[], suggestions: Suggestion[]) => ({ feed, suggestions, confirms: [], stale: {}, writing: {}, replyEdits: {}, snoozed: {}, mail: null, proactive: null }) as unknown as RemyState
 
 describe("what waits on Home", () => {
   it("shows an invite once, not again as an offer to answer it", () => {

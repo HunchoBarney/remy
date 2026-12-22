@@ -84,7 +84,7 @@ function EventFacts({ e, compact }: { e: CalEvent; compact?: boolean }) {
   )
 }
 
-function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
+function SnoozeOptions({ snooze }: { snooze: (until: number, said: string) => void }) {
   const [now, setNow] = useState(clock)
   const evening = new Date(now).setHours(18, 0, 0, 0)
   useEffect(() => {
@@ -102,11 +102,11 @@ function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
   return (
     <>
       {evening > now && <DropdownMenuItem onSelect={event => {
-        if (evening > clock()) return snooze(evening)
+        if (evening > clock()) return snooze(evening, "Snoozed until 6 PM")
         event.preventDefault()
         setNow(clock())
       }}>Snooze until 6 PM</DropdownMenuItem>}
-      <DropdownMenuItem onSelect={() => snooze(addDays(clock(), 1).setHours(9, 0, 0, 0))}>Snooze until tomorrow</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => snooze(addDays(clock(), 1).setHours(9, 0, 0, 0), "Snoozed until tomorrow 9 AM")}>Snooze until tomorrow</DropdownMenuItem>
     </>
   )
 }
@@ -138,10 +138,13 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
     // The Mac drops a read it can't pass on, and one left waiting would block the next
     if (open && canLoadDetail && !unavailable && connection === "online") client.loadFeedDetail(item.id)
   }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread), connection])
-  const act = async (action: "done" | "snooze" | "mute", extra: { until?: number } = {}) => {
-    const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
+  const act = async (action: "done" | "mute") => {
+    const result = await client.write({ type: "feed.act", item: item.id, action }, target, "feed")
     if (result) closeDetail(detail)
     return result
+  }
+  const snooze = (until: number, said: string) => {
+    if (client.snooze(item.id, until, said)) closeDetail(detail)
   }
   const name = app?.name ?? appName(item.app)
   const send = async () => {
@@ -178,7 +181,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
-            <SnoozeOptions snooze={until => act("snooze", { until })} />
+            <SnoozeOptions snooze={snooze} />
             {features.includes("mail.teach") && teachable(item) && !searched && (
               <>
                 <DropdownMenuSeparator />

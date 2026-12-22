@@ -45,11 +45,14 @@ function openMenu(now: number) {
   expect(tomorrow()).toBeDefined()
   return () => sent.filter(message => message.type === "feed.act")
 }
+const commit = () => act(() => { vi.advanceTimersByTime(6000) })
 
 it("does not offer 6 PM at 8 PM and snoozes until 9 AM local time across daylight saving", () => {
   const writes = openMenu(local(7, 20))
   expect(evening()).toBeUndefined()
   act(() => tomorrow().click())
+  expect(writes()).toEqual([])
+  commit()
   expect(writes()).toMatchObject([{ action: "snooze", until: local(8, 9) }])
 })
 
@@ -66,6 +69,7 @@ it("offers 6 PM again after midnight and sends today's 6 PM", () => {
   expect(evening()).toBeUndefined()
   act(() => { vi.advanceTimersByTime(1000) })
   act(() => evening()!.click())
+  commit()
   expect(writes()).toMatchObject([{ action: "snooze", until: local(8, 18) }])
 })
 
@@ -73,6 +77,7 @@ it("does not send a stale 6 PM selection if the clock jumps before timers run", 
   const writes = openMenu(local(7, 17))
   vi.setSystemTime(local(7, 18))
   act(() => evening()!.click())
+  commit()
   expect(writes()).toEqual([])
   expect(evening()).toBeUndefined()
   expect(tomorrow()).toBeDefined()
@@ -84,6 +89,7 @@ it("refreshes the open menu on wake and keeps tomorrow available by keyboard", (
   act(() => { window.dispatchEvent(new Event("focus")) })
   expect(evening()).toBeUndefined()
   act(() => { tomorrow().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) })
+  commit()
   expect(writes()).toMatchObject([{ action: "snooze", until: local(8, 9) }])
 })
 
@@ -91,5 +97,6 @@ it("calculates tomorrow from the day of the click even after sleeping overnight"
   const writes = openMenu(local(7, 20))
   vi.setSystemTime(local(8, 10))
   act(() => tomorrow().click())
+  commit()
   expect(writes()).toMatchObject([{ action: "snooze", until: local(9, 9) }])
 })

@@ -53,6 +53,19 @@ it("lists the soonest first and opens one at a time to its checklist", () => {
   done()
 })
 
+it("opens a row in place, with no card over the window behind it", () => {
+  const { el, rows, done } = show([trip])
+  act(() => rows()[0].click())
+  const card = el.querySelector<HTMLElement>("[data-press-row]")!
+  expect(card.getAttribute("role")).not.toBe("button")
+  expect(card.hasAttribute("data-morph")).toBe(false)
+  expect(card.querySelector(":scope > button.absolute.inset-0")).toBeNull()
+  act(() => (card.querySelector("p") as HTMLElement).click())
+  expect(document.querySelector("[role=dialog]")).toBeNull()
+  expect(rows()[0].getAttribute("aria-expanded")).toBe("true")
+  done()
+})
+
 it("says the day it is where the flight leaves from", () => {
   const start = Date.UTC(2027, 0, 10, 5, 45)
   const early = offer("early", "JetBlue", { type: "flight", title: "Flight to SFO, Sun 12:45 am", facts: [], ends_at: start + 6 * 3_600_000, zone: "America/New_York",
