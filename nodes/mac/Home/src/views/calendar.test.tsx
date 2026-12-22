@@ -6,7 +6,7 @@ import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
 import { CalendarRail } from "@/components/calendar-rail"
-import { useNextEvent } from "@/components/next-up"
+import { NextEvent, useNextEvent } from "@/components/next-up"
 import { RemyProvider } from "@/state"
 import { CalendarView } from "./calendar"
 
@@ -171,6 +171,20 @@ it("does not write a gap that expired between rendering and clicking Hold", () =
   vi.setSystemTime(at(13, 46))
   act(() => hold.click())
   expect(creates()).toHaveLength(0)
+})
+
+it("words a next event after midnight as Tomorrow", () => {
+  const now = new Date(2026, 11, 15, 23, 55).getTime()
+  const event = { ...review, id: "late", title: "Late call", start: new Date(2026, 11, 16, 0, 7).getTime(), end: new Date(2026, 11, 16, 0, 37).getTime() }
+  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  client.state = { ...client.state, connection: "online", features: [] }
+  const el = document.createElement("div"), root = createRoot(el)
+  act(() => root.render(<RemyProvider client={client}><NextEvent next={{ now, ready: true, event, color: "#507EEC", left: [], sources: [work], holdIssue: undefined }} /></RemyProvider>))
+  expect(el.textContent).toContain("Tomorrow 12:07 AM – 12:37 AM")
+  expect(el.textContent).toContain("in 12 min")
+  expect(el.querySelector("[aria-label]")?.getAttribute("aria-label")).toContain("tomorrow at 12:07 AM")
+  act(() => root.unmount())
+  client.dispose()
 })
 
 it("does not write when the selected calendar changed before the click was handled", () => {

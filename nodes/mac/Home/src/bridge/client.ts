@@ -969,6 +969,7 @@ export class RemyClient {
     clearTimeout(this.connectTimer)
     this.contacts.clear()
     this.mail.clear()
+    this.mail.dispose()
     this.phone.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)

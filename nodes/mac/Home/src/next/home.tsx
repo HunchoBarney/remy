@@ -8,6 +8,7 @@ import { ComingUp } from "@/components/coming-up"
 import { Fresh } from "@/components/stale"
 import { InlineError } from "@/components/inline-error"
 import { inboxItems } from "@/lib/inbox"
+import { useMailFallback } from "@/lib/mail-fallback"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -34,6 +35,7 @@ export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
   const state = useRemyState()
+  useMailFallback()
   const { confirms, turns } = state
   const { requests, waiting } = useNeeds()
   const decided = requests.length + waiting

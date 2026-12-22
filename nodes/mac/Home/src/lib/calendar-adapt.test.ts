@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
+import type { RemyState } from "@/bridge/client"
 import type { AgendaItem, CalEvent, CalendarSource } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
-import { calendarEventKey, canEditEventDescription, draftEvent, editEvent, eventDeletion, timelineEvents } from "./calendar-adapt"
+import { calendarEventKey, canEditEventDescription, draftEvent, editEvent, eventDeletion, focusGaps, timelineEvents, todaySchedule } from "./calendar-adapt"
 
 const before: CalEvent = {
   id: "mac:event",
@@ -101,5 +102,22 @@ describe("Home timeline snapshots", () => {
     expect(timelineEvents(snapshot, agenda, 0, 4000).map((event) => event.id)).toEqual(["agenda"])
     expect(timelineEvents({ ...snapshot, loading: false, to: 3000 }, agenda, 0, 4000).map((event) => event.id)).toEqual(["agenda"])
     expect(timelineEvents({ ...snapshot, loading: false }, agenda, 0, 4000)).toEqual([])
+  })
+
+  it("finds a next event just after midnight while today's timeline and gaps stay on today", () => {
+    const now = new Date(2026, 11, 15, 23, 55).getTime()
+    const start = new Date(now).setHours(0, 0, 0, 0)
+    const tomorrow = new Date(2026, 11, 16, 0, 7).getTime()
+    const late = { ...before, id: "late", calendar: shown.id, title: "Late call", start: tomorrow, end: tomorrow + 30 * 60_000 }
+    const state = {
+      calendar: { from: start, to: start + 72 * 60 * 60_000, loading: false, checkedAt: now, calendars: [shown], events: [late] },
+      connection: "online", errors: {}, stale: {},
+    } as unknown as RemyState
+    const schedule = todaySchedule(state, now)
+    expect(schedule.ready).toBe(true)
+    expect(schedule.left).toEqual([])
+    expect(schedule.event?.title).toBe("Late call")
+    expect(focusGaps(schedule)).toEqual([])
+    expect(timelineEvents(state.calendar, [], start, start + 86_400_000)).toEqual([])
   })
 })

@@ -57,7 +57,7 @@ it("keeps an email he says needs him, even beside the card about it", () => {
   const item = { id, app: "gmail", kind: "reply", title: "Your bill is ready", at: 1, reply_expected: null }
   const card = { id: "card", kind: "offer", title: "Pay the bill", at: 1, mail_actions: [], card: { sources: [id] } }
   const shown = (needed?: "said" | "sender") => inboxItems({ ...client.state, stale: {}, feed: [item], suggestions: [card], mail: [{ ...item, mail_kind: "bill", matters: true, needed }] } as never).feed.length
-  expect([shown(), shown("sender"), shown("said")]).toEqual([0, 0, 1])
+  expect([shown(), shown("sender"), shown("said")]).toEqual([0, 1, 1])
   done()
 })
 

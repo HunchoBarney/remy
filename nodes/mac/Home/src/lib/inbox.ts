@@ -1,5 +1,7 @@
 import type { RemyState } from "@/bridge/client"
 import type { FeedItem, MailRow } from "@/bridge/types"
+import { clock } from "@/lib/clock"
+import { mailNeedsHim } from "@/lib/mail-needs"
 
 export const reviewMail = (item: FeedItem) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")
   && item.reply_expected !== true && !item.maybe_sent && item.draft === undefined
@@ -28,8 +30,10 @@ export function inboxItems(state: RemyState) {
     }
   }
   /** What he said needs him stays, even beside a card about the same email. */
-  const said = new Set(state.mail?.filter((row) => row.needed === "said").map(({ id }) => id))
-  const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && (!reviewMail(item) || said.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
+  const taught = new Set(state.mail?.filter((row) => row.needed !== undefined).map(({ id }) => id))
+  const now = clock()
+  const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && mailNeedsHim(item, state.mail, now)
+    && (!reviewMail(item) || taught.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   /** What waits on him alone: neither what others owe him, nor updates and offers he can leave. */
   const needs = feed.filter((item) => !theirs(item) && !item.bundle).length + state.confirms.length

@@ -14,6 +14,7 @@ import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail, theirs } from "@/lib/inbox"
+import { useMailFallback } from "@/lib/mail-fallback"
 import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
@@ -340,6 +341,7 @@ export function NeedsYou(props: NeedsYouProps) {
 function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions, decided = 0 }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
+  useMailFallback()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
   const { feed, count: inboxCount, needs } = inboxItems(state)
   const incomplete = issues(state)

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react"
 import type { MailRow } from "@/bridge/types"
 import { Skeleton } from "@/components/ui/skeleton"
 import { clock } from "@/lib/clock"
+import { useMailFallback } from "@/lib/mail-fallback"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { spring, useRemyState } from "@/state"
@@ -47,6 +48,7 @@ function Row({ row }: { row: MailRow }) {
 /** His newest mail: what matters first, the rest one press away with what it is, and nothing left out. */
 export function HomeMail({ needs }: { needs: number }) {
   const state = useRemyState()
+  useMailFallback()
   const { mail, mailMore, reading, apps, checks, connection, partial, errors, loaded } = state
   const [open, setOpen] = useState(false)
   if (!apps.some((app) => mailApps.has(app.slug) && app.status === "connected")) return null

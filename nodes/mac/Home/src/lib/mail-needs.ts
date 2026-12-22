@@ -1,4 +1,7 @@
+import type { FeedItem, MailRow as HomeMailRow } from "@/bridge/types"
+import { clock } from "./clock"
 import type { MailRow } from "./mail"
+import { fallbackReady } from "./mail-fallback"
 import { nameOf, who } from "./mail-words"
 
 const DAY = 86_400_000
@@ -10,8 +13,29 @@ const quiet = (row: MailRow) => NOISE.has(row.sort?.kind ?? "")
 /** Mail worth his attention, whichever part of the sorting says so. */
 export const important = (row: MailRow) => row.sort?.matters === true && !quiet(row)
 
+const rowKey = (row: MailRow) => row.account + ":" + (row.messages.at(-1) ?? row.id)
+const mailKeyOf = (id: string) => id.replace(/^(gmail|outlook):/, "")
+
 /** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's; after, only what wants an answer. */
-export const unanswered = (row: MailRow) => row.sort?.reply === "yes" ? !quiet(row) : row.sort?.reply === undefined && important(row)
+export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
+  row.sort?.reply === "yes" ? !quiet(row)
+  : row.sort?.reply === undefined && important(row) && (fallback || fallbackReady(rowKey(row), now))
+
+export const unanswered = (row: MailRow) => unansweredAt(row)
+
+/** Whether an email in Home's feed has been judged to need him, or has waited long enough for the fallback. */
+export function mailNeedsHim(item: FeedItem, rows: HomeMailRow[] | null | undefined, now = clock()) {
+  if (item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook") || !rows) return true
+  const unjudged = rows.some((one) => one.reply_expected === undefined)
+  const row = rows.find((one) => one.id === item.id)
+  if (!row) return unjudged || fallbackReady(mailKeyOf(item.id), now)
+  if (row.answered || row.dealt || row.reply_expected === false) return false
+  if (row.needed) return true
+  if (row.reply_expected === true) return true
+  if (row.reply_expected === undefined) return unjudged || item.reply_expected === true
+  if (row.ask !== undefined) return false
+  return fallbackReady(mailKeyOf(item.id), now)
+}
 
 /** Something with a day on it that's close: a bill or renewal within three weeks, a plan within one. */
 export function coming(row: MailRow, now: number) {
@@ -22,10 +46,10 @@ export function coming(row: MailRow, now: number) {
 }
 
 /** What's waiting on him: what's due in the next days, then who he hasn't answered this week, newest first, then what's due later and this week's other bills, whose day may be past or unknown. */
-export function needsHim(rows: MailRow[], now: number) {
+export function needsHim(rows: MailRow[], now: number, fallback = false) {
   const dated = rows.filter((row) => coming(row, now)).sort((a, b) => a.sort!.due! - b.sort!.due!)
   const soon = dated.filter((row) => row.sort!.due! < now + 3 * DAY)
-  const people = rows.filter((row) => unanswered(row) && row.at > now - 7 * DAY && !soon.includes(row))
+  const people = rows.filter((row) => unansweredAt(row, now, fallback) && row.at > now - 7 * DAY && !soon.includes(row))
   const bills = rows.filter((row) => row.sort?.kind === "bill" && important(row) && row.at > now - 7 * DAY)
   return { people, dated, all: [...new Set([...soon, ...people, ...dated, ...bills])] }
 }
