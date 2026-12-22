@@ -129,6 +129,7 @@ export class Runners {
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
+      for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
         const waiting = store.ordersFor(run.id);
@@ -180,6 +181,7 @@ export class Runners {
       // What he said last is in the thread. Nothing is left to start it on.
       store.dropOrdersTo(runner);
       for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      work.dropFolders(runner);
       store.remove("runner", runner);
     });
   }
@@ -334,7 +336,7 @@ export class Runners {
       const threads = new Set<string>();
       for (const run of active) if (run.sent) {
         threads.add(run.thread);
-        if (run.runner === BRAIN_RUNNER && !this.hub.agents?.busy(run)) continue;
+        if (run.runner === BRAIN_RUNNER ? !this.hub.agents?.busy(run) : run.state === "needs_you" && !run.stopping) continue;
         busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
       }
       for (const [runner, began] of this.began) {
