@@ -25,6 +25,7 @@ import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
+import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
@@ -241,6 +242,8 @@ type RequestContext = {
   voiceConfirmation?: string | null;
   /** The card he was looking at as he typed, by id (`request.card`); null when there wasn't exactly one. */
   card?: string | null;
+  /** His spoken words, when they are for a thread. */
+  heard?: Hearing;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
     recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; clarifyRecipient?: boolean; proposals?: ProposalCheck[];
@@ -376,12 +379,20 @@ const APP_ONLY = {
 } satisfies Partial<Attachment>;
 /** `appVoice`: an app-only Mac that may speak its requests (src/app-voice.ts). */
 interface Attachment { appVoice?: boolean }
+/** `talk`: where what he says goes while the window works with threads (src/core/said.ts). */
+interface Attachment { talk?: { to?: Talk } }
 /** `appTools`: the Mac tools an app-only Mac offered Chat, already cut to the allowed ones (src/app-tools.ts). */
 interface Attachment { appTools?: string[] }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone or an app-only Mac stops or signs out its own run from a newer socket; `alone`: what stops such a run once its install has had no socket open for ALONE_MS; `left`: its connection ended it, not him. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
+/** A spoken request on its way to `thread`, or whose answer from there is still to come. `run` is the name its reply carries, once it was let in. */
+interface Hearing { key: string; said: string; thread: string; abort: AbortController; node: string; conn?: string; run?: string;
+  /** Set until its words reach the thread. `turn` comes once what he said before has, and `next` lets go what he says after. */
+  waits: boolean; turn: Promise<void>; next(): void;
+  /** Once it has been answered. */
+  told?: Promise<unknown> }
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 /** Who the shared core works for while no window is open. */
 interface Seat { home: string; install?: string; timeZone: string }
@@ -767,6 +778,7 @@ function pcSetup(env: Env): { command: string; script: string } | undefined {
 }
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && (env.CORE === "on" || env.CORE === "owner") ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */
+const PASSPORT_WITHHELD = "I don't need or save passport numbers. For travel checks, share only the issuing country.";
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
@@ -1567,6 +1579,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store.sql));
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
+  private readonly hearing = new Map<string, Hearing>();
+  /** Once everything he has said so far has reached its thread. */
+  private heard = Promise.resolve();
+  /** The core's runs whose words are read to him. */
+  private readonly aloud = new Set<string>();
   private callRecord?: CallRecord;
   /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
   private seat?: Seat;
@@ -2839,6 +2856,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       work.left = true;
       this.localWork.delete(work);
     }
+    for (const heard of this.hearing.values()) if (heard.waits && theirs(heard.node)) this.unhear(heard);
     for (const [key, kept] of this.unheard) if (theirs(kept.node)) this.unheard.delete(key);
   }
 
@@ -3525,10 +3543,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (message.type === "request.stop") {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
+      // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
+      const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits) : undefined;
+      if (heard) {
+        ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
+        await heard.told;
+      }
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
     const status = reserved?.state === "reserved" ? reserved
-      : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run));
+      : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run) && (this.speaks(ws) || ![...this.hearing.values()].some((heard) => heard.run === run)));
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
     if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(`${install}:${status.run}`);
     if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
@@ -3564,7 +3588,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const clarificationScope = message.type === "request" || message.type === "clarification.retire" ? this.clarificationScope(ws) : null;
     const { conn, node, requestReceipts, voiceConfirmations } = connection;
+    // In the order they arrive, before anything waits: what he says goes where the window last said, not where it says next.
+    const watch = message.type === "core.watch" && this.usesCore(ws) ? watches(message) : undefined;
+    if (watch) this.talksTo(ws, watch);
+    // What he said before "stop everything" and hasn't started yet doesn't start.
+    if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true)
+        && node && !this.wiped && this.usesCore(ws) && stopsOnce(this.core(), node, String(message.id).slice(0, 80).toLowerCase())) {
+      for (const heard of this.hearing.values()) if (heard.waits) this.unhear(heard);
+    }
     const ingress: RequestContext = {
+      heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
+        ? this.hear(ws, message.id, message.text) : undefined,
       clarificationScope,
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
       confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
@@ -3577,7 +3611,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (Object.hasOwn(message, "voice_confirmation")) {
         ingress.voiceConfirmation = negotiated && message.final === true && typeof message.voice_confirmation === "string" ? message.voice_confirmation : "";
       } else if (negotiated) ingress.voiceConfirmation = null;
-      if (typeof message.text === "string" && (message.via === "typed" || (message.via === "voice" && message.final === true))
+      if (!ingress.heard && typeof message.text === "string" && (message.via === "typed" || (message.via === "voice" && message.final === true))
           && (!ingress.prompt || !declines(message.text, [], false))) {
         ingress.withdrawal = this.withdrawal(ws, message.text, ingress);
       }
@@ -3594,8 +3628,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const handle = () => {
       const handled = this.handleMessage(ws, message, ingress);
-      return ingress.admission || ingress.withdrawal ? handled.finally(() => {
+      return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
         if (!ingress.started) {
+          if (ingress.heard && ingress.heard.run === undefined) {
+            const { key, turn, next } = ingress.heard;
+            this.hearing.delete(key);
+            void turn.then(next);
+          }
           ingress.admission?.finish();
           ingress.withdrawal?.release?.();
         }
@@ -3749,9 +3788,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { node } = attached(ws);
         if (!node || !this.outlives(ws) || typeof message.id !== "string" || !isRequestId(message.id) || isReceiptRun(message.id) || !(await this.allow("window")) || !(await this.admitted(ws, true)) || ws.readyState >= 2) break;
         const frames = this.missed(ws, node, message.id);
+        const heard = this.hearing.get(`${node}:${message.id.toLowerCase()}`);
         if (frames) for (const frame of frames) ws.send(frame);
         else ws.send(JSON.stringify({ type: "request.resumed", id: message.id,
-          state: this.runs.get(message.id)?.node === node || [...this.localWork].some((work) => work.node === node && work.run === message.id) ? "running" : "unknown" }));
+          state: (heard ? this.speaks(ws) : this.runs.get(message.id)?.node === node || [...this.localWork].some((work) => work.node === node && work.run === message.id)) ? "running" : "unknown" }));
         break;
       }
       case "request.reserve":
@@ -3817,6 +3857,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
+        for (const heard of this.hearing.values()) if ((message.run === undefined || message.run === heard.run || (typeof message.run === "string" && message.run.toLowerCase() === heard.said)) && (heard.conn === conn || (installWide && heard.node === node))) this.unhear(heard);
         if (message.run !== undefined && !run) break;
         const asked = (going: Run) => going.from === conn || (installWide && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
@@ -3950,7 +3991,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           if (chosenPrompt) this.clarifications.delete(ws);
           id = run;
-          work = { abort: new AbortController(), conn: attachment.conn, node: attachment.node };
+          work = { abort: ingress.heard?.abort ?? new AbortController(), conn: attachment.conn, node: attachment.node };
           this.receiptWork.set(run, work);
           try {
             ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
@@ -3968,7 +4009,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           ws.send(JSON.stringify({ type: "ok", id: message.id }));
         }
-        if (atIngress && !selected && sameClarificationScope(clarificationScope, this.clarificationScope(ws))) {
+        if (atIngress && !selected && !ingress.heard && sameClarificationScope(clarificationScope, this.clarificationScope(ws))) {
           const controls = control(message.text, [{ id: atIngress.run, started: atIngress.at, request: "", label: "clarification" }], true);
           const decline = message.via === "voice" && /^\s*(?:no|nope|cancel|never mind)[.!\s]*$/i.test(message.text);
           if (controls?.kind === "stop" || decline) {
@@ -3987,6 +4028,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const desktopOpen = !attachment.appOnly && !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
+        const heard = ingress.heard;
+        if (heard) {
+          if (heard.run !== undefined) break;
+          ingress.started = true;
+          heard.run = id;
+          this.hearing.set(heard.key, heard);
+          this.ctx.waitUntil(heard.told = this.hears(ws, id, message.text, heard, start, () => ingress.admission?.live() !== false).finally(() => {
+            this.hearing.delete(heard.key);
+            ingress.admission?.finish();
+            if (work) this.finishReceiptWork(id, work);
+          }));
+          break;
+        }
         ingress.started = true;
         if (message.card !== undefined) ingress.card = typeof message.card === "string" ? message.card : null;
         const unnamed = attachment.appOnly === true && message.via === "typed" && message.card === undefined;
@@ -4261,6 +4315,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return {
       model: this.env.MODEL,
       timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
+      note: ({ run }) => (this.aloud.has(run.id) ? VOICE_NOTE : ""),
       client: async ({ run, scheduled }, waiting) => {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
@@ -4334,6 +4389,75 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
       due: ({ old_bot, schedule }, at) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, localDay(at, schedule.time_zone))); },
     };
+  }
+
+  /** Whether what he just said is for a thread, settled as it arrives. Undefined when it is for Chat. */
+  private hear(ws: WebSocket, id: string, text: string): Hearing | undefined {
+    const { conn, node = "", talk } = attached(ws);
+    const said = id.toLowerCase(), key = `${node}:${said}`;
+    const known = this.hearing.get(key);
+    if (known) return Object.assign(known, { conn });
+    const to = (talk ?? this.ctx.storage.kv.get<{ to?: Talk }>(`talk:${node}`))?.to;
+    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread));
+    if (!taken) return undefined;
+    // What he says next goes there too, until the window says otherwise.
+    if (taken.first && taken.thread !== to) this.talksTo(ws, { to: taken.thread });
+    const heard: Hearing = { key, said, thread: taken.thread, abort: new AbortController(), node, conn, waits: true, turn: this.heard, next: () => {} };
+    this.heard = new Promise((resolve) => { heard.next = resolve; });
+    this.hearing.set(key, heard);
+    return heard;
+  }
+
+  /** Stops one spoken request: for good when its words haven't reached the thread, else the run that took them. */
+  private unhear(heard: Hearing): void {
+    heard.abort.abort();
+    if (heard.waits && !this.wiped) drops(this.core(), heard.node, heard.said);
+  }
+
+  /** Where an install's window says his words go, also for what he says before it is back after a reconnect. */
+  private talksTo(ws: WebSocket, talk: { to?: Talk }): void {
+    const { node, appVoice } = attached(ws);
+    ws.serializeAttachment({ ...attached(ws), talk });
+    if (node && appVoice && !this.wiped) this.ctx.storage.kv.put(`talk:${node}`, talk);
+  }
+
+  /** Puts what he said into its conversation, one after another as he said them, and answers so it can be read to him. */
+  private async hears(ws: WebSocket, id: string, text: string, hearing: Hearing, start: Promise<unknown>, live: () => boolean): Promise<void> {
+    const started = Date.now(), { said: key, node, abort } = hearing;
+    let heard: Heard | undefined;
+    try {
+      await hearing.turn;
+      await start;
+      await this.takeSeat(ws);
+      if (this.wiped) return;
+      if (!live() || !this.receiptOpen(id) || !this.receiptDispatch(id)) this.unhear(hearing);
+      hearing.waits = false;
+      const answer = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } as const : said(this.core(), {
+        id: key, text, node, aloud: this.aloud, stop: abort.signal, gone: () => this.wiped,
+        shows: (thread) => {
+          const to = this.reach(ws) ?? ws;
+          to.serializeAttachment({ ...attached(to), coreLogs: [...(attached(to).coreLogs ?? []).filter((log) => log !== thread), thread].slice(-8) });
+        },
+      });
+      hearing.next();
+      heard = await answer;
+    } catch (error) {
+      console.error(JSON.stringify({ event: "said_failed", error: error instanceof Error ? error.name : "error" }));
+      heard = { state: "error", text: "Remy hit an error on its side. Look in the conversation before you ask again." };
+    } finally {
+      hearing.waits = false;
+      hearing.next();
+    }
+    if (!heard || this.wiped) return;
+    this.receiptDone(id, abort.signal.aborted ? "stopped" : heard.state === "error" ? "error" : "done");
+    const to = this.reach(ws);
+    if (!to || to.readyState >= 2 || !this.speaks(to)) return;
+    to.send(JSON.stringify({ type: "reply", id, text: heard.text, state: heard.state, ms: Date.now() - started, actions: [], ...(heard.state === "error" ? { history: false } : {}) }));
+  }
+
+  /** Whether this window works with threads and may say what he spoke, so an answer from a thread can reach it. */
+  private speaks(ws: WebSocket): boolean {
+    return attached(ws).appVoice === true && this.usesCore(ws);
   }
 
   /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */
@@ -8078,7 +8202,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const passportPending = !clarification && fresh === undefined && this.passportAsked?.node === install && this.passportAsked !== undefined && started - this.passportAsked.at < 10 * 60_000;
     const passportPrivate = passportPending || passportInput(text);
     if (!mailScope && passportNumberInput(text)) {
-      return void await this.say(ws, id, "Passport details withheld", via, "I don't need or save passport numbers. For travel checks, share only the issuing country.", false);
+      return void await this.say(ws, id, "Passport details withheld", via, PASSPORT_WITHHELD, false);
     }
     if (!clarification && !fresh && !mailScope && (via === "typed" || (via === "voice" && speechTrusted))) {
       const asked = passportPending && !this.waiting(ws);
