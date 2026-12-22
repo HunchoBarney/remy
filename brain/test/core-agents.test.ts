@@ -376,3 +376,15 @@ test("an email linked to the issue is his to read too, once each, and a bot that
   await it.ended((await it.change({ op: "thread.create", agent: other, about, text: "Read this" })).made);
   assert.deepEqual(asked, ["undefined"]);
 });
+
+test("one piece of work leaves at most ten drafts in his Gmail, however many calls it makes", async (t) => {
+  const work = await connectionKey("gmail", "ca_work");
+  const it = lab(t, (ask) => ask.all.includes("10 drafts already") ? say("Ten drafts.") : [1, 2, 3, 4].map((n) => use("gmail", { action: "draft", to: `p${n}@acme.example`, subject: "Hi", body: "Hello" })), { MAIL_VIEW: "on" });
+  it.onApp(() => Promise.resolve(Response.json({ result_type: "completed", data: { data: { id: "r-1" }, successful: true } })));
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Writer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Write to them" })).made;
+  await it.ended(thread);
+  assert.equal(it.said(thread).at(-1), "Ten drafts.");
+  assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 10);
+});

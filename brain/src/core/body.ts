@@ -75,16 +75,16 @@ export function body(home: Home): Body {
     const abort = new AbortController();
     if (signal?.aborted) abort.abort(); else signal?.addEventListener("abort", () => abort.abort(), { once: true });
     const turn = new Turn(node, job.text, abort);
-    turn.scans = keptFor(job).scans;
+    ({ scans: turn.scans, drafts: turn.drafts } = keptFor(job));
     return turn;
   };
   /**
    * What a run's calls share, until it ends or the Brain restarts. A scan's number is never given out twice, so one from
    * before a restart is read again instead of being taken for another.
    */
-  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"] }>();
+  const kept = new Map<string, { facts?: Promise<string>; scans: Turn["scans"]; drafts: Turn["drafts"] }>();
   const keptFor = ({ run }: Job) => {
-    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] } };
+    const mine = kept.get(run.id) ?? { scans: { before: Math.floor((Date.now() - run.created_at) / 1000), found: [] }, drafts: { count: 0 } };
     kept.set(run.id, mine);
     return mine;
   };

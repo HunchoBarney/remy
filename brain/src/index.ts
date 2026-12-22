@@ -3696,7 +3696,7 @@ export class Home extends DurableObject<Env> {
           },
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
-        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal });
+        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts });
         return [
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
@@ -3718,7 +3718,7 @@ export class Home extends DurableObject<Env> {
           const { home } = await this.coreSeat();
           const desk = await this.homeMailDesk();
           if (!desk) return { ok: false, text: "Failed: Mail is off." };
-          const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments);
+          const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
           const { to, subject } = action.arguments as { to?: string[]; subject?: string };
           this.agentActivity({ id: crypto.randomUUID(), at: Date.now(), app: "gmail", undoable: false, afterYes: true,
             text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to?.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
