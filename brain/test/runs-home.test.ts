@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { memorySql } from "./sqlite.ts";
-import { MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
+import { CONTESTED_YES, MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
 import { runLabel } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -11,7 +11,8 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { CONTESTED_YES, Home } = await import("../src/index.ts");
+const worker = await import("../src/index.ts");
+const { Home } = worker;
 
 /** A home whose model calls hang until their run is stopped, so runs stay going; `sent` is everything the node got. */
 function setup(attachment: Record<string, unknown>, env: Record<string, unknown> = {}) {
@@ -104,6 +105,10 @@ for (const [account, TV, appOnly, expected] of [
     } finally { await done(); }
   });
 }
+
+test("the Worker exports only what the runtime can start: classes, functions and its handler", () => {
+  for (const [name, value] of Object.entries(worker)) assert.ok(typeof value === "function" || (name === "default" && typeof (value as { fetch?: unknown }).fetch === "function"), `${name} stops the Worker from starting`);
+});
 
 test("KAR-556: typed Chat offers Worker tools only, even after hibernation and another socket writing the install's tools", async () => {
   const prompts: any[] = [];
