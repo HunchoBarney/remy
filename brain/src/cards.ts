@@ -56,6 +56,8 @@ export interface TypedCard {
   sources: string[];
   /** When the last part of it ends; the card isn't shown after this. */
   ends_at: number;
+  /** The time zone its first part still ahead starts in, so its day is said as it is there. */
+  zone?: string;
 }
 
 const HOUR = 3_600_000;
@@ -202,8 +204,9 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
   if (!steps.length) return;
   const where = first ? AIRPORTS[first.to!]?.[1] : undefined;
   const subtitle = type === "trip" ? [where ? `Trip to ${where}` : "Trip", span(Math.min(...trip.map((one) => one.all_day ? one.start : one.start)), ends, home)].join(" · ") : undefined;
+  const [next] = future.map((one) => one.start > now ? { at: one.start, zone: one.all_day ? undefined : one.zone } : { at: one.end, zone: one.return_zone ?? one.zone }).sort((a, b) => a.at - b.at);
   return { version: 1, type, title: headline(trip, home), ...(subtitle ? { subtitle } : {}), facts, steps,
-    sources: [...new Set(trip.map((one) => one.source))], ends_at: ends };
+    sources: [...new Set(trip.map((one) => one.source))], ends_at: ends, zone: next?.zone ?? home };
 }
 
 /** An appointment: on the calendar, a reminder the day before, and the cancel-by time when the email states one. */
@@ -222,7 +225,7 @@ export function appointmentCard(segment: Segment, now: number, home: string): Ty
   if (before > now) steps.push({ id: stepId("remind", segment.start), kind: "task", label: "Reminder the day before", detail: `${day(before, zone)} ${clock(before, zone)}`,
     checked: true, task: { title: `${named} tomorrow at ${clock(segment.start, zone)}`, due: before } });
   return { version: 1, type: "appointment", title: `${segment.title}, ${weekday(segment.start, zone)} ${clock(segment.start, zone)}`, facts, steps,
-    sources: [segment.source], ends_at: segment.end };
+    sources: [segment.source], ends_at: segment.end, zone };
 }
 
 /** A bill or renewal as one to-do with its due date, the amount when printed beside it, and a link back to the email. */

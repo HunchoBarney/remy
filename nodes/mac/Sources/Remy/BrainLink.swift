@@ -87,6 +87,9 @@ final class BrainLink {
     private var relinking: CheckedContinuation<Relink.Code, Never>?
 
     private let tools: NodeTools?
+    /// App-only Chat's own Mac tools, and whether this connection's brain will use them.
+    let chatTools: ChatTools?
+    private var chatToolsOn = false
     var appOnly: Bool { tools == nil }
     private static let noControl = "Mac control isn't available in this version of Remy."
     private var socket: URLSessionWebSocketTask?
@@ -222,9 +225,10 @@ final class BrainLink {
 
     private let requiresReceipts: Bool
 
-    init(tools: NodeTools? = nil, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts,
+    init(tools: NodeTools? = nil, chatTools: ChatTools? = nil, scheduleReceiptTimer: ReceiptTimer? = nil, requiresReceipts: Bool = Services.requiresReceipts,
          connections: ConnectionLog? = nil) {
         self.tools = tools
+        self.chatTools = tools == nil ? chatTools : nil
         self.connections = connections ?? ConnectionLog()
         self.requiresReceipts = requiresReceipts
         self.scheduleReceiptTimer = scheduleReceiptTimer ?? { delay, fire in
@@ -305,6 +309,7 @@ final class BrainLink {
         running = false
         generation += 1
         self.connecting = nil
+        chatTools?.consent.clear()
         disconnect(
             message: pausing ? "Remy paused before this request finished." : Self.disconnectedMessage,
             wasActive: wasActive,
@@ -358,6 +363,7 @@ final class BrainLink {
         readsUnsure = false
         negotiated = false
         acknowledgedAppOnly = false
+        chatToolsOn = false
         clarificationReplies = false
         voiceConfirmations = false
         spokenQuestions = SpokenConfirmations()
@@ -869,6 +875,8 @@ final class BrainLink {
             frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
                 + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
+                + (chatTools == nil ? [] : [ChatTools.capability])
+            if chatTools != nil { frame["tools"] = ChatTools.offer }
         }
         return frame
     }
@@ -992,9 +1000,7 @@ final class BrainLink {
             Self.log.notice("brain_ready")
         case "call":
             guard let id = message["id"]?.string, let tool = message["tool"]?.string, calls[id] == nil else { return }
-            guard !appOnly else {
-                return send(["type": "result", "id": id, "ok": false, "error": Self.noControl])
-            }
+            if appOnly { return chatCall(id, tool, message) }
             guard !requiresReceipts || receipts else {
                 return send(["type": "result", "id": id].merging(Self.wire(.failed(Self.unconfirmedCallMessage), readsUnsure: readsUnsure)) { $1 })
             }
@@ -1059,7 +1065,8 @@ final class BrainLink {
             RequestLog.shared.write("reply", ["id": id, "text": quiet ? "private" : message["text"]?.string ?? "", "state": message["state"]?.string ?? "",
                                               "brain_ms": message["ms"]?.integer ?? 0, "round_trip_ms": total,
                                               "actions": quiet ? [] : (message["actions"]?.array ?? []).compactMap(\.string)])
-            finish(id)
+            // Under a receipt the tap's yes goes on in this same run, so app-only Chat keeps it open for that step.
+            if !(appOnly && message["state"]?.string == "confirm") { finish(id) }
             let brain = (message["model"]?.array ?? []).compactMap(BrainCallTiming.init(wire:))
             if let marks = BrainMarks(reply: message) { onBrainMarks?(id, marks) }
             if message["history"]?.bool == false { onReplyWithoutHistory?(id) }
@@ -1090,6 +1097,7 @@ final class BrainLink {
             negotiated = true
             acknowledgedAppOnly = connected && types.contains("app-only.v1")
             appVoice = offerVoice && acknowledgedAppOnly && types.contains(AppVoice.capability)
+            chatToolsOn = acknowledgedAppOnly && chatTools != nil && types.contains(ChatTools.capability)
             receipts = types.contains(Self.receiptsCapability) && (!requiresReceipts || types.contains(Self.requiredReceiptsCapability))
             pipelined = receipts && types.contains(Self.pipelineCapability)
             voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)
@@ -1118,11 +1126,40 @@ final class BrainLink {
             if message["state"]?.string != "running" { giveUp(id, missed) } else if !missed.stopping { missing[id] = nil }
         case "confirm", "confirm.cleared":
             if voiceConfirmations { spokenQuestions.receive(message, at: voiceNow()) }
-            if message["type"]?.string == "confirm.cleared", message["outcome"]?.string != "yes" { tools?.consent.clear() }
+            if message["type"]?.string == "confirm" {
+                chatTools?.shown(message["id"]?.string, question: message["question"]?.string)
+            } else if message["outcome"]?.string != "yes" {
+                tools?.consent.clear()
+                chatTools?.cleared(message["id"]?.string)
+            }
             onHome?(message)
         default:
             onHome?(message)
         }
+    }
+
+    /// A call for app-only Chat's own tools (ChatTools), refused unless this connection agreed to them. It answers even
+    /// when Stop cut it short, so the brain knows how the step ended; nothing about it goes in the request log.
+    private func chatCall(_ id: String, _ tool: String, _ message: JSONValue) {
+        let run = message["run"]?.string
+        let refusal = !chatToolsOn || message["from"] != nil ? Self.noControl
+            : requiresReceipts && !receipts ? Self.unconfirmedCallMessage
+            : run.map(ended.contains) == true ? "This request was stopped or ended." : nil
+        guard let chatTools, refusal == nil else {
+            return send(["type": "result", "id": id, "ok": false, "error": refusal ?? Self.noControl])
+        }
+        let callSocket = socket
+        let task = Task {
+            let started = ContinuousClock.now
+            // Stop can land between this call arriving and its task starting.
+            let result = run.map(self.ended.contains) == true ? .failed("This request was stopped or ended.")
+                : await chatTools.run(tool, message["args"]?.object ?? [:], run: run)
+            guard self.socket === callSocket, !Task.isCancelled else { return }
+            self.calls[id] = nil
+            Self.log.notice("chat_tool \(tool, privacy: .public) ok=\(result.ok, privacy: .public) ms=\((ContinuousClock.now - started).milliseconds, privacy: .public)")
+            send(["type": "result", "id": id].merging(Self.wire(result, readsUnsure: self.readsUnsure)) { $1 })
+        }
+        calls[id] = (run, task)
     }
 
     func dispatchCall(_ tool: String, _ args: [String: JSONValue], run: String?, slot: Int, label: String, localRequest: String? = nil,
@@ -1159,6 +1196,7 @@ final class BrainLink {
     /// One run is over: its windows are free and its cursor leaves the screen.
     private func finish(_ run: String, keepQuestion: Bool = true) {
         ended.insert(run)
+        chatTools?.stop(run)
         if !keepQuestion { askers[run] = nil }
         guard let tools = runs.removeValue(forKey: run) else { return }
         tools.invalidate()
