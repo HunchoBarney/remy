@@ -28,7 +28,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 | Client sends | Brain answers |
 |---|---|
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
-| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?}` |
+| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?, imported_threads?}` |
 | `core.watch {id, logs}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
@@ -63,6 +63,9 @@ The brain also sends, with no `id`:
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
   `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
+- `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
+  Each message has the other app's `id`, and messages go oldest first. A thread already here from the same `source` gets only the messages it doesn't have, so a long thread comes in several sends, and sending any of them again adds nothing twice. Once anything was added to it here, such as his next message, it is left alone for good. One he deleted comes in again.
+  `from: "me"` is only for words that are surely his: a run takes those as his requests. Anything else is `agent` or `other`, and a message without `from` is `other`. A title over 200 characters is cut, and a message over 32,000 becomes several. `project` and `issue` are ids here.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
 ## Runners
@@ -163,4 +166,4 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 
 ## Not yet
 
-Threads aren't imported from elsewhere. Words arrive as whole messages; `core.live` carries only the current step.
+Words arrive as whole messages; `core.live` carries only the current step.

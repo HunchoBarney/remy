@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -28,6 +28,9 @@ export const startOf = (run: Run) => `${run.id}:start`;
 
 /** The most folders one project has. */
 export const MAX_FOLDERS = 50;
+/** The longest message, and what a longer one from another app is split into: whole characters, two units each at most. */
+export const MAX_WORDS = 32_000;
+const LONG_WORDS = /[^]{1,16000}/gu;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
@@ -124,6 +127,32 @@ export class Work {
     const { store } = this;
     store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), text }, run?.id);
     store.set("thread", store.need("thread", name), { preview: firstLine(text, 160), last_at: store.now });
+  }
+
+  /**
+   * Brings in a thread from another app, archived, and starts nothing. One already here from there gets only the messages
+   * it doesn't have, and is left alone once anything was added to it here.
+   */
+  importThread({ source, title, project, issue, created_at, messages }: ImportedThread): { thread: string; new: boolean } {
+    const { store } = this;
+    const here = store.importedFrom("thread", source.app, source.id);
+    if (here && store.wentOn(here.id)) return { thread: here.id, new: false };
+    const about = issue && !here ? store.need("issue", issue) : undefined;
+    const thread = here ?? this.createThread({ title: firstLine(title.replace(/\p{Cc}/gu, " "), 200) || undefined, project, issue });
+    if (about) store.dated("issue", store.need("issue", about.id), { updated_at: about.updated_at });
+    const added = messages.filter(({ id, from = "other", name, text, at }) => {
+      if (store.hasImported(thread.id, id)) return false;
+      for (const part of text.length > MAX_WORDS ? text.match(LONG_WORDS)! : [text]) store.append(thread.id, { type: "message", from, ...(name ? { name } : {}), text: part }, undefined, at);
+      store.setImported(thread.id, id);
+      return true;
+    });
+    if (here && !added.length) return { thread: here.id, new: false };
+    const began = here?.created_at ?? created_at ?? messages[0]?.at ?? store.now;
+    const last_at = added.reduce((last, { at }) => Math.max(last, at), here?.last_at ?? began);
+    const last = added.at(-1);
+    store.dated("thread", { ...thread, ...(here ? {} : { source, archived: true }), ...(last ? { preview: firstLine(last.text, 160) } : {}), last_at },
+      { created_at: began, updated_at: Math.max(here?.updated_at ?? 0, last_at) });
+    return { thread: thread.id, new: !here };
   }
 
   /** Queues a run in `thread`. Whoever executes runs picks it up from there. */
@@ -391,10 +420,10 @@ export class Work {
   /** Brings in an issue from another app, once. One already here from there is left alone, with whatever he changed since. */
   importIssue({ source, key, parent, blocked_by = [], created_at, updated_at, closed_at, comments = [], ...draft }: ImportedIssue): { issue: string; new: boolean } {
     const { store } = this;
-    const here = store.importedFrom(source.app, source.id);
+    const here = store.importedFrom("issue", source.app, source.id);
     if (here) return { issue: here.id, new: false };
     const from = (id: string) => {
-      const found = store.importedFrom(source.app, id);
+      const found = store.importedFrom("issue", source.app, id);
       if (!found) throw new CoreError("not_found", `“${draft.title}” belongs with an issue that isn't here yet. Send that one first.`);
       return found.id;
     };
