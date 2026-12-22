@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
+import { offset, workerClock } from "./clock.mjs"
 
 export const repo = resolve(import.meta.dirname, "../..")
 export const cache = process.env.REMY_RIG_CACHE_LOCAL ?? join(repo, "e2e/.cache")
@@ -34,20 +35,22 @@ const varsOf = (text) => {
   return Object.fromEntries([...section.matchAll(/^([A-Z0-9_]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/gm)].map(([, key, quoted, literal]) => [key, literal ?? JSON.parse(`"${quoted}"`)]))
 }
 
-const bundle = async (name, exportsFrom) => {
+const bundle = async (name, source, objects, rest) => {
   const root = join(from[name], name)
   const out = join(cache, name)
   mkdirSync(out, { recursive: true })
   const entry = join(out, "entry.ts")
-  writeFileSync(entry, exportsFrom(root))
+  const path = JSON.stringify(join(root, source))
+  writeFileSync(join(out, "clock.ts"), offset ? workerClock() : "export const clocked = (Class: any) => Class;\n")
+  writeFileSync(entry, `import { clocked } from "./clock.ts";\nimport * as worker from ${path};\nexport { ${rest.join(", ")} } from ${path};\n` + objects.map((each) => `export const ${each} = clocked(worker.${each});\n`).join(""))
   run(process.execPath, [join(wrangler(), "bin/wrangler.js"), "deploy", entry, "--dry-run", "--outdir", join(out, "dist"), "-c", join(root, "wrangler.toml")], root)
   return { script: join(out, "dist/entry.js"), vars: varsOf(readFileSync(join(root, "wrangler.toml"), "utf8")) }
 }
 
 export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {}, phone = false }) {
   const [brain, keys] = await Promise.all([
-    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home, RunnerGate${phone ? ", PhoneLine" : ""} } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
-    bundle("jarvis-keys", (root) => `export * from ${JSON.stringify(join(root, "src/worker.ts"))};\nexport { default } from ${JSON.stringify(join(root, "src/worker.ts"))};\n`),
+    bundle("brain", "src/index.ts", ["Directory", "Home", "RunnerGate", ...(phone ? ["PhoneLine"] : [])], ["default", "BrainAdmin", "BillingSite"]),
+    bundle("jarvis-keys", "src/worker.ts", ["LedgerObject", "LiveMeter", ...(phone ? ["PhoneLive"] : [])], ["default", "BillingAccount", "InstallAdmin"]),
   ])
   const require = wranglerRequire()
   const { Miniflare, Response, Log, LogLevel, convertV4MiniflareOptions } = require("miniflare")

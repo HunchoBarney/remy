@@ -310,9 +310,3 @@ export function storeModel(rig, steps, place = {}) {
       : { tool: "call_for_him", args: { who: "Cole Hardware, 4th Street", kind: "business", number: "(415) 736-2150", source_url: "https://www.colehardware.example/locations", purpose: "ask if you have a DeWalt 20V charger in stock", find_out: "In stock? Price? Can they hold one?", may_share: "", ...place } }
   }
 }
-
-/** Why a journey that calls a store can't run now, if it can't. It stops ten minutes early, so none is halfway at eight. */
-export function closed(at = new Date()) {
-  const [hour, minute] = at.toLocaleTimeString("en-GB", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit" }).split(":").map(Number)
-  return (hour < 9 || hour * 60 + minute >= 19 * 60 + 50) && "Remy only calls stores from 9 to 8 in San Francisco"
-}

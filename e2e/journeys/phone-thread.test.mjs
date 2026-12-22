@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
-import { closed, storeModel } from "../lib/phone.mjs"
+import { storeModel } from "../lib/phone.mjs"
 import { startRig } from "../rig.mjs"
 
 const HIM = "+14157362199", STORE = "+14157362150"
@@ -40,7 +40,7 @@ before(async () => {
 })
 after(() => rig?.stop())
 
-test("a store call is a thread: he answers their question there, the result lands in it, and deleting the call deletes it", { skip: closed() }, async () => {
+test("a store call is a thread: he answers their question there, the result lands in it, and deleting the call deletes it", async () => {
   storeModel(rig, [
     { after: /seventy nine dollars/, tool: "ask_him", args: { question: "They have three at $79. Hold one until six?" } },
     { after: /Yes please, under Sam/, tool: "finish", args: { outcome: "answered", summary: "They have three at $79 and are holding one until 6 PM under Sam.", follow_ups: [] } },
@@ -62,7 +62,7 @@ test("a store call is a thread: he answers their question there, the result land
   assert.equal((await get({ op: "read", kind: "thread", id: thread })).type, "error")
 })
 
-test("Stop on the thread drops the call before it's dialed", { skip: closed() }, async () => {
+test("Stop on the thread drops the call before it's dialed", async () => {
   storeModel(rig, [])
   const placed = rig.phone.twilio.placed.length
   const { call, thread } = await called()

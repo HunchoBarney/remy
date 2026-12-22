@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
-import { closed, storeModel } from "../lib/phone.mjs"
+import { storeModel } from "../lib/phone.mjs"
 import { startRig } from "../rig.mjs"
 
 const HIM = "(415) 736-2199", PIN = "482913"
@@ -54,7 +54,7 @@ test("he sets up the phone in Settings, and Remy calls him from there", async ()
   assert.deepEqual(me.errors, [])
 })
 
-test("he asks for a store to be called, watches it, answers what they ask, and reads the result", { skip: closed() }, async () => {
+test("he asks for a store to be called, watches it, answers what they ask, and reads the result", async () => {
   storeModel(rig, [
     { after: /seventy nine dollars/, tool: "ask_him", args: { question: "They have three at $79. Hold one until six?" } },
     { after: /Yes please, under Sam/, tool: "finish", args: { outcome: "answered", summary: "They have three DeWalt 20V chargers at $79 and are holding one until 6 PM under Sam.", follow_ups: ["Pick it up before 6 PM"] } },

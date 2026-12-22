@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
-import { closed, storeModel } from "../lib/phone.mjs"
+import { storeModel } from "../lib/phone.mjs"
 import { startRig } from "../rig.mjs"
 
 /** Calls in the new app, which opens when the Brain has the shared threads. */
@@ -35,7 +35,7 @@ async function asks(text) {
   await box.press("Enter")
 }
 
-test("he asks for a store to be called, watches it from any page, answers what they ask, and gets the result in his thread", { skip: closed() }, async () => {
+test("he asks for a store to be called, watches it from any page, answers what they ask, and gets the result in his thread", async () => {
   storeModel(rig, [
     { after: /seventy nine dollars/, tool: "ask_him", args: { question: "They have three at $79. Hold one until six?" } },
     { after: /Yes please, under Sam/, tool: "finish", args: { outcome: "answered", summary: "They have three DeWalt 20V chargers at $79 and are holding one until 6 PM under Sam.", follow_ups: [] } },
@@ -67,7 +67,7 @@ test("he asks for a store to be called, watches it from any page, answers what t
   assert.deepEqual(me.errors, [])
 })
 
-test("Cancel in the countdown means no call", { skip: closed() }, async () => {
+test("Cancel in the countdown means no call", async () => {
   storeModel(rig, [], { who: "Mission Tools", number: "(415) 736-2151" })
   const placed = rig.phone.twilio.placed.length
   await asks("Call Mission Tools and see if they have a DeWalt 20V charger")
@@ -82,7 +82,7 @@ for (const [how, press] of [
   ["Hang up on the card", () => card().getByRole("button", { name: "Hang up" }).click()],
   ["Hang up on another page", async () => { await area("Mail"); await line().getByRole("button", { name: /^Hang up on/ }).click() }],
   ["Stop everything", () => page.keyboard.press("Meta+.")],
-]) test(`${how} ends a call that is going`, { skip: closed() }, async () => {
+]) test(`${how} ends a call that is going`, async () => {
   const [who, number] = how === "Hang up on the card" ? ["Cole Hardware", COLE] : ["Mission Tools", MISSION]
   storeModel(rig, [], { who, number })
   const starting = rig.phone.live.next(30_000)
