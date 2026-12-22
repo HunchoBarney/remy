@@ -225,6 +225,7 @@ final class NodeTools {
 
     func run(_ tool: String, _ args: [String: JSONValue], onMinimized: ((Windows.MinimizedWindow) -> Void)? = nil) async -> NodeResult {
         guard !finished, !Task.isCancelled else { return .failed("This request was stopped or ended.") }
+        if Self.passthrough.contains(tool), namesOwnWindow(tool, args) { return .failed(Self.ownWindowRefusal) }
         if tool == "messages_send" || messagesRefusal(tool, args) { return .failed(MessagesVoiceLane.plannerRefusal) }
         let usesClipboard = Self.clipboardTools.contains(tool) || Phone.names.contains(tool)
         if usesClipboard {
@@ -264,7 +265,6 @@ final class NodeTools {
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
         if Self.passthrough.contains(tool) {
-            if namesOwnWindow(tool, args) { return .failed(Self.ownWindowRefusal) }
             if Self.windowForChecks(args) == nil { return .failed(Self.targetRefusal) }
             if tool == "run_steps", !(args["steps"]?.array ?? []).allSatisfy({ Self.batchStep($0) != nil }) { return .failed(Self.stepRefusal) }
             if Self.windowSpecs(args).contains(where: Self.hasLooseID) { return .failed("Give pid and window_id as plain numbers.") }
@@ -867,7 +867,7 @@ final class NodeTools {
         if let token = args["element_token"]?.string,
            let pid = fields[token].map({ Int32($0.pid) }) ?? token.split(separator: ":").first.flatMap({ snapshotApps[String($0)] }) { return [pid] }
         if let window = args["window_id"]?.integer.flatMap({ AppLocks.app(ofWindow: $0) }) { return [window] }
-        guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespaces), !app.isEmpty else { return [] }
+        guard let app = args["app"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty else { return [] }
         return NSWorkspace.shared.runningApplications.filter {
             $0.localizedName?.localizedCaseInsensitiveContains(app) == true || $0.bundleIdentifier?.caseInsensitiveCompare(app) == .orderedSame
         }.map(\.processIdentifier)

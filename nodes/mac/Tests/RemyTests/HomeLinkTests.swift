@@ -74,7 +74,7 @@ struct HomeLinkTests {
         hidden.title = "Hidden \(UUID().uuidString)"
         defer { hidden.close() }
         let own = JSONValue.number(Double(ProcessInfo.processInfo.processIdentifier))
-        let aimed: [(String, [String: JSONValue])] = [
+        var aimed: [(String, [String: JSONValue])] = [
             ("list_windows", ["app": .string("Remy")]),
             ("launch_app", ["name": .string("Remy.app")]),
             ("run_steps", ["steps": .array([.object(["wait_for": .object(["window": .string(" \(hidden.title) "), "role": .string("AXButton")])])])]),
@@ -83,6 +83,10 @@ struct HomeLinkTests {
             ("run_steps", ["steps": .array([.object(["wait_for": .object(["pid": own])])])]),
             ("run_steps", ["steps": .array([.object(["expect": .array([.object(["pid": own])])])])]),
         ]
+        let listed = NSWorkspace.shared.runningApplications.first { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier }
+        if let name = listed?.localizedName, name.count > 2 {
+            aimed.append(("list_windows", ["app": .string("\(name.dropLast())\n")]))
+        }
         for (tool, args) in aimed {
             let result = await tools.run(tool, args)
             #expect(!result.ok && result.error == NodeTools.ownWindowRefusal, "\(tool) \(args)")
