@@ -6154,6 +6154,143 @@ test("an answer deleted while it was still being saved never comes back after a 
   assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id, state: "unknown" });
 });
 
+test("an answer never comes back after a reconnect once he has deleted it, its question or everything", async (t) => {
+  const ways: Record<string, (f: ReturnType<typeof plainMac>, other: Socket) => unknown> = {
+    "its question, before it was finished": (f, other) => f.frame(other, "history.delete", { id: "delete", turns: [f.access().transcript.page({ limit: 1 }).turns[0].id] }),
+    "everything, before it was finished": (f, other) => f.frame(other, "memory.forget", { id: "forget", ids: "all" }),
+    "everything, by asking": (f) => f.access().transcript.clear(),
+  };
+  for (const [what, forget] of Object.entries(ways)) await t.test(what, async (t) => {
+    const f = plainMac(t);
+    const ws = await f.mac();
+    await f.ask(ws);
+    f.drop(ws);
+    const after = what.endsWith("asking");
+    if (!after) await forget(f, await f.mac("mac-2"));
+    f.held.resolve("Lunch with Jordan at noon.");
+    await f.drain();
+    if (after) await forget(f, ws);
+    const back = await f.mac();
+    await f.frame(back, "request.resume", { id: f.id });
+    assert.equal(back.last("reply"), undefined);
+    assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id: f.id, state: "unknown" });
+  });
+});
+
+test("a missed reply is given once to a connection, with its turn, however short the answer was", async (t) => {
+  const { frame, drain, mac, drop } = plainMac(t);
+  const ws = await mac();
+  await frame(ws, "request", { id: "short", text: "Delete it.", via: "typed" });
+  await drain();
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.resume", { id: "short" });
+  await frame(back, "request.resume", { id: "short" });
+  assert.deepEqual(back.sent.slice(-3).map((message) => message.type), ["turn", "reply", "request.resumed"]);
+});
+
+test("a receipt's answer that beat the Mac's question about it is given again when it asks", async (t) => {
+  const { frame, drain, held, mac, request, ask, drop } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  drop(ws);
+  const back = await mac();
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  const before = back.sent.length;
+  await frame(back, "request.status", { request });
+  assert.deepEqual(back.sent.slice(before).map((message) => [message.type, message.run ?? message.id]), [["request.receipt", run], ["turn", undefined], ["reply", run]]);
+  await frame(back, "request.status", { request });
+  assert.equal(receipt(back).state, "completed");
+  assert.equal(back.sent.length, before + 4);
+});
+
+test("a question that has expired is not asked again after a reconnect", async (t) => {
+  const f = await mailFixture(t, undefined, [PIPELINE]);
+  const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
+  const ws = await mac();
+  const request = crypto.randomUUID();
+  await f.frame(ws, "request.reserve", { request });
+  await f.frame(ws, "request", { id: request, text: "Email Ada", via: "typed" });
+  await f.drain();
+  assert.equal(ws.last("reply")!.state, "confirm");
+  ws.readyState = 3;
+  f.access().dropped(ws);
+  f.access().pendingConfirm.at -= 6 * 60_000;
+  const back = await mac();
+  await f.frame(back, "request.status", { request });
+  assert.equal(back.last("confirm"), undefined);
+  assert.equal(back.last("reply"), undefined);
+});
+
+test("signing out with no connection open sends nothing he had approved and starts nothing he had asked", async (t) => {
+  for (const receipts of [true, false]) await t.test(receipts ? "an approved email, with receipts" : "an approved email, without", async (t) => {
+    const f = await mailFixture(t, undefined, receipts ? [PIPELINE] : []);
+    f.env.REQUEST_RECEIPTS = receipts ? "on" : undefined;
+    const ws = await f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [], offered: receipts });
+    const request = crypto.randomUUID();
+    if (receipts) await f.frame(ws, "request.reserve", { request });
+    await f.frame(ws, "request", { id: request, text: "Email Ada", via: "typed" });
+    await f.drain();
+    const hold = f.holdDispatch();
+    const approving = f.frame(ws, "confirm.answer", { id: ws.last("confirm")!.id, yes: true, source: "tap" });
+    await hold.preparing;
+    ws.readyState = 3;
+    f.access().dropped(ws);
+    await f.access().installSignedOut(ws.attachment.node);
+    f.hooks.get = async () => {};
+    hold.release();
+    await approving;
+    await f.drain();
+    assert.deepEqual(f.sent, []);
+  });
+  await t.test("a request not yet started, or already running", async (t) => {
+    for (const started of [false, true]) {
+      const { frame, drain, held, mac, ask, drop, access, models, said } = plainMac(t);
+      const ws = await mac();
+      const plan = Promise.withResolvers<string>(), looking = Promise.withResolvers<void>();
+      if (started) await ask(ws);
+      else {
+        access().tier = () => { looking.resolve(); return plan.promise; };
+        await frame(ws, "request", { id: "early", text: "Plan tomorrow", via: "typed" });
+        await looking.promise;
+      }
+      drop(ws);
+      await access().installSignedOut(ws.attachment.node);
+      plan.resolve("pro");
+      held.resolve("Too late.");
+      await drain();
+      assert.equal(models(), started ? 1 : 0);
+      assert.ok(!said().some((text: string) => /I stopped|Too late/.test(text)), said().join());
+    }
+  });
+});
+
+test("the cap reaches a request that started after its connection dropped, and one whose next connection never said hello", async (t) => {
+  for (const how of ["started late", "came back silent"]) await t.test(how, async (t) => {
+    const { frame, drain, mac, ask, drop, access, said } = plainMac(t);
+    const ws = await mac();
+    access().alone = 20;
+    if (how === "started late") {
+      const plan = Promise.withResolvers<string>(), looking = Promise.withResolvers<void>();
+      access().tier = () => { looking.resolve(); return plan.promise; };
+      await frame(ws, "request", { id: "late", text: "Plan tomorrow", via: "typed" });
+      await looking.promise;
+      drop(ws);
+      plan.resolve("pro");
+    } else {
+      await ask(ws);
+      drop(ws);
+      const silent = await mac();
+      delete silent.attachment.appOnly;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      drop(silent);
+    }
+    await Promise.race([drain(), new Promise((_, reject) => setTimeout(() => reject(new Error("still running past the cap")), 1000))]);
+    assert.deepEqual(said(), ["Your Mac lost its connection to Remy, so I didn't finish that. Check what already happened before asking again."]);
+  });
+});
+
 test("without receipts, Stop from the new connection stops a request that outlived the old one", async (t) => {
   for (const fields of [{}, { run: true }]) await t.test("run" in fields ? "by its id" : "everything", async (t) => {
     const { frame, drain, mac, ask, id, drop } = plainMac(t);

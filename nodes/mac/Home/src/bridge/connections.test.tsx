@@ -207,14 +207,21 @@ describe("from sign-in to first read", () => {
   })
 
   it("calls an app checked when its one account is covered by a check that names no account", () => {
-    const { push, last, list } = harness(<StatusLine onApps={() => {}} />)
+    const { client, push, last, list } = harness(<StatusLine onApps={() => {}} />)
     const slack = { slug: "slack", name: "Slack", status: "connected", accounts: [work] }
     const feed = { type: "feed", items: [], checks: [{ slug: "slack", checked_at: Date.now(), status: "ok" }] }
     list([slack])
     push({ ...feed, id: last("feed.get").id })
     expect(document.body.textContent).toContain("1 account healthy")
-    push({ type: "apps", apps: [{ ...slack, accounts: [personal, work] }] })
-    expect(document.body.textContent).not.toContain("healthy")
+    for (const accounts of [[personal], [personal, work]]) {
+      act(() => client.loadApps())
+      list([{ ...slack, accounts }])
+      expect(client.state.apps[0].accounts).toHaveLength(accounts.length)
+      expect(client.state.stale.apps).toBeUndefined()
+      expect(document.body.textContent).not.toContain("healthy")
+      push({ ...feed, id: last("feed.get").id })
+      expect(document.body.textContent!.includes("1 account healthy")).toBe(accounts.length === 1)
+    }
   })
 
   it("keeps the failure through a pending retry and only clears it on a fresh check", () => {
