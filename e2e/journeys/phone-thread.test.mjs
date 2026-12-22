@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
-import { storeModel } from "../lib/phone.mjs"
+import { closed, storeModel } from "../lib/phone.mjs"
 import { startRig } from "../rig.mjs"
 
 const HIM = "+14157362199", STORE = "+14157362150"
@@ -13,8 +13,6 @@ async function until(find, why, ms = 15_000) {
   }
   throw new Error("never happened: " + why)
 }
-const hour = Number(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hourCycle: "h23" }))
-const closed = (hour < 9 || hour >= 20) && "Remy only calls stores from 9 to 8 in San Francisco"
 
 let rig
 const brain = (type) => rig.mac.frames.flatMap((frame) => frame.to === "mac" && frame.message.type === type ? [frame.message] : [])
@@ -42,7 +40,7 @@ before(async () => {
 })
 after(() => rig?.stop())
 
-test("a store call is a thread: he answers their question there, the result lands in it, and deleting the call deletes it", { skip: closed }, async () => {
+test("a store call is a thread: he answers their question there, the result lands in it, and deleting the call deletes it", { skip: closed() }, async () => {
   storeModel(rig, [
     { after: /seventy nine dollars/, tool: "ask_him", args: { question: "They have three at $79. Hold one until six?" } },
     { after: /Yes please, under Sam/, tool: "finish", args: { outcome: "answered", summary: "They have three at $79 and are holding one until 6 PM under Sam.", follow_ups: [] } },
@@ -64,7 +62,7 @@ test("a store call is a thread: he answers their question there, the result land
   assert.equal((await get({ op: "read", kind: "thread", id: thread })).type, "error")
 })
 
-test("Stop on the thread drops the call before it's dialed", { skip: closed }, async () => {
+test("Stop on the thread drops the call before it's dialed", { skip: closed() }, async () => {
   storeModel(rig, [])
   const placed = rig.phone.twilio.placed.length
   const { call, thread } = await called()
