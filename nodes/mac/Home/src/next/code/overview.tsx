@@ -12,7 +12,7 @@ import { CheckMark, PullIcon, WorkPane, type Pane } from "../pane"
 import { RequestCard } from "../request"
 import { addDevice, threadPlace, useAreaPlace, type Route } from "../route"
 import { Repositories } from "./repos"
-import { useProject } from "./side"
+import { useMessageTarget, useProject } from "./side"
 import { Agents, Results, Usage, type Inspect } from "./agents"
 import { useHere } from "./here"
 
@@ -118,7 +118,7 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
   const threads = work.threads.filter((t) => t.project && (!project || t.project === project.id))
   const target = project ?? work.projects[0]
   const waiting = work.requests.filter((r) => threads.some((t) => t.id === r.thread))
-  const recipient = place.page === "message" ? threads.find((t) => t.id === place.id) : undefined
+  const recipient = useMessageTarget(place)
   const looking = place.page === "changes" || place.page === "pull" ? work.threads.find((t) => t.id === place.id) : undefined
   const here = useHere(looking)
   const inspect: Inspect = (t, page) => { setPane(undefined); route.go({ area: "code", page, id: t.id }) }

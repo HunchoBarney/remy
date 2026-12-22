@@ -4,13 +4,20 @@ import { closed as over, live } from "@/work/model"
 import { useWork } from "@/work/store"
 import { Pick } from "../bits"
 import { projectChoice } from "../nav"
-import { useAreaPlace, type Route } from "../route"
+import { useAreaPlace, type Place, type Route } from "../route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "../side"
 
 export function useProject() {
   const work = useWork()
   const id = projectChoice.use()
   return work.projects.find((p) => p.id === id)
+}
+
+export function useMessageTarget(place: Place) {
+  const work = useWork()
+  const project = useProject()
+  if (place.area !== "code" || place.page !== "message" || work.loading) return
+  return work.threads.find((t) => t.id === place.id && t.project && (!project || t.project === project.id))
 }
 
 export function CodeSide({ route }: { route: Route }) {

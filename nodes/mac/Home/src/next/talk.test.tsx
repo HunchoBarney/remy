@@ -98,6 +98,17 @@ it("shows the open microphone on every area, and closes it from any of them", as
   expect(open_()).toBeNull()
 }, 30_000)
 
+it("routes speech to the helper selected in Create until he goes back to a new task", async () => {
+  const work = new Heard()
+  const { route, push } = await open(work)
+  await push({ type: "settings", settings })
+  const helper = work.read().threads.find((t) => t.project && t.parent && t.state === "running")!
+  await act(async () => { route.go({ area: "code", page: "message", id: helper.id }); await vi.dynamicImportSettled() })
+  expect(work.to.at(-1)).toBe(helper.id)
+  await act(async () => route.go({ area: "code" }))
+  expect(work.to.at(-1)).toBeNull()
+})
+
 it("says why the microphone didn't open", async () => {
   const { sent, push, button } = await open()
   await push({ type: "settings", settings })

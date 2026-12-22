@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { About } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { usePlace, type Route } from "./route"
+import { useMessageTarget } from "./code/side"
+import { threadPlace, usePlace, type Route } from "./route"
 
 const doing = { listening: "Listening", thinking: "Thinking", speaking: "Speaking" }
 /** The end of what he is saying, since the newest words are the ones to check. */
@@ -54,7 +55,9 @@ function useSpeech(route: Route) {
   const { threads, loading } = useWork()
   const { appOnly, settings, voice } = useRemyState()
   const talking = useTalking()
-  const place = usePlace(route)
+  const page = usePlace(route)
+  const recipient = useMessageTarget(page)
+  const place = recipient ? threadPlace(recipient) : page
   const dock = useSyncExternalStore(listen, () => beside, () => beside)
   const [away, setAway] = useState(() => document.hidden)
   useEffect(() => {

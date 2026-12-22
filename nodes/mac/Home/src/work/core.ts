@@ -159,10 +159,10 @@ export class CoreSource implements WorkSource {
       const cursor = await this.list({ op: "list", kind: "thread", limit: 200, ...past })
       this.past = cursor ? { cursor } : undefined
       this.changed()
-      if (this.copy.all("project").length) await Promise.all([
-        this.history.run && this.reports("run"),
-        this.history.result && this.reports("result"),
-      ])
+      if (this.copy.all("project").length) await Promise.all((["run", "result"] as const).map((kind) => {
+        const cursor = this.history[kind]
+        return cursor && this.list({ op: "list", kind, limit: 200, cursor })
+      }))
     } : undefined
   }
 
@@ -525,25 +525,19 @@ export class CoreSource implements WorkSource {
       for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
+      if (fresh && this.copy.all("project").length) void this.list({ op: "list", kind: "run", limit: 200 }).catch(() => undefined)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
-      if (fresh) await Promise.all([
-        this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }),
-        this.reports("result"),
-        this.copy.all("project").length && this.reports("run"),
-      ])
+      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }
   }
 
-  private async reports(kind: "run" | "result") {
-    const history = this.history
-    history[kind] = await this.list({ op: "list", kind, limit: 200, cursor: history[kind] })
-  }
-
   private async list(query: CoreQuery) {
+    const history = this.history
     const { changes, cursor } = await this.get(query)
+    if (query.op === "list" && (query.kind === "run" || query.kind === "result")) history[query.kind] = cursor
     this.copy.apply(changes)
     this.changed()
     return cursor
