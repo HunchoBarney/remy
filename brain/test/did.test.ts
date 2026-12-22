@@ -777,20 +777,28 @@ test("with the core on, a pull request shows when it's opened, and how its run e
   assert.doesNotMatch(JSON.stringify(row), /ZEBRA/);
 });
 
-test("with the core on, work on a computer without a project is coding work, a second pull request has its own row, and only a plain GitHub link is kept", () => {
-  const { rows, tick, core, start, end, said } = shared();
+test("with the core on, work on a computer without a project is coding work", () => {
+  const { core, start, end, said } = shared();
   core.change((work) => { work.store.add("runner", { id: "mac", kind: "mac", name: "Mac", engines: [], parallel: 1, online: true }); });
   end(start({ runner: "mac" }), "stopped");
-  const run = start({ runner: "mac" });
-  const add = (key: string, url: string) => core.change((work) => { work.store.add("result", { id: `${run.id}:${key}`, kind: "pull_request", title: "Export", url, run: run.id, thread: run.thread }); });
-  tick(1);
-  add("one", "https://github.com/o/r/pull/3?body=ZEBRA");
-  tick(1);
-  add("two", "https://github.com/o/r/pull/4");
-  end(run, "failed");
-  assert.deepEqual(said(), ["Didn't finish what you asked", "Opened a pull request", "Stopped work"]);
-  assert.deepEqual(rows().flatMap(({ item }) => (item ? [item] : [])).map(({ url }) => url).sort(), ["https://github.com/o/r/pull/4", undefined]);
-  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+  end(start({ runner: "mac" }), "failed");
+  assert.deepEqual(said(), ["Didn't finish what you asked", "Stopped work"]);
+});
+
+test("with the core on, a pull request link is built again from owner, repository and number, or not kept", () => {
+  const { rows, core, project, start, end } = shared();
+  const link = (url: string) => {
+    const run = start({ project });
+    core.change((work) => { work.store.add("result", { id: `${run.id}:ZEBRAKEY`, kind: "pull_request", title: "Export", url, run: run.id, thread: run.thread }); });
+    const open = rows().find(({ id }) => id === `core:${run.id}`)!.item!.url;
+    end(run, "done");
+    assert.equal(rows().find(({ id }) => id === `core:${run.id}`)!.item!.url, open);
+    return open;
+  };
+  const plain = "https://github.com/o/r/pull/3";
+  for (const url of [plain, `${plain}?body=ZEBRA`, `${plain}#private_message_123`, `${plain}?q=ZEBRA#zebra_1`]) assert.equal(link(url), plain, url);
+  for (const url of [`${plain}/ZEBRA`, `${plain}/files#zebra_1`, "https://github.com/o/r/pull/ZEBRA", "https://github.com/o/r/pull/3ZEBRA", "https://github.com/o/r/ZEBRA/pull/3", "https://github.com/o/r/issues/3", "https://ZEBRA.example/o/r/pull/3", "https://ZEBRA@github.com/o/r/pull/3"]) assert.equal(link(url), undefined, url);
+  assert.doesNotMatch(JSON.stringify(rows()), /zebra|private_message/i);
 });
 
 test("with the core on, an issue ready for him says so", () => {

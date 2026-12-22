@@ -355,10 +355,10 @@ function ran(run: Run, store: Pick<CoreStore, "get" | "all">): Entry[] {
   const where = words ? ` on “${words}”` : project ? ` in ${project}` : "";
   const line = stopped ? (name ? `${name}'s work${where} was stopped` : `Stopped work${where}`)
     : run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}${ready ? ", ready for you" : ""}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
-  const pull = firstPull(run, store);
+  const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
   return [{
     id: `core:${run.id}`, at: run.ended_at, from: null, agent: run.agent, name, state: run.state === "failed" ? "failed" : "done", thread: run.thread, about: stopped ? undefined : plain(pull?.title) ?? run.issue,
-    item: pull ? { kind: "pull_request", title: stopped ? undefined : plain(pull.title), url: linkIn("github", pull.url) } : run.issue ? { kind: "issue", id: run.issue } : name && !stopped ? { kind: "agent", id: run.agent, title: name } : undefined,
+    item: pull ? { kind: "pull_request", title: stopped ? undefined : plain(pull.title), url: pullLink(pull.url) } : run.issue ? { kind: "issue", id: run.issue } : name && !stopped ? { kind: "agent", id: run.agent, title: name } : undefined,
     text: line,
     why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
   }];
@@ -374,15 +374,18 @@ function subject(run: Run, store: Pick<CoreStore, "get">) {
   };
 }
 
-/** The pull request a run's own row names: the first it opened. Each further one has a row of its own. */
-const firstPull = (run: Run, store: Pick<CoreStore, "all">) => store.all("result", { thread: run.thread }).filter((result) => result.run === run.id && result.kind === "pull_request").at(-1);
+/** A pull request's address, built again from its owner, repository and number so that nothing else a runner put in it is kept; none when the link doesn't give exactly those. */
+function pullLink(url: string | undefined): string | undefined {
+  const [, owner, repo, number] = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:[?#].*)?$/.exec(url ?? "") ?? [];
+  return number ? `https://github.com/${owner}/${repo}/pull/${number}` : undefined;
+}
 
-/** A pull request a run opened, in the run's row unless `key` gives it another. Its title and text are the run's own words, so neither is kept. */
-function opened(run: Run, url: string | undefined, store: Pick<CoreStore, "get">, key = run.id): Entry[] {
+/** A pull request a run opened while it goes on. Its title and text are the run's own words, so neither is kept. */
+function opened(run: Run, url: string | undefined, store: Pick<CoreStore, "get">): Entry[] {
   if (isCallThread(run.thread)) return [];
   const { name, words, project } = subject(run, store);
   return [{
-    id: `core:${key}`, from: null, agent: run.agent, name, state: "done", open: true, thread: run.thread, item: { kind: "pull_request", url: linkIn("github", url) },
+    id: `core:${run.id}`, from: null, agent: run.agent, name, state: "done", open: true, thread: run.thread, item: { kind: "pull_request", url: pullLink(url) },
     text: `${name ? `${name} opened` : "Opened"} a pull request${words ? ` for “${words}”` : project ? ` in ${project}` : ""}`, why: coreWhy(run, store),
   }];
 }
@@ -403,11 +406,9 @@ export function coreChanged({ changes }: Changed, store: Pick<CoreStore, "get" |
     if ("gone" in change) return [];
     if (change.kind === "run") return change.object.updated_at === change.object.ended_at ? ran(change.object, store) : [];
     if (change.kind === "result") {
-      const { id, kind, run: by, url, created_at, updated_at } = change.object;
-      const run = by && kind === "pull_request" && created_at === updated_at ? store.get("run", by) : undefined;
-      if (!run) return [];
-      if (firstPull(run, store)?.id !== id) return opened(run, url, store, id);
-      return isActive(run) ? opened(run, url, store) : ran(run, store);
+      const { kind, run: id, url, created_at, updated_at } = change.object;
+      const run = id && kind === "pull_request" && created_at === updated_at ? store.get("run", id) : undefined;
+      return !run ? [] : isActive(run) ? opened(run, url, store) : ran(run, store);
     }
     return [];
   });
