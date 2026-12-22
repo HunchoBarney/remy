@@ -465,7 +465,7 @@ export class Adapter {
       return await this.call(run, message);
     } catch (error) {
       // The link breaks a moment before the end is known.
-      if (!asked || this.shutdownResult || (await within(asked.server.exited, T3_END_MS)) === undefined) throw error;
+      if (!asked || (await within(asked.server.exited, T3_END_MS)) === undefined || this.shutdownResult) throw error;
       return this.call(run, message);
     }
   }
@@ -1176,8 +1176,11 @@ export class Adapter {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) fail("invalid", "limit must be 1 to 500.");
     const before = optionalString(params.before, "before");
     const { server } = await this.connect();
+    const task = harness.task(threadId);
+    // One that waits in the queue is shown there, though the engine may still have it from an earlier turn.
+    const hidden = [...(task?.replaced ?? []), ...(task?.queue ?? []).flatMap(({ messageId }) => messageId ?? [])];
     try {
-      return await page(history(server, threadId), before, limit, harness.task(threadId)?.replaced);
+      return await page(history(server, threadId), before, limit, hidden);
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       this.diagnostics.log(`thread.read: ${messageOf(error)}`);
@@ -1360,11 +1363,11 @@ export class Adapter {
     if (this.harness && typeof params.turnId === "string" && !this.turns.has(params.turnId) && this.harness.queuedOn(params.turnId)) {
       return { result: { stopped: await this.unqueue(this.harness, params.turnId) } };
     }
-    const turn = this.turnFor(params);
     const { harness } = this;
-    const now = harness && !turn.running ? harness.carried(turn.turnId) : [];
-    if (harness && now.length > 0) return { result: { stopped: (await Promise.all(now.map((id) => this.stopCarried(harness, turn.threadId, id)))).every(Boolean) } };
-    return { result: { stopped: await this.cancel(turn) } };
+    const turnId = optionalString(params.turnId, "turnId");
+    const now = harness && turnId !== undefined && !this.turns.get(turnId)?.running ? harness.carried(turnId) : [];
+    if (harness && now.length > 0) return { result: { stopped: (await Promise.all(now.map((one) => this.stopCarried(harness, one.threadId, one.turnId)))).every(Boolean) } };
+    return { result: { stopped: await this.cancel(this.turnFor(params)) } };
   }
 
   /** Stops the turn that a message of an earlier one has now. */

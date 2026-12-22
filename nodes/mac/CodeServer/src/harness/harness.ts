@@ -825,8 +825,8 @@ export class Harness {
   }
 
   /** The turns that messages he was told are in this one have now. */
-  carried(turnId: string): string[] {
-    return this.state.tasks.flatMap(({ queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from === turnId ? [message.turnId] : [])));
+  carried(turnId: string): { threadId: string; turnId: string }[] {
+    return this.state.tasks.flatMap(({ threadId, queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from === turnId ? [{ threadId, turnId: message.turnId }] : [])));
   }
 
   /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */
