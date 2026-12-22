@@ -100,3 +100,22 @@ it("doesn't redraw this task when another one streams", async () => {
   await act(async () => v.change({ steps: messages(0, 3) }))
   expect(drawn).toHaveBeenCalled()
 })
+
+it("says at the end of a read-only task that it couldn't change anything", async () => {
+  mount({ mode: "ask", status: "running" })
+  expect(v.text()).not.toContain("could only read")
+  act(() => v.change({ status: "completed" }))
+  expect(v.text()).toContain("Codex could only read this time, so it changed no files.")
+  act(() => v.change({ mode: "edit" }))
+  expect(v.text()).not.toContain("could only read")
+})
+
+it("brings the read-only ending into view when nothing else was said", () => {
+  mount({ mode: "ask", status: "running", steps: messages(0, 3) })
+  const log = v.el.querySelector("[role=log]")!
+  Object.defineProperty(log, "clientHeight", { value: 100 })
+  Object.defineProperty(log, "scrollHeight", { value: 500 })
+  log.scrollTop = 0
+  act(() => v.change({ status: "completed" }))
+  expect(log.scrollTop).toBe(500)
+})
