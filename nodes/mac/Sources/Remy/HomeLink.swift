@@ -492,8 +492,13 @@ final class HomeLink {
                 message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
-                if let consent = brain.appOnly ? brain.chatTools?.consent : LocalConsent.shared {
-                    if message["yes"] as? Bool == true { consent.tapped(run: answering ?? request) } else { consent.clear() }
+                let yes = message["yes"] as? Bool == true
+                if brain.appOnly {
+                    brain.chatTools?.answered(id, yes: yes, run: answering ?? request)
+                } else if yes {
+                    LocalConsent.shared.tapped(run: request)
+                } else {
+                    LocalConsent.shared.clear()
                 }
             }
             return forward(message) { [weak self] in

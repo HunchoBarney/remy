@@ -156,6 +156,7 @@ struct ChatToolsTests {
         let (link, wire) = link(sending(mail))
         var answers: [[String: Any]] = []
         let home = HomeLink(brain: link, forward: { message, _ in answers.append(message) }, defaults: try #require(UserDefaults(suiteName: "ChatToolsTests-\(UUID())")))
+        link.onHome = { home.fromBrain($0) }
         let args: [String: JSONValue] = ["draft_id": .number(7), "final": .bool(true)]
         call(link, "ask", "mail_send", args)
         await wait { wire.result("ask") != nil }
@@ -172,10 +173,10 @@ struct ChatToolsTests {
         #expect(wire.result("typed")?["ok"] as? Bool == false, "a typed yes never sends")
         #expect(wire.result("typed")?["consent_token"] as? String == token)
 
-        var card: [String: JSONValue] = ["type": .string("confirm"), "id": .string("card"), "prompt": .string("Send it?"),
+        var card: [String: JSONValue] = ["type": .string("confirm"), "id": .string("card"), "prompt": .string("Send it?"), "question": .string(token),
                                          "expires_at": .number(Date.now.addingTimeInterval(60).timeIntervalSince1970 * 1000)]
         if receipt { card["run"] = .string("r1") }
-        home.fromBrain(.object(card))
+        link.handle(.object(card))
         home.window.onMessage?(["type": "confirm.answer", "id": "card", "yes": true])
         let run = receipt ? "r1" : try #require(answers.first?["request"] as? String)
         call(link, "other", "mail_send", approved, run: "someone-else")
@@ -204,7 +205,7 @@ struct ChatToolsTests {
         tools.consent.clear()
         let (link, _) = link(tools)
         token = asked()
-        link.handle(.object(["type": .string("confirm"), "id": .string("card")]))
+        link.handle(.object(["type": .string("confirm"), "id": .string("card"), "question": .string(token ?? "")]))
         link.request(id: "next", text: "What's the weather?")
         link.handle(.object(["type": .string("confirm.cleared"), "id": .string("card"), "outcome": .string("no")]))
         tools.consent.tapped(run: "tap")
@@ -216,7 +217,7 @@ struct ChatToolsTests {
         #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "tap") != nil, "signing out or pausing drops it")
     }
 
-    /// The brain takes the old card down only once the spoken request's own step has asked (docs/node-protocol.md, "Talking in the app").
+    /// The brain takes the old card down only once the new step has asked (docs/node-protocol.md, "Chat's own Mac tools").
     @Test(arguments: ["b", "a"])
     func aCardThatReplacesAnotherIsTheOneATapApproves(_ second: String) {
         let tools = tools()
@@ -224,19 +225,80 @@ struct ChatToolsTests {
             tools.confirm("Delete “\(event)”?", step: "delete_event|\(event)", approval: approval, run: "tap")
         }
         let old = step("a")?.consentToken
-        tools.shown("card-1")
+        tools.shown("card-1", question: old)
         let new = step(second)?.consentToken
-        tools.cleared()
-        tools.shown("card-2")
-        tools.shown("card-2")
-        tools.consent.tapped(run: "tap")
-        if old != new { #expect(tools.consent.openTokens == [new]) }
-        #expect(step(second, new) == nil)
+        #expect(old != new)
+        tools.cleared("card-1")
+        tools.shown("card-2", question: new)
+        tools.shown("card-2", question: new)
+        #expect(tools.consent.openTokens == [new])
+        tools.answered("card-1", yes: true, run: "tap")
+        #expect(step(second, new) != nil, "the old card approves nothing")
+        tools.answered("card-2", yes: true, run: "lost")
+        tools.answered("card-2", yes: true, run: "tap")
+        #expect(step(second, new) == nil, "a tap that never got through can be made again")
+        #expect(step(second, new) != nil, "and it lets the step run once")
         let last = step("a")?.consentToken
-        tools.shown("card-3")
-        tools.cleared()
-        tools.consent.tapped(run: "tap")
+        tools.shown("card-3", question: last)
+        tools.cleared("card-3")
+        tools.answered("card-3", yes: true, run: "tap")
         #expect(step("a", last) != nil, "its card is gone")
+    }
+
+    /// Two requests can each ask before either card is up, so the brain says which question a card is for.
+    @Test(arguments: [false, true])
+    func twoQuestionsAtOnceEachBelongToTheirOwnCard(_ secondFirst: Bool) {
+        let tools = tools()
+        let (link, _) = link(tools)
+        func step(_ event: String, _ approval: String? = nil) -> NodeResult? {
+            tools.confirm("Delete “\(event)”?", step: "delete_event|\(event)", approval: approval, run: event)
+        }
+        func card(_ event: String, _ token: String?) {
+            link.handle(.object(["type": .string("confirm"), "id": .string("card-\(event)"), "question": .string(token ?? "")]))
+        }
+        let tokens = ["a": step("a")?.consentToken, "b": step("b")?.consentToken]
+        let (gone, left) = secondFirst ? ("b", "a") : ("a", "b")
+        card(gone, tokens[gone] ?? nil)
+        link.handle(.object(["type": .string("confirm.cleared"), "id": .string("card-\(gone)"), "outcome": .string("expired")]))
+        card(left, tokens[left] ?? nil)
+        link.handle(.object(["type": .string("confirm"), "id": .string("gmail")]))
+        tools.answered("gmail", yes: true, run: left)
+        #expect(step(left, tokens[left] ?? nil) != nil, "a card for something else approves nothing here")
+        tools.answered("card-\(left)", yes: true, run: left)
+        #expect(step(gone, tokens[gone] ?? nil) != nil, "the other question stays unapproved")
+        #expect(step(left, tokens[left] ?? nil) == nil)
+        #expect(step(left, tokens[left] ?? nil) != nil, "once")
+    }
+
+    /// Made longer in Calendar after he was asked, the event would end at a time the card never showed.
+    @Test func aYesToAMoveCoversWhereItEnds() throws {
+        let tools = tools()
+        let args: [String: JSONValue] = ["id": .string("e1"), "start": .string("2026-12-24T15:00:00Z")]
+        func move(_ minutes: Double, _ approval: String? = nil) throws -> NodeResult? {
+            let (start, end) = try #require(CalendarTool.moveTimes(args, lasting: minutes * 60))
+            let ask = try #require(CalendarTool.moveAsk("Gym", args, start, end, allDay: false, guests: 0, alwaysAsk: true))
+            return tools.confirm(ask.question, step: NodeTools.digest(ask.step), approval: approval, run: "tap")
+        }
+        let half = try #require(try move(30))
+        tools.shown("card", question: half.consentToken)
+        tools.answered("card", yes: true, run: "tap")
+        let hour = try #require(try move(60, half.consentToken), "a longer event asks again")
+        #expect(hour.consent != half.consent)
+        #expect(try move(30, half.consentToken) != nil, "and the first yes is spent")
+        tools.shown("card-2", question: hour.consentToken)
+        tools.answered("card-2", yes: true, run: "tap")
+        #expect(try move(60, hour.consentToken) == nil)
+    }
+
+    @Test func aMoveNamesTheDaysItCovers() {
+        let start = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+        let day = CalendarTool.when(start, allDay: true)
+        let next = Calendar.current.date(byAdding: .day, value: 1, to: start)!
+        #expect(CalendarTool.span(start, next, allDay: true) == "\(day), all day")
+        #expect(CalendarTool.span(start, next.addingTimeInterval(-1), allDay: true) == "\(day), all day")
+        let after = Calendar.current.date(byAdding: .day, value: 2, to: start)!
+        #expect(CalendarTool.span(start, after, allDay: true) == "\(day) to \(CalendarTool.when(next, allDay: true)), all day")
+        #expect(CalendarTool.span(start, next.addingTimeInterval(3600), allDay: false).hasSuffix(CalendarTool.when(next.addingTimeInterval(3600), allDay: false)))
     }
 
     /// A request can wait its turn, or be answered without touching the card: only the brain knows when the card goes.
@@ -248,12 +310,12 @@ struct ChatToolsTests {
         link.offerVoice = true
         connect(link, ["app-only.v1", ChatTools.capability, AppVoice.capability])
         let token = tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: nil, run: "r")?.consentToken
-        link.handle(.object(["type": .string("confirm"), "id": .string("card")]))
+        link.handle(.object(["type": .string("confirm"), "id": .string("card"), "question": .string(token ?? "")]))
         link.request(id: "yes", text: "Yes, delete it", speech: speech)
         #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "yes") != nil, "a yes in words never approves")
         link.request(id: "next", text: "What's the weather?", speech: speech)
         #expect(wire.frames.filter { $0["via"] as? String == (spoken ? "voice" : "typed") }.count == 2)
-        tools.consent.tapped(run: "tap")
+        tools.answered("card", yes: true, run: "tap")
         #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "tap") == nil)
     }
 

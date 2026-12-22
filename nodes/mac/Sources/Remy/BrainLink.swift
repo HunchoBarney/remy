@@ -1127,10 +1127,10 @@ final class BrainLink {
         case "confirm", "confirm.cleared":
             if voiceConfirmations { spokenQuestions.receive(message, at: voiceNow()) }
             if message["type"]?.string == "confirm" {
-                chatTools?.shown(message["id"]?.string)
+                chatTools?.shown(message["id"]?.string, question: message["question"]?.string)
             } else if message["outcome"]?.string != "yes" {
                 tools?.consent.clear()
-                chatTools?.cleared()
+                chatTools?.cleared(message["id"]?.string)
             }
             onHome?(message)
         default:

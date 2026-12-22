@@ -30,9 +30,8 @@ final class ChatTools {
     var recipient: (String) async -> MessagesTool.Recipient? = { await MessagesTool.recipient($0, onScreen: nil, recent: []) }
     /// How long one call may take, under the brain's own 30 s, so a step the brain has given up on never starts here.
     var budget: Duration = .seconds(25)
-    /// The question asked last, until its card is up, and the card that is.
-    private var unshown: String?
-    private var card: String?
+    /// The question behind each card, by the card's id. The brain names it, so two asked at once never mix.
+    private var cards: [String: String] = [:]
     private var going: [UUID: (run: String?, task: Task<NodeResult, Never>)] = [:]
 
     init(consent: LocalConsent = .shared) { self.consent = consent }
@@ -72,24 +71,26 @@ final class ChatTools {
     /// Asks before `step`, and only a tap on the card for exactly this question and step lets it go ahead, once.
     func confirm(_ question: String, step: String, approval: String?, run: String?) -> NodeResult? {
         if consent.approves(approval, question: question, step: step, run: run, tier: .tap) { return nil }
-        let token = consent.ask(question, step: step, by: run, tier: .tap)
-        if approval != token { consent.drop(approval) }
-        unshown = token
+        let token = consent.askForCard(question, step: step, by: run, token: approval)
         return NodeResult(ok: false, consent: question, consentToken: token, consentTier: LocalConsent.Tier.tap.rawValue)
     }
 
-    /// The brain put a card in the window, or put it back after a reconnect. It keeps one at a time.
-    func shown(_ id: String?) {
-        guard id != card else { return }
-        card = id
-        cleared()
-        unshown = nil
+    /// The brain put `card` in the window, or put it back after a reconnect. A card for something else has no `question`.
+    func shown(_ card: String?, question: String?) {
+        cards = cards.filter { consent.openTokens.contains($0.value) }
+        if let card, let question { cards[card] = question }
     }
 
-    /// The brain took a card away, so nothing asked before can be approved. A spoken request replaces the waiting card
-    /// only once its own step has asked, so a question with no card yet stays for the card that follows.
-    func cleared() {
-        for token in consent.openTokens where token != unshown { consent.drop(token) }
+    /// The brain took `card` away, so its question can't be approved any more. Any other stays for its own card.
+    func cleared(_ card: String?) {
+        if let card { consent.drop(cards.removeValue(forKey: card)) }
+    }
+
+    /// He tapped Approve or Cancel on `card`; request `run` carries the yes. The card stays known after a yes, so he can
+    /// tap again when the first tap never reached the brain; the step itself spends the question.
+    func answered(_ card: String, yes: Bool, run: String) {
+        guard yes else { return cleared(card) }
+        if let question = cards[card] { consent.tapped(run: run, on: question) }
     }
 
     private static func refused(_ app: String, pane: String) -> String {
@@ -108,7 +109,7 @@ final class ChatTools {
         guard ContinuousClock.now < until else { return .failed("Remy can use \(app) now, but that took too long, so nothing was changed. Ask again.") }
         if reminders { return await RemindersTool.run(tool, args, integrations, loadStore: { store }) }
         if tool == "new_event" { return await CalendarTool.add(args, integrations) }
-        return await CalendarTool.run(tool, args, alwaysAsk: true, loadStore: { store }) { ask($0, args) }
+        return await CalendarTool.run(tool, args, loadStore: { store }, confirmMove: { ask($0, $1) }) { ask($0, args) }
     }
 
     // MARK: Mail

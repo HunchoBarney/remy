@@ -3555,8 +3555,7 @@ export class Home extends DurableObject<Env> {
           ...(typeof message.screens === "object" && message.screens !== null
             ? { share: { send: (message.screens as { send?: unknown }).send === true, view: (message.screens as { view?: unknown }).view === true } } : {}),
           ...(attached(ws).appOnly ? { ...APP_ONLY, appVoice: device.kind === "mac" && this.env.APP_VOICE !== "off" && capabilities.includes(APP_VOICE_CAPABILITY) } : {}),
-          appTools: attached(ws).appOnly && this.env.APP_TOOLS !== "off" && device.kind === "mac" && capabilities.includes(APP_TOOLS_CAPABILITY)
-            ? appTools(message.tools) : undefined,
+          appTools: undefined,
         } satisfies Attachment);
         if (before.node) {
           await this.joined(ws, before.node, device.name, device.kind);
@@ -3583,6 +3582,10 @@ export class Home extends DurableObject<Env> {
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
         const appOnly = attached(ws).appOnly;
+        /** Only now, with the echo going out: a request that outlived the last connection may be waiting to call one, and the Mac refuses until it hears this. */
+        if (appOnly && this.env.APP_TOOLS !== "off" && device.kind === "mac" && capabilities.includes(APP_TOOLS_CAPABILITY)) {
+          ws.serializeAttachment({ ...attached(ws), appTools: appTools(message.tools) });
+        }
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
@@ -8726,7 +8729,9 @@ export class Home extends DurableObject<Env> {
         && released?.ok === true && !released.unsure && !unconfirmed
         && name === "messages_send" && heldMac && distinctMessage(heldMac, args) && turn.consent !== admittedPrompt
         && admittedToken && turn.consentToken && turn.consentToken !== admittedToken;
-      if (!nextMessage) confirm.answers = replay?.answers;
+      /** In app-only Chat a tap is used up for its own card: a question the Mac asked anew has a new token, and takes its own tap. */
+      const newQuestion = origin.appOnly && !unconfirmed && turn.consentToken !== undefined && turn.consentToken !== admittedToken;
+      if (!nextMessage && !newQuestion) confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
@@ -8777,7 +8782,7 @@ export class Home extends DurableObject<Env> {
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       this.pendingConfirm.sent = {
-        type: "confirm", id: this.pendingConfirm.id, prompt: confirm.mac ? turn.consent : reply, ...(isReceiptRun(id) ? { run: id } : {}), ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
+        type: "confirm", id: this.pendingConfirm.id, prompt: confirm.mac ? turn.consent : reply, ...(isReceiptRun(id) ? { run: id } : {}), ...(origin.appOnly && confirm.mac && turn.consentToken ? { question: turn.consentToken } : {}), ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(nodeTool) ? "send"
           : /(^|_)(DELETE|TRASH|REMOVE|CANCEL|FORGET)(_|$)/.test(nodeTool) ? "delete" : /(^|_)PAY(_|$)/.test(nodeTool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,

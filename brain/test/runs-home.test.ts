@@ -326,6 +326,7 @@ test("app-only.tools.v1: an email goes out only after a tap on its own card; a t
     await fixture.settle(() => fixture.sent.some((message) => message.type === "confirm"));
     const card = fixture.sent.find((message) => message.type === "confirm");
     assert.equal(card.prompt, question);
+    assert.equal(card.question, "token-1", "the Mac's own question, named on its card");
     await fixture.say("typed-yes", "yes", "typed");
     await fixture.settle(() => replies(fixture.sent).some((reply) => reply.id === "typed-yes"));
     await frame({ type: "confirm.answer", id: card.id, yes: true, final: true, source: "spoken" });
@@ -354,7 +355,7 @@ test("app-only.tools.v1: a waiting card survives a reconnect, and goes when the 
       await fixture.settle(() => fixture.sent.some((message) => message.type === "confirm"));
       fixture.sent.length = 0;
       await fixture.home.webSocketMessage(fixture.ws as never, JSON.stringify(hello));
-      assert.equal(fixture.sent.some((message) => message.type === "confirm"), kept);
+      assert.deepEqual(fixture.sent.filter((message) => message.type === "confirm").map((card) => card.question), kept ? ["t"] : []);
     } finally { await fixture.done(); }
   }
 });
@@ -421,6 +422,61 @@ for (const [name, tools, open] of [
     } finally { await fixture.done(); }
   });
 }
+
+test("app-only.tools.v1: a request that outlives its connection sends the next one nothing until that Mac has heard its tools are agreed", async () => {
+  const outputs: string[] = [], backSent: any[] = [];
+  const joining = Promise.withResolvers<void>(), joined = Promise.withResolvers<void>(), thinking = Promise.withResolvers<void>();
+  let state: Record<string, unknown> = { home: "owner", device: "mac", node: "n1", conn: "c2", timeZone: "UTC", screen: false };
+  const back = { readyState: 1, serializeAttachment: (value: Record<string, unknown>) => { state = structuredClone(value); }, deserializeAttachment: () => structuredClone(state), send: (raw: string) => {
+    const message = JSON.parse(raw);
+    backSent.push(message);
+    if (message.type === "call") queueMicrotask(() => void fixture.home.webSocketMessage(back as never, JSON.stringify({ type: "result", id: message.id, ok: true, text: "Added Milk." })));
+  } };
+  const fixture = scriptedMac((body, n) => {
+    if (n === 1) return toolCall(n, "calendar", { action: "events" });
+    if (n === 2) return toolCall(n, "reminders", { action: "add", title: "Milk" });
+    if (n === 3) {
+      outputs.push(JSON.stringify(body.input.findLast((item: any) => item.type === "function_call_output")));
+      return modelSays("Okay.");
+    }
+    return n === 4 ? toolCall(n, "reminders", { action: "add", title: "Milk" }) : modelSays("Added.");
+  }, { conn: "c1" });
+  fixture.ctx.getWebSockets = () => [fixture.ws];
+  answerCalls(fixture, () => {
+    thinking.resolve();
+    return undefined;
+  });
+  try {
+    await fixture.home.webSocketMessage(fixture.ws as never, JSON.stringify(toolsHello));
+    await fixture.say("ask", "If I'm free, remind me to buy milk", "typed");
+    await thinking.promise;
+    const get = fixture.ctx.storage.get;
+    fixture.ctx.storage.get = async (key: string) => {
+      if (key === "nodesSeen") {
+        joining.resolve();
+        await joined.promise;
+      }
+      return get(key);
+    };
+    fixture.ctx.getWebSockets = () => [back];
+    const hello = fixture.home.webSocketMessage(back as never, JSON.stringify(toolsHello));
+    await joining.promise;
+    Object.assign(fixture.ws, { readyState: 3 });
+    (fixture.home as any).dropped(fixture.ws);
+    await fixture.settle(() => outputs.length > 0 && !fixture.runs().has("ask"));
+    assert.match(outputs[0], /isn't connected to Remy right now, so that wasn't done/);
+    joined.resolve();
+    await hello;
+    assert.deepEqual(calls(backSent), []);
+    assert.ok(backSent.find((frame) => frame.type === "features").types.includes("app-only.tools.v1"));
+    await fixture.home.webSocketMessage(back as never, JSON.stringify({ type: "request", id: "again", text: "Remind me to buy milk", via: "typed" }));
+    await fixture.settle(() => replies(backSent).some((reply) => reply.id === "again"));
+    assert.deepEqual(calls(backSent).map(({ tool, run }) => [tool, run]), [["add_reminder", "again"]]);
+  } finally {
+    joined.resolve();
+    await fixture.done();
+  }
+});
 
 test("app-only.tools.v1: with two Macs connected, only the Mac he typed on runs the tool or answers for it", async () => {
   const fixture = scriptedMac((_, n) => n === 1 ? toolCall(n, "calendar", { action: "events" }) : modelSays("Nothing today."), { conn: "c1" });

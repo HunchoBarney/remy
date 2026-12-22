@@ -11,16 +11,17 @@ enum CalendarTool {
     private static var refs: [String: (id: String, start: Date)] = [:]
     private static var nextRef = 1
 
-    /// `alwaysAsk`: every move asks first, not only one that tells guests (typed Chat, ChatTools).
-    static func run(_ tool: String, _ args: [String: JSONValue], alwaysAsk: Bool = false,
+    /// `confirmMove`: every move asks first, not only one that tells guests, and with the exact times it ends up at (ChatTools).
+    static func run(_ tool: String, _ args: [String: JSONValue],
                     loadStore: () async -> EKEventStore? = { await AppIntegrations.store(for: .event) },
+                    confirmMove: ((String, [String: JSONValue]) -> NodeResult?)? = nil,
                     confirm: (String) -> NodeResult?) async -> NodeResult {
         let store = await loadStore()
         guard !Task.isCancelled else { return .failed("This request was stopped.") }
         guard let store else { return .failed("Remy isn't allowed to use Calendar.") }
         switch tool {
         case "calendar_events": return events(in: store, args)
-        case "move_event": return move(in: store, args, alwaysAsk: alwaysAsk, confirm: confirm)
+        case "move_event": return move(in: store, args, confirmMove: confirmMove, confirm: confirm)
         default: return delete(in: store, args, confirm: confirm)
         }
     }
@@ -75,20 +76,34 @@ enum CalendarTool {
         return "Move “\(title)” to \(when)?" + (guests > 0 ? " Its \(guests) guest\(guests == 1 ? "" : "s") will get an update." : "")
     }
 
-    private static func move(in store: EKEventStore, _ args: [String: JSONValue], alwaysAsk: Bool, confirm: (String) -> NodeResult?) -> NodeResult {
+    /// Where a move puts an event that now lasts `lasting`: without an end of its own, it keeps that length.
+    static func moveTimes(_ args: [String: JSONValue], lasting: TimeInterval) -> (start: Date, end: Date)? {
         let iso = ISO8601DateFormatter()
+        guard let start = args["start"]?.string.flatMap(iso.date(from:)) else { return nil }
+        return (start, args["end"]?.string.flatMap(iso.date(from:)) ?? start.addingTimeInterval(lasting))
+    }
+
+    /// What a move asks first, naming where the event starts and ends, and the step a yes covers: those times too.
+    static func moveAsk(_ title: String, _ args: [String: JSONValue], _ start: Date, _ end: Date, allDay: Bool, guests: Int,
+                        alwaysAsk: Bool) -> (question: String, step: [String: JSONValue])? {
+        moveQuestion(title, to: span(start, end, allDay: allDay), guests: guests, alwaysAsk: alwaysAsk).map {
+            ($0, args.merging(["start": .number(start.timeIntervalSince1970), "end": .number(end.timeIntervalSince1970)]) { $1 })
+        }
+    }
+
+    private static func move(in store: EKEventStore, _ args: [String: JSONValue], confirmMove: ((String, [String: JSONValue]) -> NodeResult?)?,
+                             confirm: (String) -> NodeResult?) -> NodeResult {
         let ref = args["id"]?.string ?? ""
         guard let event = occurrence(ref, in: store) else { return .failed("I can't find event \(ref); read the calendar again.") }
-        guard let start = args["start"]?.string.flatMap(iso.date(from:)) else { return .failed("The new start must be ISO 8601.") }
-        let end = args["end"]?.string.flatMap(iso.date(from:)) ?? start.addingTimeInterval(event.endDate.timeIntervalSince(event.startDate))
+        guard let (start, end) = moveTimes(args, lasting: event.endDate.timeIntervalSince(event.startDate)) else { return .failed("The new start must be ISO 8601.") }
         guard end > start else { return .failed("The new end is before the new start.") }
         guard event.calendar.allowsContentModifications else { return .failed("“\(event.title ?? "That event")” is on a calendar Remy can't change.") }
         if let organizer = event.organizer, !organizer.isCurrentUser {
             return .failed("\(organizer.name ?? "Someone else") organizes “\(event.title ?? "that event")”, so only they can move it.")
         }
-        if let question = moveQuestion(event.title ?? "Untitled", to: when(start, allDay: event.isAllDay), guests: event.attendees?.count ?? 0, alwaysAsk: alwaysAsk),
-           let stop = confirm(question) {
-            return stop
+        if let ask = moveAsk(event.title ?? "Untitled", args, start, end, allDay: event.isAllDay, guests: event.attendees?.count ?? 0, alwaysAsk: confirmMove != nil) {
+            let stop: NodeResult? = if let confirmMove { confirmMove(ask.question, ask.step) } else { confirm(ask.question) }
+            if let stop { return stop }
         }
         guard !Task.isCancelled else { return .failed("This request was stopped.") }
         event.startDate = start
@@ -139,10 +154,17 @@ enum CalendarTool {
                               : .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 
-    private static func span(of event: EKEvent) -> String {
-        if event.isAllDay { return "\(when(event.startDate, allDay: true)), all day" }
-        let sameDay = Calendar.current.isDate(event.startDate, inSameDayAs: event.endDate)
-        let end = sameDay ? event.endDate.formatted(date: .omitted, time: .shortened) : when(event.endDate, allDay: false)
-        return "\(when(event.startDate, allDay: false)) to \(end)"
+    private static func span(of event: EKEvent) -> String { span(event.startDate, event.endDate, allDay: event.isAllDay) }
+
+    /// "Tue, Nov 25, 3:00 PM to 3:30 PM", or the days of an all-day event.
+    static func span(_ start: Date, _ end: Date, allDay: Bool) -> String {
+        if allDay {
+            // An all-day event ends as its last day does, or at the midnight after.
+            let last = max(start, end.addingTimeInterval(-1))
+            let days = Calendar.current.isDate(start, inSameDayAs: last) ? when(start, allDay: true) : "\(when(start, allDay: true)) to \(when(last, allDay: true))"
+            return days + ", all day"
+        }
+        let until = Calendar.current.isDate(start, inSameDayAs: end) ? end.formatted(date: .omitted, time: .shortened) : when(end, allDay: false)
+        return "\(when(start, allDay: false)) to \(until)"
     }
 }
