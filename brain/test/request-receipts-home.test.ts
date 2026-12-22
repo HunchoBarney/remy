@@ -6115,6 +6115,45 @@ test("without receipts, a Mac that asks for a request's answer after a drop hear
   assert.deepEqual(again.sent.slice(-2).map((message) => [message.type, message.text ?? message.turn.text]), [["turn", "Lunch with Jordan at noon."], ["reply", "Lunch with Jordan at noon."]]);
 });
 
+test("Finish it starts the request on an app-only Mac, but not once its connection is gone", async (t) => {
+  for (const gone of [false, true]) await t.test(gone ? "gone" : "open", async (t) => {
+    const { drain, held, mac, frame, drop, access, models, said } = plainMac(t);
+    const ws = await mac();
+    const { id: turn } = access().transcript.add({ who: "you", via: "typed", text: "Plan tomorrow" });
+    access().resumes.set("offer", { slug: "notion", request: "Plan tomorrow", conn: ws.attachment.conn, turn, at: Date.now(), offer: "offer", name: "Notion" });
+    held.resolve("Lunch with Jordan at noon.");
+    if (gone) {
+      const link = access().link.bind(access());
+      access().link = async (...args: unknown[]) => { const made = await link(...args); drop(ws); return made; };
+    }
+    await frame(ws, "resume.run", { id: "finish", offer: "offer", source: "tap" });
+    await drain();
+    assert.equal(models(), gone ? 0 : 1);
+    assert.deepEqual(said(), gone ? [] : ["Lunch with Jordan at noon."]);
+  });
+});
+
+test("an answer deleted while it was still being saved never comes back after a reconnect", async (t) => {
+  const { frame, drain, held, mac, ask, id, drop, said, hooks } = plainMac(t);
+  const ws = await mac();
+  await ask(ws);
+  hooks.get = async () => {
+    const answer = ws.last("turn")?.turn;
+    if (answer?.who !== "remy") return;
+    hooks.get = async () => {};
+    await frame(ws, "history.delete", { id: "delete", turns: [answer.id] });
+  };
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.ok(ws.last("history.deleted"));
+  assert.deepEqual(said(), []);
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.resume", { id });
+  assert.equal(back.last("turn"), undefined);
+  assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id, state: "unknown" });
+});
+
 test("without receipts, Stop from the new connection stops a request that outlived the old one", async (t) => {
   for (const fields of [{}, { run: true }]) await t.test("run" in fields ? "by its id" : "everything", async (t) => {
     const { frame, drain, mac, ask, id, drop } = plainMac(t);

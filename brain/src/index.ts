@@ -3042,14 +3042,14 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** Sends a reply its receipt's owner may not have got, and keeps it until that install says it has. */
-  private replyKept(ws: WebSocket, id: string, reply: Record<string, unknown>, turn?: object): void {
+  /** Sends a reply its receipt's owner may not have got, and keeps it until that install says it has. `deletions` counts what he had deleted when it was said. */
+  private replyKept(ws: WebSocket, id: string, deletions: number, reply: Record<string, unknown>, turn?: object): void {
     const { node } = attached(ws);
     const frame = JSON.stringify({ type: "reply", id, ...reply });
     if (node && !this.wiped && this.outlives(ws)) {
       const now = Date.now();
       for (const [key, kept] of this.unheard) if (now - kept.at > ALONE_MS || this.unheard.size >= UNHEARD_REPLIES) this.unheard.delete(key);
-      this.unheard.set(`${node}:${id}`, { conn: attached(this.reach(ws) ?? ws).conn, at: now, deletions: this.deletions, asks: reply.state === "confirm", frames: [...(turn ? [JSON.stringify({ type: "turn", turn })] : []), frame] });
+      this.unheard.set(`${node}:${id}`, { conn: attached(this.reach(ws) ?? ws).conn, at: now, deletions, asks: reply.state === "confirm", frames: [...(turn ? [JSON.stringify({ type: "turn", turn })] : []), frame] });
     }
     ws.send(frame);
   }
@@ -6939,12 +6939,13 @@ export class Home extends DurableObject<Env> {
 
   /** Answers a request without starting a run: what was said and the reply go to the chat and the conversation. `local`: extra reply fields only the asking device sees, never the transcript or history (a Mac's on-device speech). */
   private async say(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, reply: string, modelHistory = true, quiet = false, local?: Record<string, unknown>): Promise<void> {
+    const { deletions } = this;
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "you", via, text }) }));
     ws.send(JSON.stringify({ type: "turn", turn: this.transcript.add({ who: "remy", text: reply }) }));
     if (modelHistory) await this.appendHistory([user(text), assistant(reply)]);
     await this.schedule();
     this.receiptDone(id, "done");
-    this.replyKept(ws, id, { text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}), ...local });
+    this.replyKept(ws, id, deletions, { text: reply, state: "done", ms: 0, actions: [], ...(quiet ? { quiet: true } : {}), ...local });
   }
 
   /**
@@ -7170,6 +7171,7 @@ export class Home extends DurableObject<Env> {
       const items = local && origin.itemSpeech === true ? spokenItems(ranked, status?.state === "done", Date.now()) : undefined;
       return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
     }
+    /** The socket itself, for whatever asks which connection this is; `ws` below only sends. */
     const requester = ws;
     if (this.outlives(ws)) ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
@@ -7194,7 +7196,7 @@ export class Home extends DurableObject<Env> {
         if (work?.abort.signal.aborted || !this.receiptDispatch(id)) return;
         this.passportAsked = undefined;
         await this.facts.remember(passportNote(country), "person", old);
-        this.ctx.waitUntil(this.refreshMail(home, timeZone ?? "America/Los_Angeles", ws));
+        this.ctx.waitUntil(this.refreshMail(home, timeZone ?? "America/Los_Angeles", requester));
         return void await this.say(ws, id, "Remember passport country", via, `I'll remember ${passportFromFact(passportNote(country))} as your passport country for travel.`, false);
       }
       if (asked && (passportInput(text) || passportConsent("Remember my passport country is " + text.trim(), false))) {
@@ -7212,12 +7214,12 @@ export class Home extends DurableObject<Env> {
       const prior = mine && this.pendingConfirm;
       const current = prior && install && this.ctx.getWebSockets().filter((socket) =>
         socket.readyState === WebSocket.OPEN && attached(socket).node === install);
-      if (prior && !prior.busy && current && current.length === 1 && current[0] === ws) {
+      if (prior && !prior.busy && current && current.length === 1 && current[0] === requester) {
         this.clearConfirm();
         ws.send(JSON.stringify({ type: "confirm.cleared", id: prior.id, outcome: "no" }));
       }
       const question = "Which item should I delete?";
-      const presented = !clarification && voiceQuestions && this.presentClarification(ws, id, question);
+      const presented = !clarification && voiceQuestions && this.presentClarification(requester, id, question);
       return void await this.say(ws, id, text, via, presented ? question : question + " Say “delete” followed by its exact name.", false, presented);
     }
     const tappedMac = confirmId && mine && this.pendingConfirm?.mac && this.pendingConfirm.id === confirmId ? this.pendingConfirm : undefined;
@@ -7318,7 +7320,7 @@ export class Home extends DurableObject<Env> {
       }
       if (archiveAnswer === "clarify") return void await this.say(ws, id, text, via, "Should I use the Gmail cleanup plan as shown, or change what it includes?");
       if (!confirmId && this.pendingContested) return void await this.say(ws, id, text, via, "More than one question was waiting. Use the Gmail confirmation card to approve that plan.");
-      if (!install || !(await this.admitted(ws, true))) {
+      if (!install || !(await this.admitted(requester, true))) {
         if (!(ws.readyState >= 2)) return void await this.say(ws, id, text, via, "I couldn't verify this device right now, so I didn't archive anything.");
         return;
       }
@@ -7336,7 +7338,7 @@ export class Home extends DurableObject<Env> {
     const chosenRecipient = options.find((name) => name.toLowerCase() === pickedName)
       ?? (ordinal ? options[choices.includes(ordinal) ? choices.indexOf(ordinal) : Number.parseInt(ordinal, 10) - 1] : undefined);
     if ((clarification || recipient?.request.trim() === text.trim() || ordinal) && recipient && !chosenRecipient) {
-      const presented = clarification !== undefined && this.presentClarification(ws, id, recipient.question, recipient);
+      const presented = clarification !== undefined && this.presentClarification(requester, id, recipient.question, recipient);
       return void await this.say(ws, id, text, via, recipient.question, !clarification, presented);
     }
     let carried: Pick<Run, "label" | "slot" | "sendHints" | "editOf"> | undefined;
@@ -7384,7 +7386,7 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "Use the confirmation card to approve that action.");
     }
-    if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== ws || ws.readyState !== WebSocket.OPEN)) {
+    if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== requester || requester.readyState !== WebSocket.OPEN)) {
       link.close();
       console.log(JSON.stringify({ event: "apps_resume_dropped", reason: "gone" }));
       return undefined;
@@ -7432,7 +7434,7 @@ export class Home extends DurableObject<Env> {
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
     const original = this.pendingRun && !isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
     let approvalFor = replay ? original : undefined;
-    let approval = replay ? this.pendingSend(ws) : undefined;
+    let approval = replay ? this.pendingSend(requester) : undefined;
     if (mine && this.pendingConfirm && !replay) {
       const expired = started - this.pendingConfirm.at > CONFIRM_TTL_MS;
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
@@ -7440,7 +7442,7 @@ export class Home extends DurableObject<Env> {
       if (outcome === "yes") {
         approvedBudget = this.pendingRun?.budget;
         if (this.pendingAction) approvalFor = original;
-        if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend(ws);
+        if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend(requester);
       }
       if (this.pendingRun && isReceiptRun(this.pendingRun.id) && !(resuming && outcome === "yes")) this.clearConfirm();
       else if (cleanupPending) this.clearConfirm(resuming);
@@ -7560,7 +7562,7 @@ export class Home extends DurableObject<Env> {
       };
       const call = other.call;
       other.call = async (tool, args) => {
-        if (!(await this.admitted(ws, true))) {
+        if (!(await this.admitted(requester, true))) {
           turn.abort.abort();
           return { ok: false, error: `Your ${me.label} isn't signed in to Remy any more.` };
         }
@@ -8053,7 +8055,7 @@ export class Home extends DurableObject<Env> {
       const waitingRecipient = { ...turn.recipient, at: Date.now(), node: install, request: chosenRecipient ? recipient!.request : text };
       reply = turn.recipient.question;
       this.pendingRecipient = waitingRecipient;
-      if (voiceQuestions) presentedClarification = this.presentClarification(ws, id, reply, waitingRecipient);
+      if (voiceQuestions) presentedClarification = this.presentClarification(requester, id, reply, waitingRecipient);
     }
     if (state === "confirm" && !keepConfirm && turn.consentAction?.tool === REMY_MAC && link.kind === "mac") {
       const { tool: name, args } = turn.consentAction.arguments as { tool: string; args: Record<string, unknown> };
@@ -8105,7 +8107,7 @@ export class Home extends DurableObject<Env> {
     const passportExchange = passportPrivate || passportInput(told);
     const isolatedOpen = turn.openItem && (turn.openItem.app || !turn.openItem.verified);
     items.push(assistant(told));
-    const deleted = this.deletions !== deletions;
+    const deleted = this.deletions !== deletions, saidAt = this.deletions;
     let sentTurn: object | undefined;
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
@@ -8191,7 +8193,7 @@ export class Home extends DurableObject<Env> {
     if (isReceiptRun(id) && state === "confirm" && this.pendingConfirm !== confirm) return;
     if (!this.wiped && !deleted && !stopped && !unconfirmed && !turn.consent && turn.openItem?.inspected && !turn.openItem.verified && !turn.openItem.write
       && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
-    this.replyKept(ws, id, { text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }, sentTurn);
+    this.replyKept(ws, id, saidAt, { text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }, sentTurn);
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
     await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
