@@ -5,7 +5,6 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { truncateUtf8 } from "./jsonl.ts";
 import { MAX_OUTPUT_BYTES, type ApprovalKind, type TurnOutcome } from "./protocol.ts";
 
 export type Emit = (event: string, params: Record<string, unknown>) => void;
@@ -83,7 +82,6 @@ export class Turn {
   readonly messageId: string;
   readonly cwd: string;
   runId: OrchestrationV2Run["id"] | undefined;
-  ordinal: number | undefined;
   outcome: TurnOutcome | undefined;
   readonly approvals = new Map<string, Approval>();
   readonly finished: Promise<TurnOutcome>;
@@ -94,7 +92,6 @@ export class Turn {
   stopRequested = false;
 
   private readonly emit: Emit;
-  private readonly onComplete: (turn: Turn) => Promise<void>;
   private readonly nextApprovalId: () => string;
   private readonly readOnly: boolean;
   private readonly decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
@@ -105,9 +102,6 @@ export class Turn {
   private readonly stepped = new Set<string>();
   private readonly outputs = new Set<string>();
   private failure: OrchestrationV2TurnItem | undefined;
-  private completing = false;
-  private checkpointSeen = false;
-  private checkpointWaiter: (() => void) | undefined;
 
   constructor(input: {
     turnId: string;
@@ -116,7 +110,6 @@ export class Turn {
     cwd: string;
     emit: Emit;
     nextApprovalId: () => string;
-    onComplete: (turn: Turn) => Promise<void>;
     /** Read-only never asks: an approval request is declined here, and Swift never sees it. */
     readOnly: boolean;
     decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
@@ -127,7 +120,6 @@ export class Turn {
     this.cwd = input.cwd;
     this.emit = input.emit;
     this.nextApprovalId = input.nextApprovalId;
-    this.onComplete = input.onComplete;
     this.readOnly = input.readOnly;
     this.decline = input.decline;
     this.finished = new Promise((resolve) => (this.resolveFinished = resolve));
@@ -157,27 +149,7 @@ export class Turn {
     this.send("turn.finished", { outcome });
     this.outcome = outcome;
     for (const approval of this.approvals.values()) approval.resolved = true;
-    this.checkpointWaiter?.();
     this.resolveFinished(outcome);
-  }
-
-  /** Resolves when T3 has captured this run's checkpoint, or after `ms`. */
-  checkpoint(ms: number): Promise<void> {
-    if (this.checkpointSeen) return Promise.resolve();
-    return new Promise((resolve) => {
-      const timer = setTimeout(done, ms);
-      function done() {
-        clearTimeout(timer);
-        resolve();
-      }
-      this.checkpointWaiter = done;
-    });
-  }
-
-  emitDiff(diff: string) {
-    if (!diff) return;
-    const cut = truncateUtf8(diff, 512 * 1024);
-    this.send("turn.diff", cut === diff ? { diff } : { diff: cut, truncated: true });
   }
 
   /** A snapshot is the projection as T3 has it now; replay what concerns this run. */
@@ -190,7 +162,6 @@ export class Turn {
     const requestIds = new Set(items.flatMap((item) => ("requestId" in item ? [item.requestId] : [])));
     for (const request of projection.runtimeRequests) if (requestIds.has(request.id)) this.onRequest(request);
     for (const message of projection.messages) if (message.runId === run.id) this.onMessage(message);
-    if (projection.checkpoints.some((checkpoint) => checkpoint.runId === run.id)) this.markCheckpoint();
     this.onRun(run);
   }
 
@@ -211,9 +182,6 @@ export class Turn {
       case "runtime-request.updated":
         if (this.mine(event.runId) || this.details.has(event.payload.id)) this.onRequest(event.payload);
         return;
-      case "checkpoint.captured":
-        if (this.mine(event.payload.runId)) this.markCheckpoint();
-        return;
       default:
         return;
     }
@@ -225,20 +193,10 @@ export class Turn {
 
   private adoptRun(run: OrchestrationV2Run) {
     this.runId ??= run.id;
-    this.ordinal = run.ordinal;
-  }
-
-  private markCheckpoint() {
-    this.checkpointSeen = true;
-    this.checkpointWaiter?.();
   }
 
   private onRun(run: OrchestrationV2Run) {
-    if (!TERMINAL.has(run.status) || this.completing || this.outcome !== undefined) return;
-    const outcome = outcomeOf(run, this.failure);
-    if (outcome !== "completed") return this.finish(outcome);
-    this.completing = true;
-    void this.onComplete(this).finally(() => this.finish("completed"));
+    if (TERMINAL.has(run.status)) this.finish(outcomeOf(run, this.failure));
   }
 
   private onMessage(message: Message) {
