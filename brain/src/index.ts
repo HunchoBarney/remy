@@ -1895,7 +1895,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!this.coreOn || !callback.account || !await this.ctx.storage.delete(connectAdd(source, callback.account))) return false;
     if (callback.status !== "success") return false;
     const home = await this.ctx.storage.get<string>("homeName");
-    const account = await (await this.apps(home, false))?.dropRepeat(source, callback.account).catch(() => undefined);
+    if (this.removingConnection) return false;
+    this.removingConnection = source;
+    let account: string | undefined;
+    try {
+      account = await (await this.apps(home, false))?.dropRepeat(source, callback.account).catch(() => undefined);
+    } finally {
+      this.removingConnection = undefined;
+    }
     if (!account) return false;
     if ((await this.ctx.storage.get<ConnectAttempt>(connectPending(source)))?.account === callback.account) await this.ctx.storage.delete(connectPending(source));
     if (source === "gmail") await (await this.homeMailDesk())?.forget();

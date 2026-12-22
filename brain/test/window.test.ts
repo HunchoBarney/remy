@@ -4380,7 +4380,8 @@ test("Home connections: a repeat sign-in loses only its newer copy, and only whi
   const at = (second: number) => `2026-12-01T00:00:0${second}Z`;
   const row = (id: string, created_at?: string, status = "ACTIVE") => ({ ...connectionFixture(id, status), created_at });
   let listed: ReturnType<typeof row>[] = [];
-  let read = (found: ReturnType<typeof row>): Response => Response.json(found);
+  let read = (found: ReturnType<typeof row>): Response | Promise<Response> => Response.json(found);
+  let refusing = false;
   let stale = false;
   let next = "";
   const deleted: string[] = [];
@@ -4388,6 +4389,7 @@ test("Home connections: a repeat sign-in loses only its newer copy, and only whi
     const path = new URL(url).pathname;
     const id = path.split("/").at(-1)!;
     if (init?.method === "DELETE") {
+      if (refusing) throw new DOMException("The operation timed out.", "TimeoutError");
       deleted.push(id);
       if (!stale) listed = listed.filter((entry) => entry.id !== id);
       return Response.json({ success: true });
@@ -4404,6 +4406,7 @@ test("Home connections: a repeat sign-in loses only its newer copy, and only whi
   const reset = (...had: ReturnType<typeof row>[]) => {
     listed = had;
     read = (found) => Response.json(found);
+    refusing = false;
     stale = false;
     deleted.length = 0;
   };
@@ -4452,8 +4455,45 @@ test("Home connections: a repeat sign-in loses only its newer copy, and only whi
     assert.deepEqual(deleted, [], `times ${older} and ${newer}`);
   }
 
+  reset(row("ca_had", at(1)));
+  let release!: () => void;
+  let reading!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const asked = new Promise<void>((resolve) => { reading = resolve; });
+  read = (found) => { reading(); return held.then(() => Response.json(found)); };
+  await add(row("ca_new", at(2)));
+  const returning = back("ca_new");
+  await asked;
+  const remove = async () => second.say({ type: "apps.remove", id: "remove", slug: "gmail", key: await connectionKey("gmail", "ca_had") });
+  await remove();
+  const meanwhile = second.sent.at(-1);
+  await second.say({ type: "apps.disconnect", id: "all", slug: "gmail" });
+  const disconnect = second.sent.at(-1);
+  release();
+  await returning;
+  assert.deepEqual(listed.map(({ id }) => id), ["ca_had"], "removing the older during the check never leaves none");
+  assert.match(meanwhile.error, /Another connection is being removed/);
+  assert.match(disconnect.error, /already being removed/);
+  await remove();
+  assert.deepEqual(listed, [], "and it can be removed once the check is over");
+
+  reset(row("ca_had", at(1)));
+  await add(row("ca_new", at(2)));
+  (instance as any).removingConnection = "slack";
+  await back("ca_new");
+  assert.deepEqual(deleted, [], "a removal is already running");
+  assert.equal((instance as any).removingConnection, "slack", "and it keeps its lock");
+  (instance as any).removingConnection = undefined;
+
+  reset(row("ca_had", at(1)));
+  await add(row("ca_new", at(2)));
+  refusing = true;
+  assert.match(await back("ca_new"), /verified/i, "the delete times out");
+  assert.equal((instance as any).removingConnection, undefined);
+
   const removals = (instance as any).removals;
   const doubts: [string, (found: ReturnType<typeof row>) => Response][] = [
+    ["timed out", () => { throw new DOMException("The operation timed out.", "TimeoutError"); }],
     ["gone", () => Response.json({}, { status: 404 })],
     ["expired", (found) => Response.json({ ...found, status: "EXPIRED" })],
     ["unreadable", () => Response.json({}, { status: 500 })],
@@ -4468,6 +4508,7 @@ test("Home connections: a repeat sign-in loses only its newer copy, and only whi
     await add(row("ca_new", at(2)));
     assert.match(await back("ca_new"), /verified/i, doubt);
     assert.deepEqual(deleted, [], doubt);
+    assert.equal((instance as any).removingConnection, undefined, doubt);
   }
   removals.notRemoved("owner", "a".repeat(64));
 
