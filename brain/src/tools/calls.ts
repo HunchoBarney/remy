@@ -85,6 +85,9 @@ export function leadsToCall(request: string, { who, mine, later }: CallStop): bo
   if ((mine || later) && asksToBeCalled(request)) return true;
   const named = mine ? undefined : callee(request);
   if (!named) return false;
+  // "Dana's shop" isn't Dana.
+  const owner = who && /([\p{L}\p{N}]+)['’]s\s+(?:store|shop|place|business|company|restaurant|office)\b/iu.exec(who)?.[1];
+  if (owner && !new RegExp(`\\b${owner}['’]s\\b`, "i").test(target(request)!)) return false;
   if (who !== undefined && onlyKind(who)) return namesCall(target(request)!, who);
   return who === undefined || (named.length > 0 && namesCall(who, named.join(" ")) && wordsOf(who).every((word) => (PLAIN.has(word) && !APART.has(word)) || wordsOf(target(request)!).includes(word)));
 }

@@ -643,29 +643,55 @@ test("\"the store\" or \"the restaurant\" is the one he asked for in those words
 });
 
 test("once he says not to call him, how a call for him went only shows in the app", async (t) => {
-  for (const where of ["Chat", "a thread"]) for (const when of ["never", "before it is placed", "while it rings"]) {
-    const held = gate();
-    const { it, line, placed, dials, talk, hook, away } = phone(t, stopsOr(async (ask) => { await held.until; return callThem(ask); }));
+  const NO = "Don't call me", MORE = "Only USB-C chargers, please", AGAIN = "OK, call me with the result";
+  // `same`: said in the thread that asked. The rest is said in Chat or a new thread.
+  for (const where of ["Chat", "a thread"]) for (const [first, then, rings] of [
+    [[], [], true], [[NO], [], false], [[], [NO], false], [["same " + NO], [], false], [[NO, "same " + MORE], [], false], [["same " + MORE, NO], [], false], [["same " + MORE], [NO], false], [["same " + MORE], [], true], [[NO, "same " + AGAIN], [], true],
+  ] as [string[], string[], boolean][]) {
+    const held = gate(), name = JSON.stringify([where, first, then]);
+    const { it, line, placed, dials, hook, away } = phone(t, async (ask) => {
+      const added = [MORE, AGAIN].includes(last(ask.input)) || /^Call Main/.test(last(ask.input));
+      if (added) await held.until;
+      if (last(ask.input) === NO && ask.input.at(-1)!.type !== "function_call_output") return use("stop_calls", {});
+      return JSON.stringify(ask.input).includes("Not dialed yet") || !/Call Main/.test(words(ask.input)) ? say(`Remy: ${last(ask.input)}`) : use("call_for_him", FOR_HIM);
+    });
     dials("landline");
     line.store.set({ pin: { salt: "s", hash: "h" } as never, call_me: true, quiet: { from: "00:00", to: "00:00" } });
     away(true);
-    const ws = await it.open(), name = `${where}, ${when}`;
-    await it.change({ op: "thread.create", text: "Call Main Street Hardware and ask about chargers, then call me with the result" });
+    const ws = await it.open();
+    const { made } = await it.change({ op: "thread.create", text: "Call Main Street Hardware and ask about chargers, then call me with the result" });
     await it.until(() => it.asks.length === 1, "Remy to think");
-    if (when === "before it is placed") assert.match(await tell(it, ws, where, "Don't call me"), /won't make that call/, name);
+    const tells = async (said: string[]) => {
+      for (const one of said) {
+        await new Promise((resolve) => setTimeout(resolve, 3));
+        if (one.startsWith("same ")) await it.change({ op: "thread.send", thread: made, text: one.slice(5) });
+        else assert.match(await tell(it, ws, where, one), /won't make that call/, name);
+      }
+    };
+    await tells(first);
     held.go();
-    await it.until(() => line.store.waiting().length === 1, "the call");
+    await it.until(() => line.store.waiting().length === 1, `the call ${name}`);
+    // Everything he wrote has been read before he says yes.
+    await new Promise((resolve) => setTimeout(resolve, 60));
     const { id, action } = line.store.waiting()[0];
     await line.message({ type: "phone.call.answer", id: "a", call: id, yes: true, action });
     await it.until(() => placed.length === 1, "it to dial");
-    if (when === "while it rings") assert.match(await tell(it, ws, where, "Don't call me"), /won't make that call/, name);
-    talk(id);
-    await hook("status", id, { CallStatus: "completed", CallDuration: "60" });
-    await it.until(() => line.store.get(id)!.summary && (when !== "never" || placed.length === 2), "the result");
+    await tells(then);
+    await hook("status", id, { CallStatus: "no-answer", CallDuration: "0" });
+    await it.until(() => line.store.get(id)!.summary && (!rings || placed.length === 2), `the result ${name}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(placed.length, when === "never" ? 2 : 1, name);
+    assert.equal(placed.length, rings ? 2 : 1, name);
     it.close();
   }
+});
+
+test("after \"don't call me\", work he starts within the hour keeps its result in the app, and later work may ring him again", async (t) => {
+  const { line } = phone(t), now = Date.now(), minutes = (n: number) => now + n * 60_000;
+  assert.equal(line.store.hushed({ began: now }), false);
+  await line.stopCalls({ mine: true, later: true });
+  assert.deepEqual([{ began: minutes(-9_000) }, { began: minutes(50) }, { began: minutes(61) }, { began: minutes(5), wants: minutes(5) }, { began: minutes(-5), wants: minutes(-5) }].map((one) => line.store.hushed(one)), [true, true, false, false, true]);
+  await line.stopCalls({ later: true });
+  assert.deepEqual([line.store.hushed({ began: minutes(-1) }), line.store.hushed({ began: minutes(5) })], [true, false], "cancelling the calls that are on says nothing about new ones");
 });
 
 test("a hang-up is confirmed only once Twilio has the call to hang up", async (t) => {

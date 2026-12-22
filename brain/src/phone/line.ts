@@ -57,6 +57,9 @@ export interface Errand {
   /** What he called them, when `who` says it otherwise. */
   called?: string;
   number: string;
+  /** When the work that asks for it began, and when he last asked there to be called himself. */
+  began?: number;
+  wants?: number;
   /** Finishes "I'm calling to …", said to the other side first. */
   purpose: string;
   find_out?: string;
@@ -82,6 +85,8 @@ const HEAR_MS = 10_000;
 const READS = 5;
 /** How long a window has to say it shows the call. Without one, the call waits for his tap. */
 const SEEN_MS = 2_500;
+/** After "don't call me", how long new work doesn't ring him with its result either: he may still be putting the same request another way. */
+const HUSH_MS = 60 * 60_000;
 const ASK_MS = 10 * 60_000;
 const TICKET_MS = 90_000;
 const PIN_WAIT_MS = 6_000;
@@ -679,7 +684,7 @@ export class Line {
     const row: Row = {
       id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, find_out: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined, ...(source ? { source_url: source } : {}), ...(errand.run ? { run: errand.run } : {}),
       state: starts ? "starting" : "asking", at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
-      action: crypto.randomUUID(), inner: { daily, ...(called ? { called } : {}), ...(errand.request && this.store.stopped(`him:${errand.request}`) ? { quiet: true as const } : {}), ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
+      action: crypto.randomUUID(), inner: { daily, ...(called ? { called } : {}), began: errand.began ?? now, ...(errand.wants ? { wants: errand.wants } : {}), ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
     };
     for (const other of this.store.waiting()) this.cancel(other);
     this.store.add(row);
@@ -830,7 +835,7 @@ export class Line {
       if (one.request) this.store.askOnce(`call:${one.request}`, "", now);
     }
     const rows = going.filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : covered.has(row) && (!request || only.includes(row.id)));
-    if (later) for (const row of this.underWay()) this.update(row.id, (now) => { now.inner.quiet = true; }, true);
+    if (later) this.store.hush(now, now + (mine ? HUSH_MS : 0));
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
     const stopped = await Promise.all(rows.map((row) => this.stop(row).then((over) => (over ? {} : { unsure: true as const }), () => {
       this.log("phone_stop_failed");
@@ -849,7 +854,7 @@ export class Line {
   outcome(never: string[], { who, mine, later }: CallStop, all: string[] = []): Left {
     const made = never.flatMap((one) => (mine ? ["him"] : later ? ["call", "him"] : ["call"]).map((kind) => this.store.asked(`${kind}:${one}`)));
     const going = [...this.store.waiting(), ...this.store.open()].filter((row) => row.kind !== "you");
-    const off = (later && this.underWay().some((row) => row.inner.quiet)) || made.some((id) => id === "" || (id !== undefined && this.store.get(id)?.state === "cancelled"));
+    const off = (later && this.underWay().length > 0) || made.some((id) => id === "" || (id !== undefined && this.store.get(id)?.state === "cancelled"));
     const on = going.find((row) => made.includes(row.id)) ?? (who !== undefined && (!off || onlyKind(who)) ? going[0] : undefined);
     const yet = who === undefined || off || on ? undefined : all.find((one) => this.store.asked(`call:${one}`) === undefined);
     return { never: off, ...(on ? { going: on.who } : {}), ...(yet ? { yet } : {}) };
@@ -1003,7 +1008,7 @@ export class Line {
     if (!await this.record(told, lines)) return;
     if (told.kind === "you" || told.inner.stopped) return;
     if (this.beside(`The call to ${told.who} is finished. Tell him: ${told.summary}`)) return;
-    if (this.store.settings().call_me && await this.deps.home.away().catch(() => false) && !this.store.get(id)?.inner.quiet) await this.callHim(`The call to ${told.who} is finished. ${told.summary}`, false).catch(() => {});
+    if (this.store.settings().call_me && await this.deps.home.away().catch(() => false) && !this.store.hushed(told.inner)) await this.callHim(`The call to ${told.who} is finished. ${told.summary}`, false).catch(() => {});
   }
 
   /** Tells his home how a call stands. False when it couldn't, and then `tick` does it again. */

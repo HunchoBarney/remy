@@ -62,8 +62,9 @@ export interface Inner {
   verified?: boolean;
   /** What he called them, when the call's own name says it otherwise. */
   called?: string;
-  /** He said not to call him, so how it went only shows in the app. */
-  quiet?: true;
+  /** When the work that asked for this call began, and when he last asked there to be called himself. */
+  began?: number;
+  wants?: number;
   /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
   see_by?: number;
   /** He asked for it on a call with Remy, so Remy has to tell him about it there. */
@@ -243,9 +244,16 @@ export class PhoneStore {
     return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => ({ brief: String(row.brief), ...(row.key ? { key: String(row.key) } : {}) }));
   }
   /** Drops the calls to him that were set for later: all of them, or those of a request and of every one under it. */
-  /** Whether `key` was stopped before it called him, rather than set for later. */
-  stopped(key: string): boolean {
-    return this.asked(key) === "" && !this.sql.exec("SELECT at FROM phone_rings WHERE key = ?", key).toArray().length;
+  /** He said at `at` not to call him: that covers work that began by `until`. */
+  hush(at: number, until: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO phone_switch (slot, value) VALUES (2, ?)", JSON.stringify({ at, until }));
+  }
+  /** Whether he said not to call him about work like this, and hasn't asked for it there since. */
+  hushed({ began = 0, wants = 0 }: Inner): boolean {
+    const row = this.sql.exec("SELECT value FROM phone_switch WHERE slot = 2").toArray()[0];
+    if (!row) return false;
+    const { at, until } = JSON.parse(String(row.value)) as { at: number; until: number };
+    return wants <= at && began <= until;
   }
   dropRings(key?: string): number[] {
     const [mine, values] = key ? ["key = ? OR substr(key, 1, ?) = ?", [key, key.length + 1, `${key}:`]] as const : ["1", []] as const;
@@ -261,6 +269,7 @@ export class PhoneStore {
   /** Everything but the numbers that asked not to be called. */
   wipe(): void {
     for (const table of ["phone_settings", "phone_calls", "phone_lines", "phone_requests", "phone_rings", "phone_asked", "phone_used"]) this.sql.exec(`DELETE FROM ${table}`);
+    this.sql.exec("DELETE FROM phone_switch WHERE slot = 2");
     this.sql.exec("UPDATE phone_people SET consent = NULL");
   }
 
