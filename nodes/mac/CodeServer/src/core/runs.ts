@@ -44,7 +44,8 @@ export interface Host {
   look(work: string): Standing | undefined;
   /** Whether this message is with its task already. */
   had(commandId: string): boolean;
-  begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "includeUncommitted">): Promise<Begun>;
+  /** `listed` is the repository that the Brain was told its folder has. */
+  begin(message: Message & { readonly commandId: string }, place: Pick<FolderSpec, "folder" | "title" | "repo" | "base" | "includeUncommitted">, listed: string | undefined): Promise<Begun>;
   /** A turn of its own in a task that has none now. */
   next(threadId: string, message: Message): Promise<Begun>;
   /** Adds to the turn that works now. */
@@ -467,7 +468,7 @@ export class CoreRuns {
         if (this.host.had(commandId)) started();
         else if (at?.active) return;
         else if (at && (at.queued || at.sent)) stuck = await this.advance(run, at.threadId, stuck);
-        else if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: spec.prompt, ...choice }, spec));
+        else if (!spec.workspace) begin(started, await this.host.begin({ commandId, text: spec.prompt, ...choice }, spec, this.info?.folders.find(({ folder }) => folder === spec.folder)?.repo));
         else if (at) begin(started, await this.host.next(at.threadId, { commandId, text: spec.prompt, ...choice }));
         else return this.fail(run, "This work's folder isn't on this computer any more.");
         continue;

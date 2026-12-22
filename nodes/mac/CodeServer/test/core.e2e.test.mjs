@@ -430,8 +430,15 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     const { state, reason } = await core.ended(mac.first(thread));
     assert.equal(state, "failed");
     assert.match(reason, /isn't in Remy on this computer any more/);
+
+    // Right in its place, and without a remote.
+    rmSync(mac.repo);
+    renameSync(other, mac.repo);
+    const next = await core.ended(mac.first(mac.thread(SIMPLE)));
+    assert.equal(next.state, "failed");
+    assert.match(next.reason, /This work is for owner\/app, but app is another project now/);
     assert.deepEqual(mac.trees(), []);
-    assert.equal(git(other, "branch", "--list", "remy/*").trim(), "");
+    assert.equal(git(mac.repo, "branch", "--list", "remy/*").trim(), "");
     assert.equal(mac.given().length, 0);
   });
 

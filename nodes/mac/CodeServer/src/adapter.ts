@@ -388,10 +388,10 @@ export class Adapter {
         };
       },
       had: (commandId) => harness.had(commandId),
-      begin: async ({ text, ...message }, { folder, title, repo, base, includeUncommitted }) => {
+      begin: async ({ text, ...message }, { folder, title, repo, base, includeUncommitted }, listed) => {
         const [now] = await harness.offered([folder]);
         if (!now) return fail("stale", "That folder isn't in Remy on this computer any more.");
-        if (repo !== undefined && now.repo !== undefined && now.repo.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo} now.`);
+        if (repo !== undefined && (now.repo ?? listed) !== undefined && now.repo?.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo ?? "another project"} now.`);
         return begun(await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId: folder, base, includeUncommitted } }));
       },
       next: async (threadId, { commandId, text, ...asked }) => {
@@ -1525,8 +1525,10 @@ export class Adapter {
 
   /** The person's own Stop. Its message is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
   private async cancel(turn: Turn): Promise<boolean> {
-    // One that is over may be of an earlier run than the one that works now.
-    if (this.core?.works(turn.threadId) && (turn.running || this.harness?.task(turn.threadId)?.turnId === turn.turnId)) return this.core.stop(turn.threadId);
+    if (this.core?.works(turn.threadId)) {
+      // One that is over, with a later one in its place, may be of an earlier run than the one that works now.
+      return turn.running || this.harness?.task(turn.threadId)?.turnId === turn.turnId ? this.core.stop(turn.threadId) : true;
+    }
     this.harness?.unqueue(turn.threadId, turn.turnId);
     this.harness?.overSent(turn.threadId, { turnId: turn.turnId });
     const stopped = await this.stopTurn(turn);
