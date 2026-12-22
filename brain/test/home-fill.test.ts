@@ -467,6 +467,22 @@ test("new mail that couldn't be read at first shows at the next look, in every w
   assert.equal(calls.length - before, 1, "once read, a look is one list of ids again");
 });
 
+test("mail whose reads failed still shows once Gmail works again, even when the window asked for its apps meanwhile", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, feeds } = await digest(t, accounts);
+  const look = async (meanwhile?: () => Promise<unknown>) => { t.mock.timers.tick(45_000); await say({ type: "feed.get", id: "look", mail: true, check: true }); await meanwhile?.(); await settle(); };
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  accounts[0].reads = false;
+  await look();
+  accounts[0].delay = 2 * WAIT;
+  await look(async () => { await new Promise((resolve) => setTimeout(resolve, 3 * WAIT)); await say({ type: "apps.list", id: "apps" }); });
+  delete accounts[0].delay;
+  delete accounts[0].reads;
+  await look();
+  assert.deepEqual(titles(feeds().at(-1)), ["Contract question", "Quick question"]);
+});
+
 test("opening Remy answers at once with the list it had, then with the mail that came in since", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
