@@ -976,6 +976,15 @@ test("searching finds mail of any age in every Gmail, and what it finds opens an
   assert.equal(inside.feed.item(id), undefined);
 });
 
+test("a search that finds a question but not his answer to it still knows he answered", async (t) => {
+  const box = [ask(), { ...mail("sent", "me@example.test", "Re: Start", "Friday is fine.", HOUR, ["SENT"]), thread: "ask", to: "priya@studio.test" }];
+  const { say, settle, sent } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: box }]);
+  box[0].labels = [];
+  await say({ type: "feed.find", id: "find", query: "confirm" });
+  await settle();
+  assert.deepEqual(sent.findLast((frame) => frame.type === "feed.found").items.map((row: any) => [row.title, row.answered]), [["Contract question", true]]);
+});
+
 test("a search leaves out drafts, and what it found stays openable for a day after a search last found it", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [

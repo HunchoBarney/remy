@@ -222,7 +222,8 @@ export class RecentMails {
     let failed = false;
     const found = await Promise.all(sources.filter((source) => (source.app ?? "gmail") === "gmail" && source.allowed?.() !== false).map(async (source) => {
       try {
-        const rows = await mailRows(source, conversations((await gmailPage(source, query, FIND_ROWS, AbortSignal.timeout(FIND_MS))).messages, this.now(), {}, true).rows);
+        const { messages } = await gmailPage(source, query, FIND_ROWS, AbortSignal.timeout(FIND_MS));
+        const rows = await mailRows(source, conversations(messages, this.now(), this.saved(cacheKey(source))?.value.sent, true).rows);
         if (source.allowed?.() === false) return [];
         this.keepFound("gmail:" + source.key + FOUND, rows);
         return rows;
