@@ -38,6 +38,7 @@ test("a Linear issue starts coding work with the issue in it, and starting it tw
   runner.report(started.run, { type: "message", text: "The retry had no key. Fixed." },
     { type: "result", key: "pr", result: { kind: "pull_request", title: "One row per webhook", url: "https://github.com/acme/billing/pull/12", pull_request: { state: "open", checks: "passing" } } }, { type: "state", state: "done" })
   await until("the issue never went to review", async () => (await get({ op: "read", kind: "issue", id: issue })).changes[0].object.state === "in_review")
+  assert.equal(rig.model.requests.filter((asked) => JSON.stringify(asked).includes("Webhook retry fires twice")).length, 0, "coding runs on his ChatGPT plan, not on Remy's own model calls")
 })
 
 test("Chat knows about his coding tasks", async () => {

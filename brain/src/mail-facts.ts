@@ -184,7 +184,7 @@ function factsIn(mail: IncomingMail, body: string, zone: string): MailFacts {
     if (one.kind === "event") return { ...one, title: name(one.title) ?? "Tickets", ...at(said) };
     if (one.kind !== "appointment") return one;
     const who = name(provider);
-    return { ...one, title: who ? `Appointment with ${who}` : appointmentTitle(mail.subject), ...(who ? { provider: who } : {}), ...at(said) };
+    return { ...one, title: who ? `Appointment with ${who}` : appointmentTitle(mail.subject, mail.at), ...(who ? { provider: who } : {}), ...at(said) };
   });
   const due = readDue(whole, zone), ticket = undatedTicket(whole);
   return { zone, segments, ...(due ? { due: { ...due, quote: "" } } : {}), ...(ticket ? { ticket: { title: name(ticket.title) ?? "Tickets", ...at(ticket.place) } } : {}) };
