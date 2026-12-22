@@ -1,0 +1,809 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { toast } from "sonner"
+import contract from "../../../../../brain/src/mail-contract.ts?raw"
+import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
+import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
+import { composeOf, ready } from "@/lib/mail-compose"
+import { mailKey } from "@/lib/mail-rows"
+import { MailDesk } from "./mail"
+import type { ConnectedApp, Inbound } from "./types"
+
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), dismiss: vi.fn() }) }))
+
+const HOUR = 3_600_000
+const NOW = Date.UTC(2026, 11, 21, 18)
+type Sent = MailRequest & Record<string, any>
+
+const row = (id: string, hoursAgo: number, change: Partial<MailRow> = {}): MailRow => ({
+  id, account: "work", subject: "Subject " + id, people: [{ name: "Ana Lim", email: "ana@example.com" }], snippet: "Snippet " + id,
+  at: NOW - hoursAgo * HOUR, unread: true, starred: false, labels: ["INBOX", "UNREAD"], messages: [id + "-1"], ...change,
+})
+const thread = (id: string, account = "work"): MailThread => ({
+  id, account, subject: "Subject " + id, labels: ["INBOX", "UNREAD"],
+  messages: [{ id: id + "-1", from: { name: "Ana Lim", email: "ana@example.com" }, to: [], cc: [], at: NOW, labels: ["INBOX", "UNREAD"], snippet: "", text: "Hello", files: [] }],
+})
+const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmail", status: "connected", accounts: keys.map((key) => ({ key, account: key + "@example.com", status: "connected" })) })
+
+function setup(keys = ["work", "home"]) {
+  const sent: Sent[] = []
+  const desk = new MailDesk((message) => { sent.push(message as Sent) })
+  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never }
+  const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
+  sync()
+  const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type).at(-1)!
+  const say = (message: MailAnswer | Inbound) => desk.receive(message as Inbound)
+  const page = (id: string, account: string, rows: MailRow[], left: number, next?: string) =>
+    say({ type: "mail.page", id, page: { account, rows: rows.map((entry) => ({ ...entry, account })), ...(next && { next }) }, left })
+  const ids = () => desk.snapshot().list.rows.map((entry) => entry.id)
+  const open = async (rows: MailRow[], next?: string) => {
+    desk.open({ label: "INBOX" }, "work")
+    page(last("mail.list").id, "work", rows, 0, next)
+    await flush()
+  }
+  return { desk, sent, sync, last, say, page, ids, open, count: (type: string) => sent.filter((message) => message.type === type).length }
+}
+const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
+
+beforeEach(() => {
+  vi.useFakeTimers().setSystemTime(NOW)
+  vi.clearAllMocks()
+  vi.stubGlobal("window", new EventTarget())
+})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+describe("lists", () => {
+  it("asks for nothing until the brain offers Mail", () => {
+    const { desk, sent, sync } = setup()
+    sent.length = 0
+    sync({ features: [] })
+    desk.open({ label: "INBOX" })
+    desk.refresh()
+    desk.go({ account: "work", id: "a" })
+    vi.advanceTimersByTime(5_000)
+    expect(sent).toEqual([])
+    expect(desk.snapshot().on).toBe(false)
+  })
+
+  it("merges mailboxes by time and holds back mail older than what another mailbox hasn't sent yet", async () => {
+    const t = setup()
+    t.desk.open({ label: "INBOX" })
+    const first = t.last("mail.list")
+    t.page(first.id, "work", [row("w1", 1), row("w2", 3)], 1, "work-2")
+    t.page(first.id, "home", [row("h1", 2), row("h2", 50)], 0)
+    await flush()
+    expect(t.ids()).toEqual(["w1", "h1", "w2"])
+    expect(t.desk.snapshot().list.more).toBe(true)
+
+    t.desk.more()
+    const next = t.last("mail.list")
+    expect(next.accounts).toEqual(["work"])
+    expect(next.cursors).toEqual({ work: "work-2" })
+    t.page(next.id, "work", [row("w3", 20), row("w4", 60)], 0)
+    await flush()
+    expect(t.ids()).toEqual(["w1", "h1", "w2", "w3", "h2", "w4"])
+    expect(t.desk.snapshot().list.more).toBe(false)
+  })
+
+  it("joins one conversation that two pages both carry", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1, { messages: ["a-3"], unread: false, labels: ["INBOX"] }), row("b", 2)], "p2")
+    t.desk.more()
+    t.page(t.last("mail.list").id, "work", [row("a", 5, { messages: ["a-1", "a-2"], people: [{ name: "Bo Reyes", email: "bo@example.com" }] }), row("c", 6)], 0)
+    await flush()
+    expect(t.ids()).toEqual(["a", "b", "c"])
+    const [joined] = t.desk.snapshot().list.rows
+    expect(joined.messages).toEqual(["a-1", "a-2", "a-3"])
+    expect(joined.people.map((person) => person.name)).toEqual(["Bo Reyes", "Ana Lim"])
+    expect(joined.at).toBe(NOW - HOUR)
+    expect(joined.unread).toBe(true)
+  })
+
+  it("shows a mailbox that works while another fails or never answers, then reads only that one again", async () => {
+    const t = setup()
+    t.desk.open({ label: "INBOX" })
+    const first = t.last("mail.list")
+    t.page(first.id, "work", [row("w1", 1)], 1)
+    expect(t.ids()).toEqual(["w1"])
+    expect(t.desk.snapshot().list.waiting).toEqual(["home"])
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(t.desk.snapshot().list).toMatchObject({ waiting: [], errors: [{ account: "home", error: "Gmail didn't answer" }] })
+    t.desk.retry("home")
+    expect(t.last("mail.list").accounts).toEqual(["home"])
+    t.page(t.last("mail.list").id, "home", [row("h1", 0.5)], 0)
+    await flush()
+    expect(t.ids()).toEqual(["h1", "w1"])
+    expect(t.desk.snapshot().list.errors).toEqual([])
+  })
+
+  it("adds new mail on a refresh, drops what left the inbox and keeps the older pages", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1), row("b", 2)], "p2")
+    t.desk.more()
+    t.page(t.last("mail.list").id, "work", [row("c", 30)], 0, "p3")
+    await flush()
+    t.desk.refresh()
+    t.page(t.last("mail.list").id, "work", [row("new", 0), row("b", 2)], 0, "p2-again")
+    await flush()
+    expect(t.ids()).toEqual(["new", "b", "c"])
+    t.desk.more()
+    expect(t.last("mail.list").cursors).toEqual({ work: "p3" })
+  })
+
+  it("starts the list over when a refresh no longer meets what was there", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 40), row("b", 41)], "old")
+    t.desk.refresh()
+    t.page(t.last("mail.list").id, "work", [row("x", 1), row("y", 2)], 0, "fresh")
+    await flush()
+    expect(t.ids()).toEqual(["x", "y"])
+    t.desk.more()
+    expect(t.last("mail.list").cursors).toEqual({ work: "fresh" })
+  })
+
+  it("keeps an answer for a list he has left out of the one he's looking at", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    t.desk.open({ label: "SENT" }, "work")
+    const slow = t.last("mail.list")
+    t.desk.open({ label: "INBOX" }, "work")
+    t.page(slow.id, "work", [row("s", 1)], 0)
+    await flush()
+    expect(t.ids()).toEqual(["a"])
+    t.desk.open({ label: "SENT" }, "work")
+    expect(t.ids()).toEqual(["s"])
+  })
+})
+
+describe("search", () => {
+  it("filters what's here as he types and asks Gmail once, after he pauses", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1, { subject: "Lease renewal" }), row("b", 2, { subject: "Lunch" })])
+    const asked = () => t.sent.filter((message) => message.type === "mail.list" && message.view.query).length
+    t.desk.search("l")
+    t.desk.search("le")
+    t.desk.search("leas")
+    expect(t.ids()).toEqual(["a"])
+    expect(asked()).toBe(0)
+    await vi.advanceTimersByTimeAsync(360)
+    expect(asked()).toBe(1)
+    expect(t.last("mail.list").view).toEqual({ query: "leas" })
+    t.page(t.last("mail.list").id, "work", [row("old", 900, { subject: "Your lease" })], 0)
+    await flush()
+    expect(t.ids()).toEqual(["a", "old"])
+    t.desk.search("")
+    expect(t.ids()).toEqual(["a", "b"])
+  })
+
+  it("ignores the answer to a search he has typed past", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    t.desk.search("from:bo", true)
+    const first = t.last("mail.list")
+    t.desk.search("from:cy", true)
+    t.page(first.id, "work", [row("bo", 1, { people: [{ name: "Bo", email: "bo@example.com" }] })], 0)
+    await flush()
+    expect(t.ids()).toEqual([])
+    expect(t.desk.snapshot().list.loading).toBe(true)
+  })
+
+  it("finds mail for another page without touching the list on screen", async () => {
+    const t = setup()
+    await t.open([row("a", 1)])
+    const found = t.desk.find("from:ana@example.com", 5)
+    const { id } = t.last("mail.list")
+    t.say({ type: "mail.page", id, page: { account: "home", rows: [], error: "Signed out" }, left: 1 })
+    t.page(id, "work", [row("z", 9), row("y", 8)], 0)
+    await expect(found).resolves.toMatchObject({ rows: [{ id: "y" }, { id: "z" }], errors: ["Signed out"] })
+    expect(t.ids()).toEqual(["a"])
+  })
+})
+
+describe("changes", () => {
+  it("archives at once, moves to the next conversation, and puts it back when Gmail refuses", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1), row("b", 2), row("c", 3)])
+    t.desk.go(t.desk.snapshot().list.rows[1])
+    const done = t.desk.change([t.desk.snapshot().list.rows[1]], "archive")
+    expect(t.ids()).toEqual(["a", "c"])
+    expect(t.desk.snapshot().open).toEqual({ account: "work", id: "c" })
+    await flush()
+    const change = t.last("mail.change")
+    expect(change).toMatchObject({ threads: ["b"], change: "archive" })
+    t.say({ type: "mail.changed", id: change.id, done: [], failed: [{ thread: "b", error: "Gmail said no" }] })
+    await expect(done).resolves.toEqual({ done: [], failed: ["work:b"] })
+    expect(t.ids()).toEqual(["a", "b", "c"])
+    expect(toast.error).toHaveBeenCalledWith("Couldn’t archive", expect.objectContaining({ description: "Gmail said no" }))
+    expect(t.desk.undo()).toBeUndefined()
+  })
+
+  it("keeps the ones Gmail changed when only some fail", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1), row("b", 2), row("c", 3)])
+    const done = t.desk.change(t.desk.snapshot().list.rows, "trash")
+    expect(t.ids()).toEqual([])
+    await flush()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a", "c"], failed: [{ thread: "b", error: "Busy" }] })
+    await done
+    expect(t.ids()).toEqual(["b"])
+  })
+
+  it("changes more conversations than the brain takes at once, and loses only the part Gmail refused", async () => {
+    const t = setup(["work"])
+    await t.open(Array.from({ length: 230 }, (_, i) => row("r" + i, i)))
+    const done = t.desk.change(t.desk.snapshot().list.rows, "archive")
+    expect(t.ids()).toEqual([])
+    const sizes: number[] = []
+    for (let i = 0; i < 3; i++) {
+      await flush()
+      const { id, threads } = t.last("mail.change")
+      sizes.push(threads.length)
+      t.say(i === 1 ? { type: "error", id, error: "Busy" } : { type: "mail.changed", id, done: threads, failed: [] })
+    }
+    expect((await done).failed).toHaveLength(100)
+    expect(sizes).toEqual([100, 100, 30])
+    expect([t.ids().length, t.ids()[0], t.ids().at(-1)]).toEqual([100, "r100", "r199"])
+  })
+
+  it("undoes in order, waiting for the change it undoes, and brings the conversation back where it was", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1), row("b", 2), row("c", 3)])
+    const done = t.desk.change([t.desk.snapshot().list.rows[1]], "archive")
+    await flush()
+    expect(t.desk.undo()?.map((entry) => entry.id)).toEqual(["b"])
+    expect(t.ids()).toEqual(["a", "b", "c"])
+    await flush()
+    expect(t.count("mail.change")).toBe(1)
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["b"], failed: [] })
+    await done
+    await flush()
+    expect(t.last("mail.change")).toMatchObject({ threads: ["b"], change: "inbox" })
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["b"], failed: [] })
+    await flush()
+    expect(t.ids()).toEqual(["a", "b", "c"])
+  })
+
+  it("puts a trashed conversation that was archived back in the archive, not the inbox", async () => {
+    const t = setup(["work"])
+    t.desk.open({}, "work")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { labels: [], unread: false })], 0)
+    await flush()
+    const answer = async () => { await flush(); t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] }); await flush() }
+    void t.desk.change(t.desk.snapshot().list.rows, "trash")
+    await answer()
+    t.desk.undo()
+    await answer()
+    await answer()
+    expect(t.sent.filter((message) => message.type === "mail.change").map((message) => message.change)).toEqual(["trash", "untrash", "archive"])
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  it("doesn't let a list that was already on its way undo what he just did", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1), row("b", 2)])
+    t.desk.refresh()
+    const old = t.last("mail.list")
+    const done = t.desk.change([t.desk.snapshot().list.rows[0]], "archive")
+    await flush()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await done
+    t.page(old.id, "work", [row("a", 1), row("b", 2)], 0)
+    await flush()
+    expect(t.ids()).toEqual(["b"])
+  })
+
+  it("labels and archives as one step, and one undo takes back both", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    void t.desk.change(t.desk.snapshot().list.rows, [{ label: "Label_1", on: true }, "archive"])
+    expect(t.ids()).toEqual([])
+    const changes: MailChange[] = []
+    for (let i = 0; i < 4; i++) {
+      await flush()
+      const message = t.last("mail.change")
+      changes.push(message.change)
+      t.say({ type: "mail.changed", id: message.id, done: ["a"], failed: [] })
+      await flush()
+      if (i === 1) t.desk.undo()
+    }
+    expect(changes).toEqual([{ label: "Label_1", on: true }, "archive", "inbox", { label: "Label_1", on: false }])
+    expect(t.ids()).toEqual(["a"])
+    expect(t.desk.snapshot().list.rows[0].labels).not.toContain("Label_1")
+  })
+
+  it("counts what he has just read, until Gmail's own count says so", async () => {
+    const t = setup(["work"])
+    const labels = (unread: number) => [{ key: "work", labels: [{ id: "INBOX", name: "Inbox", kind: "system" as const, unread }] }]
+    void t.desk.accounts()
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: labels(7) })
+    await t.open([row("a", 1), row("b", 2)])
+    const done = t.desk.change([t.desk.snapshot().list.rows[0]], "read", { undo: false })
+    expect(t.desk.unread("INBOX")).toBe(6)
+    await flush()
+    t.say({ type: "mail.changed", id: t.last("mail.change").id, done: ["a"], failed: [] })
+    await done
+    expect(t.desk.unread("INBOX")).toBe(6)
+    void t.desk.accounts(true)
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: labels(6) })
+    await flush()
+    expect(t.desk.unread("INBOX")).toBe(6)
+  })
+})
+
+describe("conversations", () => {
+  it("answers from memory until the list knows of a message it hasn't got", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    t.desk.prefetch(t.desk.snapshot().list.rows[0])
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    t.desk.go({ account: "work", id: "a" })
+    expect(t.count("mail.thread")).toBe(1)
+    expect(t.desk.threadOf({ account: "work", id: "a" })).toMatchObject({ loading: false, thread: { id: "a" } })
+    t.desk.refresh()
+    t.page(t.last("mail.list").id, "work", [row("a", 0, { messages: ["a-1", "a-2"] })], 0)
+    await flush()
+    t.desk.go({ account: "work", id: "a" })
+    expect(t.count("mail.thread")).toBe(2)
+    expect(t.desk.threadOf({ account: "work", id: "a" })).toMatchObject({ loading: true, thread: { id: "a" } })
+  })
+})
+
+const compose = (change: Partial<MailCompose> = {}): MailCompose => ({ key: "k1", account: "work", to: ["ana@example.com"], subject: "Hi", text: "Words he wrote", ...change })
+
+describe("sending", () => {
+  it("sends one message however often he presses, and shows what the brain says of it", async () => {
+    const t = setup(["work"])
+    void t.desk.sendMail(compose())
+    void t.desk.sendMail(compose())
+    expect(t.count("mail.send")).toBe(1)
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "held" }])
+    const out = (state: MailOut["state"], thread?: string): MailOut => ({ key: "k1", account: "work", state, to: ["ana@example.com"], subject: "Hi", at: NOW, thread })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out("held")] })
+    await flush()
+    t.say({ type: "mail.outbox", items: [out("sent", "new")] })
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "sent" }])
+    void t.desk.sendMail(compose())
+    expect(t.count("mail.send")).toBe(1)
+  })
+
+  it("never sends again by itself: with no answer it asks what the brain has, and keeps his words", async () => {
+    const t = setup(["work"])
+    void t.desk.sendMail(compose())
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(t.count("mail.send")).toBe(1)
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "failed", compose: { text: "Words he wrote" } }])
+    expect(t.count("mail.send")).toBe(1)
+  })
+
+  it("gives his words back on undo, and says when it was too late", async () => {
+    const t = setup(["work"])
+    void t.desk.sendMail(compose())
+    const back = t.desk.unsend("k1")
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await expect(back).resolves.toMatchObject({ text: "Words he wrote" })
+    expect(t.desk.snapshot().outbox).toEqual([])
+    void t.desk.sendMail(compose({ key: "k2" }))
+    const late = t.desk.unsend("k2")
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [{ key: "k2", account: "work", state: "sending", to: [], subject: "Hi", at: NOW }] })
+    await expect(late).resolves.toBeUndefined()
+  })
+
+  it("saves one draft at a time and discards one that lands after he sent", async () => {
+    const t = setup(["work"])
+    t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "" })
+    void t.desk.saveDraft(compose({ text: "One" }))
+    void t.desk.saveDraft(compose({ text: "Two" }))
+    void t.desk.saveDraft(compose({ text: "Three" }))
+    expect(t.count("mail.draft.save")).toBe(1)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.last("mail.draft.save").compose).toMatchObject({ text: "Three", draft: "d1" })
+    void t.desk.sendMail(compose({ text: "Three" }))
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.count("mail.draft.save")).toBe(2)
+    expect(t.last("mail.draft.discard")).toMatchObject({ draft: "d1" })
+  })
+})
+
+it("moves a draft still being saved to the mailbox he picks, and leaves none behind", async () => {
+  const t = setup()
+  t.desk.composer("k1", { key: "k1", kind: "new", account: "work", to: [], cc: [], bcc: [], subject: "", text: "One", touched: true })
+  void t.desk.saveDraft(composeOf(t.desk.snapshot().composers.k1))
+  const first = t.last("mail.draft.save").id
+  t.desk.from("k1", "home")
+  void t.desk.saveDraft(composeOf(t.desk.snapshot().composers.k1))
+  t.say({ type: "mail.draft", id: first, draft: "d1" })
+  await flush()
+  expect(t.last("mail.draft.discard")).toMatchObject({ account: "work", draft: "d1" })
+  expect(t.last("mail.draft.save").compose).toMatchObject({ account: "home" })
+  expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+  t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
+  await flush()
+  expect(t.desk.snapshot().composers.k1).toMatchObject({ account: "home", draft: "d2", saved: "saved" })
+})
+
+describe("writing", () => {
+  const reply = async (keys = ["work"]) => {
+    const t = setup(keys)
+    await t.open([row("a", 1)])
+    t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
+    return { ...t, key, writer: () => t.desk.replyIn({ account: "work", id: "a" }) }
+  }
+  const out = (key: string, state: MailOut["state"], change: Partial<MailOut> = {}): MailOut => ({ key, account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, ...change })
+
+  it("keeps what he typed when Remy's draft arrives, and what he types while it's coming", async () => {
+    const t = await reply()
+    expect(t.writer()).toMatchObject({ to: ["ana@example.com"], subject: "Re: Subject a", text: "" })
+    void t.desk.draftReply(t.key, "  say yes ")
+    void t.desk.draftReply(t.key)
+    expect(t.count("mail.help")).toBe(1)
+    expect(t.last("mail.help")).toMatchObject({ thread: "a", kind: "reply", note: "say yes" })
+    t.desk.composer(t.key, { text: "Mine" })
+    t.say({ type: "mail.help", id: t.last("mail.help").id, kind: "reply", text: "Remy's" })
+    await flush()
+    expect(t.writer()).toMatchObject({ text: "Remy's", before: "Mine", drafting: false })
+    t.desk.fill(t.key, "Remy's second")
+    expect(t.writer()).toMatchObject({ before: "Mine" })
+  })
+
+  it("sends once, and Undo opens it again as a new message", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Yes" })
+    t.desk.submit(t.key)
+    t.desk.submit(t.key)
+    expect(t.count("mail.send")).toBe(1)
+    expect(t.writer()).toBeUndefined()
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
+    await flush()
+    const back = t.desk.takeBack(t.key)
+    t.say({ type: "mail.outbox", id: t.last("mail.unsend").id, items: [] })
+    await back
+    expect(t.writer()).toMatchObject({ text: "Yes", kind: "reply" })
+    expect(t.writer()!.key).not.toBe(t.key)
+    t.desk.submit(t.writer()!.key)
+    expect(t.count("mail.send")).toBe(2)
+  })
+
+  it("opens a message that didn't go as a new one, since the brain never sends one again that he has dealt with", async () => {
+    for (const state of ["failed", "unsure"] as const) {
+      const t = await reply()
+      t.desk.composer(t.key, { text: "Yes" })
+      t.desk.submit(t.key)
+      const words = t.last("mail.send").compose
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { compose: words })] })
+      await flush()
+      t.say({ type: "mail.outbox", items: [out(t.key, state, { compose: words })] })
+      await flush()
+      expect(t.count("mail.send")).toBe(1)
+      t.desk.reopen(t.key)
+      expect(t.desk.snapshot().outbox).toEqual([])
+      expect(t.writer()?.text).toBe("Yes")
+      expect(t.last("mail.outbox.clear").key).toBe(t.key)
+      expect(t.writer()!.key).not.toBe(t.key)
+      t.desk.submit(t.writer()!.key)
+      expect(t.count("mail.send")).toBe(2)
+    }
+  })
+
+  it("closes only once Gmail has the draft, and keeps the words when it hasn't", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Half a thought", touched: true })
+    t.desk.close(t.key)
+    expect(t.writer()).toBeUndefined()
+    t.say({ type: "error", id: t.last("mail.draft.save").id, error: "Gmail didn't answer" })
+    await flush()
+    expect(t.desk.snapshot().composers[t.key]).toMatchObject({ text: "Half a thought", shut: true })
+    t.desk.composer(t.key, { shut: undefined })
+    t.desk.close(t.key)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.desk.snapshot().composers).toEqual({})
+  })
+
+  it("throws an empty reply away without saving it", async () => {
+    const t = await reply()
+    t.desk.close(t.key)
+    expect(t.desk.snapshot().composers).toEqual({})
+    expect(t.count("mail.draft.save")).toBe(0)
+  })
+
+  it("loses the reply with its mailbox, and moves a new message to one that's left", async () => {
+    const t = await reply(["work", "home"])
+    void t.desk.accounts().catch(() => {})
+    t.say({ type: "mail.accounts", id: t.last("mail.accounts").id, accounts: [{ key: "work", address: "k@work.example", labels: [] }, { key: "home", address: "k@home.example", labels: [] }] })
+    await flush()
+    t.desk.composer(t.key, { text: "Yes" })
+    const fresh = t.desk.write({ to: "bo@example.com", account: "work" })!
+    t.sync({ apps: [gmail("home")] })
+    expect(t.writer()).toBeUndefined()
+    expect(t.desk.snapshot().composers[fresh]).toMatchObject({ account: "home", to: ["bo@example.com"] })
+  })
+})
+
+describe("files", () => {
+  class Reader {
+    result = ""
+    error = null
+    onload?: () => void
+    readAsDataURL(file: File) { this.result = "data:" + file.type + ";base64,AAAA" + file.name; queueMicrotask(() => this.onload?.()) }
+  }
+  beforeEach(() => { vi.stubGlobal("FileReader", Reader) })
+  const file = (name: string, size = 10, type = "application/pdf") => ({ name, size, type }) as File
+  const reply = async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    t.desk.go({ account: "work", id: "a" })
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    const key = t.desk.answer(t.desk.threadOf({ account: "work", id: "a" }).thread!, "reply")!
+    const attaches = () => t.sent.filter((message) => (message.type as string) === "mail.attach")
+    return { ...t, key, attaches, writer: () => t.desk.snapshot().composers[key], names: () => t.desk.snapshot().composers[key]?.files?.map((one) => one.name) }
+  }
+
+  it("sends only once every file is there, and with what the Mac was given for each", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Deck.pdf"), file("notes", 5, "text/plain; charset=utf-8")])
+    await flush()
+    expect(t.attaches()).toMatchObject([{ account: "work", name: "Deck.pdf", mime: "application/pdf", data: "AAAADeck.pdf" }, { mime: "text/plain" }])
+    const [first, second] = t.attaches()
+    t.say({ type: "mail.attach.sent", id: first.id, sent: 4 })
+    expect(t.writer().files![0].sent).toBe(4)
+    t.say({ type: "mail.attached", id: first.id, key: "k1" })
+    await flush()
+    expect(ready(t.writer())).toBe(false)
+    t.say({ type: "error", id: second.id, error: "The file didn't go through" })
+    await flush()
+    expect(ready(t.writer())).toBe(false)
+    expect(t.writer().files![1]).toMatchObject({ error: "The file didn't go through" })
+    void t.desk.upload(t.writer().files![1].id)
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[2].id, key: "k2" })
+    await flush()
+    expect(ready(t.writer())).toBe(true)
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose.files).toEqual([{ key: "k1", name: "Deck.pdf", mime: "application/pdf", size: 10 }, { key: "k2", name: "notes", mime: "text/plain", size: 5 }])
+  })
+
+  it("takes 20 MB in all, and stops one he removes", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("big", 15 * 1024 * 1024), file("also big", 6 * 1024 * 1024), file("small", 1024)])
+    await flush()
+    expect(t.names()).toEqual(["big", "small"])
+    expect(t.writer().trouble).toBe("Gmail takes up to 20 MB of files")
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    await flush()
+    expect(t.names()).toEqual(["small"])
+    expect(t.sent.at(-1)).toMatchObject({ type: "mail.attach.stop", id: t.attaches()[0].id })
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "late" })
+    expect(t.names()).toEqual(["small"])
+  })
+
+  it("gives up on a file nobody takes, and leaves one on its way to the Mac", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("waiting"), file("slow")])
+    await flush()
+    t.say({ type: "mail.attach.sent", id: t.attaches()[1].id, sent: 0 })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(t.writer().files!.map((one) => one.error)).toEqual(["Gmail didn't answer", undefined])
+    expect(t.sent.at(-1)).toMatchObject({ type: "mail.attach.stop", id: t.attaches()[0].id })
+    t.say({ type: "mail.attached", id: t.attaches()[1].id, key: "k" })
+    await flush()
+    expect(t.writer().files![1].key).toBe("k")
+  })
+
+  it("saves a reply closed while its file is still going only once the file is in it", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Deck.pdf")])
+    await flush()
+    t.desk.close(t.key)
+    expect(t.count("mail.draft.save")).toBe(0)
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    expect(t.last("mail.draft.save").compose.files).toMatchObject([{ key: "k1" }])
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.writer()).toBeUndefined()
+  })
+
+  it("leaves no file behind in Gmail's draft once he has removed them all", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Wrong.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    void t.desk.saveDraft(composeOf(t.writer()))
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    t.desk.composer(t.key, { text: "Without it" })
+    void t.desk.saveDraft(composeOf(t.writer()))
+    expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
+    await flush()
+    expect(t.last("mail.draft.discard").draft).toBe("d1")
+    expect(t.writer().draft).toBe("d2")
+  })
+
+  it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
+    const t = await reply()
+    t.desk.close(t.key)
+    const draft = { ...thread("a").messages[0], id: "a-2", draft: "d9", to: [{ name: "", email: "ana@example.com" }], text: "See attached", files: [{ id: "f", name: "Lease.pdf", mime: "application/pdf" }] }
+    const whole = { ...thread("a"), messages: [...thread("a").messages, draft] }
+    const writer = () => t.desk.replyIn({ account: "work", id: "a" })!
+    t.desk.resume(whole, draft)
+    t.desk.attach(writer().key, [file("more")])
+    expect(writer()).toMatchObject({ kept: [{ name: "Lease.pdf" }] })
+    expect(writer().files).toBeUndefined()
+    t.desk.discard(writer().key)
+    const { onClick } = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    await vi.advanceTimersByTimeAsync(3_000)
+    onClick()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(t.count("mail.draft.discard")).toBe(0)
+    t.desk.submit(writer().key)
+    expect(t.last("mail.send").compose).toMatchObject({ draft: "d9", draft_files: true })
+    expect(t.last("mail.send").compose.files).toBeUndefined()
+  })
+})
+
+it("reads his words again when the brain left them out, before opening a message that didn't go", async () => {
+  const t = setup(["work"])
+  void t.desk.loadOutbox()
+  const failed: MailOut = { key: "old-message", account: "work", state: "failed", to: ["ana@example.com"], subject: "Plans", at: NOW, more: true }
+  t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [failed] })
+  await flush()
+  t.desk.reopen("old-message")
+  expect(t.desk.snapshot().composers).toEqual({})
+  t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...failed, more: undefined, compose: { key: "old-message", account: "work", to: ["ana@example.com"], subject: "Plans", text: "All of it" } } })
+  await flush()
+  expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ text: "All of it" }])
+})
+
+describe("sending again", () => {
+  const stuck = async (state: MailOut["state"], change: Partial<MailOut> = {}) => {
+    const t = setup(["work"])
+    void t.desk.loadOutbox()
+    const item: MailOut = { key: "k1", account: "work", state, to: ["ana@example.com"], subject: "Plans", at: NOW, compose: compose({ draft: "d1" }), ...change }
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [item] })
+    await flush()
+    return { ...t, item }
+  }
+
+  it("sends the same message with its own key, once however often he presses", async () => {
+    for (const [state, hold] of [["failed", 8_000], ["unsure", 0]] as const) {
+      const t = await stuck(state)
+      t.desk.sendAgain("k1")
+      t.desk.sendAgain("k1")
+      expect(t.count("mail.send")).toBe(1)
+      expect(t.last("mail.send")).toMatchObject({ compose: t.item.compose, hold })
+      expect(t.count("mail.outbox.clear")).toBe(0)
+      expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "held" }])
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [{ ...t.item, state: "sent", compose: undefined }] })
+      await flush()
+      t.desk.sendAgain("k1")
+      expect(t.count("mail.send")).toBe(1)
+    }
+  })
+
+  it("reads all of his words first when the brain left them out", async () => {
+    const t = await stuck("failed", { compose: undefined, more: true })
+    t.desk.sendAgain("k1")
+    expect(t.count("mail.send")).toBe(0)
+    t.say({ type: "mail.outbox.item", id: t.last("mail.outbox.item").id, item: { ...t.item, more: undefined, compose: compose({ text: "All of it" }) } })
+    await flush()
+    expect(t.last("mail.send").compose).toMatchObject({ key: "k1", text: "All of it" })
+  })
+
+  it("goes on saying it may have gone when trying again gets nowhere, and never says it's sending when the brain didn't take it", async () => {
+    const t = await stuck("unsure")
+    t.desk.sendAgain("k1")
+    t.say({ type: "error", id: t.last("mail.send").id, error: "Gmail didn't answer" })
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "unsure" }])
+    const other = await stuck("failed")
+    other.desk.sendAgain("k1")
+    other.say({ type: "mail.outbox", id: other.last("mail.send").id, items: [] })
+    await flush()
+    expect(other.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "failed" }])
+  })
+})
+
+it("reads everyone on a long message before replying to all of them", async () => {
+  const t = setup(["work"])
+  const message = { ...thread("a").messages[0], more: true as const, hidden: 40, cc: [] }
+  t.desk.answer({ ...thread("a"), messages: [message] }, "all")
+  expect(t.desk.snapshot().composers).toEqual({})
+  t.say({ type: "mail.body", id: t.last("mail.body").id, message: { ...message, more: undefined, hidden: undefined, cc: [{ name: "Bo", email: "bo@example.com" }] } })
+  await flush()
+  expect(Object.values(t.desk.snapshot().composers)).toMatchObject([{ kind: "all", to: ["ana@example.com"], cc: ["bo@example.com"] }])
+})
+
+describe("leaving", () => {
+  it("drops a removed mailbox at once, with its open conversation, and ignores what it says later", async () => {
+    const t = setup()
+    t.desk.open({ label: "INBOX" })
+    const first = t.last("mail.list")
+    t.page(first.id, "work", [row("w", 1)], 1, "more")
+    t.page(first.id, "home", [row("h", 2)], 0)
+    await flush()
+    t.desk.go({ account: "work", id: "w" })
+    const asked = t.last("mail.thread")
+    t.sync({ apps: [gmail("home")] })
+    expect(t.ids()).toEqual(["h"])
+    expect(t.desk.snapshot().open).toBeUndefined()
+    t.say({ type: "mail.thread", id: asked.id, thread: thread("w") })
+    await flush()
+    expect(t.desk.threadOf({ account: "work", id: "w" })).toEqual({ loading: false })
+    t.desk.refresh()
+    t.page(t.last("mail.list").id, "work", [row("w", 1)], 0)
+    expect(t.ids()).toEqual(["h"])
+  })
+
+  it("can't bring a discarded message back once he has signed out", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    const key = "k1"
+    t.desk.composer(key, { key, kind: "new", account: "work", to: ["ana@example.com"], cc: [], bcc: [], subject: "", text: "Private", card: true })
+    t.desk.discard(key)
+    const { onClick } = vi.mocked(toast).mock.lastCall![1]!.action as unknown as { onClick: () => void }
+    t.desk.clear()
+    expect(toast.dismiss).toHaveBeenCalledWith("mail-draft-" + key)
+    onClick()
+    expect(t.desk.snapshot().composers).toEqual({})
+  })
+
+  it("forgets everything at sign-out and ignores answers that were still coming", async () => {
+    const t = setup(["work"])
+    await t.open([row("a", 1)])
+    t.desk.go({ account: "work", id: "a" })
+    const asked = t.last("mail.thread")
+    t.desk.refresh()
+    const list = t.last("mail.list")
+    t.desk.clear()
+    expect(t.desk.snapshot()).toMatchObject({ on: false, accounts: null, outbox: [], list: { rows: [] } })
+    expect(t.desk.snapshot().open).toBeUndefined()
+    expect(t.say({ type: "mail.thread", id: asked.id, thread: thread("a") })).toBe(true)
+    t.page(list.id, "work", [row("a", 1)], 0)
+    t.say({ type: "mail.outbox", items: [{ key: "x", account: "work", state: "sent", to: [], subject: "Old", at: NOW }] })
+    await flush()
+    expect(t.ids()).toEqual([])
+    expect(t.desk.snapshot().outbox).toEqual([])
+    expect(t.desk.row(mailKey({ account: "work", id: "a" }))).toBeUndefined()
+    const before = t.sent.length
+    t.sync()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.sent.length).toBe(before)
+  })
+
+  it("lets a dropped connection fail reads at once and reads again when it's back", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work")
+    t.sync({ connection: "offline" })
+    await flush()
+    expect(t.desk.snapshot().list).toMatchObject({ loading: false, error: "Offline" })
+    const before = t.count("mail.list")
+    await vi.advanceTimersByTimeAsync(3_000)
+    t.sync({ connection: "online" })
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.count("mail.list")).toBeGreaterThan(before)
+  })
+})
+
+it("the Mac relays every message Mail sends, and stays quiet about the ones Home makes on its own", () => {
+  const union = contract.slice(contract.indexOf("export type MailRequest"), contract.indexOf("export type MailAnswer"))
+  const sent = [...union.matchAll(/type: "(mail\.[a-z.]+)"/g)].map((match) => match[1])
+  const set = (name: string) => {
+    const from = homeLink.indexOf(name + ": Set<String> = [")
+    return new Set([...homeLink.slice(from, homeLink.indexOf("]", from)).matchAll(/"([a-z.]+)"/g)].map((match) => match[1]))
+  }
+  expect(sent).toHaveLength(15)
+  expect(sent.filter((type) => !set("toBrain").has(type))).toEqual([])
+  expect([...set("loads")].filter((type) => type.startsWith("mail.")).sort()).toEqual(["mail.accounts", "mail.body", "mail.file", "mail.list", "mail.outbox", "mail.thread"])
+})

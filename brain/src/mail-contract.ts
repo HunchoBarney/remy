@@ -27,8 +27,9 @@ export interface MailAccount {
 /** What Remy's mail sorting says of a conversation. It only ever adds to a row; it never hides one. */
 export interface MailSort {
   kind: MailKind;
-  /** Whether it deserves an answer from him; absent until Remy has judged it. */
+  /** Whether it deserves an answer from him; absent for a person's mail he hasn't answered until Remy has judged it. */
   reply?: "yes" | "no" | "maybe";
+  /** Absent while it isn't known whether he has answered it. */
   matters?: boolean;
   why?: string;
   due?: number;

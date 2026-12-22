@@ -21,7 +21,7 @@ const offers: Record<About["kind"], string[]> = {
 }
 
 /** What is on screen, so "this" has a meaning. Mail hands its own in. */
-export function onScreen(place: Place, work: Work, mail?: { id: string; label: string }): About | undefined {
+export function onScreen(place: Place, work: Work, mail?: Omit<About, "kind">): About | undefined {
   if (place.area === "mail" && mail) return { kind: "mail", ...mail }
   if (place.page === "chat" && place.id) { const t = work.threads.find((x) => x.id === place.id); return t && { kind: "thread", id: t.id, label: t.title } }
   if ((place.page === "issues" || place.page === "todos") && place.id) { const i = work.issues.find((x) => x.id === place.id); return i && { kind: "issue", id: i.id, label: i.title } }

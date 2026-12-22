@@ -36,6 +36,8 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_old_bots (bot TEXT PRIMARY KEY, agent TEXT NOT NULL, name TEXT NOT NULL, visit TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID",
 ], [
   "CREATE TABLE core_folders (runner TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (runner, folder)) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_imported (log TEXT NOT NULL, message TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (log, message)) WITHOUT ROWID",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -119,10 +121,26 @@ export class CoreStore {
     return found;
   }
 
-  /** The issue imported from `app`'s `source`, unless it was deleted here. */
-  importedFrom(app: string, source: string): CoreObjects["issue"] | undefined {
-    const [row] = this.sql.exec("SELECT data FROM core_objects WHERE json_extract(data, '$.source.id') = ? AND json_extract(data, '$.source.app') = ? AND kind = 'issue'", source, app).toArray();
+  /** The issue or thread imported from `app`'s `source`, unless it was deleted here. */
+  importedFrom<K extends "issue" | "thread">(kind: K, app: string, source: string): CoreObjects[K] | undefined {
+    const [row] = this.sql.exec("SELECT data FROM core_objects WHERE json_extract(data, '$.source.id') = ? AND json_extract(data, '$.source.app') = ? AND kind = ?", source, app, kind).toArray();
     return row && JSON.parse(String(row.data));
+  }
+
+  /** Whether `log` has the other app's `message`. */
+  hasImported(log: string, message: string): boolean {
+    return this.sql.exec("SELECT 1 FROM core_imported WHERE log = ? AND message = ?", log, message).toArray().length > 0;
+  }
+
+  /** Notes that `log` now ends with the other app's `message`. */
+  setImported(log: string, message: string): void {
+    void this.open;
+    this.sql.exec("INSERT INTO core_imported (log, message, seq) VALUES (?, ?, ?)", log, message, this.head(log));
+  }
+
+  /** Whether anything came into `log` after what was imported. */
+  wentOn(log: string): boolean {
+    return this.head(log) > Number(this.sql.exec("SELECT max(seq) AS top FROM core_imported WHERE log = ?", log).toArray()[0]?.top ?? 0);
   }
 
   /** Gives an imported object the times it has where it came from. */
@@ -237,6 +255,7 @@ export class CoreStore {
   dropLog(log: string): void {
     void this.open;
     this.sql.exec("DELETE FROM core_events WHERE log = ?", log);
+    this.sql.exec("DELETE FROM core_imported WHERE log = ?", log);
   }
 
   body(id: string): string {
