@@ -151,7 +151,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       execute: async () => {
         const { stopped, never, going } = await calls.stopAsked!();
         const list = (unsure: boolean) => stopped.filter((one) => (one.unsure === true) === unsure).map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who === "you" ? "him" : who}`)).join(", ");
-        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") 
+        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ")
           || [never && "Remy won't make that call.", going && `The call to ${going} is still on. Ask if that's the one he means: he can press Cancel or Hang up on it.`].filter(Boolean).join(" ") || "There was no call to stop.";
       },
     })] : []),
