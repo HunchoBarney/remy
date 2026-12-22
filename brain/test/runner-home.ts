@@ -18,6 +18,7 @@ export function runnerHome(Home: any, env: object = {}, name = HOME) {
   };
   const cleared: string[] = [];
   const ctx = {
+    id: { equals: (other: unknown) => other === name },
     getWebSockets: () => [ws], waitUntil: (p: Promise<unknown>) => work.push(p.catch(() => {})),
     storage: {
       sql, setAlarm: async () => {}, delete: async () => true, get: async (key: string) => kept.get(key), put: async (key: string, value: unknown) => void kept.set(key, value),

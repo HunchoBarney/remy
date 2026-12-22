@@ -8,6 +8,9 @@ import { RemyClient } from "@/bridge/client"
 import type { Bridge } from "@/bridge/types"
 import { setHour } from "@/lib/clock"
 import { useClientFor } from "@/lib/use-client-for"
+import { codeClient } from "@/bridge/code"
+import { CodeHere } from "@/next/code/here"
+import { codeHere } from "./code-here"
 import { Route, type Place } from "@/next/route"
 import { NextShell, type MailSlot } from "@/next/shell"
 import { RemyProvider } from "@/state"
@@ -44,6 +47,7 @@ export default function NextPreview() {
   const [source] = useState(() => {
     startMail(state === "empty")
     const work = new MockWork(state === "empty" ? "empty" : state === "offline" ? "offline" : "live", (about, text) => about.kind === "mail" ? actOnMail(about.id, text) : undefined)
+    if (params.has("joins")) work.joins = Number(params.get("joins"))
     // One draft, wherever he sends it from.
     work.answered = (request) => { if (request.kind === "send" && mailOf("kitchen")?.draft) reply("kitchen", request.detail ?? "") }
     onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", yes: true }) })
@@ -61,14 +65,15 @@ export default function NextPreview() {
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
     return new RemyClient(withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty")))
   }, [])
+  const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (
     <MotionConfig reducedMotion="user">
       <RemyProvider client={client}>
-        <WorkProvider store={store}>
+        <WorkProvider store={store}><CodeHere value={code}>
           <div className="grid h-dvh place-items-center bg-[var(--desk)] p-0 min-[1100px]:p-5">
             <div className="h-full max-h-[1040px] w-full max-w-[1680px] overflow-hidden min-[1100px]:rounded-[12px] min-[1100px]:shadow-[var(--window-shadow)]"><NextShell native={false} mail={mail} route={route} /></div>
           </div>
-        </WorkProvider>
+        </CodeHere></WorkProvider>
       </RemyProvider>
     </MotionConfig>
   )

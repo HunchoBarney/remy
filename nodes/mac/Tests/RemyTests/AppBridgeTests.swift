@@ -144,6 +144,14 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(sent, ["no", "stop", "edit"])
     }
 
+    func testAddingAndRemovingAComputerReachesTheBrain() {
+        var relayed: [String] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message["id"] as? String ?? "") })
+        home.window.onMessage?(["type": "runners.invite", "id": "code"])
+        home.window.onMessage?(["type": "runners.remove", "id": "gone", "runner": "rnr_1"])
+        XCTAssertEqual(relayed, ["code", "gone"])
+    }
+
     func testStoppingFromTheMenuReachesSharedWorkWhenTheBrainHasIt() {
         var relayed: [[String: Any]] = []
         let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message) })

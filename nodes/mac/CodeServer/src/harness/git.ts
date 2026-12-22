@@ -243,6 +243,9 @@ const entryOf = ({ path, commonDir }: { path: string; commonDir: string }): stri
 
 export const isLinked = (place: { path: string; commonDir: string }): boolean => entryOf(place) !== undefined;
 
+/** Whether the person told Git to keep this worktree. */
+export const isLocked = (place: { path: string; commonDir: string }): boolean => existsSync(join(entryOf(place) ?? "", "locked"));
+
 /** The task a worktree was made for, from Git's notes about it. */
 export const claimOf = (entry: string): string | undefined => {
   try {
