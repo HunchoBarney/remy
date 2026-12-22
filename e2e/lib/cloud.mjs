@@ -78,15 +78,27 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       },
     ],
   }
-  const mf = new Miniflare(convertV4MiniflareOptions(options))
-  const url = await mf.ready
-  const [keysWorker, adminWorker] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
-  const via = (target) => async (path, { method = "GET", headers = {}, body } = {}) => {
-    const reply = await target.fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+  let mf, workers
+  const boot = async (port) => {
+    mf = new Miniflare(convertV4MiniflareOptions({ ...options, port }))
+    const url = await mf.ready
+    const [keys, admin] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
+    workers = { keys, admin }
+    return url
+  }
+  const url = await boot(port)
+  /** Kills the Brain and jarvis-keys where they stand, with nothing closed or finished, and starts them again on what they had stored. */
+  const crash = async () => {
+    for (const pid of spawnSync("pgrep", ["-P", String(process.pid), "workerd"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)) process.kill(Number(pid), "SIGKILL")
+    await mf.dispose().catch(() => {})
+    await boot(Number(new URL(url).port))
+  }
+  const via = (name) => async (path, { method = "GET", headers = {}, body } = {}) => {
+    const reply = await workers[name].fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const text = await reply.text()
     let json
     try { json = JSON.parse(text) } catch {}
     return { status: reply.status, json, text }
   }
-  return { url: String(url).replace(/\/$/, ""), keys: via(keysWorker), admin: via(adminWorker), stop: () => mf.dispose(), require }
+  return { url: String(url).replace(/\/$/, ""), keys: via("keys"), admin: via("admin"), crash, stop: () => mf.dispose(), require }
 }
