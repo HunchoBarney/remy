@@ -439,7 +439,7 @@ test("he can say what needs him from any row: it moves at once, holds through th
   assert.ok(!needs().includes("Issue #1: top stories"), "done stays done");
   await say({ type: "feed.mutes", id: "mutes" });
   const list = sent.findLast(({ type }) => type === "feed.mutes");
-  assert.deepEqual(list.taught.map(({ name }: any) => name), ["Morning Brew"]);
+  assert.deepEqual(list.taught.map(({ name, connection_key }: any) => [name, connection_key]), [["Morning Brew", rows()[0].connection_key]]);
   await say({ type: "feed.unmute", id: "forget", app: "gmail", sender: list.taught[0].id, taught: list.taught[0].box });
   await settle();
   assert.deepEqual(needs(), ["Contract question"]);
@@ -462,6 +462,14 @@ test("he can bring up mail older than two weeks, a snooze survives Undo, and a q
   await act("Mural 1", { action: "teach", needs: false });
   await act("Mural 2", { action: "teach", needs: false });
   assert.deepEqual(rows().filter((row) => row.title.startsWith("Mural")).map((row) => [row.title, row.matters]), [["Mural 1", false], ["Mural 2", false], ["Mural 3", true]]);
+});
+
+test("a person's long email still shows when Remy read only its start, whoever he said doesn't need him", async (t) => {
+  const kim = (n: number, text: string): FakeMail => ({ id: "kim" + n, thread: "kim" + n, from: "Kim Oduya <kim@studio.test>", subject: "Mural " + n, text, at: Date.now() - n * HOUR, labels: ["INBOX", "UNREAD", "CATEGORY_PERSONAL"] });
+  const long = "The paint came in today. ".repeat(9) + "Could you confirm the final price?";
+  const { say, settle, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", whole: false, mail: [kim(1, "The wall is primed."), kim(2, "The sketch is done."), kim(3, long), kim(4, long), kim(5, "The scaffold is up.")] }]);
+  for (const n of [1, 2, 4]) { await say({ type: "feed.act", id: "act", item: rows().find((row) => row.title === "Mural " + n).id, action: "teach", needs: false }); await settle(); }
+  assert.deepEqual(rows().map((row) => row.matters), [false, false, true, false, false]);
 });
 
 const looks = (calls: { tool: string; arguments: any }[]) => calls.filter(({ arguments: args }) => args.ids_only === true).length;

@@ -12,7 +12,7 @@ import { AppLogo } from "@/components/app-logo"
 import { RemyMark } from "@/components/remy-mark"
 import { Switch } from "@/components/ui/switch"
 import { AppBrowser, type PersonalApp } from "@/components/app-browser"
-import { AppConnections } from "@/components/connection-notice"
+import { AppConnections, taughtIn } from "@/components/connection-notice"
 import { PlacePicker } from "@/components/place-picker"
 import { FeedbackDialog } from "@/components/feedback"
 import type { SettingKey, Settings, SuggestionKind } from "@/bridge/types"
@@ -272,6 +272,7 @@ function Permissions() {
 function Apps({ personal }: { personal?: PersonalApp }) {
   const client = useClient()
   const { apps, mutes, taught, connection } = useRemyState()
+  const lessons = taughtIn(taught, apps)
   const [adding, setAdding] = useState(false)
   return (
     <>
@@ -293,12 +294,12 @@ function Apps({ personal }: { personal?: PersonalApp }) {
           ))}
         </Group>
       )}
-      {taught.length > 0 && (
+      {lessons.length > 0 && (
         <Group title="What you taught Remy about mail">
-          {taught.map((t) => (
-            <Row key={t.box + t.id} label={t.name} hint={t.needs ? "New mail goes to Needs you" : "Stays out of Needs you unless it seems to ask you something"}>
+          {lessons.map(({ mailbox, ...t }) => (
+            <Row key={t.box + t.id} label={mailbox ? `${t.name} in ${mailbox}` : t.name} hint={t.needs ? "New mail goes to Needs you" : "Stays out of Needs you unless it seems to ask you something"}>
               <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === t.app)?.logo ?? "https://logos.composio.dev/api/" + t.app} name={t.app} className="size-6" /></span>
-              <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: t.app, sender: t.id, taught: t.box }, "settings")}>Forget</Button>
+              <Button size="xs" variant="ghost" aria-label={`Forget ${t.name}${mailbox ? ` in ${mailbox}` : ""}`} className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: t.app, sender: t.id, taught: t.box }, "settings")}>Forget</Button>
             </Row>
           ))}
         </Group>

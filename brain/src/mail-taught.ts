@@ -6,17 +6,17 @@ import type { RecentMail } from "./recent-mail.ts";
 const KEEP = 2_000;
 
 /** A sender his answers settled, in the mailbox (`app:key`) he gave them in. */
-export interface TaughtSender { box: string; app: string; id: string; name: string; needs: boolean }
+export interface TaughtSender { box: string; connection_key?: string; app: string; id: string; name: string; needs: boolean }
 
 const boxOf = (id: string) => id.split(":", 2).join(":");
 
 /**
  * What he said about his mail: this email needs him, or it doesn't. That settles the email. When his last two answers about
- * a sender agree, they settle that sender's other mail in the same mailbox too, until he says otherwise; an email that asks him something still shows.
+ * a sender agree, they settle that sender's other mail in the same mailbox too, until he says otherwise; an email that asks him something, or a person's email Remy read only the start of, still shows.
  */
 export class MailTaught {
   constructor(private readonly sql: Sql) {
-    sql.exec("CREATE TABLE IF NOT EXISTS mail_taught (n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, box TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, needs INTEGER NOT NULL, was TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS mail_taught (n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, box TEXT NOT NULL, connection TEXT, sender TEXT NOT NULL, name TEXT NOT NULL, needs INTEGER NOT NULL, was TEXT NOT NULL)");
   }
 
   private last(id: string): { n: number; needs: boolean; was: string } | undefined {
@@ -25,13 +25,13 @@ export class MailTaught {
   }
 
   /** Keeps his answer about an email. Returns the sender when this answer is the one that settled them. `hidden`: until when he had put the email away. */
-  teach(item: Pick<Kept, "id" | "from">, needs: boolean, hidden?: number): TaughtSender | undefined {
+  teach(item: Pick<Kept, "id" | "from" | "connection_key">, needs: boolean, hidden?: number): TaughtSender | undefined {
     const box = boxOf(item.id), sender = item.from?.id;
     const before = sender ? this.sender(box, sender)?.needs : undefined;
     const earlier = this.last(item.id);
     const was = JSON.stringify({ ...(earlier ? { n: earlier.n, needs: earlier.needs } : {}), ...(hidden === undefined ? {} : { hidden }) });
     this.sql.exec("DELETE FROM mail_taught WHERE id = ?", item.id);
-    this.sql.exec("INSERT INTO mail_taught (n, id, box, sender, name, needs, was) VALUES ((SELECT COALESCE(MAX(n), 0) + 1 FROM mail_taught), ?, ?, ?, ?, ?, ?)", item.id, box, sender ?? "", item.from?.name ?? "", needs ? 1 : 0, was);
+    this.sql.exec("INSERT INTO mail_taught (n, id, box, connection, sender, name, needs, was) VALUES ((SELECT COALESCE(MAX(n), 0) + 1 FROM mail_taught), ?, ?, ?, ?, ?, ?, ?)", item.id, box, item.connection_key ?? null, sender ?? "", item.from?.name ?? "", needs ? 1 : 0, was);
     this.sql.exec("DELETE FROM mail_taught WHERE n NOT IN (SELECT n FROM mail_taught ORDER BY n DESC LIMIT ?)", KEEP);
     const after = sender ? this.sender(box, sender) : undefined;
     return after && after.needs !== before ? after : undefined;
@@ -53,8 +53,8 @@ export class MailTaught {
   }
 
   private sender(box: string, sender: string): TaughtSender | undefined {
-    const [last, earlier] = this.sql.exec("SELECT name, needs FROM mail_taught WHERE box = ? AND sender = ? ORDER BY n DESC LIMIT 2", box, sender).toArray();
-    return earlier && last.needs === earlier.needs ? { box, app: box.split(":")[0], id: sender, name: String(last.name), needs: Number(last.needs) === 1 } : undefined;
+    const [last, earlier] = this.sql.exec("SELECT name, needs, connection FROM mail_taught WHERE box = ? AND sender = ? ORDER BY n DESC LIMIT 2", box, sender).toArray();
+    return earlier && last.needs === earlier.needs ? { box, ...(last.connection ? { connection_key: String(last.connection) } : {}), app: box.split(":")[0], id: sender, name: String(last.name), needs: Number(last.needs) === 1 } : undefined;
   }
 
   senders(): TaughtSender[] {
@@ -82,7 +82,7 @@ export class MailTaught {
         if (!row.answered) row.needed = said ? "said" : "sender";
         row.reply_expected ||= null;
         row.why = said ? "You said this needs you" : "You said mail from " + (row.from?.name ?? "them") + " needs you";
-      } else if (said === false || (usual === false && row.reply_expected !== true && !row.asks && !ASK.test(row.title + "\n" + (row.snippet ?? "")))) {
+      } else if (said === false || (usual === false && row.reply_expected !== true && !row.asks && !(row.clipped && row.reply_expected === null) && !ASK.test(row.title + "\n" + (row.snippet ?? "")))) {
         row.matters = false;
         row.reply_expected = false;
       }

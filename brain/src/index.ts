@@ -5749,7 +5749,7 @@ export class Home extends DurableObject<Env> {
   private withJudgment(items: FeedItem[], rows: RecentMail[]): FeedItem[] {
     const judged = new Map(rows.map((row) => [row.id, row]));
     const soon = Date.now() + 2 * 86_400_000;
-    const asks = ({ mail_kind: _kind, matters: _matters, act: _act, unread: _unread, answered: _answered, needed: _needed, asks: _asks, ...row }: RecentMail): FeedItem => ({ ...row, draft: this.feed.draft(row), rank: row.due_at !== undefined && row.due_at <= soon ? -2 : -1 });
+    const asks = ({ mail_kind: _kind, matters: _matters, act: _act, unread: _unread, answered: _answered, needed: _needed, asks: _asks, clipped: _clipped, ...row }: RecentMail): FeedItem => ({ ...row, draft: this.feed.draft(row), rank: row.due_at !== undefined && row.due_at <= soon ? -2 : -1 });
     const have = new Set(items.map(({ id }) => id));
     return [...items.map((item) => {
       const row = item.kind === "reply" ? judged.get(item.id) : undefined;
