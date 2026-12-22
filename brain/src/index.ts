@@ -298,6 +298,7 @@ type Inbound =
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; /** For teach: whether this email needs him; null takes his answer back. */ needs?: boolean | null; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.find"; id: string; query: string }
   | MailRequest
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
@@ -655,7 +656,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
  * and anything added later) needs a socket that proved its device key once DEVICE_KEYS asks for it.
  */
 const OPEN_WINDOW = new Set<string>([
-  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
+  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.find", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "scan.status", "scan.retry", "catchup.get", "devices.list",
   "task.errand", "task.help",
@@ -730,7 +731,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
+const FEATURES = ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
@@ -1895,6 +1896,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         },
         wake: () => { this.ctx.waitUntil(this.schedule()); },
         timeZone: () => this.ctx.storage.get<string>("timeZone"),
+        judged: async (account) => {
+          const mailbox = `gmail:${await sha256(account)}:`;
+          return (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(mailbox + id) : undefined;
+        },
       }) };
     }
     return this.mailDesk.desk;
@@ -4162,6 +4167,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "feed.act":
       case "feed.draft":
       case "feed.detail":
+      case "feed.find":
       case "feed.send":
       case "feed.mutes":
       case "feed.unmute":
@@ -4914,6 +4920,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         fed(Date.now());
         const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts, digest);
         send({ type: "feed", id: message.id, ...feed });
+        if (message.retry === true && feed.partial?.some((app) => app === "gmail" || app === "outlook")) this.mailChecked(home);
         draftWaiting(feed);
         judgeOpen();
         if (feed.reading && whole) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => { if (late) { draftWaiting(late); judgeOpen(); } }));
@@ -4993,6 +5000,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items, RANK.first, message.explicit === true);
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
+      }
+      case "feed.find": {
+        const query = String(message.query ?? "").trim().slice(0, 200);
+        const { gmail } = await this.cloudReads(home, false);
+        const { rows, failed } = query ? await this.recentMail.find(gmail, query) : { rows: [], failed: false };
+        return send({ type: "feed.found", id: message.id, items: rows, ...(failed ? { failed: true } : {}) });
       }
       case "feed.detail": {
         const current = this.feed.current();
@@ -6536,6 +6549,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (mailed) this.mailChanged(home);
   }
 
+  /** He asked for another try at mail that couldn't be checked: every open window hears if it works now. */
+  private mailChecked(home: string | undefined): void {
+    this.ctx.waitUntil(this.lookForMail(home).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+  }
+
   /** Remy changed his Gmail: every open window gets its list again. */
   private mailChanged(home: string | undefined): void {
     this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
@@ -6782,6 +6800,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       for (const app of new Set(mail.reading)) if (!reading.includes(app)) reading.push(app);
       for (const app of [...mail.reading, ...mail.failed]) if (!partial.includes(app)) partial.push(app);
+      for (const source of mailboxes) {
+        const missed = this.mailNews.trouble(source);
+        if (!missed && !this.recentMail.failed(source)) continue;
+        const app = source.app ?? "gmail";
+        const key = await connectionKey(app, source.account);
+        const check = checks.find((one) => one.slug === app && one.key === key);
+        const good = Math.max(missed?.good ?? 0, this.recentMail.good(source) ?? 0, check?.last_success ?? 0);
+        if (missed && !this.recentMail.failed(source) && good > missed.at) continue;
+        if (!partial.includes(app)) partial.push(app);
+        const failing: ReadCheck = { slug: app, key, status: "failed", checked_at: missed?.at ?? Date.now(), ...(good ? { last_success: good } : {}) };
+        if (check) Object.assign(check, failing);
+        else checks.push(failing);
+      }
       const shown = new Set(items.map(({ id }) => id));
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
       for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;

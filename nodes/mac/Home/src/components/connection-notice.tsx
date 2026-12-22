@@ -128,7 +128,7 @@ function ConnectionRow({ row, notice = false }: { row: Connection; notice?: bool
   const signingIn = phase === "opening" || phase === "browser"
   const target = `connect-${app.slug}`
   const description = row.removal ? "Removal not confirmed · Remy isn't reading it" : status === "connected" ? "Connected" : status === "error" ? "Connection failed" : "Signed out"
-  const check = checks?.find(c => c.slug === app.slug && c.key === key && c.channel === (app.slug === "googlecalendar" ? "calendar" : "feed"))
+  const check = checks?.find(c => c.slug === app.slug && (!c.key || c.key === key) && c.channel === (app.slug === "googlecalendar" ? "calendar" : "feed"))
   const last = check?.last_success
   const read = status === "connected" && !row.removal && check && [check.status === "failed" ? "Check failed" : check.status === "partial" ? "Check incomplete" : null,
     last && `Last checked ${new Date(last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`].filter(Boolean).join(" · ")

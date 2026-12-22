@@ -23,7 +23,7 @@ const reply = (thread, text, hold) => {
   const compose = { key: randomUUID(), account, to: ["dana@acme.co"], subject: "Re: Contract redlines, need your OK", text, thread }
   return rig.mac.ask({ type: "mail.send", compose, hold }).then((said) => { assert.equal(said.type, "mail.outbox", said.error); return compose.key })
 }
-const went = async (text, wait = 10_000) => { for (const until = Date.now() + wait; Date.now() < until; await settle(100)) if (rig.services.outbox.some((one) => one.body === text)) return true; return false }
+const went = async (text, wait = 10_000, { services } = rig) => { for (const until = Date.now() + wait; Date.now() < until; await settle(100)) if (services.outbox.some((one) => one.body === text)) return true; return false }
 
 test("the Mac is offered Mail and the shared record", async () => {
   for (const one of ["mail.v1", "core.v1"]) assert.ok(rig.mac.features.includes(one), one)
@@ -72,10 +72,54 @@ test("an email he answered in Mail is no longer waiting on him", async () => {
   const me = await person(rig)
   try {
     await me.sees("Design review", 20_000)
-    await me.go("Inbox")
+    await me.page.getByRole("button", { name: "Open Inbox" }).click()
     await me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first().waitFor()
     await me.page.getByRole("button", { name: /^Dana Wu: Contract redlines/ }).first().waitFor({ state: "detached", timeout: 15_000 })
   } finally { await me.close() }
+})
+
+test("Mail has Inbox's place in the sidebar, and he reads and answers an email there", async () => {
+  const today = await startRig({ connected: ["gmail", "googlecalendar"], next: true, brainVars: { CORE: "off" } })
+  let me
+  try {
+    me = await person(today)
+    await me.sees("Design review", 20_000)
+    assert.equal(await me.page.getByRole("navigation").getByText("Inbox", { exact: true }).count(), 0)
+    await me.go("Mail")
+    const row = me.page.getByRole("region", { name: "Conversations" }).getByRole("button", { name: /Dinner Saturday\?/ }).first()
+    await row.click()
+    await me.sees(/They need a number by tonight/)
+    await me.page.getByRole("button", { name: "Reply", exact: true }).first().click()
+    await me.page.getByRole("textbox", { name: "Message" }).fill("Yes, two of us.")
+    await me.page.getByRole("button", { name: /^Send/ }).first().click()
+    assert.ok(await went("Yes, two of us.", 30_000, today))
+    assert.equal(today.services.outbox.filter(({ body }) => body === "Yes, two of us.").length, 1)
+    assert.deepEqual(me.errors, [])
+  } finally { await me?.close(); await today.stop() }
+})
+
+test("someone who wrote to him has a page in Contacts with their mail, and Email there writes to them in Mail", async () => {
+  const today = await startRig({ connected: ["gmail", "googlecalendar"], next: true, brainVars: { CORE: "off" } })
+  let me
+  try {
+    me = await person(today)
+    await me.sees("Design review", 20_000)
+    await me.go("Contacts")
+    await me.page.getByRole("option", { name: /^Marcus Bell/ }).first().click()
+    const page = me.page.getByRole("region", { name: "Contact details" })
+    await page.getByRole("heading", { name: "Marcus Bell" }).waitFor()
+    await page.getByRole("region", { name: "Mail", exact: true }).getByRole("button", { name: /Intro call this week\?/ }).click()
+    await me.page.getByRole("article", { name: /^Marcus Bell/ }).getByText(/Happy to send an invite/).waitFor()
+    assert.equal(await me.page.locator("[data-shell]").getAttribute("data-shell"), "mail")
+    await me.go("Contacts")
+    await page.getByRole("heading", { name: "Marcus Bell" }).waitFor()
+    await page.getByRole("button", { name: "Email", exact: true }).click()
+    const card = me.page.getByRole("dialog")
+    await card.getByTitle("marcus@northwindlabs.io", { exact: true }).waitFor()
+    assert.equal(await card.getByRole("button", { name: /^Remove / }).count(), 1)
+    assert.equal(await me.page.locator("[data-shell]").getAttribute("data-shell"), "mail")
+    assert.deepEqual(me.errors, [])
+  } finally { await me?.close(); await today.stop() }
 })
 
 test("switched off, Home opens clean, refuses politely, and still answers", async () => {

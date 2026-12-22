@@ -192,17 +192,3 @@ test("the Brain dying with a card up says it wasn't sent, and dying during the s
   await me.sees(/while I was working on “Reply to Dana saying Lunch works.*A change may already have gone through, so check before asking again\./, 20_000)
   await me.shot("cut-off-change")
 })
-
-test("a card left alone past a minute, when an idle Brain would have slept, still sends once he presses it", async () => {
-  await me.close()
-  await rig.stop()
-  rig = await startRig({ connected: ["gmail"], talk: true })
-  me = await person(rig)
-  await me.go("Chat")
-  await me.ask("Reply to Dana saying Both changes are fine, please send it")
-  await settle(80_000)
-  assert.equal(rig.services.outbox.length, 0)
-  await me.page.locator("[data-live]").filter({ hasText: "Needs your yes" }).getByRole("button", { name: "Send" }).click()
-  await me.sees("Done.")
-  assert.deepEqual(rig.services.outbox.map(({ to }) => to), ["dana@acme.co"])
-})

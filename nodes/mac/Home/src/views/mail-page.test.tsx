@@ -1,0 +1,79 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { MockBrain } from "@/bridge/mock"
+import { withMailDesk } from "@/bridge/mock-mail-desk"
+import type { Inbound, Outbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { MailPage } from "@/views/mail"
+import "@/components/mail/writer-card"
+
+delete (Element.prototype as Partial<Element>).animate
+
+let root: Root | undefined
+let page: HTMLElement
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  localStorage.clear()
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 })
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 })
+})
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  document.body.replaceChildren()
+  Reflect.deleteProperty(HTMLElement.prototype, "clientWidth")
+  Reflect.deleteProperty(HTMLElement.prototype, "clientHeight")
+})
+
+/** Mail on the invented mailboxes. `change` alters what the brain says on its way in. */
+async function open(change = (message: Inbound) => message) {
+  page = document.body.appendChild(document.createElement("div"))
+  page.dataset.shell = ""
+  const mock = new MockBrain()
+  mock.setMode("live", "", "")
+  const desk = withMailDesk(mock, "busy", true)
+  const sent: Outbound[] = []
+  const client = new RemyClient({ subscribe: (listener) => desk.subscribe((message) => listener(change(message))), send: (message) => { sent.push(message); desk.send(message) } })
+  client.start()
+  root = createRoot(page)
+  await act(async () => root!.render(<RemyProvider client={client}><TooltipProvider><MailPage /></TooltipProvider></RemyProvider>))
+  return { client, of: (type: string) => sent.filter((message) => message.type === type) as (Outbound & Record<string, any>)[] }
+}
+const see = (check: () => void) => vi.waitFor(async () => { await act(async () => { await new Promise((done) => setTimeout(done, 20)) }); check() }, 5_000)
+const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((one) => one.textContent === name || one.getAttribute("aria-label") === name || one.getAttribute("title") === name)
+
+test("⌘Enter sends to the address still being typed, and never without one that isn't finished", async () => {
+  const { client, of } = await open()
+  await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
+  act(() => { client.mail.desk!.write({ to: "ana@example.com", subject: "Lease", text: "Attached is the lease." }) })
+  await see(() => expect(document.querySelector("[data-mail-writer]")).toBeTruthy())
+  const field = document.querySelector<HTMLInputElement>("[data-mail-writer] input[role=combobox]")!
+  const type = (text: string) => act(async () => {
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const send = () => act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })) })
+  await type("sam@exam")
+  await send()
+  expect(of("mail.send")).toHaveLength(0)
+  expect(document.activeElement).toBe(field)
+  await type("sam@example.com")
+  await send()
+  await see(() => expect(of("mail.send").map(({ compose }) => compose.to)).toEqual([["ana@example.com", "sam@example.com"]]))
+}, 20_000)
+
+test("a sorted folder with nothing in its first pages still lets him go further back", async () => {
+  const { client, of } = await open((message) => message.type === "mail.page" && message.page ? { ...message, page: { ...message.page, rows: [], next: "older" } } : message)
+  await see(() => expect(client.mail.desk?.snapshot().accounts).toBeTruthy())
+  act(() => client.mail.desk!.open({ label: "INBOX" }, undefined, "reply"))
+  await see(() => expect(named("Older")).toBeTruthy())
+  expect(page.textContent).toContain("Nothing to answer")
+  const before = of("mail.list").length
+  await act(async () => named("Older")!.click())
+  await see(() => expect(of("mail.list").length).toBeGreaterThan(before))
+}, 20_000)
