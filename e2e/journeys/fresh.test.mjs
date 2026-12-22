@@ -1,21 +1,21 @@
 import assert from "node:assert/strict"
-import { after, before, beforeEach, test } from "node:test"
+import { after, afterEach, before, beforeEach, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
-let rig, me
-before(async () => {
-  rig = await startRig()
-  me = await person(rig)
+let rig, mac, me
+const errors = []
+before(async () => { rig = await startRig({ signIn: false }) })
+after(async () => { await rig?.stop() })
+beforeEach(async (t) => {
+  rig.services.faults.splice(0)
+  mac = rig.makeMac(t.name.replace(/\W+/g, "-"))
+  await mac.signIn((await rig.invite()).code)
+  await mac.start()
+  me = await person({ mac, url: mac.url, opened: rig.opened })
   me.page.setDefaultTimeout(8_000)
 })
-after(async () => { await me?.close(); await rig?.stop() })
-beforeEach(async () => {
-  rig.services.faults.splice(0)
-  if (!rig.services.rows.length) return
-  rig.services.rows.splice(0)
-  await me.reopen()
-})
+afterEach(async () => { errors.push(...me.errors); await me.close(); await mac.stop() })
 
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 const allow = async (mailbox, email = "sam@riverastudio.dev") => {
@@ -81,7 +81,7 @@ test("Gmail limits Remy at first: Home says it is reading, then fills in by itse
 test("two Gmail accounts: Home lists both together", async () => {
   await connect("newsletters")
   await me.sees("Which paper for your cards?", 15_000)
-  const { url } = await rig.mac.ask({ type: "apps.connect", slug: "gmail" })
+  const { url } = await mac.ask({ type: "apps.connect", slug: "gmail" })
   rig.opened.push(url.replace("https://connect.composio.dev", new URL(rig.opened[0]).origin))
   await allow("quiet", "sam.rivera@gmail.com")
   await me.sees("Projector for Thursday", 15_000)
@@ -106,7 +106,7 @@ test("a second Gmail account can be added by hand", { todo: "A connected Gmail o
 test("a sign-in that ended says so instead of “nothing”, and Reconnect brings the mail back", async () => {
   await connect("quiet")
   await me.sees("Projector for Thursday", 15_000)
-  for (const row of rig.services.rows) row.status = "EXPIRED"
+  for (const row of rig.services.rows) if (row.user_id === mac.saved.accountID) row.status = "EXPIRED"
   await me.reopen()
   await me.sees(/^Gmail \(sam@riverastudio\.dev\) stopped/)
   assert.doesNotMatch(await me.text(), /Nothing needs you|Remy keeps watching|Projector for Thursday/)
@@ -130,4 +130,4 @@ test("an account removed in Settings takes its mail with it, and another can be 
   assert.doesNotMatch(await me.text(), /Oscar Lind|City Water/)
 })
 
-test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
+test("nothing in the page broke", () => assert.deepEqual(errors, []))

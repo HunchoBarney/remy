@@ -43,6 +43,7 @@ await startRig({ mailbox: "huge" })                // more old mail than Remy re
 rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Call at 4?", body: "Can you join?" })
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
+Object.assign(rig.services.signedIn, { mailbox: "quiet", email: "sam@riverastudio.dev" }) // whose Gmail the next sign-in is: "quiet", "newsletters", "busy", or undefined for the usual
 await me.click("Connect Gmail"); await me.signInPage("allow")
 await startRig({ code: { signedIn: true } })       // the real Code engine; true alone starts signed out of ChatGPT
 rig.panel.folder = "/path/to/repo"                 // what the folder panel returns; null cancels. A small project by default
