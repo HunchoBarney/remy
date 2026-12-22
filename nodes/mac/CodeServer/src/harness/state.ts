@@ -34,6 +34,10 @@ export interface Task {
   readonly installs?: boolean;
   /** His uncommitted work that was put into its folder, as a tree. */
   readonly copied?: string;
+  /** His uncommitted work still has to be looked at for it. */
+  readonly includeUncommitted?: boolean;
+  /** The remote's branch it starts from. */
+  readonly fetch?: string;
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
   /** Its pull request is being watched. */

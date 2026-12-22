@@ -135,6 +135,8 @@ export class Adapter {
   private readonly asks = new Map<string, Promise<unknown>>();
   /** How often each task was stopped whole, so what was asked before a stop never starts after it. */
   private readonly stopped = new Map<string, number>();
+  /** Stops still ending what a thread did, its agents too. */
+  private readonly ending = new Map<string, Promise<unknown>>();
   private queuesResumed = false;
 
   constructor(input: {
@@ -753,7 +755,8 @@ export class Adapter {
       );
       signal.throwIfAborted();
     } catch {
-      await harness.abandon(turn.threadId);
+      // Quitting Remy keeps the task, and the next helper makes its worktree again.
+      if (!this.shutdownResult) await harness.abandon(turn.threadId);
       turn.preparing = undefined;
       turn.finish(signal.aborted ? "stopped" : "failed");
       return false;
@@ -824,13 +827,19 @@ export class Adapter {
   private async nextTurn(harness: Harness, task: Task, message: Queued, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
-    harness.folder(task);
+    const plan = harness.unmade(task);
+    if (!plan) harness.folder(task);
     const modelSelection = await this.modelSelection(mode, asked, task);
-    const cwd = harness.folder(task);
+    const cwd = plan?.path ?? harness.folder(task);
     if (!still()) fail("stale", "This task was stopped.");
     harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, mode, model: modelSelection.model, effort: effortOf(modelSelection) });
     const turn = this.newTurn(threadId, cwd, mode, message.turnId);
-    return this.beginAfterReply(turn, (signal) => this.launch(harness, turn, modelSelection, signal));
+    const ending = this.ending.get(threadId);
+    return this.beginAfterReply(turn, async (signal) => {
+      // An earlier Stop would take the agents this turn starts for the ones it still ends.
+      await ending;
+      if (!plan || (await this.prepareTask(harness, turn, plan, signal))) await this.launch(harness, turn, modelSelection, signal);
+    });
   }
 
   /** Runs a task's next queued message, unless what came before it didn't end well. */
@@ -944,7 +953,7 @@ export class Adapter {
   private async unqueue(harness: Harness, turnId: unknown): Promise<boolean> {
     if (typeof turnId !== "string") return fail("invalid", "turnId is required.");
     const turn = this.turns.get(turnId);
-    if (turn?.running) return !turn.sent && turn.preparing !== undefined && (await this.stopTurn(turn));
+    if (turn?.running) return !turn.sent && turn.preparing !== undefined && (await this.cancel(turn));
     const task = harness.queuedOn(turnId);
     return task !== undefined && harness.unqueue(task.threadId, turnId);
   }
@@ -954,6 +963,10 @@ export class Adapter {
     const threadId = optionalString(params.threadId, "threadId") ?? fail("invalid", "threadId is required.");
     if (harness.state.child(threadId)) return refuseChild();
     if (!harness.task(threadId)) return fail("stale", "The code server does not know this thread.");
+    return this.endedBy(threadId, this.stopWhole(harness, threadId));
+  }
+
+  private async stopWhole(harness: Harness, threadId: string): Promise<Record<string, unknown>> {
     this.stopped.set(threadId, (this.stopped.get(threadId) ?? 0) + 1);
     const turn = this.activeByThread.get(threadId);
     harness.unqueue(threadId);
@@ -1154,16 +1167,31 @@ export class Adapter {
       return { result: { stopped: await this.unqueue(this.harness, params.turnId) } };
     }
     const turn = this.turnFor(params);
-    return { result: { stopped: await this.stopTurn(turn) } };
+    return { result: { stopped: await this.cancel(turn) } };
+  }
+
+  /** The person's own Stop. What it hadn't sent yet is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
+  private cancel(turn: Turn): Promise<boolean> {
+    if (turn.preparing && !turn.sent) this.harness?.unqueue(turn.threadId, turn.turnId);
+    return this.stopTurn(turn);
   }
 
   private stopTurn(turn: Turn): Promise<boolean> {
     turn.stopRequested = true;
     let stop = this.stops.get(turn.turnId);
     if (!stop) {
-      stop = this.stopWithStrays(turn).finally(() => this.stops.delete(turn.turnId));
+      stop = this.endedBy(turn.threadId, this.stopWithStrays(turn)).finally(() => this.stops.delete(turn.turnId));
       this.stops.set(turn.turnId, stop);
     }
+    return stop;
+  }
+
+  /** Holds a thread's next turn back until this stop, and every one before it, is done. */
+  private endedBy<A>(threadId: string, stop: Promise<A>): Promise<A> {
+    const all = Promise.allSettled([this.ending.get(threadId), stop]).then(() => {
+      if (this.ending.get(threadId) === all) this.ending.delete(threadId);
+    });
+    this.ending.set(threadId, all);
     return stop;
   }
 

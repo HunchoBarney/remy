@@ -20,10 +20,10 @@ const makeHarness = (root, logs = [], userHome = undefined) =>
   new Harness({ baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome, path: process.env.PATH, log: (line) => logs.push(line) });
 
 let made = 0;
-const startTask = async (harness, projectId, { workspace = {}, prompt = "Fix the thing", commandId } = {}) => {
+const startTask = async (harness, projectId, { workspace = {}, prompt = "Fix the thing", commandId, waits } = {}) => {
   const plan = await harness.plan({ projectId, ...workspace }, prompt, undefined);
   const threadId = `thread-${++made}`;
-  harness.begin(plan, { threadId, turnId: `turn-${made}`, commandId, mode: "workspaceWrite", model: "m", effort: undefined });
+  harness.begin(plan, { threadId, turnId: `turn-${made}`, ...(waits ? { prompt } : {}), commandId, mode: "workspaceWrite", model: "m", effort: undefined });
   const stages = [];
   await harness.build(plan, new AbortController().signal, (...stage) => stages.push(stage));
   return { plan, threadId, stages };
@@ -281,6 +281,62 @@ test("a helper that died while preparing a task undoes it, and the same command 
   assert.deepEqual(fingerprint(folder), before);
   const { threads } = await second.threads({}, () => undefined);
   assert.deepEqual(threads.map(({ threadId, status, workspaceMissing }) => ({ threadId, status, workspaceMissing })), [{ threadId: kept.threadId, status: "stopped", workspaceMissing: false }]);
+});
+
+test("a task whose helper died while making its folder is made again, with the changes he had then", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  write(folder, { "mine.txt": "then\n" });
+  const first = makeHarness(root);
+  const { projectId } = await first.handle("project.open", { path: folder });
+  const { plan, threadId } = await startTask(first, projectId, { workspace: { includeUncommitted: true }, waits: true, commandId: "press" });
+  write(folder, { "mine.txt": "now\n" });
+  const before = fingerprint(folder);
+
+  const second = makeHarness(root);
+  const { threads } = await second.threads({}, () => undefined);
+  assert.deepEqual(threads.map(({ status, queue, workspaceMissing }) => ({ status, queue, workspaceMissing })), [
+    { status: "queued", queue: [{ turnId: second.task(threadId).turnId, text: "Fix the thing" }], workspaceMissing: false },
+  ]);
+  assert.equal(existsSync(plan.path), false, "the half-made folder is gone");
+  assert.equal((await second.once("press", () => assert.fail("runs once"))).result.threadId, threadId);
+  const stages = [];
+  await second.build(second.unmade(second.task(threadId)), new AbortController().signal, (...stage) => stages.push(stage.join(" ")));
+  assert.deepEqual(stages, ["worktree running", "worktree done ", "uncommitted running", "uncommitted done "]);
+  assert.equal(readFileSync(join(plan.path, "mine.txt"), "utf8"), "then\n");
+  second.update(threadId, { ready: true });
+  assert.equal(second.unmade(second.task(threadId)), undefined);
+  assert.deepEqual(fingerprint(folder), before);
+});
+
+test("changes a helper died before copying are taken when the folder is made again, and that is said", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const first = makeHarness(root);
+  const { projectId } = await first.handle("project.open", { path: folder });
+  const plan = await first.plan({ projectId, includeUncommitted: true }, "Go", undefined);
+  first.begin(plan, { threadId: "early", turnId: "t", prompt: "Go", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+  write(folder, { "mine.txt": "now\n" });
+  const second = makeHarness(root);
+  await second.threads({}, () => undefined);
+  const stages = [];
+  await second.build(second.unmade(second.task("early")), new AbortController().signal, (...stage) => stages.push(stage));
+  assert.match(stages.at(-1)[2], /as they were when it opened again/);
+  assert.equal(readFileSync(join(plan.path, "mine.txt"), "utf8"), "now\n");
+});
+
+test("a half-made folder with something else in it stays, and the first message waits for him", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  const first = makeHarness(root);
+  const { projectId } = await first.handle("project.open", { path: folder });
+  const { plan, threadId } = await startTask(first, projectId, { waits: true });
+  write(plan.path, { "theirs.txt": "kept\n" });
+  const second = makeHarness(root);
+  const { threads: [task] } = await second.threads({}, () => undefined);
+  assert.deepEqual([task.status, task.queue.map(({ text }) => text), task.workspaceMissing], ["stopped", ["Fix the thing"], false]);
+  assert.equal(second.unmade(second.task(threadId)), undefined);
+  assert.equal(readFileSync(join(plan.path, "theirs.txt"), "utf8"), "kept\n");
 });
 
 test("a repeated command runs once, a failed one may run again, and neither is forgotten by a restart", async () => {

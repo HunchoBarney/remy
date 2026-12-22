@@ -218,6 +218,30 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
     assert.deepEqual(inputs(run), [RUNS_ON, "Second."]);
     assert.equal(readdirSync(join(run.worktrees, readdirSync(run.worktrees)[0])).length, 2);
   });
+
+  for (const [how, end] of [["was closed", (helper) => helper.ok("shutdown", {}, 60_000)], ["crashed", (helper) => helper.child.kill("SIGKILL")]]) {
+    test(`a task Remy ${how} on while making its folder goes on, and one he stopped first doesn't`, async () => {
+      const run = scratch();
+      let helper = await start(run);
+      const stopped = await helper.task("Not this.");
+      assert.deepEqual(await helper.ok("turn.stop", { turnId: stopped.turnId }, 60_000), { stopped: true });
+      const commandId = "press";
+      const task = await helper.task("Do this.", { commandId });
+      await end(helper);
+      await helper.exited;
+
+      helper = await start(run);
+      assert.deepEqual(await helper.task("Do this.", { commandId }), task, "the same press is the same task");
+      const { threads } = await helper.ok("thread.list", {});
+      assert.deepEqual(threads.map(({ threadId, title, status, queue, workspaceMissing }) => ({ threadId, title, status, queue, workspaceMissing })), [
+        { threadId: task.threadId, title: "Do this.", status: "queued", queue: [{ turnId: task.turnId, text: "Do this." }], workspaceMissing: false },
+      ]);
+      assert.equal(await helper.ended(task.turnId), "completed");
+      assert.deepEqual(inputs(run), ["Do this."]);
+      const [project] = readdirSync(run.worktrees);
+      assert.equal(readdirSync(join(run.worktrees, project)).length, 1);
+    });
+  }
 });
 
 describe("agents a task starts", { timeout: 300_000 }, () => {
@@ -260,6 +284,29 @@ describe("agents a task starts", { timeout: 300_000 }, () => {
     assert.deepEqual(await helper.ok("thread.stop", { threadId }, 60_000), { stopped: true, unconfirmed: [] });
     assert.equal((await helper.thread(params.threadId)).status, "stopped");
   });
+
+  for (const stop of ["turn.stop", "thread.stop"]) {
+    test(`what he writes while ${stop} still ends agents begins after it, and keeps its own agents`, async () => {
+      const run = scratch();
+      const helper = await start(run, [], { server: serverAllowing(run, ["create_threads"]) });
+      const { turnId, threadId } = await helper.task(APPROVAL);
+      await helper.asked(turnId);
+      const tools = await agentTools(run);
+      assert.ok((await tools.call("create_threads", { threads: [{ prompt: RUNS_ON, target: { options: { remySandbox: "workspaceWrite" } } }] })).result);
+      await until(() => received(run, "turn/start").length === 2, "the agent to start");
+      let answered = false;
+      const stopping = helper.ok(stop, { turnId, threadId }, 60_000).finally(() => (answered = true));
+      assert.equal(await helper.ended(turnId), "stopped");
+      const next = await helper.say(threadId, "[replay:subagent_v2_approval] Start one that asks.", "steer");
+      assert.equal(answered, false, "written while Stop still ran");
+      await until(() => answered || inputs(run).some((text) => text.includes("Start one that asks.")), "Stop, or the next turn");
+      assert.equal(answered, true, "the next turn began before Stop was done");
+      assert.equal((await stopping).stopped, true);
+      const { approvalId } = await helper.asked(next.turnId);
+      assert.deepEqual(await helper.ok("turn.answer", { turnId: next.turnId, approvalId, allow: true }), { accepted: true });
+      assert.equal(await helper.ended(next.turnId), "completed");
+    });
+  }
 
   test("a task's folder stays while an agent it started still works in it", async () => {
     const run = scratch();

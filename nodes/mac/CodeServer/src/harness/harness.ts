@@ -30,6 +30,10 @@ export interface Plan {
   readonly includeUncommitted: boolean;
   /** The remote's branch to bring up to date before the task starts from it. */
   readonly fetch?: string;
+  /** An earlier helper ended while making this task's worktree. */
+  readonly again?: boolean;
+  /** His uncommitted work, when that helper had already copied it. */
+  readonly copied?: string;
 }
 
 export type SetupStage = (stage: "worktree" | "uncommitted" | "install", status: "running" | "done" | "skipped" | "failed", detail?: string) => void;
@@ -180,10 +184,10 @@ export class Harness {
     }
   }
 
-  /** Undoes tasks an earlier helper died while preparing. Swift may not know them yet, so the same command starts afresh. */
+  /** Undoes the worktrees an earlier helper ended while making. A task whose first message still waits is made again when its turn comes. */
   private recover(): Promise<void> {
     this.recovered ??= (async () => {
-      for (const task of this.state.tasks) if (!task.launched && !task.ready) await this.abandon(task.threadId, false);
+      for (const task of this.state.tasks) if (!made(task)) await this.abandon(task.threadId, false, waits(task));
     })();
     return this.recovered;
   }
@@ -604,9 +608,22 @@ export class Harness {
       launched: false,
       installs: true,
       lfs: plan.lfs,
+      ...(plan.includeUncommitted ? { includeUncommitted: true } : {}),
+      ...(plan.fetch === undefined ? {} : { fetch: plan.fetch }),
       ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
       ...(input.effort === undefined ? {} : { effort: input.effort }),
     });
+  }
+
+  /** What a task still needs made before a turn can run in it. Undefined once its worktree was made. */
+  unmade(task: Task): Plan | undefined {
+    if (made(task)) return undefined;
+    const { projectId, root, commonDir, path, branch, base, baseCommit, title, fetch } = task;
+    return {
+      ...{ projectId, root, commonDir, path, branch, base, baseCommit, title, lfs: task.lfs === true, includeUncommitted: task.includeUncommitted === true, again: true },
+      ...(fetch === undefined ? {} : { fetch }),
+      ...(task.copied === undefined ? {} : { copied: task.copied }),
+    };
   }
 
   /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
@@ -629,8 +646,17 @@ export class Harness {
     let at: "worktree" | "uncommitted" = "worktree";
     try {
       stage("worktree", "running");
+      const copy = (tree: string | undefined) => {
+        const task = this.state.tasks.find(({ path }) => path === plan.path);
+        if (!task) return tree;
+        const { includeUncommitted: _, ...looked } = task;
+        this.state.saveTask({ ...looked, ...(tree === undefined ? {} : { copied: tree }) });
+        return tree;
+      };
       // Read his folder at once: the copy is of the moment he asked.
-      const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, plan.baseCommit, ignores, signal)) : undefined;
+      const snapshot = plan.includeUncommitted
+        ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, plan.baseCommit, ignores, signal)).then(copy)
+        : plan.copied === undefined ? undefined : Promise.resolve(plan.copied);
       snapshot?.catch(() => {});
       const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
       const commit = fresh ?? plan.baseCommit;
@@ -648,10 +674,8 @@ export class Harness {
         stage("uncommitted", "skipped", "There was nothing uncommitted.");
         return commit;
       }
-      const made = this.state.tasks.find(({ path }) => path === plan.path);
-      if (made) this.state.saveTask({ ...made, copied: tree });
       await applyUncommitted(this.git, plan.path, tree, signal);
-      stage("uncommitted", "done");
+      stage("uncommitted", "done", plan.again && plan.includeUncommitted ? "Remy closed before it had copied them, so these are your changes as they were when it opened again." : undefined);
       return commit;
     } catch (error) {
       if (error instanceof GitError) this.log(`${at}: ${error.message}`);
@@ -663,8 +687,9 @@ export class Harness {
   /**
    * Removes a task nothing ever ran in, with its worktree and branch. One whose folder holds anything
    * but what was put there stays, as a stopped task. A repeated start is still told its ids, unless `receipt` is false.
+   * With `keep` only the worktree and branch go.
    */
-  async abandon(threadId: string, receipt = true) {
+  async abandon(threadId: string, receipt = true, keep = false) {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
     let undone = false;
@@ -673,10 +698,11 @@ export class Harness {
     } catch (error) {
       this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
     }
-    if (undone) return this.state.dropTask(threadId, receipt);
+    if (undone) return keep ? undefined : this.state.dropTask(threadId, receipt);
     const { queue, ...kept } = task;
-    const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
-    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
+    const later = keep ? queue : queue?.filter(({ turnId }) => turnId !== task.turnId);
+    // Kept, its first message is held like any other after a stop, so nothing runs in that folder unasked.
+    this.state.saveTask({ ...kept, ...(keep ? { turnId: "" } : {}), ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
   update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }) {
