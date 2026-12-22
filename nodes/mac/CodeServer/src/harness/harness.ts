@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
+import { Git, GitError, endLeftovers, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
@@ -15,7 +15,7 @@ import { State, type Check, type Child, type Queued, type Task } from "./state.t
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
-import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import { applyUncommitted, choosePlace, completeWorktree, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
 
 export interface Plan {
   readonly projectId: string;
@@ -187,7 +187,10 @@ export class Harness {
   /** Undoes the worktrees an earlier helper ended while making. A task whose first message still waits is made again when its turn comes. */
   private recover(): Promise<void> {
     this.recovered ??= (async () => {
-      for (const task of this.state.tasks) if (!made(task)) await this.abandon(task.threadId, false, waits(task));
+      const unmade = this.state.tasks.filter((task) => !made(task));
+      await endLeftovers(unmade.map(({ path }) => path));
+      // One he stopped has nothing queued any more, and its start stays answered.
+      for (const task of unmade) await this.abandon(task.threadId, task.queue !== undefined, waits(task));
     })();
     return this.recovered;
   }
@@ -699,7 +702,8 @@ export class Harness {
       this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
     }
     if (undone) return keep ? undefined : this.state.dropTask(threadId, receipt);
-    const { queue, ...kept } = task;
+    await completeWorktree(this.git, { ...task, commit: task.baseCommit }).catch((error) => this.log(`complete failed: ${error instanceof Error ? error.message : "error"}`));
+    const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = keep ? queue : queue?.filter(({ turnId }) => turnId !== task.turnId);
     // Kept, its first message is held like any other after a stop, so nothing runs in that folder unasked.
     this.state.saveTask({ ...kept, ...(keep ? { turnId: "" } : {}), ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });

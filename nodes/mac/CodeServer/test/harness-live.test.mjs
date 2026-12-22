@@ -223,8 +223,9 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
     test(`a task Remy ${how} on while making its folder goes on, and one he stopped first doesn't`, async () => {
       const run = scratch();
       let helper = await start(run);
-      const stopped = await helper.task("Not this.");
-      assert.deepEqual(await helper.ok("turn.stop", { turnId: stopped.turnId }, 60_000), { stopped: true });
+      const stopped = await helper.task("Not this.", { commandId: "first" });
+      helper.request("turn.stop", { turnId: stopped.turnId }, 60_000).catch(() => {});
+      await helper.ok("thread.list", {});
       const commandId = "press";
       const task = await helper.task("Do this.", { commandId });
       await end(helper);
@@ -232,6 +233,7 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
 
       helper = await start(run);
       assert.deepEqual(await helper.task("Do this.", { commandId }), task, "the same press is the same task");
+      assert.deepEqual(await helper.task("Not this.", { commandId: "first" }), stopped, "also for the one he stopped");
       const { threads } = await helper.ok("thread.list", {});
       assert.deepEqual(threads.map(({ threadId, title, status, queue, workspaceMissing }) => ({ threadId, title, status, queue, workspaceMissing })), [
         { threadId: task.threadId, title: "Do this.", status: "queued", queue: [{ turnId: task.turnId, text: "Do this." }], workspaceMissing: false },
@@ -242,6 +244,19 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
       assert.equal(readdirSync(join(run.worktrees, project)).length, 1);
     });
   }
+});
+
+test("a message sent with the Stop of a task that never began is refused", { timeout: 60_000 }, async () => {
+  const run = scratch();
+  const helper = await start(run);
+  for (const stop of ["turn.stop", "thread.stop"]) {
+    const { turnId, threadId } = await helper.task("Not this.");
+    const [stopped, said] = await Promise.all([helper.ok(stop, { turnId, threadId }, 60_000), helper.request("turn.message", { threadId, text: "But this.", delivery: "steer" }, 60_000)]);
+    assert.equal(stopped.stopped, true);
+    assert.equal(said.error?.code, "stale");
+  }
+  assert.deepEqual((await helper.ok("thread.list", {})).threads, []);
+  assert.deepEqual(inputs(run), []);
 });
 
 describe("agents a task starts", { timeout: 300_000 }, () => {

@@ -831,7 +831,7 @@ export class Adapter {
     if (!plan) harness.folder(task);
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? harness.folder(task);
-    if (!still()) fail("stale", "This task was stopped.");
+    if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
     harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, mode, model: modelSelection.model, effort: effortOf(modelSelection) });
     const turn = this.newTurn(threadId, cwd, mode, message.turnId);
     const ending = this.ending.get(threadId);
@@ -875,10 +875,12 @@ export class Adapter {
     if (typeof text !== "string" || text.trim() === "") return fail("invalid", "text must be a string.");
     if (delivery !== "steer" && delivery !== "queue") return fail("invalid", "delivery must be steer or queue.");
     if (harness.state.child(threadId)) return refuseChild();
-    return this.ask(threadId, async (task, still) => {
+    return this.ask(threadId, async (asked, still) => {
       const active = this.activeByThread.get(threadId);
       // One that is being stopped takes nothing more, so this comes after it.
       if (active?.stopRequested) await active.finished;
+      // A task stopped before its agent began is gone by then.
+      const task = active?.stopRequested ? (harness.task(threadId) ?? fail("stale", "This task was stopped.")) : asked;
       if (active?.running) {
         if (delivery === "steer") return this.steer(harness, active, text, still);
         const message = { turnId: newTurnId(), text };
@@ -887,7 +889,7 @@ export class Adapter {
       }
       const message = { turnId: newTurnId(), text };
       const held = task.queue?.[0];
-      if (delivery === "steer" || !held) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
+      if (delivery === "steer" || !held) return this.nextTurn(harness, task, message, still);
       const begun = await this.queuedTurn(harness, task, held, still);
       if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
       const { after } = begun;
@@ -1170,9 +1172,9 @@ export class Adapter {
     return { result: { stopped: await this.cancel(turn) } };
   }
 
-  /** The person's own Stop. What it hadn't sent yet is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
+  /** The person's own Stop. Its message is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
   private cancel(turn: Turn): Promise<boolean> {
-    if (turn.preparing && !turn.sent) this.harness?.unqueue(turn.threadId, turn.turnId);
+    this.harness?.unqueue(turn.threadId, turn.turnId);
     return this.stopTurn(turn);
   }
 

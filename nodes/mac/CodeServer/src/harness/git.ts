@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
@@ -34,6 +34,8 @@ export interface GitResult {
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** How long Git commands of a helper that died may take to end once they are killed. */
+const LEFTOVERS_MS = 5_000;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
@@ -215,6 +217,31 @@ export class Git {
     return result.exitCode === 0 && text !== "" ? text : undefined;
   }
 }
+
+/** Ends the Git commands about these folders that a helper which died left running, with what they started. */
+export const endLeftovers = async (paths: readonly string[]): Promise<void> => {
+  if (paths.length === 0) return;
+  const listed = await new Promise<string>((done) => execFile("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { maxBuffer: 64 * 1024 * 1024 }, (_, stdout) => done(stdout)));
+  const processes = listed.split("\n").flatMap((line) => {
+    const [, pid, parent, args] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
+    return args === undefined ? [] : [{ pid: Number(pid), parent: Number(parent), args }];
+  });
+  const found = processes.filter(({ args }) => /^(\S+ )?(\S*\/)?git\S* -C /.test(args) && paths.some((path) => args.includes(path)));
+  for (const { pid } of found) found.push(...processes.filter((other) => other.parent === pid && !found.includes(other)));
+  const running = ({ pid }: { pid: number }) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  for (const { pid } of found) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+  for (const until = Date.now() + LEFTOVERS_MS; found.some(running) && Date.now() < until; ) await new Promise((done) => setTimeout(done, 20));
+};
 
 export const real = (path: string): string => {
   try {

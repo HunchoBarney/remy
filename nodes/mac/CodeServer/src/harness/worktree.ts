@@ -6,6 +6,7 @@ import { Git, GitError, claimOf, claimWorktree, copyIndex, isLinked, real, zeroS
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
+const MAX_COMPARED_BYTES = 512 * 1024 * 1024;
 const LETTERS = "abcdefghijkmnpqrstuvwxyz";
 
 const slug = (text: string, length: number) =>
@@ -222,6 +223,29 @@ const differing = async (git: Git, path: string, tree: string): Promise<Set<stri
   }
 };
 
+/** Whether a file is only the beginning of the one Git was writing there, which is how a killed checkout leaves it. */
+const cutOff = async (git: Git, path: string, name: string, trees: readonly string[]): Promise<boolean> => {
+  const file = join(path, name);
+  if (!lstatSync(file).isFile()) return false;
+  const there = readFileSync(file);
+  for (const tree of trees) {
+    const whole = await git.run(path, ["cat-file", "--filters", `${tree}:${name}`], { allow: [128], maxBytes: MAX_COMPARED_BYTES });
+    if (whole.exitCode === 0 && there.length < whole.stdout.length && whole.stdout.subarray(0, there.length).equals(there)) return true;
+  }
+  return false;
+};
+
+/** The files in a new worktree that are neither as in one of `trees` nor missing: those Git was cut off in, and those that are someone else's. */
+const strange = async (git: Git, path: string, trees: readonly string[]): Promise<{ cut: string[]; theirs: string[] }> => {
+  const [first, ...others] = await Promise.all(trees.map((tree) => differing(git, path, tree)));
+  const found = { cut: [] as string[], theirs: [] as string[] };
+  const names = [...first!].filter((name) => others.every((differ) => differ.has(name)));
+  if (names.length === 0) return found;
+  const known = new Set((await Promise.all(trees.map(async (tree) => zeroSplit((await git.run(path, ["ls-tree", "-r", "-z", "--name-only", tree])).text)))).flat());
+  for (const name of names) found[known.has(name) && (await cutOff(git, path, name, trees)) ? "cut" : "theirs"].push(name);
+  return found;
+};
+
 /** Whether someone staged anything: the index, once there is one, must have each file as in the commit or in his copied changes. */
 const staged = async (git: Git, path: string, trees: readonly string[]): Promise<boolean> => {
   if (!existsSync(await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))) return false;
@@ -240,17 +264,29 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
   const at = await Promise.all([git.ask(path, ["rev-parse", "HEAD"]), git.ask(path, ["symbolic-ref", "HEAD"])]);
   if (at[0] !== commit || at[1] !== `refs/heads/${input.branch}`) return false;
   // A copy that was cut off left some files as in the commit and some as in his folder.
-  const [fromCommit, fromCopy] = await Promise.all([differing(git, path, commit), copied === undefined ? undefined : differing(git, path, copied)]);
-  if ([...fromCommit].some((name) => fromCopy === undefined || fromCopy.has(name))) return false;
-  if (await staged(git, path, copied === undefined ? [commit] : [commit, copied])) return false;
+  const trees = copied === undefined ? [commit] : [commit, copied];
+  if ((await strange(git, path, trees)).theirs.length > 0 || (await staged(git, path, trees))) return false;
   for (const name of await git.submodules(path)) {
     const folder = join(path, name);
     if (!existsSync(folder) || readdirSync(folder).length === 0) continue;
     if (!existsSync(join(folder, ".git"))) return false;
     await git.guard(folder);
-    if ((await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text !== "" || (await staged(git, folder, ["HEAD"]))) return false;
+    if ((await strange(git, folder, ["HEAD"])).theirs.length > 0 || (await staged(git, folder, ["HEAD"]))) return false;
   }
   return true;
+};
+
+/** Puts the files a cut-off checkout didn't get to into a worktree that stays, and leaves every other file as it is. */
+export const completeWorktree = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<void> => {
+  const { path, commit, copied } = input;
+  if (!isLinked(input) || (await git.ask(path, ["rev-parse", "HEAD"])) !== commit) return;
+  await git.guard(path);
+  for (const name of (await strange(git, path, copied === undefined ? [commit] : [commit, copied])).cut) rmSync(join(path, name));
+  const index = await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  // Whoever held it is gone.
+  rmSync(`${index}.lock`, { force: true });
+  if (!existsSync(index)) await git.run(path, ["read-tree", "HEAD"]);
+  await git.run(path, ["checkout-index", "--all", "--index", "--quiet"], { allow: [1], timeoutMs: 600_000 });
 };
 
 /** Undoes a worktree nothing ever ran in. False when its folder holds anything of someone else's, and then it stays. */
