@@ -155,6 +155,7 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
   const about = useMemo(() => mentions(person, people.firsts), [person, people])
   const { next, past } = useMemo(() => meetingsWith(person, events, about, now), [person, events, about, Math.floor(now / 60_000)]) // eslint-disable-line react-hooks/exhaustive-deps
   const owed = useMemo(() => owedBetween(person, { feed, tasks }, about, now), [person, feed, tasks, about]) // eslint-disable-line react-hooks/exhaustive-deps
+  const open = new Set([...owed.needs, ...owed.promised, ...owed.waiting].map(row => row.key))
   const written = useMemo(() => notesAbout(notes, facts, about), [notes, facts, about])
   const chat = data.chats[card ?? handle ?? ""] ?? none
   const colleagues = useMemo(() => person.company ? people.byName.filter(other => !other.company && fold(other.organization) === fold(person.organization)) : none, [person, people])
@@ -205,7 +206,7 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
                 press={line.thread ? () => openMail(line.thread!) : line.feed ? () => setPressed(line.feed) : undefined} />
             )}</Section>
             <Section title="Messages" rows={chat} first={5}>{text => <Line key={text.id} title={<span className="font-normal"><span className={cn("font-medium", text.you && "text-muted-foreground")}>{text.you ? "You" : first}</span> {text.text}</span>} at={when(text.at)} press={() => messagePerson(client, text.handle)} />}</Section>
-            {appWork.map(app => <Section key={app} title={names.get(app) ?? app} rows={person.work.filter(row => row.app === app)}>{row => <Line key={row.id} title={row.title || "(No subject)"} text={items.get(row.id)?.snippet !== row.title && items.get(row.id)?.snippet} at={when(row.at)} detail={items.has(row.id) ? { kind: "feed", id: row.id } : undefined} />}</Section>)}
+            {appWork.map(app => <Section key={app} title={names.get(app) ?? app} rows={person.work.filter(row => row.app === app && !open.has(row.id))}>{row => <Line key={row.id} title={row.title || "(No subject)"} text={items.get(row.id)?.snippet !== row.title && items.get(row.id)?.snippet} at={when(row.at)} detail={items.has(row.id) ? { kind: "feed", id: row.id } : undefined} />}</Section>)}
           </div>
           <div className="min-w-0 space-y-5">
             <Section title="Met lately" rows={past} failed={lost && (past.length > 0 || next.length > 0)} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
