@@ -77,7 +77,7 @@ export function asksToBeCalled(request: string): boolean {
 
 const RESULT = new RegExp(String.raw`^\s*(?:(?:ok(?:ay)?|yes|actually|please|sure|fine|remy|can you|you can|then)[,\s]+)*${CALL_ME}(?:\s+back)?\s+with\s+(?:(?:the|their)\s+(?:results?|answers?)|what\s+they\s+(?:say|said))(?:\s+(?:please|instead))?\s*[.!]*\s*$`, "i");
 /** Whether all he says is to call him with how a call goes. Anything more may be a time or a condition, so it doesn't take back a "don't call me". */
-export const asksForResult = (request: string): boolean => RESULT.test(own(request));
+export const asksForResult = (request: string): boolean => RESULT.test(request);
 
 /** What he called who Remy calls, if those words are his. */
 export function calledAs(wrote: string[], said: string | undefined): string | undefined {
