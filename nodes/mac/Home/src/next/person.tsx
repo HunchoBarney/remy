@@ -27,7 +27,7 @@ export function namesPerson(person: Pick<Contact, "id" | "name">, everyone: Pick
   const first = (name: string) => name.trim().split(/\s+/)[0].toLowerCase()
   const shared = everyone.some((p) => p.id !== person.id && first(p.name) === first(person.name))
   const name = shared ? person.name.trim().toLowerCase() : first(person.name)
-  const pattern = name.length > 2 && new RegExp("(?<![\\p{L}\\p{N}])" + name.replace(/[^\p{L}\p{N}\s]/gu, "\\$&") + "(?![\\p{L}\\p{N}])", "u")
+  const pattern = name.length > 2 && new RegExp("(?<![\\p{L}\\p{N}])" + name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&") + "(?![\\p{L}\\p{N}])", "u")
   return (text?: string) => Boolean(pattern && text && pattern.test(text.toLowerCase()))
 }
 
@@ -41,7 +41,7 @@ function PersonMore({ person, route }: { person: Contact; route: Route }) {
   const now = useMinute()
   const named = namesPerson(person, people)
   const emails = new Set(person.emails.map((e) => e.toLowerCase()))
-  const them = (p?: { name: string; email?: string }) => Boolean(p && (p.email && emails.has(p.email.toLowerCase()) || p.name === person.name))
+  const them = (p?: { name: string; email?: string; handle?: string }) => Boolean(p && ([p.email, p.handle].some((e) => e && emails.has(e.toLowerCase())) || p.name === person.name))
   const waiting = feed.filter((f) => them(f.from) && f.kind !== "waiting").slice(0, 4)
   const events = (calendar?.events ?? []).filter((e) => e.end > now && (e.attendees?.some(them) || named(e.title))).sort((a, b) => a.start - b.start).slice(0, 4)
   const threads = work.threads.filter((t) => named(t.title) || named(t.about?.label)).slice(0, 4)

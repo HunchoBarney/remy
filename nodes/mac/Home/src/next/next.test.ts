@@ -79,4 +79,5 @@ it("takes a first name for someone only while nobody else here has it", () => {
   expect([alone("Kitchen quote from Mike"), alone("Mikey’s birthday"), alone(undefined)]).toEqual([true, false, false])
   expect([shared("Kitchen quote from Mike"), shared("Send to Mike Alvarez")]).toEqual([false, true])
   expect(namesPerson(jo, [jo])("Jo called")).toBe(false)
+  for (const name of ["Anne-Marie Smith", "O'Brien", "sam+news@example.com", "J.P. (work)"]) expect(namesPerson({ id: "4", name }, [])("Lunch with " + name.split(" ")[0])).toBe(true)
 })
