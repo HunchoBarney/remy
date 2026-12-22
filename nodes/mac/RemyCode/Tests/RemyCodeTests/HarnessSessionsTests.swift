@@ -293,3 +293,58 @@ import Testing
     #expect(await sessions.snapshot.thread("t0")?.steps.count == 100)
     #expect(await sessions.close())
 }
+
+@Test func stopEverythingEndsEveryTaskAndSaysSoOnlyWhenEachIsConfirmed() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    #expect(await sessions.stopAll())
+    #expect(trial.world.spawned.isEmpty, "with nothing running no helper is started")
+    let folder = try await trial.ready(sessions)
+    let first = try await trial.start(sessions, folder, "One"), second = try await trial.start(sessions, folder, "Two")
+    #expect(await sessions.snapshot.working == ["One", "Two"])
+    trial.world.helper.on("thread.stop") { helper, id, params in
+        if params["threadId"] as? String == second.thread { return helper.reply(id, ["stopped": false, "unconfirmed": [second.thread]]) }
+        helper.answer(id, "thread.stop", params)
+    }
+    await #expect(throws: CodeError.unconfirmed) { try await sessions.run(["type": "stopAll"]) }
+    #expect(await sessions.snapshot.thread(first.id)?.status == .interrupted)
+    #expect(await sessions.snapshot.working == ["Two"])
+    trial.world.helper.on("thread.stop", nil)
+    try await sessions.run(["type": "stopAll"])
+    #expect(await sessions.snapshot.working.isEmpty)
+    #expect(await sessions.close())
+}
+
+@Test func aSignInFinishedInTheBrowserIsToldOnceAndNoted() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let noted = HarnessNotes()
+    let link = HelperLink(log: noted.add) { [world = trial.world] in CodeHelper(channel: world.spawn(), log: noted.add) }
+    let sessions = try HarnessSessions(directory: trial.directory, account: trial.account, link: link, pick: { trial.project }, confirm: { _ in true }, log: noted.add)
+    let told = Told()
+    let listening = Task { for await _ in sessions.signedIn { await told.add() } }
+    _ = try await trial.ready(sessions)
+    trial.world.helper.event("auth", ["state": "signedOut"])
+    try await sessions.until { $0.codex == .signedOut }
+    trial.world.helper.event("auth", ["state": "connected", "account": "Plus"])
+    try await sessions.until { $0.codex == .ready }
+    #expect(await told.count == 0, "nobody was signing in here")
+    trial.world.helper.event("auth", ["state": "signedOut"])
+    try await sessions.until { $0.codex == .signedOut }
+    trial.world.helper.on("auth.connect") { helper, id, _ in helper.reply(id, ["url": "https://auth.openai.com/x"]) }
+    try await sessions.run(["type": "connect"])
+    trial.world.helper.event("auth", ["state": "connected", "account": "Plus"])
+    try await sessions.until { $0.codex == .ready }
+    for _ in 0..<400 where await told.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(await told.count == 1)
+    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "open", "threadId": "none"]) }
+    #expect(noted.events.contains(.signInOpened) && noted.events.contains(.refused(command: "open", reason: "stale")))
+    #expect(await sessions.close())
+    await listening.value
+}
+
+private actor Told {
+    var count = 0
+    func add() { count += 1 }
+}

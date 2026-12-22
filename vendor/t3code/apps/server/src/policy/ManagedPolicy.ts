@@ -151,6 +151,7 @@ function summarizeLimits(
     previewTunnel,
     worktreeLayoutCommands,
     linkedEnvironments,
+    agentTools,
     providers,
     updates,
   } = document.limits ?? {};
@@ -165,6 +166,7 @@ function summarizeLimits(
     ...(previewTunnel === undefined ? {} : { previewTunnel }),
     ...(worktreeLayoutCommands === undefined ? {} : { worktreeLayoutCommands }),
     ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
+    ...(agentTools === undefined ? {} : { agentTools }),
     ...(providers?.allowedDrivers === undefined && Object.keys(lockedInstanceFields).length === 0
       ? {}
       : {

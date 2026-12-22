@@ -261,6 +261,14 @@ final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     }
 }
 
+/// What was noted in the Mac's log.
+final class HarnessNotes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [CodeEvent] = []
+    var events: [CodeEvent] { lock.withLock { all } }
+    var add: CodeLog { { [self] event in lock.withLock { all.append(event) } } }
+}
+
 struct HarnessTrial {
     let directory = try! CanonicalPath.resolve(FileManager.default.temporaryDirectory).appendingPathComponent(UUID().uuidString, isDirectory: true)
     let account = UUID()

@@ -145,6 +145,8 @@ struct HarnessThread: Sendable {
 }
 
 public struct HarnessSnapshot: CodePayload {
+    public var working: [String] { threads.filter(\.status.active).map(\.title) }
+
     public internal(set) var revision = 0
     var folders: [HarnessFolder] = []
     var threads: [HarnessThread] = []

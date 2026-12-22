@@ -8,17 +8,48 @@ public struct CodeRequest: Decodable, Sendable {
         case mode(folderId: String, mode: Permission)
         case send(folderId: String, threadId: String?, text: String, context: String?)
         case stop(threadId: String)
+        /// Every coding task, whatever the page last saw.
+        case stopAll
         case answer(threadId: String, approvalId: String, allow: Bool)
         case review(threadId: String)
         case forget(threadId: String)
         case openTerminal(threadId: String)
         case connect, disconnect
         case harness(HarnessCommand)
+
+        public var stops: Bool {
+            switch self {
+            case .stop, .stopAll: true
+            default: false
+            }
+        }
+
+        /// Its name on the bridge.
+        var name: String {
+            switch self {
+            case .refresh: "refresh"
+            case .chooseFolder: "chooseFolder"
+            case .wake: "wake"
+            case .mode: "mode"
+            case .send: "send"
+            case .stop: "stop"
+            case .stopAll: "stopAll"
+            case .answer: "answer"
+            case .review: "review"
+            case .forget: "forget"
+            case .openTerminal: "openTerminal"
+            case .connect: "connect"
+            case .disconnect: "disconnect"
+            case .harness: "harness"
+            }
+        }
     }
 
     public let command: Command
     public let revision: Int
     public let turnId: String?
+    /// The page's own word for the command.
+    let name: String
     /// What a new task adds with the harness on.
     let options: SendOptions?
 
@@ -36,6 +67,7 @@ public struct CodeRequest: Decodable, Sendable {
             return value
         }
         let type = try required(.type)
+        name = type
         options = type == "send" ? try envelope.decode(SendOptions.self, forKey: .command) : nil
         switch type {
         case "refresh": command = .refresh
@@ -52,6 +84,7 @@ public struct CodeRequest: Decodable, Sendable {
                 text: text, context: context
             )
         case "stop": command = .stop(threadId: try required(.threadId))
+        case "stopAll": command = .stopAll
         case "answer":
             command = .answer(
                 threadId: try required(.threadId), approvalId: try required(.approvalId),
@@ -67,7 +100,7 @@ public struct CodeRequest: Decodable, Sendable {
     }
 }
 
-public enum CodeError: Error, LocalizedError {
+public enum CodeError: String, Error, LocalizedError {
     case invalid, stale, unavailable, folder, storage, unconfirmed, cancelled
 
     public var errorDescription: String? {
@@ -75,7 +108,7 @@ public enum CodeError: Error, LocalizedError {
         case .invalid: "Invalid coding request."
         case .stale: "This task changed. Review it again."
         case .unavailable: "Code is unavailable."
-        case .folder: "Can’t verify the project or working copy."
+        case .folder: "Remy can’t use this task’s copy of the project. Start a new task."
         case .storage: "Can’t save coding history."
         case .unconfirmed: "Action not confirmed. Check Code."
         case .cancelled: "Cancelled."

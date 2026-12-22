@@ -30,6 +30,13 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
     /// Closes an account's sessions, confirming every Stop. Tests replace it.
     var close: @MainActor (any CodeServing) async -> Bool = { await $0.close() }
+    /// Stops an account's coding tasks and leaves its sessions open. Tests replace it.
+    var stopAll: @MainActor (any CodeServing) async -> Bool = { await $0.stopAll() }
+    /// A ChatGPT sign-in started from Code just finished in the browser.
+    var signedIn: @MainActor () -> Void = {}
+    /// A coding task is running, by the sessions' latest word.
+    var working: Bool { sessions != nil && tasksRunning }
+    private var tasksRunning = false
     /// The person's own Claude Code CLI in a native terminal, opened on a
     /// verified working copy. Its Stop is part of every confirmed close.
     var terminal: (any ClaudeTerminal)?
@@ -114,6 +121,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         self.account = account
         self.generation = generation
         kept = false
+        tasksRunning = false
         pump(sessions)
     }
 
@@ -150,6 +158,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         Task { [weak self] in
             for await update in sessions.updates {
                 guard let self else { break }
+                if self.sessions === sessions { self.tasksRunning = !update.working.isEmpty }
                 // A reply may have carried this state already.
                 guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
                       !(update is HarnessSnapshot) || update.revision > (self.sent?.revision ?? -1),
@@ -164,6 +173,12 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 } catch { self.sent = nil }
                 // Larger updates come less often, so a busy page stays under about 1 MB a second.
                 try? await Task.sleep(for: .milliseconds(max(40, size / 1000)))
+            }
+        }
+        Task { [weak self] in
+            for await _ in sessions.signedIn {
+                guard let self else { break }
+                if self.sessions === sessions, self.page != nil { self.signedIn() }
             }
         }
     }
@@ -184,6 +199,15 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
+    /// Stops every coding task, wherever the page is; true once none is left running.
+    func stopTasks() async -> Bool {
+        guard let sessions else { return true }
+        let stopped = await stopAll(sessions)
+        if self.sessions === sessions { tasksRunning = !stopped }
+        if stopped, kept { recover(sessions) }
+        return stopped
+    }
+
     private func present(_ copy: URL, _ generation: UUID) throws {
         guard generation == self.generation, !kept, attachment != nil, admits, let terminal else { throw CodeError.unavailable }
         try terminal.presentOfficialCLI(in: copy)
@@ -197,7 +221,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.message = sessions is HarnessSessions ? "Choose a project folder. Each task works on its own branch."
-            : "Use the last Git commit in a separate working copy."
+            : "Choose a project’s main folder. Code works on its own copy of the last Git commit."
         sheet = panel
         guard await panel.beginSheetModal(for: window) == .OK, generation == self.generation,
               attachment == self.attachment, window === page?.window else { return nil }
@@ -243,7 +267,10 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
               let data = try? JSONSerialization.data(withJSONObject: object), data.count <= 320_000,
               let request = try? JSONDecoder().decode(CodeRequest.self, from: data),
               let attachment, admits
-        else { return replyHandler(nil, "Unavailable") }
+        else {
+            systemCodeLog(.refused(command: "request", reason: "unavailable"))
+            return replyHandler(nil, "Unavailable")
+        }
         served()
         let kept = kept
         let whole = if case .refresh = request.command { true } else { false }
@@ -270,13 +297,13 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             if read { self.sent = latest }
             payload["rejection"] = rejection
             replyHandler(payload, nil)
-            if kept, case .stop = request.command, rejection == nil { recover(sessions) }
+            if kept, request.command.stops, rejection == nil { recover(sessions) }
         }
     }
 
     static func allowedWhileKept(_ command: CodeRequest.Command) -> Bool {
         switch command {
-        case .refresh, .stop: true
+        case .refresh, .stop, .stopAll: true
         default: false
         }
     }

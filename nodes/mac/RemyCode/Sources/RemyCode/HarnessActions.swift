@@ -5,14 +5,21 @@ import Foundation
 extension HarnessSessions {
     @discardableResult
     public func perform(_ request: CodeRequest) async throws -> HarnessSnapshot {
+        do { return try await answer(request) } catch {
+            log(.refused(command: request.name, reason: (error as? HelperError)?.reason ?? CodeEvent.reason(error)))
+            throw (error as? HelperError).map(Self.plain) ?? error
+        }
+    }
+
+    private func answer(_ request: CodeRequest) async throws -> HarnessSnapshot {
         guard !closed else { throw CodeError.unavailable }
         if kept {
             switch request.command {
-            case .refresh, .stop: break
+            case .refresh, .stop, .stopAll: break
             default: throw CodeError.unavailable
             }
         }
-        do { try await run(request) } catch let error as HelperError { throw Self.plain(error) } catch is HelperFailure { throw CodeError.unavailable }
+        do { try await run(request) } catch is HelperFailure { throw CodeError.unavailable }
         return snapshot
     }
 
@@ -42,6 +49,7 @@ extension HarnessSessions {
         case .send(let folder, let id, let text, let context):
             try await send(folder, id, text, context, request.options, turnId: request.turnId)
         case .stop(let id): try await stop(id, turnId: request.turnId)
+        case .stopAll: guard await stopAll() else { throw CodeError.unconfirmed }
         case .answer(let id, let approval, let allow): try await answer(id, turnId: request.turnId, approval: approval, allow: allow)
         case .review(let id): try await review(id)
         case .forget(let id): try await forget(id)
@@ -50,8 +58,14 @@ extension HarnessSessions {
             guard !authChanging else { throw CodeError.stale }
             authChanging = true
             defer { authChanging = false }
-            let page = try await act { try await $0.connect() }
+            let page: URL
+            do { page = try await act { try await $0.connect() } } catch {
+                log(.signInFailed(reason: CodeEvent.reason(error)))
+                throw error
+            }
             guard !closed else { throw CodeError.stale }
+            signingIn = true
+            log(.signInOpened)
             await open(page)
         case .disconnect:
             guard !authChanging else { throw CodeError.stale }
@@ -232,9 +246,14 @@ extension HarnessSessions {
     func follow(_ auth: HelperAuth) {
         let account = auth.state == .connected ? auth.account : nil
         guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
+        if snapshot.codex != auth.engine { log(.signIn(auth.state)) }
         snapshot.codex = auth.engine
         snapshot.codexAccount = account
         publish()
+        if auth.state == .connected, signingIn {
+            signingIn = false
+            signedInSink.yield()
+        }
         if auth.state == .connected, let current { Task { await loadModels(on: current) } }
     }
 
@@ -442,6 +461,18 @@ extension HarnessSessions {
         lives[id]?.messages = []
         showQueue(id)
         guard reply.stopped else { throw CodeError.unconfirmed }
+    }
+
+    /// Stops every task: true once none is left running.
+    public func stopAll() async -> Bool {
+        if current != nil { await attaching?.value }
+        let all = snapshot.threads.filter(\.status.active)
+        await withTaskGroup(of: Void.self) { group in
+            for thread in all where !all.contains(where: { $0.id != thread.id && descends(thread.id, from: $0.id) }) {
+                group.addTask { try? await self.stop(thread.id, turnId: thread.turnId) }
+            }
+        }
+        return snapshot.working.isEmpty
     }
 
     private func descends(_ id: String, from parent: String) -> Bool {

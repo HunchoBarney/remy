@@ -38,6 +38,7 @@ public actor HarnessSessions: CodeServing {
     let pick: CodeSessions.PickFolder
     let confirm: CodeSessions.Confirm
     let open: @Sendable (URL) async -> Void
+    let log: CodeLog
 
     var lives: [String: Live] = [:]
     /// Tasks by the helper's thread id and turn id.
@@ -53,7 +54,7 @@ public actor HarnessSessions: CodeServing {
     var opened: [String] = []
 
     var current: CodeHelper?
-    private var attaching: Task<Void, Never>?
+    var attaching: Task<Void, Never>?
     private var relist = false
     private var restarts = 0
     var closed = false
@@ -61,6 +62,9 @@ public actor HarnessSessions: CodeServing {
     var kept = false
     var picking = false
     var authChanging = false
+    var signingIn = false
+    let signedInSink: AsyncStream<Void>.Continuation
+    public nonisolated let signedIn: AsyncStream<Void>
     /// Token hand-overs under way, and when each repository last got one.
     var handing: [String: Task<Bool, Never>] = [:]
     var handed: [String: ContinuousClock.Instant] = [:]
@@ -80,7 +84,7 @@ public actor HarnessSessions: CodeServing {
     public init(
         directory: URL, account: UUID, link: HelperLink, github: (any GitHubTokens)? = nil,
         pick: @escaping CodeSessions.PickFolder, confirm: @escaping CodeSessions.Confirm,
-        open: @escaping @Sendable (URL) async -> Void = { _ in }
+        open: @escaping @Sendable (URL) async -> Void = { _ in }, log: @escaping CodeLog = systemCodeLog
     ) throws {
         store = try HarnessStore(directory: directory, account: account)
         self.link = link
@@ -88,7 +92,9 @@ public actor HarnessSessions: CodeServing {
         self.pick = pick
         self.confirm = confirm
         self.open = open
+        self.log = log
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        (signedIn, signedInSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         (terminalSignals, terminalSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         snapshot = HarnessSnapshot(github: GitHubAccount(state: .unavailable))
         snapshot.folders = store.folders.map(Self.view)
@@ -524,6 +530,7 @@ public actor HarnessSessions: CodeServing {
     /// The task's turn is over, however it ended.
     func settle(_ id: String, _ outcome: CodexOutcome) {
         guard let i = position(id) else { return }
+        log(.taskEnded(outcome))
         if outcome != .stopUnconfirmed {
             if let turn = lives[id]?.turn { end(turn) }
             lives[id]?.turn = nil
@@ -640,6 +647,7 @@ public actor HarnessSessions: CodeServing {
         }
         changes.finish()
         terminalSink.finish()
+        signedInSink.finish()
         return true
     }
 

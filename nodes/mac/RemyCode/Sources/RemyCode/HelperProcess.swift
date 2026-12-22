@@ -1,6 +1,6 @@
 import Foundation
 
-enum HelperFailure: Error, Equatable {
+enum HelperFailure: String, Error, Equatable {
     case transport, protocolError, timeout
 }
 
@@ -14,6 +14,12 @@ protocol HelperChannel: AnyObject, Sendable {
     /// Closes its input, then escalates through TERM and KILL for its process
     /// group; true only once the process and its group are gone.
     func terminate() async -> Bool
+    /// The exit status once it has exited, when known.
+    var status: Int32? { get }
+}
+
+extension HelperChannel {
+    var status: Int32? { nil }
 }
 
 /// The helper as a child process in its own process group. Stdout carries
@@ -94,6 +100,7 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
     }
 
     var isolated: Bool { group != nil }
+    var status: Int32? { process.isRunning ? nil : process.terminationStatus }
 
     private var gone: Bool {
         guard !process.isRunning else { return false }
