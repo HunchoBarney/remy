@@ -33,7 +33,7 @@ const MIGRATIONS: string[][] = [[
 ], [
   "CREATE INDEX core_objects_source ON core_objects (json_extract(data, '$.source.id'), json_extract(data, '$.source.app')) WHERE json_extract(data, '$.source.id') IS NOT NULL",
 ], [
-  "CREATE TABLE core_old_bots (bot TEXT PRIMARY KEY, agent TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID",
+  "CREATE TABLE core_old_bots (bot TEXT PRIMARY KEY, agent TEXT NOT NULL, name TEXT NOT NULL, visit TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;

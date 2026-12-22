@@ -145,10 +145,14 @@ export class Bots {
   }
 
   /** The core ran `bot`'s schedule, so it isn't due here again today. */
-  ran(bot: string, zone: string) {
-    this.state.visits[bot] = localDay(Date.now(), zone);
+  ran(bot: string, zone: string): string {
+    const day = this.state.visits[bot] = localDay(Date.now(), zone);
     this.save();
+    return day;
   }
+
+  /** The day each daily bot last started by itself. */
+  get visits(): Readonly<Record<string, string>> { return this.state.visits; }
 
   wipe() {
     this.wiped = true;

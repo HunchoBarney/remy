@@ -21,6 +21,9 @@ const NEXT: Record<RunState, readonly RunState[]> = {
 };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
 
+/** The request for his yes before `run` starts. */
+export const startOf = (run: Run) => `${run.id}:start`;
+
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -265,6 +268,20 @@ export class Work {
     return asked;
   }
 
+  /** Whether `run` has the yes its agent needs before each run, or needs none. */
+  mayStart(run: Run): boolean {
+    const asked = this.store.get("request", startOf(run));
+    return asked ? asked.state === "approved" : !this.store.need("agent", run.agent).ask_always;
+  }
+
+  /** Asks him for that yes, once. */
+  askToStart(run: Run): void {
+    const { store } = this;
+    if (store.get("request", startOf(run))) return;
+    const { name, instructions } = store.need("agent", run.agent);
+    this.ask({ id: startOf(run), kind: "approval", title: `Run ${name} now?`, yes: "Run", run: run.id, details: [{ label: "What it does", value: instructions }, { label: "What it was asked", value: store.body(run.id) || run.title }] });
+  }
+
   /** His one answer. A second one, or one after it expired, is refused with what already happened. */
   answer(name: string, answer: { yes: boolean } | { answers: Record<string, string[]> }): Request {
     const request = this.store.need("request", name);
@@ -299,6 +316,7 @@ export class Work {
     const settled = store.set("request", request, { state, answers, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
+    if (run && request.id === startOf(run) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
     if (run?.state === "needs_you" && !run.stopping && !store.all("request", { state: ["open"], thread: run.thread }).some((other) => other.run === run.id)) {
       this.moveRun(run.id, "running");
     }
