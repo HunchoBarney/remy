@@ -28,7 +28,8 @@ import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts"
 import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
-import type { Call as PhoneCall, Line as PhoneSaid } from "./phone/store.ts";
+import { Gate } from "./phone/gate.ts";
+import { type Call as PhoneCall, type Line as PhoneSaid, PhoneStore } from "./phone/store.ts";
 import { PhoneError, type Socket as PhoneSocket } from "./phone/voice.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
@@ -176,7 +177,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, PhoneEnv {
 
 type Asking = { type: "asking"; id: string; prompt?: unknown; kind?: unknown; app?: unknown; host?: unknown };
 /** What the Home window sends about Remy's phone (docs/phone.md); src/phone/line.ts reads the rest of it. */
-type PhoneMessage = { type: "phone.get" | "phone.set" | "phone.ring" | "phone.call.get" | "phone.call.answer" | "phone.call.stop" | "phone.call.delete" | "phone.call.reply" | "phone.request.answer"; id: string };
+type PhoneMessage = { type: "phone.get" | "phone.set" | "phone.ring" | "phone.call.shown" | "phone.call.get" | "phone.call.answer" | "phone.call.stop" | "phone.call.delete" | "phone.call.reply" | "phone.request.answer"; id: string };
 type ConfirmAnswer = { type: "confirm.answer"; id: string; yes: boolean; request?: string; action?: unknown; signature?: unknown; source?: unknown; quiet?: unknown; final?: unknown; speaker_verified?: unknown };
 const CLOUD_TARGET = "0".repeat(64);
 const remoteYesSource = (message: ConfirmAnswer, spoken: string | undefined) => message.source === "tap"
@@ -612,8 +613,8 @@ const HOME = "x-remy-home";
 const PLACE = "x-remy-place";
 /** Set only by the phone line (PhoneLine) on its own socket to his home; the Worker drops it from anything outside. */
 const LINE = "x-remy-phone-line";
-/** What stands for the phone line where a device's install id would. */
-const LINE_NODE = "phone-line";
+/** What a call's connection has where a device has its install id. Each gets its own, so a yes on one call never answers what another was asked. */
+const LINE_NODE = "phone-line:";
 /** A read of the inbox this recent is reused, so a narrower plan ("just the promotions") doesn't read it all again. */
 const SCAN_FRESH_MS = 10 * 60 * 1000;
 /** A confirm the person doesn't answer in this long is dropped. */
@@ -883,14 +884,15 @@ export class PhoneLine extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.alarmAt = undefined;
     if (phoneSetup(this.env)) await this.line.tick();
+    else new PhoneStore(this.ctx.storage.sql).quiet(Date.now());
   }
 
   message(message: PhoneMessage): Promise<Record<string, unknown>> {
     return this.line.message(message);
   }
 
-  stopCalls(): Promise<{ who: string; dialed: boolean }[]> {
-    return this.line.stopCalls();
+  stopCalls(which?: { request?: string; undialed?: boolean; later?: boolean }): Promise<{ who: string; dialed: boolean; at?: number }[]> {
+    return this.line.stopCalls(which);
   }
 
   async propose(errand: PhoneErrand): Promise<{ call: PhoneCall } | { refused: string }> {
@@ -912,8 +914,10 @@ export class PhoneLine extends DurableObject<Env> {
   }
 
   async wipe(): Promise<void> {
-    if (phoneSetup(this.env)) await this.line.wipe();
-    else await this.ctx.storage.deleteAll();
+    if (phoneSetup(this.env)) return this.line.wipe();
+    // Who asked not to be called outlives everything else, also while the phone is off.
+    new PhoneStore(this.ctx.storage.sql).wipe();
+    new Gate(this.ctx.storage.sql).right();
   }
 }
 
@@ -2210,7 +2214,7 @@ export class Home extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const timeZone = timeZoneOf(await this.ctx.storage.get<string>("timeZone"));
     server.serializeAttachment({
-      device: "line", kind: "line", name: KIND.line.label, line: true, home: OWNER, node: LINE_NODE, conn: crypto.randomUUID(), at: Date.now(), screen: false, runs: true, keyed: true,
+      device: "line", kind: "line", name: KIND.line.label, line: true, home: OWNER, node: LINE_NODE + crypto.randomUUID(), conn: crypto.randomUUID(), at: Date.now(), screen: false, runs: true, keyed: true,
       timeZone: timeZone ?? "America/Los_Angeles", ...(timeZone ? { locationTimeZone: timeZone } : {}),
     } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: client });
@@ -2245,7 +2249,7 @@ export class Home extends DurableObject<Env> {
   /** Who may answer the question a phone call is waiting on: a send by a clear spoken yes, anything else by a tap in the app. */
   async phoneConsent(id: string): Promise<"voice" | "app" | undefined> {
     const card = this.pendingConfirm;
-    if (!card || card.id !== id || this.pendingNode !== LINE_NODE) return undefined;
+    if (!card || card.id !== id || !this.pendingNode?.startsWith(LINE_NODE)) return undefined;
     if (!this.pendingAction || this.pendingContested || isCleanup(this.pendingAction)) return "app";
     return this.approvalTier(this.pendingAction, card.mac?.tier, this.pending, true) === "spoken" ? "voice" : "app";
   }
@@ -2260,12 +2264,20 @@ export class Home extends DurableObject<Env> {
     return lines && phoneSetup(this.env) ? lines.get(lines.idFromName(OWNER)) : undefined;
   }
 
-  /** Stops the calls Remy is making for him and says so; "" when there were none. */
-  private async hangUp(ws: WebSocket): Promise<string> {
-    const line = attached(ws).home === OWNER ? this.phoneLine() : undefined;
-    const calls = await line?.stopCalls().catch(() => undefined);
+  /** Stops the calls Remy is making for him and says so; "" when there were none. `later`: also the calls to him set for later. */
+  private async hangUp(ws: WebSocket, later: boolean): Promise<string> {
+    const { home, timeZone } = attached(ws);
+    const line = home === OWNER ? this.phoneLine() : undefined;
+    const calls = await line?.stopCalls({ later }).catch(() => undefined);
     if (line && !calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
-    return (calls ?? []).map(({ who, dialed }) => dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
+    const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
+    return (calls ?? []).map(({ who, dialed, at }) => at ? `I won't call you ${clock(at)}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
+  }
+
+  /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
+  private dropCalls(run?: string): void {
+    const line = this.wiped ? undefined : this.phoneLine();
+    if (line) this.ctx.waitUntil(line.stopCalls(run === undefined ? { undialed: true } : { request: run }).catch(() => console.warn(JSON.stringify({ event: "phone_stop_failed" }))));
   }
 
   private async phoneMessage(ws: WebSocket, message: PhoneMessage): Promise<void> {
@@ -3117,6 +3129,7 @@ export class Home extends DurableObject<Env> {
 
   private cancelReceipt(run: string): void {
     if (!isReceiptRun(run) || this.wiped) return;
+    this.dropCalls(run);
     this.requestReceipts.stop(run);
     this.receiptWork.get(run)?.abort.abort();
     for (const ws of this.ctx.getWebSockets()) {
@@ -3369,6 +3382,8 @@ export class Home extends DurableObject<Env> {
       }
       case "stop": {
         const prompt = this.clarifications.get(ws);
+        // The call a request placed goes on after its answer, so this doesn't look for a run.
+        if (attached(ws).home === OWNER && !attached(ws).line && (message.run === undefined || typeof message.run === "string")) this.dropCalls(message.run);
         if (prompt && this.clarificationScope(ws) && (message.run === undefined || prompt.run === message.run)) this.retireClarification(ws, prompt);
         if (typeof message.run === "string" && isReceiptRun(message.run)) {
           if (attached(ws).home && await this.admitted(ws, true) && ws.readyState < 2 && this.ctx.getWebSockets().includes(ws)) this.cancelReceipt(message.run);
@@ -3605,6 +3620,7 @@ export class Home extends DurableObject<Env> {
       case "phone.get":
       case "phone.set":
       case "phone.ring":
+      case "phone.call.shown":
       case "phone.call.get":
       case "phone.call.answer":
       case "phone.call.stop":
@@ -6871,6 +6887,7 @@ export class Home extends DurableObject<Env> {
     const editOf = text ? editIdentity(run, text) : undefined;
     const sendHints = editOf ? sendRoles(run) : [];
     run.replaced = true;
+    this.dropCalls(run.id);
     this.cancelReceipt(run.id);
     run.turn.abort.abort();
     this.runs.delete(run.id);
@@ -6910,6 +6927,7 @@ export class Home extends DurableObject<Env> {
   }
 
   private stopRun(run: Run) {
+    this.dropCalls(run.id);
     this.cancelReceipt(run.id);
     run.quiet = true;
     run.stopped = true;
@@ -6943,7 +6961,7 @@ export class Home extends DurableObject<Env> {
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
     if (steer.kind === "stop") {
       for (const run of runs) this.stopRun(run);
-      const threads = [stopsEverything(text) ? this.stopThreads(ws) : "", stopsCalls(text) ? await this.hangUp(ws) : ""].filter(Boolean).join(" ");
+      const threads = [stopsEverything(text) ? this.stopThreads(ws) : "", stopsCalls(text) ? await this.hangUp(ws, !stopsEverything(text)) : ""].filter(Boolean).join(" ");
       if (threads && !runs.length) return this.say(ws, id, text, via, prefix + threads);
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = stopped ?? (steer.clarifyExclusion && runs.length === 1
@@ -7293,7 +7311,7 @@ export class Home extends DurableObject<Env> {
     let carried: Pick<Run, "label" | "slot" | "sendHints" | "editOf"> | undefined;
     const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
     if (!clarification && fresh === undefined && (stopsCalls(text) ? !stopsEverything(text) : !answering && !steerable().length && stopsCalls(text, true))) {
-      const said = await this.hangUp(ws);
+      const said = await this.hangUp(ws, stopsCalls(text));
       if (said) return void await this.say(ws, id, text, via, said);
     }
     if (!clarification && concurrent && fresh === undefined) {
@@ -7303,7 +7321,7 @@ export class Home extends DurableObject<Env> {
       else if (!answering && stopsEverything(text) && this.usesCore(ws) && this.hasCore() && this.core().work.activeRuns().length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: [] });
     }
     if (!clarification && fresh === undefined && stopsEverything(text)) {
-      const said = await this.hangUp(ws);
+      const said = await this.hangUp(ws, false);
       if (said) return void await this.say(ws, id, text, via, said);
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
@@ -7601,18 +7619,13 @@ export class Home extends DurableObject<Env> {
       home: attachment.home, apps: cloud, signal: turn.abort.signal, canDispatch, approval, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
-    const line = attachment.home === OWNER ? this.phoneLine() : undefined;
+    const line = attachment.home === OWNER && this.mayApprove(ws) && (via === "typed" || (via === "voice" && speechFinal)) ? this.phoneLine() : undefined;
+    const mayCall = async () => this.mayApprove(ws) && await this.admitted(ws, true);
     if (line) turn.calls = {
-      propose: async (errand) => {
-        const proposed = await line.propose(errand);
-        // Stopping or replacing this request stops the call it placed. One that only lost its window leaves the call going.
-        if ("call" in proposed) turn.abort.signal.addEventListener("abort", () => queueMicrotask(() => {
-          if (run.stopped || run.replaced) this.ctx.waitUntil(line.message({ type: "phone.call.stop", id: "stopped", call: proposed.call.id } as PhoneMessage));
-        }));
-        return proposed;
-      },
-      callHim: (brief, at) => line.callHim(brief, at),
-      stop: async (call) => { await line.message({ type: "phone.call.stop", id: "stopped", call } as PhoneMessage); } };
+      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, heard: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      stop: async () => { await line.stopCalls({ request: id }); },
+    };
     turn.local = (action) => this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud

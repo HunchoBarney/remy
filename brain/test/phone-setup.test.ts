@@ -2,27 +2,28 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // @ts-expect-error a plain script, without types
-import { addStorage, brainURL, check, setUp, sign } from "../scripts/phone-setup.mjs";
+import { addStorage, brainURL, check, setUp, sign, turnOff } from "../scripts/phone-setup.mjs";
 import { signature } from "../src/phone/twilio.ts";
 
 const SID = "AC" + "1".repeat(32), TOKEN = "2".repeat(32), BASE = "https://brain.test", NUMBER = "+14155550100";
 const READY = { number: NUMBER, voice: "ready", owner_number_set: false, pin_set: false, calls_for_you: false };
 
-function world(options: { account?: Record<string, unknown>; numbers?: unknown[]; found?: unknown; status?: number; answers?: string[]; secrets?: string[] } = {}) {
+function world(options: { account?: Record<string, unknown>; numbers?: unknown[]; found?: unknown; status?: number; refuses?: boolean; answers?: string[]; secrets?: string[] } = {}) {
   const said: string[] = [], puts: [string, string, string][] = [], connected: Record<string, string>[] = [];
   const answers = options.answers ?? [SID, TOKEN];
   const send = async (url: string, init: RequestInit) => {
     const { hostname, pathname } = new URL(url);
     if (hostname === "brain.test") return Response.json(options.found ?? READY, { status: options.status ?? 200 });
     if (new Headers(init.headers).get("authorization") !== `Basic ${btoa(`${SID}:${TOKEN}`)}`) return new Response("{}", { status: 401 });
+    if (init.method === "POST" && options.refuses) return new Response("{}", { status: 500 });
     if (init.method === "POST") connected.push({ path: pathname, ...Object.fromEntries(new URLSearchParams(String(init.body))) });
     if (pathname.endsWith("IncomingPhoneNumbers.json")) return Response.json({ incoming_phone_numbers: options.numbers ?? [{ sid: "PN1", phone_number: NUMBER, capabilities: { voice: true }, voice_url: "https://demo.twilio.com/welcome/voice/" }] });
     return Response.json({ status: "active", type: "Full", ...options.account });
   };
-  const run = () => setUp({
+  const run = (heard: (question: string) => void = () => {}) => setUp({
     base: BASE, send, say: (line: string) => said.push(line), list: async () => options.secrets ?? [],
     put: async (folder: string, name: string, value: string) => { puts.push([folder, name, value]); },
-    ask: async (_question: string, valid: (text: string) => true | string) => { const answer = answers.shift()!; assert.equal(valid(answer), true); return answer; },
+    ask: async (question: string, valid: (text: string) => true | string) => { heard(question); const answer = answers.shift()!; assert.equal(valid(answer), true); return answer; },
   });
   return { said, puts, connected, run, send };
 }
@@ -31,6 +32,7 @@ test("the setup saves what the Brain needs, points the number at Remy and switch
   const { said, puts, connected, run } = world();
   await run();
   assert.deepEqual(puts.map(([folder, name]) => `${folder} ${name}`), [". TWILIO_ACCOUNT_SID", ". TWILIO_AUTH_TOKEN", ". TWILIO_NUMBER", ". PHONE_SECRET", "../jarvis-keys PHONE_LIVE", ". PHONE"]);
+  assert.deepEqual(puts.slice(-2).map(([, , value]) => value), ["on", "on"]);
   assert.ok(puts[3][2].length >= 32);
   assert.deepEqual(connected, [{ path: `/2010-04-01/Accounts/${SID}/IncomingPhoneNumbers/PN1.json`, VoiceUrl: `${BASE}/v1/phone/voice`, VoiceMethod: "POST", VoiceFallbackUrl: "", VoiceApplicationSid: "", TrunkSid: "", StatusCallback: `${BASE}/v1/phone/status`, StatusCallbackMethod: "POST" }]);
   assert.match(said.join("\n"), /\(415\) 555-0100 is ready[\s\S]*add your phone number, then choose a PIN/);
@@ -47,7 +49,7 @@ test("a wrong token, a trial account or no number stops before anything is saved
   for (const [options, why] of [[{ answers: [SID, "3".repeat(32)] }, /doesn't accept/], [{ account: { type: "Trial" } }, /trial account/], [{ account: { status: "suspended" } }, /suspended/],
     [{ numbers: [{ sid: "PN2", phone_number: "+442071838750", capabilities: { voice: true } }] }, /no US number/]] as const) {
     const { puts, connected, run } = world(options as never);
-    await assert.rejects(run, why);
+    await assert.rejects(() => run(), why);
     assert.equal(puts.length + connected.length, 0);
   }
 });
@@ -60,6 +62,27 @@ test("a number that already answers with something else is replaced only after a
   const yes = world({ numbers, answers: [SID, TOKEN, "yes"] });
   await yes.run();
   assert.equal(yes.connected.length, 1);
+  for (const [set, name] of [[{ trunk_sid: "TK1" }, /SIP trunk/], [{ voice_application_sid: "AP1" }, /TwiML app/]] as const) {
+    const asked: string[] = [];
+    const routed = world({ numbers: [{ ...numbers[0], voice_url: "", ...set }], answers: [SID, TOKEN, "no"] });
+    await routed.run((question) => asked.push(question));
+    assert.match(asked.at(-1)!, name);
+    assert.equal(routed.puts.length + routed.connected.length, 0);
+  }
+});
+
+test("a phone that is being changed is off until everything fits, and stays off when a step fails", async () => {
+  const again = world({ secrets: ["PHONE", "PHONE_SECRET"] });
+  await again.run();
+  assert.deepEqual([again.puts[0], again.puts.at(-1)], [[".", "PHONE", "off"], [".", "PHONE", "on"]]);
+  const failed = world({ secrets: ["PHONE", "PHONE_SECRET"], refuses: true });
+  await assert.rejects(() => failed.run(), /Twilio answered 500\..* The phone is off\./);
+  assert.equal(failed.puts.some(([, , value]) => value === "on"), false);
+  const last = new Map(failed.puts.map(([folder, name, value]) => [`${folder} ${name}`, value]));
+  assert.deepEqual([last.get(". PHONE"), last.get("../jarvis-keys PHONE_LIVE")], ["off", "off"]);
+  const puts: string[] = [];
+  await turnOff(async (folder: string, name: string, value: string) => { puts.push(`${folder} ${name} ${value}`); });
+  assert.deepEqual(puts, [". PHONE off", "../jarvis-keys PHONE_LIVE off"]);
 });
 
 test("the check says what to do about each thing that would stop a call", async () => {
