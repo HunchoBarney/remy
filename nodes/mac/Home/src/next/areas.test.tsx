@@ -36,8 +36,7 @@ it("finds what someone needs by the address they wrote from, whatever he calls t
   const { client, el, part } = await open(People,
     { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] },
     { type: "feed", items: [{ id: "f1", app: "gmail", kind: "reply", from: { name: "Linda Kang", handle: "linda@example.com" }, title: "Dinner on Sunday?", at: Date.now() }] })
-  vi.spyOn(client.contacts, "snapshot").mockReturnValue({ ...client.contacts.snapshot(), status: "ready", mac: [{ id: "m", name: "O'Mum", organization: "", emails: ["Linda@example.com"], phones: [] }] })
-  await act(async () => client.contacts.pin("mac:m"))
+  await act(async () => client.contacts.set({ status: "ready", mac: [{ id: "m", name: "O'Mum", organization: "", emails: ["Linda@example.com"], phones: [] }] }))
   expect(el.querySelector("h2")?.textContent).toBe("O'Mum")
   expect(part("Needs you")).toContain("Dinner on Sunday?")
 })
@@ -250,4 +249,19 @@ it("keeps a stopped app to one button, with reconnecting behind it", async () =>
   expect(document.querySelector('[aria-label^="Reconnect Notion"]')).not.toBeNull()
   await press(document, "Hide Notion")
   expect(el.textContent).not.toContain("Notion stopped")
+})
+
+it("shows meetings named after someone, what Remy remembers and what it did for them", async () => {
+  const day = 86_400_000, now = Date.now()
+  const { client, el, part } = await open(People,
+    { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] },
+    { type: "feed", items: [], contacts: [] })
+  await act(async () => client.contacts.set({ status: "ready", mac: [{ id: "m", name: "Mike Alvarez", organization: "", emails: ["mike@example.com"], phones: [] }] }))
+  await act(async () => (client as unknown as { set: (state: object) => void }).set({ facts: [{ id: "k1", kind: "about", text: "Mike prefers texts", at: now, source: "saved" }], calendar: { calendars: [], events: [{ id: "e1", calendar: "c", title: "Call Mike back", start: now + day, end: now + day + 1 }, { id: "e2", calendar: "c", title: "Site visit", start: now - day, end: now - day + 1, attendees: [{ name: "Mike", email: "mike@example.com" }] }] } }))
+  expect(el.querySelector("h2")?.textContent).toBe("Mike Alvarez")
+  expect(part("Coming up")).toContain("Call Mike back")
+  expect(part("Met lately")).toContain("Site visit")
+  expect(part("With Remy")).toMatch(/Mike/)
+  expect(part("Notes")).toContain("Mike prefers texts")
+  expect(el.textContent!.split("Mike prefers texts")).toHaveLength(2)
 })
