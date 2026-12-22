@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
+import { coderFor } from "./from-core"
 import { live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
@@ -66,6 +67,11 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
   const work: Work = {
     adds: "now",
     computers: [{ id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true, engines: ["codex"], parallel: 4, seen_at: now, added_at: at(3 * DAY) }],
+    coders: [
+      { id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true },
+      { id: "dev_pc", name: "Gaming PC", kind: "pc", online: false },
+      { id: "dev_mac", name: "MacBook Pro", kind: "mac", online: true },
+    ],
     projects: [
       { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
       { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", folders: [{ runner: "dev_mac", name: "~/Code/remy-site" }], branch: "main" },
@@ -73,7 +79,7 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
     ],
     agents: [
       { id: "remy", name: "Remy", face: -1, kind: "lead", role: "Runs everything with you", instructions: "" },
-      { id: "patch", name: "Patch", face: 3, kind: "code", role: "Fixes and ships in remy", project: "remy", runner: "MacBook Pro", instructions: "Take issues labelled bug, one branch each. Run the tests before you open a pull request. Ask before merging." },
+      { id: "patch", name: "Patch", face: 3, kind: "code", role: "Fixes and ships in remy", project: "remy", runner: "MacBook Pro", runner_id: "dev_mac", instructions: "Take issues labelled bug, one branch each. Run the tests before you open a pull request. Ask before merging." },
       { id: "juno", name: "Juno", face: 0, kind: "mail", role: "Reads your mail, drafts what deserves a reply", schedule: every(8 * 60), instructions: "Draft replies in my voice for people I know. Never answer newsletters or cold sales. Tell me about money, travel and anything due." },
       { id: "atlas", name: "Atlas", face: 1, kind: "plan", role: "Keeps your day possible", sees: "titles", asks: "scheduled", schedule: every(7 * 60 + 30), instructions: "Look at my calendar, to-dos and mail. Plan the day, flag clashes, and tell me when to leave." },
       { id: "scout", name: "Scout", face: 2, kind: "research", role: "Finds things out, calls if it has to", instructions: "Check at least two sources. Give me the answer first, then the links." },
@@ -207,7 +213,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], adds: "now" } : { ...work, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now" } : { ...work, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -234,7 +240,10 @@ export class MockWork implements WorkSource {
     if (this.joins) this.later(this.joins, () => {
       const pc: Computer = { id: this.id("rnr"), name: "KARANVIR-PC", kind: "pc", online: false, engines: [], parallel: 1, added_at: clock() }
       this.set({ computers: [...this.work.computers, pc], invite: undefined, joined: pc.id })
-      this.later(this.joins!, () => this.set({ computers: this.work.computers.map((c) => (c.id === pc.id ? { ...c, online: true, engines: ["codex"], parallel: 4 } : c)) }))
+      this.later(this.joins!, () => this.set({
+        computers: this.work.computers.map((c) => (c.id === pc.id ? { ...c, online: true, engines: ["codex"], parallel: 4 } : c)),
+        coders: [{ id: pc.id, name: pc.name, kind: "pc", online: true }, ...this.work.coders],
+      }))
     })
     this.set({ invite: { code: "K7Q2-XPM4-9TRD", command: "irm https://brain.remy.example/pc | iex", until: Date.now() + 10 * MIN } })
   }
@@ -290,11 +299,12 @@ export class MockWork implements WorkSource {
         const project = command.project ?? agent.project
         const issue = this.work.issues.find((i) => i.id === command.issue)
         const code = Boolean(project) && !command.about
+        const runner = this.work.coders.find((c) => c.id === command.runner) ?? coderFor(this.work.coders, this.work.projects.find((p) => p.id === project), agent)
         const line = command.text.split("\n")[0].slice(0, 70)
         const title = line.charAt(0).toUpperCase() + line.slice(1)
         this.log.set(id, [{ id: this.id("e"), at: now, kind: "you", text: command.text }])
         this.set({
-          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: "MacBook Pro", runner_id: "dev_mac" }) }, ...this.work.threads],
+          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: runner?.name, runner_id: runner?.id }) }, ...this.work.threads],
           issues: issue ? this.work.issues.map((i) => (i.id === issue.id ? { ...i, state: "doing", assignee: agent.id, threads: [id, ...i.threads] } : i)) : this.work.issues,
         })
         if (command.about) this.help(id, command.about, command.text)
@@ -382,7 +392,7 @@ export class MockWork implements WorkSource {
           return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
         }) })
         return {}
-      case "computer.remove": this.set({ computers: this.work.computers.filter((c) => c.id !== command.computer) }); return {}
+      case "computer.remove": this.set({ computers: this.work.computers.filter((c) => c.id !== command.computer), coders: this.work.coders.filter((c) => c.id !== command.computer) }); return {}
       case "did.undo":
         this.set({ did: this.work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) })
         return {}

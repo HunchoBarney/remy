@@ -203,6 +203,14 @@ it("starts the bot he gives an issue to, and leaves the issue alone when the bot
   await vi.waitFor(() => expect(said(h.source.entries(id!))).toEqual(["Work on this issue."]))
 })
 
+it("starts a task on the computer he picked", async () => {
+  const h = await open()
+  await h.connect()
+  h.core.change(() => { for (const id of ["dev_mac", "dev_pc"]) h.core.store.add("runner", { id, name: id, kind: "mac", engines: ["codex"], parallel: 4, online: true }) })
+  await vi.waitFor(() => expect(h.read().coders.map((c) => c.id).sort()).toEqual(["dev_mac", "dev_pc"]))
+  for (const runner of ["dev_mac", "dev_pc"]) expect(h.runOf(await h.start("Fix it", { runner })).runner).toBe(runner)
+})
+
 it("gives a bot an issue's words as the issue, never as his", async () => {
   const h = await open()
   await h.connect()

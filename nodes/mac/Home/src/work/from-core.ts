@@ -2,7 +2,7 @@ import type { ActivityItem, ConnectedApp, Task, TaskList } from "@/bridge/types"
 import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -20,12 +20,19 @@ const ADDED = "rnr_"
 export const isAdded = (id: string) => id.startsWith(ADDED)
 export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => isAdded(r.id)).sort((a, b) => a.created_at - b.created_at)
   .map((r) => ({ id: r.id, name: r.name, kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
+export const coders = (runners: Runner[]): Coder[] => runners.flatMap((r) => (r.kind !== "brain" && r.engines.length ? [{ id: r.id, name: r.name, kind: r.kind, online: r.online, at: r.created_at }] : []))
+  .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1)).map(({ at: _, ...coder }) => coder)
+/** Where coding work goes until he picks: the bot's own computer, else one that has the project, else one that's online. After the bot's own, this is the order of `device()` in the brain, so Chat picks the same one. */
+export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Coder | undefined {
+  const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
+  return coders.find((c) => c.id === agent?.runner_id) ?? [...coders].sort((a, b) => has(b) - has(a) || Number(b.online) - Number(a.online))[0]
+}
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)
   return {
     id: a.id, name: a.name, face: kind === "lead" ? -1 : a.avatar % 6, kind, role: roleOf(kind, from.get("project", a.project)?.name), instructions: a.instructions,
-    project: a.project, schedule: a.schedule, runner: a.runner && from.get("runner", a.runner)?.name, paused: a.paused,
+    project: a.project, schedule: a.schedule, runner: a.runner && from.get("runner", a.runner)?.name, runner_id: a.runner, paused: a.paused,
     asks: a.ask_always ? "always" : a.ask_first && "scheduled", read_only: a.read_only, sees: a.tools === "all" || a.tools.includes("tasks") || a.tools.includes("calendar") ? (a.glance ? "titles" : "all") : undefined,
   }
 }

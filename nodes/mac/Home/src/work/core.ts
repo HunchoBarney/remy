@@ -121,6 +121,7 @@ export class CoreSource implements WorkSource {
       connections: from.connections(state.apps, agents),
       did: state.activity.map(from.did).sort((a, b) => b.at - a.at),
       computers: from.computers(copy.all("runner")),
+      coders: from.coders(copy.all("runner")),
       adds: this.adds(),
       invite: this.code,
       joined: this.joined,
@@ -221,7 +222,7 @@ export class CoreSource implements WorkSource {
     const { copy } = this
     switch (command.type) {
       case "thread.start": {
-        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
+        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
         return { id: made }
       }
       case "thread.say": await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}

@@ -19,6 +19,8 @@ export interface Agent {
   /** When it starts by itself. */
   schedule?: Schedule
   runner?: string
+  /** The computer `runner` names. */
+  runner_id?: string
   paused?: boolean
   /** Which of its runs wait for his yes before they start. */
   asks?: "always" | "scheduled"
@@ -129,6 +131,8 @@ export interface Computer {
   seen_at?: number
   added_at: number
 }
+/** A computer that can code, his own Mac and PC included. */
+export interface Coder { id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean }
 /** What he types on a computer to add it, until `until`. */
 export interface Invite { code: string; command: string; until: number }
 export interface Connection {
@@ -154,6 +158,8 @@ export interface Work {
   connections: Connection[]
   did: Did[]
   computers: Computer[]
+  /** Every computer that can code, the newest first. */
+  coders: Coder[]
   /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
   adds?: "soon" | "now"
   /** The last code, until a computer used it. */
@@ -164,7 +170,7 @@ export interface Work {
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
 }
-export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [] }
+export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
 export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
@@ -172,7 +178,7 @@ export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access>
 export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
 export type Command =
   /** The same `key` again is the same press, so trying again never does it twice. */
-  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About; key?: string }
+  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; about?: About; key?: string }
   | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
   | { type: "request.answer"; request: string; yes: boolean }
