@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -117,6 +117,38 @@ test("a message taken back while its turn is being readied never runs, and the n
     await until(() => launched.length > 0);
     assert.deepEqual(launched, ["second"]);
     assert.deepEqual(adapter.harness.state.task("task").queue, [queue[1]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a message and its answer are saved together, however it is taken", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-said-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const { state } = adapter.harness;
+    adapter.harness.folder = () => root;
+    adapter.modelSelection = async () => ({ instanceId: "codex", model: "m", options: [] });
+    adapter.launch = () => new Promise(() => {});
+    adapter.greeted = true;
+    state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed" });
+    const saves = [];
+    const write = state.write.bind(state);
+    state.write = () => (write(), saves.push(JSON.parse(readFileSync(join(root, "base", "harness", "state.json"), "utf8"))));
+    const sends = [
+      ["starts", { method: "turn.start", params: { prompt: "starts", mode: "readOnly" } }],
+      ["joins", { method: "turn.message", params: { text: "joins", delivery: "steer" } }],
+      ["waits", { method: "turn.message", params: { text: "waits", delivery: "queue" } }],
+    ];
+    for (const [commandId, { method, params }] of sends) await adapter.dispatch({ id: 1, method, params: { ...params, threadId: "task", commandId } });
+    for (const [commandId] of sends) {
+      assert.ok(saves.at(-1).commands[commandId], commandId);
+      for (const { tasks, commands } of saves) assert.equal(tasks.task.queue.some(({ text }) => text.includes(commandId)), commands[commandId] !== undefined, commandId);
+    }
+    assert.deepEqual(state.task("task").queue.map(({ text }) => text), ["starts\n\njoins", "waits"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

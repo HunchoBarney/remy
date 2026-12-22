@@ -46,6 +46,13 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
+  /** Messages for a turn that already ran, until that turn ends. One the agent hadn't read when T3 ended, T3 later runs by itself. */
+  readonly joining?: readonly Joining[];
+}
+
+export interface Joining {
+  readonly commandId: string;
+  readonly turnId: string;
 }
 
 export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
@@ -139,8 +146,10 @@ export class State {
     return this.saved.tasks[threadId];
   }
 
-  saveTask(task: Task) {
+  /** With `said`, also the answer to the person's message, in the same write: neither is ever there without the other. */
+  saveTask(task: Task, said?: { readonly commandId: string | undefined; readonly turnId: string }) {
     this.saved.tasks[task.threadId] = task;
+    if (said?.commandId !== undefined) this.remember(said.commandId, { turnId: said.turnId, threadId: task.threadId });
     this.write();
   }
 
@@ -186,6 +195,11 @@ export class State {
   }
 
   saveCommand(commandId: string, result: Record<string, unknown>) {
+    this.remember(commandId, result);
+    this.write();
+  }
+
+  private remember(commandId: string, result: Record<string, unknown>) {
     const { commands } = this.saved;
     commands[commandId] = { at: Date.now(), result };
     const ids = Object.keys(commands);
@@ -193,6 +207,5 @@ export class State {
       ids.sort((a, b) => commands[a]!.at - commands[b]!.at);
       for (const id of ids.slice(0, ids.length - KEPT_COMMANDS)) delete commands[id];
     }
-    this.write();
   }
 }

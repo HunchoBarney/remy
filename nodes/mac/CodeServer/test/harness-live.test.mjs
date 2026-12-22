@@ -1,6 +1,6 @@
 // Tasks while they run: adding to one, answering its questions, waiting for a place, and the agents it starts.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, renameSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { agentTools, codexFrames, descendants, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -65,6 +65,39 @@ describe("adding to a task", { timeout: 300_000 }, () => {
     assert.equal(await helper.ended(turnId), "completed");
     const { items } = await helper.ok("thread.read", { threadId });
     assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["[replay:message_steering] Begin.", "Say this instead."]);
+  });
+
+  test("a message on its way into a turn when Remy crashed runs once, as the task's turn, however often it is repeated", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task("[replay:message_steering] Begin.");
+    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    const say = (commandId, text) => helper.ok("turn.message", { threadId, text, delivery: "steer", commandId }, 60_000);
+    assert.deepEqual(await say("got", "Say this instead."), { turnId, threadId });
+    helper.child.kill("SIGKILL");
+    await helper.exited;
+    // As if it had died before it could note an answer, and before another message got to the engine.
+    const file = join(run.base, "harness", "state.json");
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(state.tasks[threadId].joining, [{ commandId: "got", turnId }]);
+    assert.deepEqual(state.commands.got.result, { turnId, threadId });
+    delete state.commands.got;
+    state.tasks[threadId].joining.push({ commandId: "lost", turnId });
+    writeFileSync(file, JSON.stringify(state));
+
+    helper = await start(run);
+    const { status, turnId: went } = await helper.thread(threadId);
+    const again = await say("got", "Say this instead.");
+    if (went === undefined) assert.deepEqual([status, again.turnId], ["stopped", turnId], "the agent had read it");
+    else assert.deepEqual([["running", "queued"].includes(status), again.turnId], [true, went], "T3 ran it");
+    if (went !== undefined) assert.equal(await helper.ended(went), "completed");
+    const later = await say("lost", "Never got there.");
+    assert.ok(![turnId, went].includes(later.turnId));
+    assert.deepEqual(await say("lost", "Never got there."), later);
+    assert.equal(await helper.ended(later.turnId), "completed");
+    const { items } = await helper.ok("thread.read", { threadId });
+    assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["[replay:message_steering] Begin.", "Say this instead.", "Never got there."]);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).tasks[threadId].joining, undefined);
   });
 
   test("queued messages run in order, can be taken back, and wait after a Stop", async () => {
@@ -235,8 +268,8 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
       assert.deepEqual(await helper.task("Do this.", { commandId }), task, "the same press is the same task");
       assert.deepEqual(await helper.task("Not this.", { commandId: "first" }), stopped, "also for the one he stopped");
       const { threads } = await helper.ok("thread.list", {});
-      assert.deepEqual(threads.map(({ threadId, title, status, queue, workspaceMissing }) => ({ threadId, title, status, queue, workspaceMissing })), [
-        { threadId: task.threadId, title: "Do this.", status: "queued", queue: [{ turnId: task.turnId, text: "Do this." }], workspaceMissing: false },
+      assert.deepEqual(threads.map(({ threadId, turnId, title, status, queue, workspaceMissing }) => ({ threadId, turnId, title, status, queue, workspaceMissing })), [
+        { threadId: task.threadId, turnId: task.turnId, title: "Do this.", status: "queued", queue: [{ turnId: task.turnId, text: "Do this." }], workspaceMissing: false },
       ]);
       assert.equal(await helper.ended(task.turnId), "completed");
       assert.deepEqual(inputs(run), ["Do this."]);

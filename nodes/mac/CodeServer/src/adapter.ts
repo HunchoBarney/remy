@@ -18,7 +18,7 @@ import { engineEnvironment } from "./harness/git.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
-import type { Queued, Task } from "./harness/state.ts";
+import type { Joining, Queued, Task } from "./harness/state.ts";
 import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
 import { AllowedRoots } from "./paths.ts";
@@ -294,16 +294,20 @@ export class Adapter {
     switch (method) {
       case "models.list":
         return { result: listModels((await this.codex())?.models ?? []) };
-      case "thread.list":
+      case "thread.list": {
+        await harness.recover();
+        const begins = this.queuesResumed ? [] : await Promise.all(harness.state.tasks.map((task) => this.adopt(harness, task).catch((error) => this.diagnostics.log(`adopt: ${messageOf(error)}`))));
         return {
           result: await harness.threads(params, (threadId) => this.liveStatus(threadId), (childId) => this.children?.working(childId) === true),
           after: () => {
+            for (const begin of begins) begin?.();
             this.queuesResumed = true;
             this.resumeQueues(harness);
             harness.resumeWatches();
             harness.endLostChecks();
           },
         };
+      }
       case "thread.read":
         return { result: await this.threadRead(harness, params) };
       case "thread.stop":
@@ -633,9 +637,11 @@ export class Adapter {
     const { prompt, mode } = promptAndMode(params);
     const asked = { model: optionalString(params.model, "model"), effort: optionalString(params.effort, "effort") };
     if (harness && typeof params.threadId === "string" && harness.task(params.threadId)) {
-      return this.ask(params.threadId, (task, still) => {
+      return this.ask(params.threadId, async (task, still) => {
+        const known = await this.alreadyHad(harness, task, said(params).commandId);
+        if (known) return known;
         if (this.activeByThread.has(task.threadId)) fail("busy", "A turn is already running on this thread.");
-        return this.nextTurn(harness, task, { turnId: newTurnId(), text: prompt }, still, { mode, ...asked });
+        return this.nextTurn(harness, task, { turnId: newTurnId(), text: prompt, ...said(params) }, still, { mode, ...asked });
       });
     }
     const cwd = this.roots.check(params.cwd);
@@ -684,7 +690,7 @@ export class Adapter {
     void turn.finished.then((outcome) => {
       if (this.activeByThread.get(threadId) === turn) this.activeByThread.delete(threadId);
       this.slots.leave(turn);
-      this.harness?.update(threadId, { outcome });
+      this.harness?.update(threadId, { outcome }, turnId);
       void this.harness?.announceSize(threadId);
       this.pruneTurns();
       if (this.harness && outcome === "completed") this.advance(this.harness, threadId);
@@ -825,7 +831,7 @@ export class Adapter {
   }
 
   /** Starts a task's next turn with this message, ahead of any queue. */
-  private async nextTurn(harness: Harness, task: Task, message: Queued, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
+  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
     const plan = harness.unmade(task);
@@ -833,7 +839,7 @@ export class Adapter {
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? harness.folder(task);
     if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
-    harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, mode, model: modelSelection.model, effort: effortOf(modelSelection) });
+    harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
     const turn = this.newTurn(threadId, cwd, mode, message.turnId);
     const ending = this.ending.get(threadId);
     return this.beginAfterReply(turn, async (signal) => {
@@ -876,42 +882,47 @@ export class Adapter {
     if (typeof text !== "string" || text.trim() === "") return fail("invalid", "text must be a string.");
     if (delivery !== "steer" && delivery !== "queue") return fail("invalid", "delivery must be steer or queue.");
     if (harness.state.child(threadId)) return refuseChild();
+    const { commandId } = said(params);
     return this.ask(threadId, async (asked, still) => {
+      const known = await this.alreadyHad(harness, asked, commandId);
+      if (known) return known;
       const active = this.activeByThread.get(threadId);
       // One that is being stopped takes nothing more, so this comes after it.
       if (active?.stopRequested) await active.finished;
       // A task stopped before its agent began is gone by then.
       const task = active?.stopRequested ? (harness.task(threadId) ?? fail("stale", "This task was stopped.")) : asked;
       if (active?.running) {
-        if (delivery === "steer") return this.steer(harness, active, text, still);
+        if (delivery === "steer") return this.steer(harness, active, text, still, commandId);
         const message = { turnId: newTurnId(), text };
-        harness.queue(threadId, message);
+        harness.queue(threadId, message, commandId);
         return { result: { turnId: message.turnId, threadId } };
       }
-      const message = { turnId: newTurnId(), text };
+      const message = { turnId: newTurnId(), text, ...said(params) };
       const held = task.queue?.[0];
       if (delivery === "steer" || !held) return this.nextTurn(harness, task, message, still);
       const begun = await this.queuedTurn(harness, task, held, still);
       if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
       const { after } = begun;
-      harness.queue(threadId, message);
+      harness.queue(threadId, { turnId: message.turnId, text }, commandId);
       return { result: { turnId: message.turnId, threadId }, ...(after ? { after } : {}) };
     });
   }
 
   /** Adds a message to a running turn. One the turn no longer took runs as a turn of its own. */
-  private async steer(harness: Harness, turn: Turn, text: string, still: () => boolean): Promise<Handled> {
+  private async steer(harness: Harness, turn: Turn, text: string, still: () => boolean, commandId: string | undefined): Promise<Handled> {
     const { threadId, turnId } = turn;
     const joined = { result: { turnId, threadId } };
     if (turn.preparing && !turn.sent) {
-      harness.amend(threadId, turnId, text);
+      harness.amend(threadId, turnId, text, commandId);
       return joined;
     }
     await within(turn.begun, BEGIN_WAIT_MS);
-    const instead = () => this.nextTurn(harness, harness.task(threadId)!, { turnId: newTurnId(), text }, still);
+    const instead = () => this.nextTurn(harness, harness.task(threadId)!, { turnId: newTurnId(), text, ...(commandId === undefined ? {} : { commandId }) }, still);
     if (!turn.running) return instead();
     if (turn.runId === undefined) return fail("busy", "This turn hasn't started yet. Try again.");
-    const messageId = MessageId.make(`remy-steer-${randomUUID()}`);
+    const sent = { commandId: commandId ?? randomUUID(), turnId };
+    const messageId = steerId(sent.commandId);
+    harness.joining(threadId, sent);
     let own: boolean;
     try {
       own = await this.call(async (client) => {
@@ -920,7 +931,7 @@ export class Adapter {
             type: "message.dispatch",
             createdBy: "user",
             creationSource: "web",
-            commandId: CommandId.make(randomUUID()),
+            commandId: CommandId.make(messageId),
             threadId: ThreadId.make(threadId),
             messageId,
             text,
@@ -937,18 +948,66 @@ export class Adapter {
     }
     if (!own) return joined;
     await turn.finished;
+    const after = this.takeOver(harness, threadId, messageId, commandId);
+    return { result: { turnId: this.activeByThread.get(threadId)!.turnId, threadId }, after };
+  }
+
+  /**
+   * Looks for messages that were on their way into a turn when T3 ended. T3 runs one the agent hadn't read by itself, and
+   * that becomes the task's turn here. The answer begins to tell about it.
+   */
+  private async adopt(harness: Harness, { threadId, joining }: Task): Promise<(() => void) | undefined> {
+    if (!joining || this.activeByThread.has(threadId)) return undefined;
+    const { runs, messages } = await this.call(
+      (client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["runs", "messages"] })),
+      "Could not read the conversation.",
+    );
+    const sent = (id: string | undefined) => joining.find(({ commandId }) => steerId(commandId) === id);
+    const run = runs.find((candidate) => !isTerminalRun(candidate.status) && sent(candidate.userMessageId));
+    if (run) {
+      const begin = this.takeOver(harness, threadId, run.userMessageId, sent(run.userMessageId)!.commandId);
+      const turn = this.activeByThread.get(threadId)!;
+      return () => {
+        begin();
+        // After a restart T3 waits for the person before it goes on with what waits.
+        if (run.status === "queued" && run.queueHeld === true) void this.startHeld(turn, run.id);
+      };
+    }
+    harness.joined(threadId, joining.filter(({ commandId }) => messages.some(({ id }) => id === steerId(commandId))));
+    return undefined;
+  }
+
+  private async startHeld(turn: Turn, runId: RunId) {
+    try {
+      await this.call(
+        (client) => client.call(client.rpc["orchestration.dispatchCommand"]({ type: "queued-run.start", commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(turn.threadId), runId })),
+        "Could not start the message.",
+      );
+    } catch {
+      turn.finish("crashed");
+    }
+  }
+
+  /** The answer to a message that an earlier helper got but couldn't answer. */
+  private async alreadyHad(harness: Harness, task: Task, commandId: string | undefined): Promise<Handled | undefined> {
+    const after = await this.adopt(harness, task);
+    const result = commandId === undefined ? undefined : harness.state.command(commandId);
+    if (result) return { result, ...(after ? { after } : {}) };
+    after?.();
+    return undefined;
+  }
+
+  /** Makes a run T3 began by itself for a message the task's turn. */
+  private takeOver(harness: Harness, threadId: string, messageId: MessageId, commandId: string | undefined): () => void {
     const task = harness.task(threadId)!;
-    const late = this.newTurn(threadId, turn.cwd, task.mode, undefined, messageId);
-    harness.resumed(threadId, { turnId: late.turnId, mode: task.mode, model: task.model, effort: task.effort });
-    this.activeByThread.set(threadId, late);
-    this.turns.set(late.turnId, late);
-    this.slots.hold(late);
-    return {
-      result: { turnId: late.turnId, threadId },
-      after: () => {
-        this.emit("turn.thread", { turnId: late.turnId, threadId });
-        this.follow(late);
-      },
+    const turn = this.newTurn(threadId, task.path, task.mode, undefined, messageId);
+    harness.resumed(threadId, { turnId: turn.turnId, mode: task.mode, model: task.model, effort: task.effort }, commandId);
+    this.activeByThread.set(threadId, turn);
+    this.turns.set(turn.turnId, turn);
+    this.slots.hold(turn);
+    return () => {
+      this.emit("turn.thread", { turnId: turn.turnId, threadId });
+      this.follow(turn);
     };
   }
 
@@ -1316,6 +1375,12 @@ export class Adapter {
 }
 
 const newTurnId = () => `turn-${randomUUID()}`;
+
+/** What Swift calls this one thing the person said. */
+const said = ({ commandId }: Record<string, unknown>): { readonly commandId?: string } => (typeof commandId === "string" ? { commandId } : {});
+
+/** The engine's id for a message into a running turn, which a repeat of the same command finds again. */
+const steerId = (commandId: string) => MessageId.make(`remy-steer-${encodeURIComponent(commandId)}`);
 
 const refuseChild = (): never =>
   fail("unsupported", "This agent belongs to a task.", { reason: "child", detail: "This agent works for a task. Write to the task or stop it there." });

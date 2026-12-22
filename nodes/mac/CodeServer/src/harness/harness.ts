@@ -11,7 +11,7 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { State, type Check, type Child, type Left, type Queued, type Task } from "./state.ts";
+import { State, type Check, type Child, type Joining, type Left, type Queued, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -188,7 +188,7 @@ export class Harness {
    * Undoes the worktrees an earlier helper ended while making, unless one may hold more than Git's own work. A task whose
    * first message still waits gets another folder when its turn comes: Git the old helper started may still be at the first.
    */
-  private recover(): Promise<void> {
+  recover(): Promise<void> {
     this.recovered ??= (async () => {
       for (const task of this.state.tasks) {
         const left: Left[] = [];
@@ -741,20 +741,21 @@ export class Harness {
     this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
-  update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }) {
+  /** With `turnId`, that turn ended, and T3 runs nothing of it by itself, unless it was T3 that went. */
+  update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }, turnId?: string) {
     const task = this.state.task(threadId);
-    if (task) this.state.saveTask({ ...task, ...change, ...(change.launched ? { installs: false } : {}), updatedAt: new Date().toISOString() });
+    if (task) this.state.saveTask({ ...settledJoining(task, (message) => message.turnId === turnId && change.outcome !== "crashed"), ...change, ...(change.launched ? { installs: false } : {}), updatedAt: new Date().toISOString() });
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; mode: TurnMode; model: string; effort: string | undefined }) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
     const { effort, prompt, ...rest } = change;
     const later = (task.queue ?? []).filter(({ turnId }) => turnId !== change.turnId);
     const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt }, ...later];
-    this.state.saveTask({ ...kept, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() });
+    this.state.saveTask({ ...settledJoining(kept, (message) => message.commandId === commandId), ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
   }
 
   task(threadId: string): Task | undefined {
@@ -768,16 +769,30 @@ export class Harness {
   }
 
   /** Adds to a message that still waits. */
-  amend(threadId: string, turnId: string, more: string) {
+  amend(threadId: string, turnId: string, more: string, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const queue = (task.queue ?? []).map((message) => (message.turnId === turnId ? { ...message, text: `${message.text}\n\n${more}` } : message));
-    this.state.saveTask({ ...task, queue });
+    this.state.saveTask({ ...task, queue }, { commandId, turnId });
   }
 
-  queue(threadId: string, message: Queued) {
+  queue(threadId: string, message: Queued, commandId?: string) {
     const task = this.state.task(threadId);
-    if (task) this.state.saveTask({ ...task, queue: [...(task.queue ?? []), message] });
+    if (task) this.state.saveTask({ ...task, queue: [...(task.queue ?? []), message] }, { commandId, turnId: message.turnId });
+  }
+
+  /** Notes a message before the engine gets it for a running turn. */
+  joining(threadId: string, message: Joining) {
+    const task = this.state.task(threadId);
+    if (task) this.state.saveTask({ ...task, joining: [...(task.joining ?? []).filter(({ commandId }) => commandId !== message.commandId), message] });
+  }
+
+  /** The engine has these, and will run none of them by itself any more. */
+  joined(threadId: string, arrived: readonly Joining[]) {
+    const task = this.state.task(threadId);
+    if (!task) return;
+    for (const { commandId, turnId } of arrived) if (this.state.command(commandId) === undefined) this.state.saveCommand(commandId, { turnId, threadId });
+    this.state.saveTask(settledJoining(task, () => true));
   }
 
   /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */
@@ -837,7 +852,7 @@ export class Harness {
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
         workspaceMissing: made(task) && !isWorktree(task),
-        ...(now === undefined ? {} : { turnId: now.turnId }),
+        ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
         ...(task.queue?.length ? { queue: task.queue } : {}),
         ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
       };
@@ -857,6 +872,14 @@ export class Harness {
     return { more: tasks.length > MAX_THREADS, threads: shown };
   }
 }
+
+/** The task without the messages that joined a turn and are settled now. */
+const settledJoining = <A extends Pick<Task, "joining">>(task: A, settled: (message: Joining) => boolean): A => {
+  if (!task.joining) return task;
+  const { joining, ...rest } = task;
+  const left = joining.filter((message) => !settled(message));
+  return (left.length > 0 ? { ...rest, joining: left } : rest) as A;
+};
 
 const AT_WORK: ReadonlySet<Child["status"]> = new Set(["queued", "running", "waiting"]);
 
