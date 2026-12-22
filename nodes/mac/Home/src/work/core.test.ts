@@ -20,6 +20,7 @@ interface Store {
   need<K extends keyof CoreObjects>(kind: K, id: string): CoreObjects[K]
   all<K extends keyof CoreObjects>(kind: K, filter?: object): CoreObjects[K][]
   add<K extends keyof CoreObjects>(kind: K, object: object): CoreObjects[K]
+  remove(kind: keyof CoreObjects, id: string): void
   append(log: string, body: object, run?: string): void
 }
 interface Core {
@@ -450,6 +451,8 @@ it("shows a code for a computer, keeps it while it is good, and makes another on
     h.core.store.add("runner", { id: "dev_1", name: "His own PC", kind: "pc", engines: ["codex"], parallel: 4, online: true })
   })
   await vi.waitFor(() => expect(h.read().computers).toMatchObject([{ id: "rnr_1", name: "KARANVIR-PC", online: true, parallel: 4 }]))
+  h.core.change(() => h.core.store.remove("runner", "rnr_1"))
+  await vi.waitFor(() => expect(h.read().computers).toEqual([]))
   const second = h.source.invite()
   expect(h.mac.runners).toHaveLength(2)
   answer({ error: "rate_limited" })

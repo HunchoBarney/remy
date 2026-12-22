@@ -67,7 +67,8 @@ export class CoreSource implements WorkSource {
   private revision?: number
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
-  private code?: Invite & { /** The computers there were when it was made. One more, and it is used. */ among: number }
+  /** The last code, until a computer joins or the connection is new: it may be used then. */
+  private code?: Invite
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   private home: number
@@ -184,12 +185,11 @@ export class CoreSource implements WorkSource {
   }
 
   invite = async (): Promise<Invite> => {
-    const among = from.computers(this.copy.all("runner")).length
     const now = Date.now()
-    if (this.code && this.code.among === among && this.code.until - now > CODE_LEFT_MS) return this.code
+    if (this.code && this.code.until - now > CODE_LEFT_MS) return this.code
     const reply = await this.ask({ type: "runners.invite" })
     if ("error" in reply) throw new Refused(inviteErrors[reply.error] ?? "Couldn’t make a code. Try again.")
-    this.code = { code: reply.code, command: reply.command, until: now + CODE_MS, among }
+    this.code = { code: reply.code, command: reply.command, until: now + CODE_MS }
     return this.code
   }
 
@@ -337,6 +337,7 @@ export class CoreSource implements WorkSource {
   private async begin() {
     const turn = ++this.starting
     this.early = []
+    this.code = undefined
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
       const fresh = !reply || reply.reset
@@ -408,6 +409,7 @@ export class CoreSource implements WorkSource {
   }
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
+    if (changes.some((change) => change.kind === "runner" && "object" in change && !this.copy.has("runner", change.object.id))) this.code = undefined
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
