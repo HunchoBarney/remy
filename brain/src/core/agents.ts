@@ -16,6 +16,7 @@ export const HEARTBEAT_MS = 60_000;
 const CATCHUP_MS = 60 * 60_000;
 const MAX_INPUT = 600_000;
 const HISTORY = 40;
+const CHOOSING_MS = 24 * 60 * 60_000;
 
 export interface ToolCall { id: string; name: string; args: string }
 /** One answer from the model. `items` go back to it as they are; `searches` are what it looked up on the web by itself. */
@@ -317,8 +318,16 @@ export class Agents {
       issue ? this.hub.work.brief(issue) : "",
       project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
+      this.choosing(run.thread),
     ].filter(Boolean).join("\n\n");
     return [...before, ...(about ? [developer(about)] : []), { role: "user", content: text || run.title }];
+  }
+
+  /** The card he was given to choose from here in the last day, so "the second one" has a meaning. Its words are the web's. */
+  private choosing(thread: string): string {
+    const { store } = this.hub;
+    const card = store.list("result", { thread, limit: 20 }).objects.find(({ shortlist }) => shortlist && shortlist.checked_at > store.now - CHOOSING_MS);
+    return card ? `The last card he was given to choose from here: ${JSON.stringify(card.title)}. A fact without text is one no page said, and an option without a price has none he can count on.\n${quoted(JSON.stringify(card.shortlist))}` : "";
   }
 
   /** What "this" means: the item he had open. Its words are other people's. */

@@ -165,7 +165,8 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
       }
       case "result": {
         const result = from.get("result", body.result)
-        if (result && result.kind !== "diff") {
+        if (result?.shortlist) out.push({ id, at, kind: "shortlist", title: result.title, list: result.shortlist })
+        else if (result && result.kind !== "diff") {
           const stats = result.kind === "pull_request" ? statsOf(result) : undefined
           out.push({ id, at, kind: "made", title: result.title, text: result.summary, url: result.url, ...(result.kind === "pull_request" && { pull: pull(result), ...(stats && { stats }) }) })
         }

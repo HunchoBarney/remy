@@ -72,6 +72,7 @@ import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, saved, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
+import { shortlist, shortlistTool } from "./shortlist.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
@@ -4561,16 +4562,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const apps = usesApps(job.agent) ? await this.apps((await this.coreSeat()).home) : undefined;
       return apps && new GrantedApps(apps, job.agent, job.readOnly);
     };
+    const client: AgentHome["client"] = async ({ run, scheduled }, waiting) => {
+      const { home, install } = await this.coreSeat();
+      const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
+      return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
+        { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
+    };
     return {
       model: this.env.MODEL,
       timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
       note: ({ run }) => (this.aloud.has(run.id) ? VOICE_NOTE : ""),
-      client: async ({ run, scheduled }, waiting) => {
-        const { home, install } = await this.coreSeat();
-        const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
-        return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
-      },
+      client,
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
         return facts && untrusted("memory", facts);
@@ -4605,6 +4607,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
           ...this.agentCalls(job, turn),
+          ...(may(agent, "web") && this.env.WEB_SEARCH_SOURCES === "on" ? [shortlistTool(
+            async (wanted) => shortlist(await client(job, () => {}), this.env.MODEL, wanted, Date.now(), timeZone, turn.abort.signal),
+            (title, found) => void this.core().change((work) => {
+              const { id: run, thread } = work.going(job.run.id);
+              const result = work.store.add("result", { id: `res_${crypto.randomUUID()}`, kind: "shortlist", title, shortlist: found, run, thread });
+              work.store.append(thread, { type: "result", result: result.id }, run);
+            }))] : []),
           ...workTools(this.core(), job, ask),
         ];
       },

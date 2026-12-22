@@ -204,7 +204,7 @@ export interface Request extends Row {
 }
 
 export interface Result extends Row {
-  kind: "draft" | "diff" | "pull_request" | "file" | "call" | "note";
+  kind: "draft" | "diff" | "pull_request" | "file" | "call" | "note" | "shortlist";
   title: string;
   summary?: string;
   url?: string;
@@ -214,6 +214,33 @@ export interface Result extends Row {
   full?: true;
   stats?: { files: number; added: number; removed: number };
   pull_request?: PullRequest;
+  shortlist?: Shortlist;
+}
+
+/** Things to buy on Amazon or meals to order on DoorDash, compared from public pages. He orders and pays there himself. */
+export interface Shortlist {
+  service: "amazon" | "doordash";
+  /** The Amazon store he shops at, such as amazon.ca. */
+  store?: string;
+  /** Where he wants the meal, such as "Kitsilano, Vancouver". */
+  place?: string;
+  /** What `price` is in, such as CAD. */
+  currency: string;
+  options: ShortlistOption[];
+  checked_at: number;
+}
+export interface ShortlistOption {
+  name: string;
+  /** The restaurant a meal is from. */
+  from?: string;
+  /** The page it was found on. */
+  page: { url: string; site: string };
+  /** Left out when no page showed one in `currency`. `site` is the shop or menu that did, which may not be the store. */
+  price?: { amount: number; url: string; site: string };
+  /** The same labels in the same order on every option. One without `text` is something no page said. */
+  facts: { label: string; text?: string; url?: string }[];
+  /** Its own page in the Amazon store when that was read, or else a search for it there. */
+  link?: { url: string; kind: "product" | "search" };
 }
 
 export interface Runner extends Row {

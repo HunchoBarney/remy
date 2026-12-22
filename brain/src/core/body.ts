@@ -45,7 +45,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const parsed = (args: string): any => { try { return JSON.parse(args) ?? {}; } catch { return {}; } };
 
 /** Reads and the brain's own lists: running one twice changes nothing. */
-const REPEATABLE = new Set(["recall", "look"]);
+const REPEATABLE = new Set(["recall", "look", "shortlist"]);
 
 function actionTitle({ tool, arguments: args }: AppAction): string {
   const to = [args.recipient_email ?? args.to ?? []].flat().join(", ");
@@ -184,6 +184,7 @@ export function body(home: Home): Body {
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";
       if (name === "ask_him") return "Asked him";
+      if (name === "shortlist") return `Compared ${given.service === "doordash" ? "menus" : "products"}: ${String(given.want ?? "").slice(0, 120)}`;
       if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
       if (name === "call_him") return "Arranged a call to him";
       if (name === "stop_calls") return "Stopped his calls";

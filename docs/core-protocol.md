@@ -18,7 +18,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `run` | One agent working in a thread: `queued`, `running`, `needs_you`, `done`, `failed` or `stopped`. `parent`, `root` and `depth` place it under the run that started it |
 | `issue` | Its `id` is its key (`REMY-12`) and never changes. With no project it is a personal to-do (`TODO-3`) |
 | `request` | One approval or question. Answered once, from any device |
-| `result` | A draft, diff, pull request, file, call or note a run made |
+| `result` | A draft, diff, pull request, file, call, note or shortlist a run made |
 | `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
 
 A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
@@ -161,6 +161,15 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 ## Phone calls
 
 A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the call's id, with one run on the Brain (`brain/src/phone/record.ts`). When a run asked for the call, that is its parent, which waits for it as for a helper and gets the result. A call that needs his yes, and anything the other side asks him, are requests. What the other side said arrives as `other` messages when the call ends, with a `call` result. Until then no agent can read what they ask him, because they may still say no, and then nothing they said is kept. The phone line stays in charge of the call: an answer or a stop anywhere in the app is passed to it, and the run ends when the call has. What he writes in the thread during a call is taken up by Remy after it.
+
+## Shortlists
+
+For help choosing something to buy on Amazon or a meal to order on DoorDash, an agent that may use the web has the `shortlist` tool (`brain/src/shortlist.ts`), on while `WEB_SEARCH_SOURCES` is. It makes one lookup and keeps a result of kind `shortlist` with the options in `shortlist`.
+
+- An option, price or fact stays only when the search read the page it names. A fact with no `text`, or an option with no `price`, is one no page answered, and clients show that.
+- The Amazon store is his to name. `price` counts only in that store's currency, other Amazon stores' pages are left out, and `link` is the product's page there, or a search for it when that page wasn't read.
+- DoorDash's own pages are never used, so a meal has its restaurant's menu price. Clients offer the order as text to copy, and DoorDash's home page.
+- Remy sees neither service's stock, delivery or fees, and orders nothing. A later run in the thread starts with the last shortlist in it.
 
 ## Work that starts other work
 
