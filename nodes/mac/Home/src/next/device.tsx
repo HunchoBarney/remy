@@ -1,0 +1,41 @@
+import { ChevronRight, Folder, GitBranch } from "lucide-react"
+import type { Device } from "@/bridge/types"
+import { ago } from "@/lib/format"
+import { DevicesView } from "@/views/devices"
+import { Group } from "@/views/settings"
+import { live } from "@/work/model"
+import { useWork } from "@/work/store"
+import { projectChoice } from "./nav"
+import { agentOf, Dot, Face, stateWords, useMinute } from "./bits"
+import { threadPlace, type Route } from "./route"
+
+export const Devices = ({ route }: { route: Route }) => <DevicesView more={(device) => <DeviceMore device={device} route={route} />} />
+
+/** The coding work that runs on a computer, and the projects it holds. */
+function DeviceMore({ device, route }: { device: Device; route: Route }) {
+  const work = useWork()
+  const now = useMinute()
+  const threads = work.threads.filter((t) => t.runner && (t.runner === device.name || device.this && device.name.endsWith(t.runner))).sort((a, b) => Number(live(b.state)) - Number(live(a.state)) || b.at - a.at).slice(0, 5)
+  const projects = device.this ? work.projects.filter((p) => p.path) : []
+  const row = "flex w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]"
+  return (
+    <>
+      {threads.length > 0 && <Group title="Coding">{threads.map((t) => (
+        <button key={t.id} onClick={() => route.go(threadPlace(t))} className={row}>
+          <Face agent={agentOf(work, t.agent)} size={24} />
+          <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground">{t.state && <Dot state={t.state} />}<span className="min-w-0 truncate">{live(t.state) ? t.step ?? stateWords[t.state!] : t.branch ?? ago(t.at, now)}</span></span></span>
+          {t.added !== undefined && <span className="shrink-0 text-meta tabular"><span className="text-event-green">+{t.added}</span> <span className="text-event-red">−{t.removed}</span></span>}
+          <ChevronRight className="size-3.5 shrink-0 text-faint" />
+        </button>
+      ))}</Group>}
+      {projects.length > 0 && <Group title="Projects">{projects.map((p) => (
+        <button key={p.id} onClick={() => { projectChoice.set(p.id); route.go({ area: "code" }) }} className={row}>
+          <Folder className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{p.name}</span>
+          <span className="min-w-0 truncate text-small text-muted-foreground">{p.path}</span>
+          <span className="flex shrink-0 items-center gap-1 font-mono text-meta text-muted-foreground"><GitBranch className="size-3" />{p.branch}</span>
+        </button>
+      ))}</Group>}
+    </>
+  )
+}
