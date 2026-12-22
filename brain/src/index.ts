@@ -9069,7 +9069,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
 /** Every card's id is a crypto.randomUUID(); an answer naming anything else was never about a card. */
 const CARD_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+const CARD_GONE = "That card had already gone, so this press did nothing. Check whether it went through before asking me again.";
 /** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 
