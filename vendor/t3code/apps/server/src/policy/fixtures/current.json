@@ -158,6 +158,7 @@
     "previewTunnel": false,
     "worktreeLayoutCommands": false,
     "linkedEnvironments": false,
+    "agentTools": ["t3_thread_read"],
     "providers": {
       "allowedDrivers": [
         "codex",

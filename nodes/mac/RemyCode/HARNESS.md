@@ -1,0 +1,20 @@
+# The coding harness, Swift side
+
+Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it on for one Mac; the host reads it when Code attaches. Off, the helper starts as before and `CodeSessions` runs unchanged. The contract is [HARNESS.md](../CodeServer/HARNESS.md).
+
+- `HarnessSessions` is the actor behind the page: tasks, children, messages, questions, changes, tests, pull requests and terminals. `HarnessActions` holds the page's commands and `HarnessGitHub` the GitHub connection.
+- `HarnessClient` has one typed call per request and decodes every event. A reply it can't read fails that request as unconfirmed; news it can't read is dropped.
+- `HarnessStore` keeps `harness.json` beside the old `sessions.json`: folders, modes and task ids. Titles, prompts and conversations stay with the helper and are read back from it.
+- `HarnessSnapshot` is what the page sees, sent whole on `refresh` and otherwise as only what changed.
+
+**Repeats.** Each action has one command id. If the link breaks or goes quiet before a reply, the request runs once more on the next helper with the same id. After an error, which means nothing happened, a new try gets a new id.
+
+**Restarts.** A new helper opens every saved project and lists its tasks, and that list decides what is running. If a helper dies with tasks running, up to three new ones are started; an idle exit starts none until there is a need.
+
+**Projects.** A project is its repository, so branches, `gh pr create` and subfolders never make another one. `sessions.json` is only ever read: its projects move over, one per repository, and its private-copy tasks open and compare but can't be continued or forgotten.
+
+**GitHub.** `GitHubTokens` is what the app implements with the Brain. A token goes from it to the helper and is not kept, saved or logged here; it must name the host and repository that were asked for. Signing out of GitHub makes the helper forget every token.
+
+**Size.** Six streaming tasks of 100 steps are a 586 KB snapshot. Sent whole 25 times a second that is over 14 MB; as updates it is about 27 KB (`sixStreamingTasksOfAHundredStepsSendOnlyWhatIsNew`). The eight conversations opened last stay in memory.
+
+**Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex.

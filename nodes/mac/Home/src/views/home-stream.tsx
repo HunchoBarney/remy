@@ -6,14 +6,18 @@ import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { HomeMail } from "@/components/home-mail"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
+import { later } from "@/components/later"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
+import { usePhone } from "@/hooks/use-phone"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
-import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
+import { BotApprovals, BotWork, CodeHome, type CodeSlot } from "./home-slots"
+
+const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.PhoneCards))
 
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
@@ -79,12 +83,14 @@ function WaitingOn({ go }: { go: Navigate }) {
 export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, working }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; working?: ReactNode }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
+  const { on: hasPhone } = usePhone()
   const [allNeeds, setAllNeeds] = useState(false)
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const own = working !== undefined
   const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
   const ready = done.length || (CodeHome && !own) ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
+  const asks = (BotApprovals || CodeHome) && !own ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
   return (
     <>
       <div className="day-decisions">
@@ -93,7 +99,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={decisions ?? slot("decisions")} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (

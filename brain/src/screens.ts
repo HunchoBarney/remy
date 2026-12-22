@@ -87,6 +87,7 @@ const SAYS: Record<Kind, RegExp> = {
   windows: /\b(?:pc|windows)\b/i,
   tv: /\b(?:tv|television)\b/i,
   ios: /\b(?:iphone|phone)\b/i,
+  line: /(?!)/,
 };
 
 export const asksScreen = (text: string) => ASKS.some((words) => words.test(text));

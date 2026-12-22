@@ -49,7 +49,8 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
   - A `threadId` that T3 doesn't know replies `stale`.
 - Events for a turn. Every event carries `turnId`, and they arrive in causal order:
   - `turn.thread {threadId}`, sent once before any other event for the turn.
-  - `turn.delta {text}`: assistant text.
+  - `turn.delta {text, id}`: assistant text, passed on up to four times a second while it is written. `id` names the message it belongs to: a turn can have several, and one can go on after another has begun.
+  - `turn.correction {id, text}`: what that message says in the end, when it isn't what was passed on. It replaces the message's whole text. An empty `text` takes the message away: Codex wrote it anew under another `id`.
   - `turn.step {text}`: a short step label.
   - `turn.output {text}`: bounded command output.
   - `turn.approval {approvalId, kind, command:String?, changes:String?, cwd:String, reason:String?}`
@@ -58,7 +59,7 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
     - A `readOnly` turn sends only questions. Any other request is declined by the helper before Swift hears of it.
     - `"other"` is any request kind added upstream later, and Swift can only decline it.
   - `turn.resolved {approvalId}`: the provider withdrew or settled the request.
-  - `turn.diff {diff}`: the turn's unified diff from T3's `getTurnDiff`, sent once at the end of a completed turn when there are changes. It is capped at 512 KiB, and `truncated:true` marks a cut diff. Swift's Compare keeps computing the on-disk patch from the working copy.
+  - `turn.diff {diff}`: a turn's unified diff. This helper never sends it, since T3 and Codex run no Git of their own in a working copy, but Swift still accepts it: at most once, at the end of a completed turn, capped at 512 KiB, with `truncated:true` marking a cut diff. Swift's Compare computes the on-disk patch from the working copy.
   - `turn.finished {outcome}`, where `outcome` is one of `"completed"|"stopped"|"failed"|"authenticationRequired"|"limitReached"|"crashed"|"unsupported"`. This is always the last event for a turn and is sent exactly once.
 - `turn.answer {turnId, approvalId, allow:Bool}` → `{accepted:Bool}`
   - Swift sends this only after its own native one-shot sheet. The helper never answers by itself.
@@ -88,6 +89,8 @@ This section is for U6. Tokens never cross this pipe.
   - The helper starts T3's managed Sign in with ChatGPT flow (PKCE, loopback callback).
   - Swift opens the returned `https://auth.openai.com/...` URL in the person's browser.
   - T3's loopback callback completes the sign-in.
+  - While a sign-in waits for the person, another `auth.connect` replies its same `url`. After one failed, was declined or expired, it starts a new one.
+  - Once the person has finished in the browser it replies `stale`: there is no page to open, and the `auth` event follows.
   - `auth.connect`'s `url` is `https://auth.openai.com/...` with no userinfo and no port, and carries no identity or token hint (no `id_token_hint`, no `login_hint`, nothing derived from a stored token). Reconnect is the same as first sign-in; anything needed to resume stays inside the helper and never crosses stdio.
 - `auth.disconnect {}` → `AuthState`. It revokes and deletes the managed credentials for this account.
 - An `auth {AuthState}` event follows any change.

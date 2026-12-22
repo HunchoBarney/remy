@@ -205,12 +205,13 @@ export class MailActions {
     return row ? JSON.parse(String(row.value)) as ResearchResult : undefined;
   }
 
-  async check(items: IncomingMail[], now: number, classify: (items: IncomingMail[]) => Promise<(Verdict | undefined)[]>, lookups?: Lookups): Promise<Candidate[]> {
+  /** `sortable`: the ones the model may read, newest and likeliest to matter first. */
+  async check(items: IncomingMail[], now: number, classify: (items: IncomingMail[]) => Promise<(Verdict | undefined)[]>, lookups?: Lookups, sortable = items): Promise<Candidate[]> {
     const revision = this.revision;
     this.sql.exec("DELETE FROM mail_intents WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     this.sql.exec("DELETE FROM mail_done WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     if (!this.reading) {
-      const batch = selectMail(items.filter((item) => !this.get(item.id, item.at, item.canReply)));
+      const batch = selectMail(sortable.filter((item) => !this.get(item.id, item.at, item.canReply)));
       if (batch.length) this.reading = (async () => {
         const found = await classify(batch);
         if (this.revision !== revision) return;
@@ -258,7 +259,7 @@ export class MailActions {
   private cards(items: IncomingMail[], now: number, home: string): { found: Candidate[]; covered: Set<string> } {
     const live = items.filter((item) => item.at + MAIL_HISTORY_DAYS * DAY > now);
     const byId = new Map(live.map((item) => [item.id, item]));
-    const segments = live.filter((item) => !item.kind || !NOT_BOOKING.has(item.kind)).flatMap((item) => readItinerary({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at }, home));
+    const segments = live.filter((item) => !item.kind || !NOT_BOOKING.has(item.kind)).flatMap((item) => factsOf(item, home)?.segments ?? readItinerary({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at }, home));
     const built: { card: TypedCard; items: IncomingMail[] }[] = [];
     for (const segment of segments.filter((one) => one.kind === "appointment")) {
       const card = appointmentCard(segment, now, home);
@@ -279,7 +280,8 @@ export class MailActions {
     }
     const read = new Set(segments.map((one) => one.source));
     for (const item of live.filter((one) => !read.has(one.id) && (!one.kind || one.kind === "bill" || one.kind === "renewal"))) {
-      const notice = readDue({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at, from: item.from.name }, home);
+      const whole = factsOf(item, home);
+      const notice = whole ? whole.due : readDue({ id: item.id, subject: item.subject, text: item.text, body: item.body, at: item.at, from: item.from.name }, home);
       const card = notice && dueCard({ source: item.id, notice, url: mailUrl(item), now, home });
       if (card) built.push({ card, items: [item] });
     }
@@ -322,7 +324,7 @@ export class MailActions {
     const cards = policy ? this.cards(items, now, policy.timeZone) : { found: [], covered: new Set<string>() };
     return [...cards.found, ...items.flatMap((item): Candidate[] => {
       if (cards.covered.has(item.id)) return [];
-      const ticket = policy && item.kind === "event" && item.at + MAIL_WINDOW_DAYS * DAY > now && undatedTicket(item);
+      const ticket = policy && item.kind === "event" && item.at + MAIL_WINDOW_DAYS * DAY > now && (factsOf(item, policy.timeZone) ?? { ticket: undatedTicket(item) }).ticket;
       if (ticket) {
         const app = item.app ?? "gmail";
         const url = mailUrl(item);
@@ -371,6 +373,8 @@ export class MailActions {
   }
 }
 
+/** What the whole email says, unless it was read for another time zone or held more than Remy reads. */
+const factsOf = ({ facts }: IncomingMail, zone: string) => facts?.zone === zone && !facts.partial ? facts : undefined;
 const mailUrl = (item: IncomingMail) => item.multi ? undefined : item.app === "outlook" ? item.url : `https://mail.google.com/mail/u/0/#all/${item.thread}`;
 
 const requests: Record<MailAction, string> = {

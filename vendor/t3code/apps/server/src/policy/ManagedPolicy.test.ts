@@ -620,6 +620,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.layer", (it) => {
       assert.strictEqual(limits?.maxRuntimeMode, "approval-required");
       assert.deepEqual(limits?.clients, ["desktop"]);
       assert.strictEqual(limits?.connect, false);
+      assert.deepEqual(limits?.agentTools, []);
       assert.deepEqual(limits?.providers?.allowedDrivers, [ProviderDriverKind.make("codex")]);
       assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
       assert.isDefined(

@@ -45,6 +45,33 @@ test("starting again on the same folder finds the accounts and what was sent", a
   assert.deepEqual(me.errors, [])
 })
 
+test("apps whose items are on screen say they were checked", async () => {
+  await stop()
+  rig = await startRig({ connected: ["gmail", "googlecalendar", "slack", "github", "linear"] })
+  me = await person(rig)
+  await me.sees("Design review", 20_000)
+  await me.sees("5 accounts healthy", 20_000)
+  await me.click("5 accounts healthy")
+  await me.sees("Manage apps")
+  assert.doesNotMatch(await me.text(), /Not checked/)
+})
+
+test("an event about to start keeps its guests inside its card", async () => {
+  await stop()
+  rig = await startRig({ connected: ["googlecalendar"] })
+  const review = rig.services.world.events.find(({ summary }) => summary === "Design review")
+  review.start = Date.now() + 12 * 60_000
+  review.end = review.start + 3_600_000
+  rig.services.world.events.splice(0, Infinity, review)
+  me = await person(rig)
+  await me.sees(/Maya, Priya and 2 others/, 20_000)
+  assert.deepEqual(await me.page.evaluate(() => {
+    const card = document.querySelector(".day-next [data-press-row]")
+    const edge = card.getBoundingClientRect().right
+    return [...card.querySelectorAll("*")].filter((part) => part.getBoundingClientRect().right > edge).map((part) => part.textContent)
+  }), [])
+})
+
 for (const [how, brainVars] of [["as shipped", {}], ["with request receipts on", { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }]]) test("Stop ends a request at once, " + how, async () => {
   await stop()
   rig = await startRig({ connected: ["googlecalendar"], brainVars })

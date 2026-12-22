@@ -12,18 +12,21 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { RemyMark } from "@/components/remy-mark"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { later, loadAfterHome } from "@/components/later"
-import { StatusLine, StatusMark } from "@/components/status-line"
+import { CloseMicrophone, StatusLine, StatusMark, useTalking } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/connection-progress"
+import { LiveCalls } from "@/components/live-calls"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { inboxItems } from "@/lib/inbox"
 import type { SettingsSection } from "@/views/settings"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
+import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView } from "@/bridge/native"
 import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
@@ -78,8 +81,9 @@ function Unavailable({ name, back }: { name: string; back: () => void }) {
 function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
   const { connection } = useRemyState()
   const client = useClient()
-  if (connection === "offline") {
-    if (compact) return <Tip label="Offline, retrying"><Button size="icon-sm" variant="ghost" aria-label="Offline. Retry now" className="text-muted-foreground" onClick={() => client.start()}><WifiOff /></Button></Tip>
+  const talking = useTalking()
+  if (connection === "offline" && !talking) {
+    if (compact) return <Tip label="Offline, retrying"><Button size="icon-sm" variant="ghost" aria-label="Offline. Retry now" className="text-muted-foreground" onClick={() => client.reconnect()}><WifiOff /></Button></Tip>
     return (
       <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
         <span className="grid size-5 place-items-center text-muted-foreground"><WifiOff className="size-3.5" /></span>
@@ -87,7 +91,7 @@ function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
           <p className="text-[12px] font-medium">Offline</p>
           <p className="text-[11px] text-muted-foreground">Retrying…</p>
         </div>
-        <Button size="icon-xs" variant="ghost" aria-label="Retry now" onClick={() => client.start()}><RotateCw /></Button>
+        <Button size="icon-xs" variant="ghost" aria-label="Retry now" onClick={() => client.reconnect()}><RotateCw /></Button>
       </div>
     )
   }
@@ -311,6 +315,8 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     return () => window.removeEventListener("keydown", onKey)
   }, [sidebar, palette])
 
+  useMailCheck()
+
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }
     window.addEventListener("focus", onFocus)
@@ -360,6 +366,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
           <span className="size-3 rounded-full bg-[#28C840] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" />
         </span>
       )}
+      <div data-mic-alone className="absolute top-3.5 left-[112px] z-20 hidden"><CloseMicrophone /></div>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button ref={sidebarButton} variant="ghost" size="icon-sm" aria-label={sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} aria-expanded={!sidebar.collapsed} onClick={sidebar.toggle} className="absolute top-3 left-[80px] z-20 text-muted-foreground"><PanelLeft /></Button>
@@ -375,6 +382,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         </motion.div>
         <OfflineNotice />
         <ConnectionProgress />
+        {view !== "chat" && <LiveCalls view={view} />}
         {(view === "home" || view === "inbox") && <BrokenApps />}
         <div className="relative min-h-0 flex-1">
             <div
@@ -449,8 +457,11 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
             </CommandGroup>
           )}
           <CommandGroup heading="Actions">
-            {!appOnly && <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
-            <CommandItem value="Stop everything" onSelect={() => run(() => { void client.stopRun().then((ok) => { if (ok) toast("Stopped everything Remy was doing") }) })}>Stop everything</CommandItem>
+            {(!appOnly || settings?.talk) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
+            <CommandItem value="Stop everything" onSelect={() => run(() => {
+              const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
+              import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+            })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>

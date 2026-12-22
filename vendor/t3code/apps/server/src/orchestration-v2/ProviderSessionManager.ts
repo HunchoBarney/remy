@@ -839,6 +839,9 @@ export const layerWithOptions = (
                 mcpGateway.value.signInRequired(threadId, server),
             };
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
+      // A policy that allows no T3 tool leaves nothing to call, so its threads get no credential.
+      const agentToolsOff =
+        Option.getOrUndefined(serverSettings)?.managedPolicy?.limits?.agentTools?.length === 0;
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
         threadId: ThreadId,
@@ -847,6 +850,7 @@ export const layerWithOptions = (
         mcpPrepareLock.withLock(
           threadId,
           Effect.gen(function* () {
+            if (agentToolsOff) return { mcpCredentialId: undefined, issued: false };
             // Live providers build MCP clients once; reuse credentials across workspace handoffs.
             const {
               mcpProject,

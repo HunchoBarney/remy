@@ -1,10 +1,11 @@
 // Drives the bundled adapter over stdio exactly as Swift does, against the real
 // T3 server and a fake `codex` that replays T3's recorded Codex transcripts.
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -12,7 +13,7 @@ export const packageDir = resolve(here, "..");
 const vendor = resolve(packageDir, "../../../vendor/t3code");
 export const adapterBundle = process.env.REMY_ADAPTER_BUNDLE ?? join(packageDir, "dist/remy-code-server-adapter.mjs");
 export const serverEntry = process.env.T3_SERVER_ENTRY ?? join(vendor, "apps/server/dist/bin.mjs");
-const fixtures = join(vendor, "apps/server/testkit/fixtures");
+export const fixtures = join(vendor, "apps/server/testkit/fixtures");
 const fakeCodexDir = join(here, "fake-codex");
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -23,7 +24,9 @@ export const makeScratch = () => {
   const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-code-server-")));
   const scratch = { root, base: join(root, "base"), home: join(root, "home"), roots: join(root, "copies") };
   scratch.workspace = join(scratch.roots, "copy-1");
-  for (const dir of [scratch.base, scratch.home, scratch.workspace]) mkdirSync(dir, { recursive: true });
+  for (const dir of [scratch.base, join(scratch.home, ".local", "bin"), scratch.workspace]) mkdirSync(dir, { recursive: true });
+  // The harness looks for tools in known places before PATH, this one first. A Codex installed on this computer must never run.
+  symlinkSync(join(fakeCodexDir, "codex"), join(scratch.home, ".local", "bin", "codex"));
   const git = (...args) => execFileSync("git", args, { cwd: scratch.workspace, env: { PATH: process.env.PATH, HOME: scratch.home } });
   git("init", "-q");
   writeFileSync(join(scratch.workspace, "README.md"), "fixture working copy\n");
@@ -81,14 +84,14 @@ const helperEnv = (scratch, extra) => ({
   ...extra,
 });
 
-export const startHelper = (scratch, { idleExitSeconds = 0, args = [], env = {} } = {}) => {
+export const startHelper = (scratch, { idleExitSeconds = 0, args = [], env = {}, server = serverEntry } = {}) => {
   const child = spawn(
     process.execPath,
     [
       adapterBundle,
       "--base-dir", scratch.base,
       "--allowed-root", scratch.roots,
-      "--server-entry", serverEntry,
+      "--server-entry", server,
       "--idle-exit-seconds", String(idleExitSeconds),
       ...args,
     ],
@@ -156,6 +159,60 @@ export const startHelper = (scratch, { idleExitSeconds = 0, args = [], env = {} 
   return helper;
 };
 
+/**
+ * The built T3 server with its built-in policy naming `agentTools`, which the shipped one leaves
+ * empty: a copy in the scratch folder, for testing the rules that must hold once a tool is allowed.
+ */
+export const serverAllowing = (scratch, agentTools) => {
+  const copy = join(scratch.root, "server");
+  const dist = dirname(serverEntry);
+  mkdirSync(copy);
+  symlinkSync(join(dist, "../node_modules"), join(scratch.root, "node_modules"));
+  cpSync(dist, join(copy, "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
+  cpSync(join(dist, "../package.json"), join(copy, "package.json"));
+  const entry = join(copy, "dist");
+  const policies = readdirSync(entry).filter((name) => /^ManagedPolicy-.*\.mjs$/.test(name));
+  let changed = 0;
+  for (const name of policies) {
+    const file = join(entry, name);
+    const text = readFileSync(file, "utf8");
+    const allowed = text.replace(/\bagentTools:\[\]/, `agentTools:${JSON.stringify(agentTools)}`);
+    if (allowed === text) continue;
+    writeFileSync(file, allowed);
+    changed++;
+  }
+  if (changed !== 1) throw new Error("the built server's policy no longer has one empty agentTools list");
+  return join(entry, "bin.mjs");
+};
+
+/** The T3 MCP access Codex was given with its first thread, as a client bound to it; undefined when none. */
+export const agentTools = async (scratch) => {
+  const start = codexFrames(scratch).find((entry) => entry.direction === "in" && entry.frame.method === "thread/start");
+  const server = start.frame.params.config["mcp_servers.t3-code"];
+  if (!server) return undefined;
+  let session;
+  const send = async (method, params) => {
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        ...server.http_headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(session ? { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    session ??= response.headers.get("mcp-session-id");
+    const text = await response.text();
+    return JSON.parse(text.startsWith("{") ? text : text.split("\n").findLast((line) => line.startsWith("data:")).slice(5));
+  };
+  await send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
+  return {
+    list: async () => (await send("tools/list", {})).result.tools.map((tool) => tool.name),
+    call: (name, args) => send("tools/call", { name, arguments: args }),
+  };
+};
+
 /** `rootPid` and every process descended from it, from `ps`. */
 export const descendants = (rootPid) => {
   const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid=,pgid="], { encoding: "utf8" })
@@ -190,6 +247,26 @@ export const codexFrames = (scratch) => {
   const log = join(scratch.root, "codex.ndjson");
   if (!existsSync(log)) return [];
   return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+};
+
+/**
+ * Every Codex that T3 started found `bin`'s Git and had no plugins, whose updates run a Git found
+ * without `PATH`, and every thread it began or took up again gives the agent a `PATH` without `bin`.
+ */
+export const assertEngineGit = (scratch, bin) => {
+  const frames = codexFrames(scratch);
+  const starts = frames.filter(({ direction }) => direction === "start");
+  assert.ok(starts.length > 0);
+  for (const { frame } of starts) {
+    assert.equal(frame.git, join(bin, "git"));
+    assert.ok(frame.args.includes("features.plugins=false"));
+  }
+  const threads = frames.filter(({ direction, frame }) => direction === "in" && /^thread\/(start|resume)$/.test(frame.method));
+  for (const { frame } of threads) {
+    const agents = frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
+    assert.ok(agents.includes("/usr/bin") && !agents.includes(bin), frame.method);
+  }
+  return threads.map(({ frame }) => frame.method);
 };
 
 export const removeScratch = (scratch) => rmSync(scratch.root, { recursive: true, force: true });

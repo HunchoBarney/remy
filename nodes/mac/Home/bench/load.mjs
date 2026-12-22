@@ -238,13 +238,20 @@ const results = {}
 let failed = false
 try {
   if (soak) for (const engine of browsers) results["soak-" + engine] = await runSoak(engine, engines[engine], soak)
-  else for (const engine of browsers) for (const name of Object.keys(scenarios)) {
-    if (only ? !only.split(",").some((o) => name.includes(o)) : guard && !guarded.includes(name)) continue
-    for (let i = 0; i < runs; i++) {
-      const r = await run(engine, engines[engine], name)
-      ;(results[engine + " " + name] ??= []).push(r)
-      console.error(engine, name, i + 1, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v?.cpu !== undefined ? { cpu: v.cpu, js: v.jsWakeups, raf: v.rafPerSec, inf: v.infinite } : v]))))
+  else for (const engine of browsers) {
+    const names = Object.keys(scenarios).filter((name) => only ? only.split(",").some((o) => name.includes(o)) : !guard || guarded.includes(name))
+    const measureAll = async (name) => {
+      for (let i = 0; i < runs; i++) {
+        const r = await run(engine, engines[engine], name)
+        ;(results[engine + " " + name] ??= []).push(r)
+        console.error(engine, name, i + 1, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v?.cpu !== undefined ? { cpu: v.cpu, js: v.jsWakeups, raf: v.rafPerSec, inf: v.infinite } : v]))))
+      }
     }
+    // The budget counts each page's own timers and frames, so its pages can wait side by side. CPU and memory can't be told apart then.
+    if (guard) {
+      await Promise.all(names.map(measureAll))
+      console.log("The pages ran side by side, so CPU, PSS and OS wakeups below cover all of them.\n")
+    } else for (const name of names) await measureAll(name)
   }
 } finally { server.close() }
 

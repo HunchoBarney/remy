@@ -1,21 +1,56 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import type { Request } from "@/work/model"
+import type { Question, Request } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { agentOf, Face, useMinute } from "./bits"
 import { threadPlace, type Route } from "./route"
+
+const field = "h-7 min-w-32 flex-1 rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+
+/** One question with choices is answered by the choice. Anything more is filled in and sent together, since the core takes every answer at once. */
+function Questions({ questions, only, answer }: { questions: Question[]; only?: string; answer: (answers: Record<string, string[]>) => void }) {
+  const [chosen, setChosen] = useState<Record<string, string[]>>({})
+  const [typed, setTyped] = useState<Record<string, string>>({})
+  const quick = questions.length === 1 && !questions[0].several && questions[0].options
+  const own = (q: Question) => !q.options || q.open
+  const answers = Object.fromEntries(questions.map((q) => {
+    const words = typed[q.id]?.trim()
+    return [q.id, q.several ? [...(chosen[q.id] ?? []), ...(words ? [words] : [])] : words ? [words] : chosen[q.id] ?? []]
+  }))
+  const complete = questions.every((q) => answers[q.id].length)
+  const pick = (q: Question, option: string) => {
+    if (quick) return answer({ [q.id]: [option] })
+    const now = chosen[q.id] ?? []
+    setChosen({ ...chosen, [q.id]: q.several ? (now.includes(option) ? now.filter((o) => o !== option) : [...now, option]) : [option] })
+    if (!q.several) setTyped({ ...typed, [q.id]: "" })
+  }
+  return (
+    <form className="mt-2.5 space-y-2.5" onSubmit={(e) => { e.preventDefault(); if (complete) answer(answers) }}>
+      {questions.map((q) => (
+        <fieldset key={q.id}>
+          {q.text !== only && <legend className="mb-1.5 text-body text-pretty">{q.text}</legend>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {q.options?.map((o, i) => <Button key={o} type="button" size="sm" variant={quick ? (i ? "pill" : "default") : answers[q.id].includes(o) ? "default" : "pill"} aria-pressed={quick ? undefined : answers[q.id].includes(o)} className="h-auto min-h-7 max-w-full rounded-full px-3 py-1 text-left whitespace-normal" onClick={() => pick(q, o)}>{o}</Button>)}
+            {own(q) && <input aria-label={q.options ? "Something else" : q.text} placeholder={q.options ? "Something else" : "Your answer"} value={typed[q.id] ?? ""} onChange={(e) => setTyped({ ...typed, [q.id]: e.target.value })} className={field} />}
+          </div>
+        </fieldset>
+      ))}
+      {(!quick || Object.values(typed).some((t) => t.trim())) && <Button size="sm" type="submit" disabled={!complete} className="rounded-full px-3.5">Answer</Button>}
+    </form>
+  )
+}
 
 /** One "needs you", the same card in Inbox, Home and the conversation that asked. */
 export function RequestCard({ request, route, inThread }: { request: Request; route: Route; inThread?: boolean }) {
   const work = useWork()
   const run = useRun()
   const now = useMinute()
-  const [other, setOther] = useState("")
   const agent = agentOf(work, request.agent)
   const thread = work.threads.find((t) => t.id === request.thread)
-  const answer = (value: string) => void run({ type: "request.answer", request: request.id, answer: value })
+  const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes })
+  const open: ReactNode = !inThread && thread && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.go(threadPlace(thread))}>Open</Button>
   return (
     <article aria-label={request.title} className="rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
       <div className="flex items-center gap-2 text-small text-muted-foreground">
@@ -26,18 +61,14 @@ export function RequestCard({ request, route, inThread }: { request: Request; ro
       </div>
       <p className="mt-1.5 text-body font-medium text-pretty">{request.title}</p>
       {request.detail && <p className={cn("mt-1 text-body text-pretty text-muted-foreground", request.kind === "send" && "rounded-lg bg-muted/60 px-2.5 py-1.5 text-foreground/85", request.kind === "command" && "font-mono text-small wrap-anywhere")}>{request.detail}</p>}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {request.options ? <>
-          {request.options.map((o, i) => <Button key={o} size="sm" variant={i ? "pill" : "default"} className="rounded-full px-3" onClick={() => answer(o)}>{o}</Button>)}
-          <form className="min-w-32 flex-1" onSubmit={(e) => { e.preventDefault(); if (other.trim()) answer(other.trim()) }}>
-            <input aria-label="Something else" placeholder="Something else" value={other} onChange={(e) => setOther(e.target.value)} className="h-7 w-full rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" />
-          </form>
-        </> : <>
-          <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} className="rounded-full px-3.5" onClick={() => answer("yes")}>{request.yes}</Button>
-          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => answer("no")}>Not now</Button>
-          {!inThread && thread && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.go(threadPlace(thread))}>Open</Button>}
-        </>}
-      </div>
+      {!!request.facts?.length && <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-2.5 py-2 text-body">{request.facts.map((f, i) => <div key={i} className="contents"><dt className="text-muted-foreground">{f.label}</dt><dd className={cn("max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere", request.kind === "command" && "font-mono text-small")}>{f.value}</dd></div>)}</dl>}
+      {request.questions ? <><Questions questions={request.questions} only={request.title} answer={(answers) => void run({ type: "request.answer", request: request.id, answers })} />{open && <div className="mt-1.5 flex">{open}</div>}</> : (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} className="rounded-full px-3.5" onClick={() => say(true)}>{request.yes}</Button>
+          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => say(false)}>Not now</Button>
+          {open}
+        </div>
+      )}
     </article>
   )
 }

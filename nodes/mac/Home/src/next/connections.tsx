@@ -1,6 +1,9 @@
+import { useState } from "react"
 import { Plus } from "lucide-react"
+import { AppBrowser } from "@/components/app-browser"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
 import type { Access, Connection } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { AppMark, Face } from "./bits"
@@ -29,18 +32,21 @@ function Allowed({ connection }: { connection: Connection }) {
 }
 
 /** Every account once, and who may use it. */
-export function Connections({ onAdd, onReconnect }: { onAdd?: () => void; onReconnect?: (slug: string) => void }) {
+export function Connections() {
+  const client = useClient()
   const work = useWork()
+  const [adding, setAdding] = useState(false)
   return (
     <section aria-label="Connections" className="rounded-[16px] border bg-card">
       {work.connections.map((c) => (
         <div key={c.id} className="flex min-h-[52px] items-center gap-3 border-b px-3.5 py-1.5 last:border-0">
           <AppMark slug={c.slug} className="size-6" />
           <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{c.app}</span><span className="block truncate text-small text-muted-foreground">{c.account}</span></span>
-          {c.status !== "connected" ? <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => onReconnect?.(c.slug)}>Reconnect</Button> : <Allowed connection={c} />}
+          {c.status !== "connected" ? <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => client.connectApp(c.slug)}>Reconnect</Button> : <Allowed connection={c} />}
         </div>
       ))}
-      <button onClick={onAdd} className="flex h-11 w-full items-center gap-3 rounded-b-[16px] px-3.5 text-body outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50"><span className="grid size-6 place-items-center"><Plus className="size-4" /></span> Connect an app</button>
+      <button disabled={work.offline} onClick={() => setAdding(true)} className="flex h-11 w-full items-center gap-3 rounded-b-[16px] px-3.5 text-body outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50"><span className="grid size-6 place-items-center"><Plus className="size-4" /></span> Connect an app</button>
+      <AppBrowser open={adding} onOpenChange={setAdding} />
     </section>
   )
 }
