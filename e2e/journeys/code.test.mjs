@@ -232,7 +232,7 @@ describe("Code, signed in", () => {
     assert.match(await c.text(), ANSWER)
   })
 
-  test("a folder that can't be used says why", { todo: "every refusal is the same sentence" }, async () => {
+  test("a folder that can't be used says why", async () => {
     const plain = join(c.rig.dir, "plain")
     mkdirSync(plain)
     await c.choose(plain)
