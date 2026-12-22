@@ -2029,7 +2029,7 @@ export class RemyClient {
         if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith(MAIL_SEARCH_PREFIX) && !this.pending.has(message.id)) return
-        if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
+        if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
         if (target === "tv" && message.error === "TV control is off on this Mac." && s.settings?.tv) {

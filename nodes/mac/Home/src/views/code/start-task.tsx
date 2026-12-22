@@ -11,7 +11,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Permissions } from "./controls"
 import { EngineControl, Offline, SignIn } from "./engine-control"
-import { draftsFor, isActive, shortCommit, useActions, useCode, useDraft, useFolder, useOffline } from "./parts"
+import { draftsFor, isWorking, shortCommit, useActions, useCode, useDraft, useFolder, useOffline } from "./parts"
 import { ProjectSetup } from "./project-setup"
 import "./harness.css"
 
@@ -108,7 +108,7 @@ export function ProjectPicker({ client, folderId, pick, choose }: {
                     <span className="block truncate text-small text-muted-foreground" title={f.path}>{f.path}</span></span>
                 </CommandItem>
                 <Button size="icon-xs" variant="ghost" aria-label={`Remove ${f.name}`} title="Remove from Remy"
-                  disabled={offline || actions.pending(`remove:${f.id}`) || threads.some(t => t.folderId === f.id && isActive(t))}
+                  disabled={offline || actions.pending(`remove:${f.id}`) || threads.some(t => t.folderId === f.id && isWorking(t))}
                   onClick={() => void actions.run(`remove:${f.id}`, { type: "removeFolder", folderId: f.id })}><X /></Button>
               </div>
             ))}

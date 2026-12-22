@@ -943,6 +943,13 @@ final class HomeLink {
         return true
     }
 
+    /// Stops what Remy and his bots are doing in every conversation, whichever device started it.
+    func stopSharedWork() {
+        guard features?.contains(BrainLink.coreCapability) == true else { return }
+        let id = "core-menu-" + UUID().uuidString
+        forward(["type": "core.change", "id": id, "key": id, "command": ["op": "run.stop", "all": true]]) {}
+    }
+
     private func forwardRead(_ message: [String: Any]) {
         forward(message) {}
     }
