@@ -10,6 +10,7 @@ final class AppVoiceTests: XCTestCase {
         var instructions = ""
         var inApp = false
         var armed = false
+        var faulted = false
         var onRequest: ((String, String, String, SpeechTrust) -> Void)?
         var onState: ((RemyState) -> Void)?
         var onHeard: ((LiveTranscriptDelta, Bool) -> Void)?
@@ -44,7 +45,7 @@ final class AppVoiceTests: XCTestCase {
         let talk: AppVoice
         let sent = Box()
         let defaults = UserDefaults(suiteName: "AppVoiceTests-\(UUID())")!
-        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = []; var listening: [Bool] = [] }
+        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = []; var waiting: [AppVoice.Waiting] = [] }
 
         init(offer: Bool = true) {
             let engine = engine, sent = sent
@@ -52,12 +53,13 @@ final class AppVoiceTests: XCTestCase {
             talk = AppVoice(brain: brain, defaults: defaults) { engine }
             talk.microphone = { true }
             talk.allowed = { true }
-            talk.onListening = { sent.listening.append($0) }
+            talk.onWaiting = { sent.waiting.append($0) }
             talk.settleAfter = .milliseconds(20)
             talk.onShown = { sent.shown.append($0) }
             brain.frames = { sent.frames.append($0) }
             let talk = talk
             brain.onFeatures = { _ in talk.listen() }
+            brain.onConnected = { if !$0 { talk.listen() } }
             brain.onReply = { id, text, state, _, quiet, brain in talk.replied(id, text: text, state: state, quiet: quiet, brain: brain) }
         }
 
@@ -227,11 +229,11 @@ final class AppVoiceTests: XCTestCase {
         let on = await rig.talk.setWake(true)
         XCTAssertNil(on)
         XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
-        XCTAssertEqual(rig.sent.listening, [true])
+        XCTAssertEqual(rig.sent.waiting, [.on])
         XCTAssertEqual(rig.talk.shown.phase, .standby)
         _ = await rig.talk.setWake(false)
         XCTAssertFalse(rig.engine.armed)
-        XCTAssertEqual(rig.sent.listening, [true, false])
+        XCTAssertEqual(rig.sent.waiting, [.on, .off])
     }
 
     func testHeyRemyKeepsListeningAfterATalkAndStopsForPauseAndSignOut() async {
@@ -253,9 +255,75 @@ final class AppVoiceTests: XCTestCase {
         rig.talk.blocked = { nil }
         rig.talk.listen()
         XCTAssertTrue(rig.engine.armed && rig.engine.wakes, "back on by itself, as he left it")
-        XCTAssertEqual(rig.sent.listening, [true, false, true])
+        XCTAssertEqual(rig.sent.waiting, [.on, .off, .on])
         rig.talk.close()
         XCTAssertFalse(rig.engine.armed)
+    }
+
+    func testHeyRemyWaitsOnlyWhileTheBrainCanAnswer() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        rig.brain.disconnect(message: "lost", reconnecting: true)
+        XCTAssertFalse(rig.engine.armed)
+        rig.talk.listen()
+        XCTAssertFalse(rig.engine.armed, "the last connection's answer doesn't open the microphone")
+        rig.connect()
+        XCTAssertTrue(rig.engine.armed)
+        _ = await rig.talk.start()
+        rig.brain.disconnect(message: "lost", reconnecting: true)
+        XCTAssertTrue(rig.engine.armed, "a talk already open outlasts a short drop")
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.talk.stop()
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.sent.waiting, [.on, .off, .on, .off])
+        rig.brain.stop()
+    }
+
+    func testAMicrophoneThatFailsWhileWaitingIsNotSaidToListen() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        rig.engine.faulted = true
+        rig.engine.onState?(.error("The microphone stopped."))
+        XCTAssertEqual(rig.talk.waiting, .failing)
+        XCTAssertEqual(rig.talk.shown.error, "The microphone stopped.")
+        rig.engine.faulted = false
+        rig.engine.onState?(.idle)
+        XCTAssertEqual(rig.talk.waiting, .on)
+        XCTAssertNil(rig.talk.shown.error)
+    }
+
+    func testAPressStillTalksWhenAllowingTheMicrophoneTurnsHeyRemyBackOn() async {
+        let rig = Rig()
+        rig.connect()
+        rig.defaults.set(true, forKey: AppVoice.wakeKey)
+        rig.talk.allowed = { false }
+        rig.talk.listen()
+        XCTAssertFalse(rig.engine.armed)
+        rig.talk.microphone = {
+            rig.talk.allowed = { true }
+            rig.talk.listen()
+            return true
+        }
+        let refused = await rig.talk.start()
+        XCTAssertNil(refused)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+    }
+
+    func testOnlyATalkThatNeedsNoWindowBringsItForwardForATap() async {
+        let rig = Rig()
+        rig.connect()
+        var raised = 0
+        rig.talk.onNeedsTap = { raised += 1 }
+        for wake in [false, true] {
+            _ = await rig.talk.setWake(wake)
+            _ = await rig.talk.start()
+            rig.engine.onRequest?("send-\(wake)", "Send it", "", clear)
+            rig.talk.replied("send-\(wake)", text: "Send it?", state: "confirm", quiet: false, brain: [])
+            XCTAssertEqual(raised, wake ? 1 : 0)
+            rig.talk.stop()
+        }
     }
 
     func testHeyRemyComesBackAfterATalkThatFailed() async {
@@ -371,7 +439,7 @@ final class AppVoiceTests: XCTestCase {
         home.talk = (available: { true }, press: { on in
             pressed.append(on)
             return nil
-        }, wake: { false }, setWake: { _ in nil })
+        }, wake: { (on: false, listening: false) }, setWake: { _ in nil })
         home.window.onMessage?(["type": "voice.start", "id": "1"])
         home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
         for _ in 0..<20 { await Task.yield() }
@@ -389,7 +457,7 @@ final class AppVoiceTests: XCTestCase {
         home.talk = (available: { available }, press: { on in
             pressed.append(on)
             return nil
-        }, wake: { false }, setWake: { _ in nil })
+        }, wake: { (on: false, listening: false) }, setWake: { _ in nil })
         home.window.onMessage?(["type": "voice.start", "id": "1"])
         await Task.yield()
         XCTAssertEqual(pressed, [])

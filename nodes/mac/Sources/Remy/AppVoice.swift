@@ -9,6 +9,8 @@ protocol TalkEngine: AnyObject {
     var instructions: String { get set }
     var inApp: Bool { get set }
     var armed: Bool { get }
+    /// Waiting for the wake word, but the microphone or the wake engine failed and is being started again.
+    var faulted: Bool { get }
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)? { get set }
     var onState: ((RemyState) -> Void)? { get set }
     var onHeard: ((_ delta: LiveTranscriptDelta, _ taken: Bool) -> Void)? { get set }
@@ -56,9 +58,10 @@ final class AppVoice {
     var blocked: () -> String? = { nil }
     var onShown: ((Shown) -> Void)?
     var onRequested: ((_ id: String, _ text: String) -> Void)?
-    /// The microphone started or stopped waiting for "Hey Remy".
-    var onListening: ((Bool) -> Void)?
-    /// Something he asked for out loud waits for a tap.
+    /// Whether this Mac waits for "Hey Remy", as it is and not as he set it.
+    enum Waiting: Equatable { case off, failing, on }
+    var onWaiting: ((Waiting) -> Void)?
+    /// Something he asked for in a talk he can have started with the window closed waits for a tap.
     var onNeedsTap: (() -> Void)?
     /// Asks for the microphone where macOS hasn't yet, and says whether Remy has it.
     var microphone: @MainActor () async -> Bool = {
@@ -80,7 +83,7 @@ final class AppVoice {
     private var speaksUntil = ContinuousClock.now
     private var starts = 0
     private let defaults: UserDefaults
-    private(set) var listening = false
+    private(set) var waiting = Waiting.off
 
     /// `engine` is made at the first press, so a Mac that never talks loads no audio.
     init(brain: BrainLink, defaults: UserDefaults = .standard, engine: @escaping () -> TalkEngine) {
@@ -94,16 +97,15 @@ final class AppVoice {
 
     func start() async -> String? {
         if let reason = refusal { return reason }
-        if let engine, engine.armed {
-            if shown.phase == .standby { _ = engine.listenNow() }
-            return nil
+        if engine?.armed != true {
+            starts += 1
+            let start = starts
+            guard await microphone() else { return Self.allowMicrophone }
+            if let reason = refusal { return reason }
+            guard start == starts else { return nil }
         }
-        starts += 1
-        let start = starts
-        guard await microphone() else { return Self.allowMicrophone }
-        guard start == starts, engine?.armed != true else { return nil }
-        if let reason = refusal { return reason }
-        if let reason = arm(wakes: wake) { return reason }
+        if engine?.armed != true, let reason = arm(wakes: wake) { return reason }
+        guard shown.phase == .standby else { return nil }
         guard engine?.listenNow() == true else {
             close()
             return "The microphone isn't ready. Try again."
@@ -115,7 +117,7 @@ final class AppVoice {
     func stop() {
         starts += 1
         guard let engine, engine.armed else { return }
-        guard listening else {
+        guard waiting != .off else {
             close()
             listen()
             return
@@ -140,16 +142,17 @@ final class AppVoice {
             guard await microphone() else { return Self.allowMicrophone }
         }
         defaults.set(on, forKey: Self.wakeKey)
-        if !on, listening { close() }
+        if !on, waiting != .off { close() }
         return on ? listen() : nil
     }
 
     /// Waits for "Hey Remy" wherever he left it on and nothing rules it out, and closes the microphone once something does.
+    /// A talk already open outlasts a short drop of the connection.
     @discardableResult
     func listen() -> String? {
-        guard available, blocked() == nil else {
-            close()
-            return refusal
+        if let reason = refusal {
+            if !available || blocked() != nil || shown.phase == .standby { close() }
+            return reason
         }
         guard wake, engine?.armed != true, allowed() else { return nil }
         return arm(wakes: true)
@@ -163,14 +166,15 @@ final class AppVoice {
             Self.log.error("app_voice_arm_failed \(error.localizedDescription, privacy: .private)")
             return "Remy couldn't start the microphone. Check that an input device is available, then try again."
         }
-        waits(wakes)
+        noteWaiting()
         return nil
     }
 
-    private func waits(_ on: Bool) {
-        guard on != listening else { return }
-        listening = on
-        onListening?(on)
+    private func noteWaiting() {
+        let now: Waiting = if let engine, engine.armed, engine.wakes { engine.faulted ? .failing : .on } else { .off }
+        guard now != waiting else { return }
+        waiting = now
+        onWaiting?(now)
     }
 
     /// The brain's answer to a request. One he spoke is said out loud while he's still talking to Remy.
@@ -178,7 +182,7 @@ final class AppVoice {
         guard working.remove(id) != nil, let engine, engine.armed else { return }
         if !quiet { exchange.replied() }
         engine.reply(to: id, text: state == "confirm" ? "\(text) \(Self.tapToApprove)" : text, quiet: quiet, brain: timing)
-        if state == "confirm" { onNeedsTap?() }
+        if state == "confirm", waiting != .off { onNeedsTap?() }
         settle()
     }
 
@@ -229,7 +233,7 @@ final class AppVoice {
                 if !engine.armed { listen() }
             case .idle, .done:
                 ended()
-                if !engine.armed { listen() }
+                listen()
             case .listening where engine.armed && shown.phase == .standby:
                 exchange = SpokenExchange()
                 show(Shown(phase: .listening))
@@ -246,7 +250,7 @@ final class AppVoice {
         settling?.cancel()
         keep(exchange.end())
         working = []
-        if engine?.armed != true { waits(false) }
+        noteWaiting()
         show(Shown(error: problem))
     }
 
@@ -322,12 +326,12 @@ struct TalkQuiet {
         if toRemy { withRemy = now }
     }
 
-    mutating func asked(at now: TimeInterval) {
+    mutating func asked(at now: TimeInterval) { withRemy = now }
+
+    mutating func answered(at now: TimeInterval) {
         since = now
         withRemy = now
     }
-
-    mutating func answered(at now: TimeInterval) { asked(at: now) }
 
     func over(at now: TimeInterval, waiting: Bool) -> Bool {
         now - since > (waiting ? Self.answerComes : Self.nobodySpeaks) || now - withRemy > Self.maybeNotHim

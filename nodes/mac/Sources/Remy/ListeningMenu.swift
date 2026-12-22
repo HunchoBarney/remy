@@ -1,8 +1,8 @@
 import AppKit
 import RemyBuddy
 
-/// The menu bar item that is there exactly while the microphone waits for "Hey Remy" (`AppVoice`), with its off switch, so
-/// he can see and stop it with Remy's window closed.
+/// The menu bar item that is there exactly while this Mac waits for "Hey Remy" (`AppVoice`), with its off switch, so
+/// he can see and stop it with Remy's window closed. It says so when the microphone fails.
 @MainActor
 final class ListeningMenu: NSObject {
     private var item: NSStatusItem?
@@ -16,18 +16,16 @@ final class ListeningMenu: NSObject {
 
     var shown: Bool { item != nil }
 
-    func show(_ on: Bool) {
-        guard on != shown else { return }
-        if let item {
-            NSStatusBar.system.removeStatusItem(item)
-            self.item = nil
-            return
-        }
+    func show(_ waiting: AppVoice.Waiting) {
+        if let item { NSStatusBar.system.removeStatusItem(item) }
+        item = nil
+        guard waiting != .off else { return }
+        let says = waiting == .on ? "Listening for “Hey Remy”" : "Can’t hear you. Starting the microphone again"
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = RemyMenuIcon.make()
-        item.button?.setAccessibilityLabel("Remy is listening for “Hey Remy”")
+        item.button?.setAccessibilityLabel(says)
         let menu = NSMenu()
-        let title = NSMenuItem(title: "Listening for “Hey Remy”", action: nil, keyEquivalent: "")
+        let title = NSMenuItem(title: says, action: nil, keyEquivalent: "")
         title.isEnabled = false
         menu.addItem(title)
         for (name, action) in [("Stop Listening", #selector(stopListening)), ("Open Remy", #selector(openRemy))] {

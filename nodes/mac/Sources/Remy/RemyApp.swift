@@ -67,7 +67,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var feedback = FeedbackWindow()
     private var started = false
     private lazy var brain = BrainLink(tools: appOnly ? nil : tools)
-    private lazy var connectionWatch = ConnectionWatch { [weak self] in self?.brain.reconnect($0) }
+    private lazy var connectionWatch = ConnectionWatch { [weak self] cause in
+        self?.brain.reconnect(cause)
+        if cause == .wake { self?.talk?.listen() }
+    }
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     /// The window's talk button, nil while it's switched off (`AppVoice.key`).
     private lazy var talk: AppVoice? = AppVoice.offered() ? AppVoice(brain: brain, engine: { [unowned self] in self.voice }) : nil
@@ -373,7 +376,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             home.connected(up)
             onboarding.brainConnected(up)
-            guard up else { return surface.disconnected() }
+            guard up else {
+                talk?.listen()
+                return surface.disconnected()
+            }
             relinkIfNeeded()
         }
         brain.onRefused = { [weak self] in self?.signInAgain() }
@@ -449,9 +455,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if on { return await talk.start() }
             talk.stop()
             return nil
-        }, wake: { talk.wake }, setWake: { await talk.setWake($0) })
+        }, wake: { (on: talk.wake, listening: talk.waiting == .on) }, setWake: { await talk.setWake($0) })
         home.window.onClose = { talk.stop() }
-        talk.onListening = { [weak self] in self?.listeningMenu.show($0) }
+        talk.onWaiting = { [weak self] in
+            self?.listeningMenu.show($0)
+            self?.home.settingsChanged()
+        }
+        connectionWatch.onSleep = { talk.close() }
         talk.onNeedsTap = { [weak self] in
             guard let self, !home.window.visible else { return }
             home.window.show()
