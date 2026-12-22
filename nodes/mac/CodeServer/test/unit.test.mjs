@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
-import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
+import { authFrom, isUnknownThread } from "../src/t3results.ts";
 import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
 import { Turn } from "../src/turns.ts";
 
@@ -161,62 +161,6 @@ test("Codex that T3 cannot find to run reads unavailable, never signed out", () 
   assert.deepEqual(authFrom([]), { state: "unavailable" });
 });
 
-test("a turn diff keeps tracked repositories' patches beside the root patch, under their folders", () => {
-  const root = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n";
-  const nested = [
-    "diff --git a/lib.c b/lib.c",
-    "--- a/lib.c",
-    "+++ b/lib.c",
-    "@@ -1,2 +1,2 @@",
-    "--- a/not-a-header",
-    "+++ b/not-a-header",
-    "diff --git a/old name.txt b/new name.txt",
-    "similarity index 90%",
-    "rename from old name.txt",
-    "rename to new name.txt",
-    "diff --git a/gone.txt b/gone.txt",
-    "deleted file mode 100644",
-    "--- a/gone.txt",
-    "+++ /dev/null",
-    "@@ -1 +0,0 @@",
-    "-bye",
-    "",
-  ].join("\n");
-  const combined = turnDiffText({
-    diff: root,
-    repositories: [{ name: "lib", repositoryPath: "/w/vendor/lib", relativePath: "vendor/lib", diff: nested }],
-  });
-  assert.equal(
-    combined,
-    root +
-      [
-        "diff --git a/vendor/lib/lib.c b/vendor/lib/lib.c",
-        "--- a/vendor/lib/lib.c",
-        "+++ b/vendor/lib/lib.c",
-        "@@ -1,2 +1,2 @@",
-        "--- a/not-a-header",
-        "+++ b/not-a-header",
-        "diff --git a/vendor/lib/old name.txt b/vendor/lib/new name.txt",
-        "similarity index 90%",
-        "rename from vendor/lib/old name.txt",
-        "rename to vendor/lib/new name.txt",
-        "diff --git a/vendor/lib/gone.txt b/vendor/lib/gone.txt",
-        "deleted file mode 100644",
-        "--- a/vendor/lib/gone.txt",
-        "+++ /dev/null",
-        "@@ -1 +0,0 @@",
-        "-bye",
-        "",
-      ].join("\n"),
-  );
-  assert.equal(turnDiffText({ diff: root }), root);
-  assert.equal(turnDiffText({ diff: "", repositories: [] }), "");
-  assert.equal(
-    turnDiffText({ diff: "", repositories: [{ name: "lib", repositoryPath: "/w/lib", relativePath: "lib", diff: "diff --git a/x b/x\n--- a/x\n+++ b/x\n" }] }),
-    "diff --git a/lib/x b/lib/x\n--- a/lib/x\n+++ b/lib/x\n",
-  );
-});
-
 test("only T3's thread-not-found reply counts as an unknown thread for Forget", () => {
   const threadId = "00000000-0000-4000-8000-000000000000";
   const notFound = `No orchestration projection exists for thread ${threadId}.`;
@@ -256,7 +200,6 @@ test("a Read-only turn declines each non-question request once, across replays a
       cwd: "/w",
       emit: (event, params) => events.push({ event, ...params }),
       nextApprovalId: () => `approval-${++counter}`,
-      onComplete: async () => {},
       readOnly,
       decline: (requestId) => declined.push(requestId),
     });

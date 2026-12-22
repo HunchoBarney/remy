@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { Diffs, changesSize, changesStatus, commit, keptBecause, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, engineGit, inside, real } from "./git.ts";
+import { Git, GitError, engineEnvironment, inside, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
@@ -64,11 +64,13 @@ export class Harness {
   private readonly removing = new Set<string>();
   private readonly diffs = new Diffs();
   private readonly tokens: Tokens;
-  private readonly engineTools: string;
+  private readonly enginePaths: NodeJS.ProcessEnv;
 
   constructor(input: {
     baseDir: string;
     worktrees: string;
+    /** Where the older mode keeps its working copies. */
+    copies?: readonly string[];
     userHome: string | undefined;
     path: string;
     log: (message: string) => void;
@@ -93,9 +95,7 @@ export class Harness {
     const programs = new Programs(join(folder, "programs.gitconfig"), this.tools.find("git-lfs"));
     this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, programs, home: input.baseDir });
     this.state = new State(join(folder, "state.json"));
-    this.engineTools = join(folder, "bin");
-    mkdirSync(this.engineTools, { recursive: true, mode: 0o700 });
-    writeFileSync(join(this.engineTools, "git"), engineGit(this.worktrees, this.tools.find("git")), { mode: 0o700 });
+    this.enginePaths = engineEnvironment(join(folder, "bin"), [this.worktrees, ...(input.copies ?? [])], this.tools.path, this.tools.find("git"));
   }
 
   /**
@@ -104,8 +104,7 @@ export class Harness {
    */
   get environment(): NodeJS.ProcessEnv {
     return {
-      PATH: `${this.engineTools}${delimiter}${this.tools.path}`,
-      REMY_AGENT_PATH: this.tools.path,
+      ...this.enginePaths,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: this.globalConfig,
       GIT_CONFIG_PARAMETERS: this.git.config.map(quoteParameter).join(" "),

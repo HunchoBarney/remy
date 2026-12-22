@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, realpathSync, statSync, utimesSync } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
 
 export class GitError extends Error {
@@ -67,17 +67,17 @@ export const configEnv = (entries: ReadonlyArray<readonly [string, string]>): No
 };
 
 /**
- * The Git that T3 and Codex find first. Under `folder`, where tasks work, it answers as if there
+ * The Git that T3 and Codex find first. Under `folders`, where tasks work, it answers as if there
  * were no repository; anything else goes to the person's Git. Only the sandboxed agent and this
  * helper, with the settings above, use Git on a task's files.
  */
-export const engineGit = (folder: string, git: string | undefined): string => {
+const engineGit = (folders: readonly string[], git: string | undefined): string => {
   const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-  const under = `${quote(`${folder}/`)}*`;
+  const named = folders.map((folder) => quote(`${folder}/`));
   return `#!/bin/sh
 under() (
   while :; do
-    case "$(pwd -P)/" in ${under}) exit 0 ;; esac
+    case "$(pwd -P)/" in ${named.map((folder) => `${folder}*`).join(" | ")}) exit 0 ;; esac
     while [ "$#" -gt 0 ] && [ "$1" != -C ]; do
       case "$1" in -c | --git-dir | --work-tree | --namespace | --exec-path | --config-env) shift ;; -*) ;; *) exit 1 ;; esac
       [ "$#" -eq 0 ] || shift
@@ -87,13 +87,23 @@ under() (
     shift 2
   done
 )
-case "$* $GIT_DIR $GIT_WORK_TREE" in *${under}) named=1 ;; *) named= ;; esac
+case "$* $GIT_DIR $GIT_WORK_TREE" in ${named.map((folder) => `*${folder}*`).join(" | ")}) named=1 ;; *) named= ;; esac
 if [ "$named" ] || under "$@"; then
   echo "fatal: not a git repository (or any of the parent directories): .git" >&2
   exit 128
 fi
 ${git === undefined ? "exit 127" : `exec ${quote(git)} "$@"`}
 `;
+};
+
+/**
+ * The `PATH`s T3 and Codex run with: their own finds the Git above first, written into `bin`, and
+ * the agent's sandboxed commands get `path` as it is.
+ */
+export const engineEnvironment = (bin: string, folders: readonly string[], path: string, git: string | undefined): NodeJS.ProcessEnv => {
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  writeFileSync(join(bin, "git"), engineGit(folders.map(real), git), { mode: 0o700 });
+  return { PATH: `${bin}${delimiter}${path}`, REMY_AGENT_PATH: path };
 };
 
 export interface GitEnvironment {

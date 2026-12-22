@@ -14,7 +14,7 @@ export interface ServerOptions {
   readonly baseDir: string;
   readonly serverEntry: string | undefined;
   readonly diagnostics: Diagnostics;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment: NodeJS.ProcessEnv;
 }
 
 export type ExitInfo = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
