@@ -121,7 +121,7 @@ test("in the new app he answers an email in the Mail area, finds an old one with
     await me.page.getByRole("option", { name: /^Marcus Bell/ }).first().click()
     await me.page.getByRole("region", { name: "Contact details" }).getByRole("button", { name: "Email", exact: true }).click()
     await me.page.getByRole("dialog").getByTitle("marcus@northwindlabs.io", { exact: true }).waitFor()
-    await folders.waitFor()
+    assert.equal(await me.page.locator("[data-shell=next]").getAttribute("data-area"), "mail")
     assert.deepEqual(me.errors, [])
   } finally { await me.close() }
 })
