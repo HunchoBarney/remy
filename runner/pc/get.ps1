@@ -1,5 +1,5 @@
 # The command that Remy shows under Devices, Add a device, runs this on the PC: irm <the Brain>/pc | iex
-# It fetches the runner from GitHub, starts its setup and leaves nothing else behind.
+# It fetches the runner from GitHub, starts its setup and leaves nothing else behind. REMY_BRAIN says which Brain the code is for.
 & {
     $ErrorActionPreference = 'Stop'
     # Windows PowerShell draws its progress so slowly that it holds the download up.

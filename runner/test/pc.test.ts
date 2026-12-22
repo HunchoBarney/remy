@@ -93,7 +93,7 @@ test("one command fetches the setup and starts it, and leaves nothing else behin
   const get = readFileSync(new URL("../pc/get.ps1", import.meta.url));
   let whole = false;
   const server = createServer((req, res) => {
-    if (req.url === "/pc") return void res.writeHead(302, { location: "/get.ps1" }).end();
+    if (req.url === "/pc") return void res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(`$env:REMY_BRAIN = '${at}'\nirm ${at}/get.ps1 | iex\n`);
     if (req.url === "/get.ps1") return void res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(get);
     if (whole) res.end(zip);
     else res.writeHead(200, { "content-length": zip.length }).write(zip.subarray(0, 1000), () => res.destroy());
@@ -116,6 +116,7 @@ test("one command fetches the setup and starts it, and leaves nothing else behin
   assert.match(await run("GOOD-CODE-0001\n"), /Getting Remy[\s\S]*Added[\s\S]*Ready\. This PC now does coding work/);
   assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("remy-")), []);
   assert.ok(existsSync(join(folder, "pc", "Check Remy.cmd")));
+  assert.match(readFileSync(join(bin, "calls.txt"), "utf8"), new RegExp(`setup\\.ts join ${at} `), "the code goes to the Brain that made it");
 });
 
 test("whatever is wrong with Docker is said in words, before anything is changed", { skip }, async (t) => {

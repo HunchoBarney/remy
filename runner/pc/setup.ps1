@@ -6,7 +6,7 @@ Sets this PC up to do coding work for Remy. The work runs in Docker containers t
 #>
 param(
     [ValidateSet('setup', 'check', 'remove')][string]$Do = 'setup',
-    [string]$Brain = 'https://remy-brain.gokayakusa.workers.dev',
+    [string]$Brain = $(if ($env:REMY_BRAIN) { $env:REMY_BRAIN } else { 'https://remy-brain.gokayakusa.workers.dev' }),
     [string]$Name = [Environment]::MachineName,
     [string]$Folder = $(if ($env:REMY_FOLDER) { $env:REMY_FOLDER } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Remy/Runner' }),
     [int]$DockerWait = 180
