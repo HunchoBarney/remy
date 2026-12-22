@@ -14,15 +14,17 @@ const until = async (ready, label) => {
 /** A task on a server whose API knows one repository. `hub` is what GitHub has. */
 const onHub = async () => {
   const run = await onServer();
-  const hub = { pulls: [], comments: [], reviews: [], threads: [], squash: true, merge: true, rebase: false, calls: [], reads: 0, refuse: undefined };
+  const hub = { pulls: [], comments: [], reviews: [], threads: [], squash: true, merge: true, rebase: false, name: "thing", calls: [], reads: 0, refuse: undefined };
   // Lists as GitHub gives them: a hundred forward or some backward from a cursor, which here is a position.
   const threads = (all, after = 0) => ({ nodes: all.slice(after, after + 100), pageInfo: { hasNextPage: all.length > after + 100, endCursor: after + 100 } });
   const last = (all, count, before = all.length) => ({ nodes: all.slice(Math.max(0, before - count), before), pageInfo: { hasPreviousPage: before > count, startCursor: Math.max(0, before - count) } });
-  const node = ({ unresolved, ...pull }) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, updatedAt: "2026-01-01T00:00:00Z", reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: pull.checks ?? null } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
+  const states = (nodes, kind) => nodes.filter(({ __typename }) => __typename === kind).map(({ status, state }) => ({ state: state ?? status, count: 1 }));
+  const rollup = (checks) => checks ? { ...checks, contexts: { checkRunCountsByState: states(checks.contexts.nodes, "CheckRun"), statusContextCountsByState: states(checks.contexts.nodes, "StatusContext"), ...checks.contexts } } : null;
+  const node = ({ unresolved, ...pull }) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, updatedAt: "2026-01-01T00:00:00Z", reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: rollup(pull.checks) } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
   run.server.api = async (method, path, body) => {
     if (path === "/graphql") {
       hub.reads++;
-      assert.deepEqual([body.variables.owner, body.variables.name], ["someone", "thing"]);
+      assert.deepEqual([body.variables.owner, body.variables.name], ["someone", hub.name]);
       const { number, after, ...before } = body.variables;
       const repository = { defaultBranchRef: { name: "main" }, squashMergeAllowed: hub.squash, mergeCommitAllowed: hub.merge, rebaseMergeAllowed: hub.rebase };
       const numbered = hub.pulls.find((pull) => pull.number === number);
@@ -105,7 +107,7 @@ test("a pull request reads with its checks, review and comments", async () => {
   const { pullRequest } = await run.call("pr.get");
   assert.deepEqual(pullRequest, {
     number: 1, url: "http://github.test/1", title: "Fix it", state: "open", head: run.plan.branch, headCommit: head, base: "main", mergeable: "blocked", review: "changesRequested", unresolved: 1, updatedAt: "2026-01-01T00:00:00Z",
-    checks: { state: "failing", items: [{ name: "test", state: "failing", url: "https://ci.test/1" }, { name: "lint", state: "passing" }, { name: "build", state: "pending" }, { name: "deploy", state: "passing" }] },
+    checks: { state: "failing", pending: 1, items: [{ name: "test", state: "failing", url: "https://ci.test/1" }, { name: "lint", state: "passing" }, { name: "build", state: "pending" }, { name: "deploy", state: "passing" }] },
   });
 
   const said = (id, body, minute) => ({ id, author: { login: "someone" }, body, url: `https://github.test/${id}`, createdAt: `2026-01-01T00:${minute}:00Z` });
@@ -122,6 +124,12 @@ test("a pull request reads with its checks, review and comments", async () => {
   const reply = { ...said("reply", "New", "59") };
   run.hub.threads = Array.from({ length: 130 }, (_, i) => ({ isResolved: false, path: "a.txt", line: null, comments: { nodes: [said(`t${i}`, "Old", "00"), ...(i === 0 ? [reply] : [])] } }));
   assert.equal((await run.call("pr.comments")).comments.at(-1).id, "reply", "a new reply in the oldest thread is there");
+  const loud = run.hub.comments;
+  run.hub.comments = Array.from({ length: 150 }, (_, i) => said(`c${i}`, "Recent", "50"));
+  run.hub.reviews = Array.from({ length: 100 }, (_, i) => said(`r${i}`, i % 2 ? "Older" : "", "10"));
+  run.hub.threads = [];
+  assert.equal((await run.call("pr.comments")).comments.filter(({ body }) => body === "Recent").length, 150, "older reviews don't push out recent comments");
+  Object.assign(run.hub, { comments: loud, reviews: [] });
   run.hub.threads = [];
   const long = await run.call("pr.comments");
   assert.ok(Buffer.byteLength(JSON.stringify(long)) < 1024 * 1024);
@@ -130,14 +138,14 @@ test("a pull request reads with its checks, review and comments", async () => {
 
 test("a merge happens only at the commit he looked at, and in a way the repository allows", async () => {
   const run = await onHub();
-  assert.equal((await run.refuses("pr.merge", { number: 1, base: "main", expectedHead: "x" })).reason, "noPullRequest");
+  assert.equal((await run.refuses("pr.merge", { number: 1, url: "http://github.test/1", base: "main", expectedHead: "x" })).reason, "noPullRequest");
   const first = await run.pushed();
   await run.call("pr.open", { title: "Fix it" });
   const mine = run.hub.pulls[0];
   run.hub.calls.length = 0;
   mine.headRefOid = await run.pushed();
-  assert.equal((await run.refuses("pr.merge", { number: 1, base: "main", expectedHead: first })).reason, "headMoved");
-  const merge = { number: 1, base: "main", expectedHead: mine.headRefOid };
+  assert.equal((await run.refuses("pr.merge", { number: 1, url: "http://github.test/1", base: "main", expectedHead: first })).reason, "headMoved");
+  const merge = { number: 1, url: "http://github.test/1", base: "main", expectedHead: mine.headRefOid };
   const refused = async (state) => {
     const before = { ...mine };
     Object.assign(mine, state);
@@ -152,6 +160,14 @@ test("a merge happens only at the commit he looked at, and in a way the reposito
   assert.equal((await run.refuses("pr.merge", { ...merge, base: "release" })).reason, "baseChanged");
   run.hub.pulls.push({ ...mine, number: 2, headRefName: "someone/else" });
   assert.equal((await run.refuses("pr.merge", { ...merge, number: 2 })).reason, "noPullRequest");
+  Object.assign(run.hub, { name: "mirror" });
+  git(run.folder, "remote", "set-url", "origin", `http://${run.server.host}/someone/mirror.git`);
+  await run.call("github.token", { host: run.server.host, repository: "someone/mirror", token: run.server.token });
+  mine.url = "http://github.test/mirror/1";
+  assert.equal((await run.refuses("pr.merge", merge)).reason, "noPullRequest", "the same number in another repository");
+  delete mine.url;
+  Object.assign(run.hub, { name: "thing" });
+  git(run.folder, "remote", "set-url", "origin", `http://${run.server.host}/someone/thing.git`);
   assert.deepEqual(run.hub.calls, [], "nothing reached GitHub");
   run.hub.pulls[1] = { ...mine, number: 2, baseRefName: "release" };
   run.hub.refuse = [405, { message: "Required status check is expected." }];
@@ -205,6 +221,9 @@ test("a watched pull request is told about when it changes, goes on after a rest
   assert.equal(run.harness.watches.busy, true, "the helper stays up while checks run");
   run.harness.watches.close();
 
+  mine.checks = { state: "FAILURE", contexts: { nodes: [check("lint", "COMPLETED", "FAILURE")], checkRunCountsByState: [{ state: "QUEUED", count: 3 }] } };
+  assert.equal((await run.call("pr.get")).pullRequest.checks.pending, 3, "also those beyond the first hundred");
+  run.hub.pulls.push({ ...mine, number: 2, baseRefName: "release" });
   mine.checks = { state: "SUCCESS", contexts: { nodes: [] } };
   const events = [];
   const again = new Harness({ baseDir: join(run.root, "base"), worktrees: join(run.root, "worktrees"), userHome: run.home, path: process.env.PATH, running: () => false, log: () => {}, emit: (event, params) => events.push({ event, params }) });
@@ -213,7 +232,7 @@ test("a watched pull request is told about when it changes, goes on after a rest
   assert.deepEqual((await again.threads({}, () => undefined, () => false)).threads[0].watching, { autoFix: false });
   again.resumeWatches();
   await until(() => events.some(({ event, params }) => event === "pr.updated" && params.pullRequest.checks.state === "passing"), "the passing checks");
-  await again.handle("pr.merge", { threadId: "task", number: 1, base: "main", expectedHead: mine.headRefOid });
+  await again.handle("pr.merge", { threadId: "task", number: 1, url: "http://github.test/1", base: "main", expectedHead: mine.headRefOid });
   await until(() => events.at(-1).params.pullRequest?.state === "merged", "the merge");
   await until(() => !again.watches.has("task"), "the end of watching");
   assert.equal(again.state.task("task").watching, undefined);

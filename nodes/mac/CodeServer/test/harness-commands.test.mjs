@@ -135,6 +135,11 @@ test("a test run asked for twice, or cut off by a restart, still has an end", as
   assert.deepEqual({ ...again, output: first.output }, first);
   assert.equal(readFileSync(join(run.path, "ran"), "utf8"), "ran\n");
 
+  await finished(run, await ask(next, "later"));
+  run.events.length = 0;
+  assert.equal(await ask(anew(run), "one"), runId);
+  assert.equal((await finished(run, runId)).exitCode, 4, "also after another run of the same tests");
+
   await run.call("project.setup.set", { projectId: run.project.projectId, test: "sleep 60" });
   const cut = await ask(next, "two");
   run.events.length = 0;
@@ -201,7 +206,7 @@ test("only the tests a change can reach run, when the project's test runner can 
   installed("vitest");
   installed("jest");
   assert.deepEqual(plan("npm test", "src/a.ts", "it's.js"), {
-    line: "./node_modules/.bin/vitest related --run './src/a.ts' './it'\\''s.js'",
+    line: "./node_modules/.bin/vitest related --run --reporter=default './src/a.ts' './it'\\''s.js'",
     scopeUsed: "affected",
     why: "Only the tests that import the 2 files this task changed.",
     instead: { line: "npm test", scopeUsed: "all", why: "No test imports the 2 files this task changed, so this ran everything." },
@@ -221,9 +226,11 @@ test("only the tests a change can reach run, when the project's test runner can 
   write(run.folder, { ".git/info/exclude": "node_modules\n" });
   write(run.path, { "a.js": "export {};\n" });
   await run.call("project.setup.set", { projectId: run.project.projectId, test: "vitest run" });
-  installed("vitest", "echo 'No test files found, exiting with code 0'");
-  const none = await check(run, "affected");
-  assert.deepEqual([none.command, none.scopeUsed], ["vitest run", "all"], "no test at all is not a pass");
+  for (const said of ["No test files found, exiting with code 0", "No affected test files found, exiting with code 0", "Tests  2 skipped (2)", ""]) {
+    installed("vitest", `echo '${said}'`);
+    const none = await check(run, "affected");
+    assert.deepEqual([none.command, none.scopeUsed], ["vitest run", "all"], "no test at all is not a pass");
+  }
   installed("vitest", "echo 'Tests  1 passed (1)'");
   const some = await check(run, "affected");
   assert.deepEqual([some.outcome, some.scopeUsed], ["passed", "affected"]);

@@ -122,7 +122,13 @@ export class Harness {
     this.watches = new Watches({
       read: async (threadId) => {
         const task = this.state.task(threadId) ?? fail("stale", "The code server does not know this thread.");
-        return this.pullRequest(task);
+        const seen = task.watching?.pullRequest;
+        if (seen) return (await this.github(task)).at(seen);
+        const pullRequest = await this.pullRequest(task);
+        // From here on it is this one, even when the branch gets another.
+        const now = this.state.task(threadId);
+        if (pullRequest && now?.watching) this.state.saveTask({ ...now, watching: { ...now.watching, pullRequest: { number: pullRequest.number, url: pullRequest.url } } });
+        return pullRequest;
       },
       changed: (threadId, pullRequest) => this.emit("pr.updated", { threadId, pullRequest }),
       ended: (threadId) => {
@@ -220,8 +226,10 @@ export class Harness {
       case "pr.comments": {
         const task = this.known(params);
         const github = await this.github(task);
-        const { pullRequest } = await github.find(task.branch);
-        return { comments: pullRequest ? await github.comments(pullRequest.number) : [] };
+        const { number } = params;
+        if (number !== undefined && number !== null && !Number.isSafeInteger(number)) return fail("invalid", "number must be a pull request's.");
+        const shown = (number as number | null | undefined) ?? (await github.find(task.branch)).pullRequest?.number;
+        return { comments: shown === undefined ? [] : await github.comments(shown) };
       }
       case "pr.merge":
         return this.alone(params, async (task) => this.merge(task, params), true);
@@ -387,7 +395,7 @@ export class Harness {
 
   /** Where a task's repository is on GitHub. His own folder knows, even when the task's is gone. */
   private async github(task: Task): Promise<GitHub> {
-    const folder = [task.path, task.root].find((path) => existsSync(join(path, ".git"))) ?? refuse("notFound", "The project this task came from isn't there any more.");
+    const folder = (isWorktree(task) ? task.path : [task.root].find((path) => existsSync(join(path, ".git")))) ?? refuse("notFound", "The project this task came from isn't there any more.");
     return new GitHub(await pushRemote(this.git, folder), this.tokens);
   }
 
@@ -399,9 +407,10 @@ export class Harness {
     const expectedHead = text(params.expectedHead, "expectedHead") ?? fail("invalid", "expectedHead must be a commit.");
     const { method, number } = params;
     const base = text(params.base, "base") ?? fail("invalid", "base must be a branch.");
+    const url = text(params.url, "url") ?? fail("invalid", "url must be the pull request's address.");
     if (typeof number !== "number" || !Number.isSafeInteger(number)) return fail("invalid", "number must be the pull request he looked at.");
     if (method !== undefined && method !== null && method !== "squash" && method !== "merge" && method !== "rebase") return fail("invalid", "method must be squash, merge or rebase.");
-    const result = await (await this.github(task)).merge(task.branch, { number, base, head: expectedHead }, method ?? undefined);
+    const result = await (await this.github(task)).merge(task.branch, { number, url, base, head: expectedHead }, method ?? undefined);
     this.watches.hint(task.threadId, {});
     return result;
   }
@@ -433,7 +442,7 @@ export class Harness {
 
   private async remoteOf(task: Task): Promise<string | undefined> {
     try {
-      const remote = await pushRemote(this.git, existsSync(join(task.path, ".git")) ? task.path : task.root);
+      const remote = await pushRemote(this.git, isWorktree(task) ? task.path : task.root);
       return remote && `${remote.host}/${remote.owner}/${remote.repo}`;
     } catch {
       return undefined;
@@ -474,6 +483,7 @@ export class Harness {
       // Whatever changed while this looked is his too.
       const reason = there && !discard ? await keptBecause(this.git, task) : undefined;
       if (reason) return kept(reason.reason, reason.detail);
+      if (there && !isWorktree(task)) return kept("running", "This task's folder was just replaced. Try again.");
       const branchDeleted = await removeWorktree(this.git, task, unmerged);
       if (tip !== undefined) this.state.saveTask({ ...task, tip });
       return { removed: true, branchDeleted };
@@ -624,9 +634,9 @@ export class Harness {
       snapshot?.catch(() => {});
       const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
       const commit = fresh ?? plan.baseCommit;
-      const task = this.state.tasks.find(({ path }) => path === plan.path);
-      if (task && commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
-      const incomplete = await createWorktree(this.git, { ...plan, commit, signal });
+      const task = this.state.tasks.find(({ path }) => path === plan.path) ?? fail("stale", "This task is gone.");
+      if (commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
+      const incomplete = await createWorktree(this.git, { ...plan, threadId: task.threadId, commit, signal });
       const stale = plan.fetch !== undefined && fresh === undefined ? "The remote couldn't be reached, so this started from the last copy fetched from it." : undefined;
       const notes = [stale, incomplete].filter((note) => note !== undefined).join(" ");
       stage("worktree", "done", notes || undefined);
@@ -767,7 +777,7 @@ export class Harness {
         workspaceMissing: made(task) && !isWorktree(task),
         ...(now === undefined ? {} : { turnId: now.turnId }),
         ...(task.queue?.length ? { queue: task.queue } : {}),
-        ...(task.watching ? { watching: task.watching } : {}),
+        ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
       };
       const { turnId: _, queue: __, watching: ___, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown };
       const children = this.state.children(task.threadId).map(([threadId, child]) => ({

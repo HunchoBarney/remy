@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { foundNone, type TestPlan } from "./affected.ts";
+import { ranSome, type TestPlan } from "./affected.ts";
 import type { Ran } from "./commands.ts";
 
 type Emit = (event: string, params: Record<string, unknown>) => void;
@@ -42,7 +42,7 @@ export class Checks {
         const { line, scopeUsed, why, instead } = planned;
         command = { command: line, scopeUsed, why };
         let ran = await run(line, abort.signal, output);
-        if (instead && !ran.stopped && !ran.tookTooLong && foundNone(ran)) {
+        if (instead && !ran.stopped && !ran.tookTooLong && !ranSome(ran)) {
           command = { command: instead.line, scopeUsed: instead.scopeUsed, why: instead.why };
           ran = await run(instead.line, abort.signal, output);
         }

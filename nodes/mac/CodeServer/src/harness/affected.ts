@@ -7,7 +7,7 @@ export interface TestPlan {
   readonly line: string;
   readonly scopeUsed: "affected" | "all";
   readonly why: string;
-  /** What to run when that finds no test at all. */
+  /** What to run unless that surely ran a test. */
   readonly instead?: TestPlan;
 }
 
@@ -18,8 +18,8 @@ const MAX_FILES = 200;
 
 const quoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
 
-/** Vitest and Jest both say it, and a project's own settings can make that count as passed. */
-export const foundNone = ({ tail }: Ran): boolean => /\bNo tests? (?:files? )?found\b/i.test(tail);
+/** Whether the test runner's own summary counts a test that ran. Finding none can end like a pass, in words that change with each version. */
+export const ranSome = ({ tail }: Ran): boolean => /^\s*Tests:?\s.*\b[1-9]\d* (?:passed|failed)\b/m.test(tail);
 
 /** Which test runner a project's saved command comes down to, when that is beyond doubt. */
 const runnerOf = (folder: string, line: string): "vitest" | "jest" | undefined => {
@@ -50,7 +50,7 @@ export const planTests = (folder: string, line: string, scope: "affected" | "all
   if (other) return all(`${other.path} can affect any test, so this ran everything.`);
   if (changed.length > MAX_FILES) return all("Too many files changed to pick tests, so this ran everything.");
   const files = changed.map(({ path }) => quoted(`./${path}`)).join(" ");
-  const tool = runner === "vitest" ? `./node_modules/.bin/vitest related --run ${files}` : `./node_modules/.bin/jest --findRelatedTests ${files}`;
+  const tool = runner === "vitest" ? `./node_modules/.bin/vitest related --run --reporter=default ${files}` : `./node_modules/.bin/jest --reporters=default --findRelatedTests ${files}`;
   const which = changed.length === 1 ? "file" : `${changed.length} files`;
   return {
     line: tool,
