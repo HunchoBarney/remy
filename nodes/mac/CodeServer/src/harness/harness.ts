@@ -204,7 +204,8 @@ export class Harness {
         // One under way may wait for the very turn that is to be stopped, so only what isn't noted yet is waited for.
         if (running && !had()) await running.catch(() => {});
         const known = had();
-        if (!this.state.command(commandId)) this.state.saveCommand(commandId, { revoked: true });
+        // With its turn, so that one cut off here still finds it when it is repeated.
+        if (!this.state.command(commandId)) this.state.saveCommand(commandId, { ...known, revoked: true });
         return typeof known?.turnId === "string" && typeof known.threadId === "string" ? [{ threadId: known.threadId, turnId: known.turnId }] : [];
       }),
     );
