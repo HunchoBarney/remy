@@ -11,7 +11,7 @@ import { ordered } from "./side"
 const thread = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: id, agent: "patch", at: 0, ...more })
 const issue = (id: string, more: Partial<Issue> = {}): Issue => ({ id, key: id, title: id, state: "todo", priority: 0, labels: [], threads: [], at: 0, ...more })
 const agent = (id: string, more: Partial<Agent> = {}): Agent => ({ id, name: id, face: 0, kind: "code", role: "", instructions: "", ...more })
-const work = (more: Partial<Work>): Work => ({ ...emptyWork, agents: [agent("remy", { kind: "lead" }), agent("patch", { project: "remy" })], projects: [{ id: "remy", name: "remy", key: "REM", branch: "main" }, { id: "site", name: "remy-site", key: "SITE", branch: "main" }], ...more })
+const work = (more: Partial<Work>): Work => ({ ...emptyWork, agents: [agent("remy", { kind: "lead" }), agent("patch", { project: "remy" })], projects: [{ id: "remy", name: "remy", key: "REM", repos: [], branch: "main" }, { id: "site", name: "remy-site", key: "SITE", repos: [], branch: "main" }], ...more })
 
 it("comes back to where each area was left, and to its front page when asked twice", () => {
   const route = new Route()

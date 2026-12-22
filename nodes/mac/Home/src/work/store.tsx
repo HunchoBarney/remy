@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
-import { emptyWork, type About, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
+import { editRepo, emptyWork, type About, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -52,6 +52,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       const { [command.agent]: _, ...rest } = c.allowed
       return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
     }) }
+    case "project.repo": return { ...work, projects: work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) }
     case "did.undo": return { ...work, did: work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) }
     default: return work
   }
@@ -62,6 +63,7 @@ export class WorkStore {
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
+  private failed = new WeakMap<Command, "refused" | "unsent">()
   constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now()) {}
 
   subscribe = (listener: () => void) => {
@@ -85,6 +87,9 @@ export class WorkStore {
     return this.shown
   }
 
+  /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
+  failure = (command: Command) => this.failed.get(command)
+
   run = async (command: Command): Promise<Answer | undefined> => {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     this.pending.push(entry)
@@ -96,6 +101,7 @@ export class WorkStore {
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer
     } catch (error) {
+      if (error instanceof Error && "code" in error && error.code) this.failed.set(command, error.code === "unsent" ? "unsent" : "refused")
       this.onError(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
       return undefined
     } finally {

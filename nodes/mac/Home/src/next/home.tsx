@@ -1,8 +1,11 @@
 import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import { Button } from "@/components/ui/button"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ComingUp } from "@/components/coming-up"
+import { Fresh } from "@/components/stale"
 import { InlineError } from "@/components/inline-error"
 import { inboxItems } from "@/lib/inbox"
 import { useRemyState } from "@/state"
@@ -19,7 +22,7 @@ import { agentOf, Dot, Face, Since } from "./bits"
 import { useNeeds } from "./calls"
 import { DidRow, DidView } from "./did"
 import { RequestCard } from "./request"
-import { threadPlace, useAreaPlace, type Place, type Route } from "./route"
+import { addDevice, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
 
@@ -67,7 +70,7 @@ function NewChat({ route }: { route: Route }) {
     <div className="flex h-full flex-col items-center overflow-y-auto px-6 pt-[13vh] pb-8">
       <div className="w-full max-w-[640px]">
         <h2 className="mb-4 text-center text-display font-semibold">What needs doing?</h2>
-        <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} />
+        <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
         {active.length > 0 && <section aria-label="Working now" className="mt-8">
           <h3 className="mb-1 px-2.5 text-small font-semibold">Working now</h3>
           {active.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, t.agent)} size={20} /><span className="min-w-0 shrink truncate font-medium">{t.title}</span><span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.step}</span><Dot state={t.state!} /></button>)}
@@ -100,21 +103,49 @@ function NeedsPage({ route }: { route: Route }) {
 /** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. With `mail`, his Gmail has the Mail area and what else waits for him is a page of Home. */
 export const placeFor = (view: View, mail = false): Place => mail && view === "inbox" ? { area: "home", page: "inbox" } : ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
 
-export function HomeArea({ route, preview, inbox, container }: { route: Route; preview?: ReactNode; /** Today's Inbox, when the Mail area is his Gmail. */ inbox?: ReactNode; container: HTMLElement | null }) {
+/** Whether there's room for a column beside Home. */
+function useWide() {
+  const ref = useRef<HTMLDivElement>(null)
+  const [wide, setWide] = useState(false)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => setWide(el.clientWidth >= 1080)
+    measure()
+    const resized = new ResizeObserver(measure)
+    resized.observe(el)
+    return () => resized.disconnect()
+  }, [])
+  return { ref, wide }
+}
+
+/** Something shown in one of two places that keeps its state and the focus when it moves: `place` goes where it should be now. The focus is only put back within the commit that moved it, not when a hidden Home shows again. */
+function useMovable(children: ReactNode) {
+  const [{ host, ref }] = useState(() => {
+    const host = document.createElement("div")
+    host.className = "contents"
+    let focused: HTMLElement | undefined
+    return { host, ref: (el: HTMLDivElement | null) => {
+      if (!el) {
+        focused = host.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined
+        return queueMicrotask(() => { focused = undefined })
+      }
+      el.append(host)
+      focused?.focus({ preventScroll: true })
+    } }
+  })
+  return { place: <div ref={ref} className="contents" />, portal: createPortal(children, host) }
+}
+
+function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const work = useWork()
-  const place = useAreaPlace(route, "home")
+  const { ref, wide } = useWide()
+  const coming = useMovable(<Fresh parts={["suggestions"]}><ComingUp /></Fresh>)
   const { requests, waiting } = useNeeds()
-  if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
-  if (place.page === "new") return <NewChat route={route} />
-  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code" })} /></div>
-  if (place.page === "inbox" && inbox) return inbox
-  if (place.page === "needs") return <NeedsPage route={route} />
-  if (place.page === "todos") return <Issues todos route={route} container={container} />
-  if (place.page === "did") return <DidView route={route} />
   const running = work.threads.filter((t) => t.state === "running")
   return (
-    <div className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+    <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
+      <div className="@container/view min-w-0"><Home coming={wide ? null : coming.place} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
@@ -124,13 +155,26 @@ export function HomeArea({ route, preview, inbox, container }: { route: Route; p
             {t.started_at && <Since from={t.started_at} />}
           </button>
         )) : null} /></div>
-      <aside aria-label="Remy’s work" className="home-aside min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-4 pb-6">
-        <section aria-label="What Remy did">
+      {wide && <aside aria-label="Coming up and Remy’s work" className="flex min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-4 pb-6">
+        {coming.place}
+        <section aria-label="What Remy did" className="pl-1">
           <h3 className="mb-1 flex items-center justify-between pl-2 text-small font-semibold">What Remy did <Button size="xs" variant="ghost" className="font-normal text-muted-foreground" onClick={() => route.go({ area: "home", page: "did" })}>All <ArrowRight /></Button></h3>
           {work.did.slice(0, 8).map((d) => <DidRow key={d.id} did={d} route={route} />)}
           {!work.did.length && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}
         </section>
-      </aside>
-    </div></div>
+      </aside>}
+    </div>{coming.portal}</div>
   )
+}
+
+export function HomeArea({ route, preview, inbox, container }: { route: Route; preview?: ReactNode; /** Today's Inbox, when the Mail area is his Gmail. */ inbox?: ReactNode; container: HTMLElement | null }) {
+  const place = useAreaPlace(route, "home")
+  if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
+  if (place.page === "new") return <NewChat route={route} />
+  if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code" })} /></div>
+  if (place.page === "inbox" && inbox) return inbox
+  if (place.page === "needs") return <NeedsPage route={route} />
+  if (place.page === "todos") return <Issues todos route={route} container={container} />
+  if (place.page === "did") return <DidView route={route} />
+  return <Today route={route} preview={preview} />
 }

@@ -3,6 +3,7 @@ import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { mockCardOffers } from "@/bridge/mock-cards"
 import { writeSnapshot } from "@/bridge/snapshot"
 import type { ConnectedApp, Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -144,4 +145,41 @@ it("says nothing needs him only once everything was read and no card waits", asy
   close()
   const nothingSaved = await open("needs", loading, { type: "paused", paused: true })
   expect(nothingSaved.querySelector('main [data-slot="skeleton"]')).toBeNull()
+})
+
+it("shows what's coming up once: beside Home when there's room, in it when there isn't, and not at all with nothing dated", async () => {
+  const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get")
+  for (const [room, suggestions, column, main] of [[1080, [card], 1, 0], [1079, [card], 0, 1], [1080, [], 0, 0]] as const) {
+    width.mockReturnValue(room)
+    const el = await open(undefined, source, gmail, { type: "suggestions", suggestions })
+    const shown = [...el.querySelectorAll('[aria-label="Coming up"]')]
+    expect([shown.filter((s) => s.closest('aside[aria-label^="Coming up"]')).length, shown.filter((s) => s.closest("[data-home]")).length]).toEqual([column, main])
+    expect(Boolean(el.querySelector('[aria-label="What Remy did"]'))).toBe(room === 1080)
+    close()
+  }
+  width.mockRestore()
+})
+
+it("keeps the card he opened and what he unticked when Coming up moves to the other column", async () => {
+  const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1080), resized = new Set<() => void>()
+  vi.stubGlobal("ResizeObserver", class { constructor(private run: () => void) {} observe() { resized.add(this.run) } unobserve() {} disconnect() { resized.delete(this.run) } })
+  const el = await open(undefined, source, gmail, { type: "suggestions", suggestions: [card] })
+  const coming = () => el.querySelector('[aria-label="Coming up"]')!
+  act(() => coming().querySelector<HTMLElement>("button[aria-expanded]")!.click())
+  const box = () => coming().querySelector<HTMLElement>('[role="checkbox"]')!
+  expect(box().getAttribute("aria-checked")).toBe("true")
+  act(() => box().click())
+  box().focus()
+  for (const [room, inside] of [[1079, "[data-home]"], [1080, "aside"]] as const) {
+    width.mockReturnValue(room)
+    act(() => { for (const run of [...resized]) run() })
+    expect(coming().closest(inside)).not.toBeNull()
+    expect(coming().querySelector("button[aria-expanded]")!.getAttribute("aria-expanded")).toBe("true")
+    expect(box().getAttribute("aria-checked")).toBe("false")
+    expect(document.activeElement).toBe(box())
+  }
+  width.mockRestore()
+  vi.unstubAllGlobals()
 })

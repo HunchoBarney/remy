@@ -1,0 +1,228 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { Refused } from "@/work/core"
+import { NO_CODER } from "@/work/from-core"
+import { MockWork } from "@/work/mock"
+import type { Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { sayRefused } from "./alerts"
+import { Ask, taker } from "./ask"
+import { addDevice, Route } from "./route"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let root: Root | undefined
+let source: MockWork
+beforeEach(() => { source = new MockWork("live") })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose() })
+
+async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}) {
+  let tell = () => {}
+  const subscribe = source.subscribe
+  source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
+  const read = vi.spyOn(source, "read")
+  /** What changes on another device. */
+  const now = (change: Partial<Work>) => act(async () => { read.mockReturnValue({ ...source.read(), ...change }); tell() })
+  await now(change)
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "made" })
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Ask place="test" {...props} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const button = (name: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()).startsWith(name))
+  const press = (name: string) => act(async () => button(name)!.click())
+  /** Focus goes back to the button a moment after its list closes, which would close the next one. */
+  const choose = (name: string) => act(async () => {
+    [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click()
+    await new Promise((done) => setTimeout(done, 10))
+  })
+  const type = (text: string) => act(async () => {
+    const area = el.querySelector("textarea")!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text)
+    area.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const enter = () => act(async () => { el.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  return { el, run, now, button, press, choose, type, enter }
+}
+
+it("shows the computer a coding task will run on, and runs it on the one he picks", async () => {
+  const { run, button, press, choose, type } = await open({ project: "site" })
+  expect(button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")
+  await press("Runs on")
+  expect([...document.querySelectorAll("[cmdk-item]")].map((o) => o.textContent)).toEqual(["STUDIO-PC", "Gaming PCOffline", "MacBook Pro"])
+  await choose("Gaming PC")
+  expect(button("Runs on")!.getAttribute("aria-label")).toBe("Runs on Gaming PC, offline")
+  await type("Fix the footer")
+  await press("Send")
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: "thread.start", project: "site", runner: "dev_pc" }))
+})
+
+it("names no computer for a message that isn't coding work", async () => {
+  const { run, button, press, type } = await open()
+  expect(button("Runs on")).toBeUndefined()
+  await type("What's on today?")
+  await press("Send")
+  expect(run.mock.lastCall![0]).toMatchObject({ type: "thread.start", runner: undefined })
+})
+
+it("says when no computer can code and offers to add one, instead of starting", async () => {
+  const add = vi.fn()
+  const { el, run, button, press, type, enter } = await open({ project: "site", onAddDevice: add }, { coders: [] })
+  expect(el.textContent).toContain("None of your computers is set up for coding yet.")
+  await type("Fix the footer")
+  expect(button("Send")!.disabled).toBe(true)
+  await enter()
+  expect(run).not.toHaveBeenCalled()
+  await press("Add a device")
+  expect(add).toHaveBeenCalled()
+})
+
+it("offers Add a device when an issue can't start for the same reason", () => {
+  const said = vi.spyOn(toast, "error").mockReturnValue(1), route = new Route()
+  sayRefused(() => route)("Patch is paused. Resume it first.")
+  expect(said).toHaveBeenLastCalledWith("Patch is paused. Resume it first.", undefined)
+  sayRefused(() => route)(NO_CODER)
+  const { action } = said.mock.lastCall![1] as { action: { label: string; onClick: () => void } }
+  expect(action.label).toBe("Add a device")
+  action.onClick()
+  expect(route.read()).toEqual(addDevice)
+})
+
+it("is a new press when he picks another computer after one that got no answer", async () => {
+  const { run, press, choose, type } = await open({ project: "site" })
+  run.mockRejectedValueOnce(new Error("No answer"))
+  await type("Fix the footer")
+  await press("Send")
+  await press("Runs on")
+  await choose("STUDIO-PC")
+  await press("Send")
+  const [first, second] = run.mock.calls.map(([command]) => command as { key: string; runner: string })
+  expect([first.runner, second.runner]).toEqual(["dev_mac", "rnr_studio"])
+  expect(second.key).not.toBe(first.key)
+})
+
+type Sent = { key: string; text: string; agent: string; repo?: string; project?: string; issue?: string; runner?: string }
+/** Sends once and gets no answer, so what he typed comes back. */
+async function unanswered(change: Partial<Work> = {}) {
+  const h = await open({ project: "site" }, change)
+  h.run.mockRejectedValueOnce(new Error("No answer"))
+  await h.type("Fix the footer")
+  await h.press("Send")
+  return { ...h, sent: () => h.run.mock.calls.map(([command]) => command as unknown as Sent) }
+}
+
+it("is the same press when he picks the computer that was already chosen", async () => {
+  const { press, choose, sent } = await unanswered()
+  await press("Runs on")
+  await choose("MacBook Pro")
+  await press("Send")
+  const [first, second] = sent()
+  expect(second).toEqual(first)
+})
+
+it("sends it again to the same computer, though another would be the default by then", async () => {
+  const h = await unanswered()
+  await h.now({ projects: source.read().projects.map((p) => (p.id === "site" ? { ...p, folders: [{ runner: "rnr_studio", name: "site" }] } : p)) })
+  expect(h.button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")
+  await h.press("Send")
+  const [first, second] = h.sent()
+  expect(second).toEqual(first)
+})
+
+it("sends exactly the same again when the project has lost its repository or is gone", async () => {
+  const h = await unanswered()
+  const projects = source.read().projects
+  for (const now of [projects.map((p) => (p.id === "site" ? { ...p, repo: undefined, repos: [], folders: [] } : p)), projects.filter((p) => p.id !== "site")]) {
+    await h.now({ projects: now })
+    h.run.mockRejectedValueOnce(new Error("No answer"))
+    await h.press("Send")
+  }
+  const [first, second, third] = h.sent()
+  expect(first).toMatchObject({ project: "site", runner: "dev_mac", repo: projects.find((p) => p.id === "site")!.repo })
+  expect([second, third]).toEqual([first, first])
+})
+
+it("chooses the bot and the computer afresh when he moves an unanswered one to another project", async () => {
+  const h = await open({ project: "remy" })
+  h.run.mockRejectedValueOnce(new Error("No answer"))
+  await h.type("Fix the footer")
+  await h.press("Send")
+  await h.press("remy")
+  await h.choose("remy-site")
+  await h.press("Send")
+  const [first, second] = h.run.mock.calls.map(([command]) => command as unknown as Sent)
+  expect(second.key).not.toBe(first.key)
+  expect(second).toMatchObject({ project: "site", agent: taker(source.read(), "site")!.id })
+  expect(second.agent).not.toBe(first.agent)
+})
+
+it("stays the same press when sending it again is held back before it leaves", async () => {
+  const h = await unanswered()
+  h.run.mockRejectedValueOnce(new Refused("Still being saved.", "unsent"))
+  await h.press("Send")
+  await h.press("Send")
+  const [first, second, third] = h.sent()
+  expect([second, third]).toEqual([first, first])
+})
+
+it.each(["conflict", "unsent"] as const)("is a new press after one that was turned down (%s), with what is there by then", async (code) => {
+  const h = await open({ project: "site" })
+  h.run.mockRejectedValueOnce(new Refused("remy-site no longer starts in him/old.", code))
+  await h.type("Fix the footer")
+  await h.press("Send")
+  await h.now({ projects: source.read().projects.map((p) => (p.id === "site" ? { ...p, repo: "him/new", repos: [{ repo: "him/new" }] } : p)) })
+  await h.press("Send")
+  const [first, second] = h.run.mock.calls.map(([command]) => command as unknown as Sent)
+  expect(second).toMatchObject({ text: "Fix the footer", repo: "him/new" })
+  expect(second.key).not.toBe(first.key)
+})
+
+it("asks him to choose again when the computer it was sent to is gone", async () => {
+  const h = await unanswered()
+  await h.now({ coders: source.read().coders.filter((c) => c.id !== "dev_mac") })
+  expect(h.button("Send")!.disabled).toBe(true)
+  await h.press("Choose a computer")
+  await h.choose("STUDIO-PC")
+  await h.press("Send")
+  expect(h.sent().at(-1)).toMatchObject({ runner: "rnr_studio" })
+})
+
+it("keeps a picked computer for that project alone", async () => {
+  const { button, press, choose } = await open({ project: "site" })
+  await press("Runs on")
+  await choose("STUDIO-PC")
+  expect(button("Runs on")!.textContent!.trim()).toBe("STUDIO-PC")
+  await press("remy-site")
+  await choose("remy")
+  expect(button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")
+})
+
+it("drops an issue when he leaves its project", async () => {
+  const { el, run, button, press, choose, type } = await open()
+  const issue = source.read().issues.find((i) => i.project === "remy" && i.state === "todo")!
+  await type("@" + issue.title.split(" ")[0])
+  await act(async () => [...el.querySelectorAll("[role=option]")].find((o) => o.textContent!.includes(issue.title))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })))
+  expect(button("Remove " + issue.title)).toBeDefined()
+  await press("remy")
+  await choose("No project")
+  expect(button("Remove " + issue.title)).toBeUndefined()
+  await type("Look at this")
+  await press("Send")
+  expect(run.mock.lastCall![0]).toMatchObject({ project: undefined, issue: undefined, runner: undefined })
+})
+
+it("asks for a repository when the project is only a folder on another computer", async () => {
+  const projects = source.read().projects.map((p) => (p.id === "site" ? { ...p, repo: undefined, repos: [], folders: [{ runner: "dev_mac", name: "site" }] } : p))
+  const { el, button, press, choose, type } = await open({ project: "site" }, { projects })
+  await type("Fix the footer")
+  expect(button("Send")!.disabled).toBe(false)
+  await press("Runs on")
+  await choose("STUDIO-PC")
+  expect(el.textContent).toContain("That computer needs a repository for this project. Add one in Code.")
+  expect(button("Send")!.disabled).toBe(true)
+})
