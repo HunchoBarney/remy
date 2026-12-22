@@ -23,6 +23,15 @@ function Invoke-Docker { $ErrorActionPreference = 'Continue'; & $script:Docker @
 function Invoke-Compose { Invoke-Docker compose --progress quiet -f (Join-Path $Folder 'sandbox/compose.yaml') @args }
 # Without this they would take what he types for the setup.
 function Invoke-Once { Invoke-Compose run --rm -T --interactive=false @args }
+function Start-Runner {
+    Invoke-Compose up -d
+    if ($LASTEXITCODE -ne 0) { Quit "Remy's containers couldn't start. Restart Docker Desktop, then run this again." }
+}
+# Codex's sign-in is for one Codex at a time, so nothing touches it while the runner may still be using it.
+function Stop-Runner {
+    Invoke-Compose stop runner
+    if ($LASTEXITCODE -ne 0) { Quit "The coding work on this PC couldn't be stopped, so nothing more was changed. Restart Docker Desktop, then run this again." }
+}
 function Invoke-Check { Invoke-Compose exec -T --interactive=false runner node src/check.ts }
 function Invoke-Codex { Invoke-Once -u 10002:10002 -e HOME=/data/codex -e CODEX_HOME=/data/codex runner $Codex @args }
 
@@ -106,8 +115,7 @@ function Connect-Codex {
     if ($LASTEXITCODE -eq 0) { Write-Host 'Codex is already signed in.'; return }
     Write-Host 'Codex does the work, with your ChatGPT plan. The sign-in stays on this PC.'
     Write-Host 'First, in ChatGPT: Settings, Security, turn on device code sign-in for Codex. Then use the link and the code below.'
-    # One sign-in is for one Codex at a time.
-    Invoke-Compose stop runner
+    Stop-Runner
     Invoke-Codex login --device-auth
     if ($LASTEXITCODE -ne 0) { Quit "Codex isn't signed in. Run this again to try once more. The rest is kept." }
 }
@@ -118,7 +126,7 @@ if ($Do -ne 'setup' -and -not (Test-Path (Join-Path $Folder 'sandbox/compose.yam
 
 if ($Do -eq 'check') {
     Start-Docker | Out-Null
-    Invoke-Compose up -d
+    Start-Runner
     Write-Host ''
     Invoke-Check
     if ($LASTEXITCODE -ne 0) { Quit 'Something needs you. See the lines that say NO.' }
@@ -130,13 +138,14 @@ if ($Do -eq 'remove') {
     Start-Docker | Out-Null
     Write-Host 'This stops the coding work on this PC and forgets its sign-ins. The working copies are kept.'
     if ((Read-Host 'Type REMOVE to go on') -cne 'REMOVE') { Quit 'Nothing was changed.' }
-    Invoke-Compose stop runner
+    Stop-Runner
     Invoke-Codex logout
     $codexLeft = $LASTEXITCODE -ne 0
     Invoke-Once setup node src/setup.ts forget
     if ($LASTEXITCODE -ne 0) { Quit "The sign-ins couldn't be deleted. Run this again." }
     if ($codexLeft) { Quit "The Codex sign-in is still on this PC: it couldn't be deleted. Run this again." }
     Invoke-Compose down --remove-orphans
+    if ($LASTEXITCODE -ne 0) { Quit "The sign-ins are gone, but Remy's containers couldn't be taken away. Restart Docker Desktop, then run this again." }
     Write-Host ''
     Write-Host 'Done. Take this PC away in Remy too: that ends its access there.' -ForegroundColor Green
     Write-Host 'To delete the working copies as well, with anything never pushed: docker volume rm remy-runner_data'
@@ -165,7 +174,7 @@ Step '5 of 6  Codex'
 Connect-Codex
 
 Step '6 of 6  Start and check'
-Invoke-Compose up -d
+Start-Runner
 Invoke-Check
 if ($LASTEXITCODE -ne 0) { Quit 'It is set up, but something needs you. See the lines that say NO, then run this again.' }
 Write-Host ''

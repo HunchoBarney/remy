@@ -26,6 +26,7 @@ const state = JSON.parse(readFileSync(file, "utf8")), save = () => writeFileSync
 const line = args.join(" ").replace(/^compose --progress \\w+ -f .+compose\\.yaml /, "");
 appendFileSync(join(here, "calls.txt"), line + "\\n");
 const end = (code, said) => { if (said) console.log(said); process.exit(code); };
+if (state.fail && line.startsWith(state.fail)) end(1);
 if (args[0] === "info") state.off ? end(1) : end(0, state.info ?? "linux 20 33554432000 29.1.0");
 if (line.startsWith("build")) end(state.build ?? 0, "step one\\nno space left on device");
 if (line.endsWith("check.ts apart")) end(state.apart ?? 0, state.apart ? "  NO   An agent could reach the gateway's key" : "  OK   apart");
@@ -170,6 +171,8 @@ test("a step that fails stops there, and nothing is signed in on a PC that isn't
   await fails({ apart: 1 }, /could reach the gateway's key[\s\S]*nothing was signed in/, /join|login|up -d/);
   await fails({}, /Nothing was added/, /login|up -d/, "\n");
   await fails({ refuse: true }, /Codex isn't signed in[\s\S]*The rest is kept/, /up -d/);
+  await fails({ fail: "stop" }, /couldn't be stopped, so nothing more was changed/, /device-auth|up -d/);
+  await fails({ joined: true, codex: true, fail: "up" }, /containers couldn't start/, /check\.ts$/);
   await fails({ joined: true, codex: true, check: 1 }, /Remy can't be reached[\s\S]*something needs you/, /join/);
 });
 
@@ -189,6 +192,15 @@ test("it can be checked, and taken away with its sign-ins but not its work", { s
   assert.equal(stuck.code, 1, stuck.said);
   assert.match(stuck.said, /Codex sign-in is still on this PC/);
   assert.ok(stuck.calls.some((line) => line.endsWith("setup.ts forget")) && !/Done\./.test(stuck.said), stuck.said);
+  for (const [fail, words, never] of [["stop", /couldn't be stopped, so nothing more was changed/, /logout|forget|down/], ["down", /containers couldn't be taken away/, /volume/]] as const) {
+    set({ joined: true, codex: true, fail });
+    const failed = await run("REMOVE\n", ["-Do", "remove"]);
+    assert.equal(failed.code, 1, failed.said);
+    assert.match(failed.said, words);
+    assert.ok(!/Done\./.test(failed.said) && !failed.calls.some((line) => never.test(line)), failed.calls.join("\n"));
+  }
+  set({ joined: true, codex: true, fail: "up" });
+  assert.doesNotMatch((await run("", ["-Do", "check"])).said, /Everything works/);
   set({ off: true });
   assert.equal((await run("", ["-Do", "check"])).code, 1);
 });
