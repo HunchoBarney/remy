@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
 import { type Item, lab, last, say, tools, use } from "./agent-lab.ts";
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 test("a bot reads the Gmail he already connected and answers in its thread, with only the tools he gave it", async (t) => {
   const it = lab(t, (ask) => ask.all.includes("Invoice due") ? say("One invoice is due Friday.") : [use("apps", { action: "connected" }), use("apps", { action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: { query: "invoice" } })]);
@@ -657,6 +660,70 @@ test("an agent's email that was refused and then sent as it was is one row, and 
     refuse = false;
     assert.deepEqual(await approve(), [["One", "failed"], ["Two", "done"]]);
     assert.deepEqual(await approve(), [["One", "done"], ["Two", "done"]]);
+  }
+});
+
+test("removing an Outlook account takes its words out of an agent's sends, also one still waiting, when nothing can be read after the delete", async (t) => {
+  const USER = `remy-outlook-mail:${sha("owner")}`;
+  const identity = { audience: crypto.randomUUID(), tenant: crypto.randomUUID(), principal: crypto.randomUUID(), generation: "one", requestedScopes: ["Mail.Read", "openid", "profile", "offline_access"], grantedScopes: ["Mail.Read"] };
+  const issuer = `https://login.microsoftonline.com/${identity.tenant}/v2.0`;
+  for (const managed of [true, false]) for (const type of ["apps.disconnect", "apps.remove", ...(managed ? ["wipe"] : [])]) for (const breaks of type === "wipe" ? [true] : [true, false]) {
+    const what = `${type} for ${managed ? "a managed" : "an ordinary"} account${breaks ? ", with the account list down" : ""}`;
+    const send = (subject: string) => use("apps", { action: "run", tool: "OUTLOOK_SEND_EMAIL", arguments: { to: "marzipan@b.c", subject, body: "Hello" } });
+    const next = [send("Marzipan one"), send("Marzipan two")];
+    const it = lab(t, (ask) => /He said yes/.test(last(ask.input)) || ask.all.includes("He has been asked") ? say("OK.") : next.shift()!, {
+      BRAIN_URL: "https://remy.example", COMPOSIO_API_KEY: "generic", OUTLOOK_MAIL: managed ? "on" : "off", OUTLOOK_MAIL_COMPOSIO_API_KEY: "mail", OUTLOOK_MAIL_AUTH_CONFIG_ID: "ac",
+      OUTLOOK_MAIL_BROKER: { outlookMailConfig: async () => undefined, outlookMailGrant: async (request: object) => ({ ...request, ...identity, issuer }) },
+    });
+    const row = { id: "ca_outlook", status: "ACTIVE", user_id: managed ? USER : "owner", toolkit: { slug: "outlook" }, auth_config: { id: "ac", auth_scheme: "OAUTH2", is_composio_managed: true, is_disabled: false } };
+    let deleted = false, down = false;
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      if (init.method === "DELETE") { deleted = true; down = breaks; return new Response(null, { status: 204 }); }
+      if (!url.pathname.endsWith("/connected_accounts")) return real(input, init);
+      if (down) return Response.json({}, { status: 503 });
+      return Response.json({ items: !deleted && url.searchParams.get("user_ids") === row.user_id ? [row] : [] });
+    }) as typeof fetch;
+    it.onApp(() => Promise.resolve(Response.json({ error: { message: "no" } }, { status: 400 })));
+    const { sql } = it.home.ctx.storage;
+    const id = managed ? "link" : row.id;
+    if (managed) {
+      const keys = { genericFingerprint: sha("generic"), mailFingerprint: sha("mail") };
+      sql.exec("INSERT INTO outlook_mail_links (account, id, value) VALUES (?, ?, ?)", row.id, id, JSON.stringify({ id, user: USER, config: "ac", project: "mail", account: row.id, attempt: "a", keys, ...identity, issuer }));
+      await it.home.ctx.storage.put("outlookMailNamespaceTouched", keys.mailFingerprint);
+    }
+    const ws = await it.open(["core.v1", ...(managed ? ["scan.progress"] : [])]);
+    const tell = async (message: { id: string; [name: string]: unknown }) => {
+      await it.home.webSocketMessage(ws, JSON.stringify(message));
+      await it.until(() => ws.sent.some(({ id }) => id === message.id), message.id);
+      return ws.sent.find(({ id }) => id === message.id);
+    };
+    assert.equal((await tell({ type: "apps.list", id: "list" })).type, "apps", what);
+    const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "outlook", access: "write" }] } })).made;
+    const ask = async () => { const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana" })).made; return { thread, request: (await it.asked())[0].id }; };
+    const approve = async ({ thread, request }: Awaited<ReturnType<typeof ask>>) => {
+      await it.change({ op: "request.answer", request, yes: true });
+      await it.ended(thread);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    const rows = () => it.home.record.page().items.filter(({ text }: any) => /email/i.test(text));
+    const recorded = () => JSON.stringify(["did", "did_by", "did_connections"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()));
+    await approve(await ask());
+    assert.match(recorded(), /Marzipan one/, what);
+    const waiting = await ask();
+    if (type === "wipe") await assert.rejects(it.home.wipe("owner"), /503/);
+    else await tell({ type, id: "remove", slug: "outlook", key: await connectionKey("outlook", id) });
+    assert.equal(deleted, true, what);
+    assert.doesNotMatch(recorded(), /marzipan/i, what);
+    if (type === "wipe") { globalThis.fetch = real; continue; }
+    await approve(waiting);
+    assert.equal(rows().length, 2, what);
+    assert.doesNotMatch(recorded(), /marzipan/i, what);
+    down = false;
+    assert.equal((await tell({ type: "apps.list", id: "again" })).type, "apps", what);
+    assert.doesNotMatch(recorded(), /marzipan/i, what);
+    globalThis.fetch = real;
   }
 });
 

@@ -1597,7 +1597,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private updateRequestOrder = 0;
   private readonly updateInventoryRequests = new WeakMap<WebSocket, number>();
   private readonly updateReads = new WeakMap<WebSocket, { generation: number; inventory: string; keys: Set<string> }>();
-  private readonly outlookLinks = new OutlookLinks(this.ctx.storage.sql);
+  private readonly outlookLinks = new OutlookLinks(this.ctx.storage.sql, (id) => this.recorded((record) => record.forgetAccount("outlook", id), true));
   private readonly outlookLinkRequests = new Set<Promise<unknown>>();
   private outlookRevocation?: Promise<void>;
   private readonly removals = new ConnectionRemovals(this.ctx.storage.sql);
@@ -2935,9 +2935,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return allowed;
   }
 
-  /** Writes to the record of what Remy did. One that can't be written never fails what it is about. */
-  private recorded(write: (record: rows.DidLog) => void): void {
-    if (this.wiped) return;
+  /** Writes to the record of what Remy did. One that can't be written never fails what it is about. `wiping`: also while the home is being removed, since a removal that fails keeps the record. */
+  private recorded(write: (record: rows.DidLog) => void, wiping = false): void {
+    if (this.wiped && !wiping) return;
     try { write(this.record); } catch (error) { console.error(JSON.stringify({ event: "did_failed", error: error instanceof Error ? error.name : "error" })); }
   }
 
