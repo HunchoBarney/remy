@@ -37,9 +37,9 @@ const shown = (item: OrchestrationV2TurnItem): ReadonlyArray<readonly [Kind, str
   }
 };
 
-const itemsOf = (turnItems: readonly OrchestrationV2TurnItem[], hidden: readonly string[]): Item[] =>
+const itemsOf = (turnItems: readonly OrchestrationV2TurnItem[], hidden: readonly string[], before: string | undefined): Item[] =>
   turnItems
-    .filter((item) => item.type !== "user_message" || !hidden.includes(item.messageId))
+    .filter((item) => item.type !== "user_message" || item.id === before || !hidden.includes(item.messageId))
     .sort((a, b) => a.ordinal - b.ordinal)
     .flatMap((item) =>
       shown(item).map(([kind, whole]): Item => {
@@ -59,7 +59,7 @@ export type ReadPart = (cursor: string | undefined) => Promise<{ items: readonly
 
 /**
  * One page of a saved conversation, oldest first, ending just before `before`. The engine keeps it in parts, read from the
- * newest back. `hidden` are messages the engine was given again under another name.
+ * newest back. `hidden` are messages shown elsewhere, of which one may still be `before`.
  */
 export const page = async (read: ReadPart, before: string | undefined, limit: number, hidden: readonly string[] = []): Promise<{ items: Item[]; more: boolean }> => {
   let items: Item[] = [];
@@ -68,7 +68,7 @@ export const page = async (read: ReadPart, before: string | undefined, limit: nu
   do {
     const part = await read(cursor);
     if (!part) break;
-    let older = itemsOf(part.items, hidden);
+    let older = itemsOf(part.items, hidden, before);
     if (!found) {
       const end = older.findIndex(({ id }) => id === before);
       found = end !== -1;

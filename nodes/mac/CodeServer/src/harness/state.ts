@@ -58,8 +58,8 @@ export interface Sent {
   readonly turnId: string;
   readonly text: string;
   readonly commandId?: string;
-  /** The turn he was told of, when the message has another one by now. */
-  readonly from?: string;
+  /** The turns it had before, any of which he may have been told of. */
+  readonly from?: readonly string[];
   /** He stopped it, so it never runs. */
   readonly over?: true;
 }
@@ -71,8 +71,8 @@ export interface Queued {
   readonly text: string;
   /** What T3 already calls it, when it was first meant for an earlier turn. */
   readonly messageId?: string;
-  /** The turn he was told of, when the message has another one by now. */
-  readonly from?: string;
+  /** The turns it had before, any of which he may have been told of. */
+  readonly from?: readonly string[];
 }
 
 /** An agent that a task's agent started. */

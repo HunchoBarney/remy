@@ -1069,7 +1069,7 @@ export class Adapter {
       if (settled.some((one) => one === undefined)) continue;
       const waits = harness.settle(threadId, settled.map((one) => {
         const { message, read, id } = one!;
-        const next = { turnId: newTurnId(), text: message.text, from: message.from ?? message.turnId, ...(id === undefined ? {} : { messageId: id }) };
+        const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
         return { ...message, ...(read ? {} : { next }) };
       }), hold);
       for (const { messageId } of sent) this.given.delete(messageId);

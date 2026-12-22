@@ -68,6 +68,9 @@ test("a conversation is read a page at a time, oldest first, without the engine'
   assert.deepEqual([last.items.map(({ id }) => id), last.more], [["item-2:output", "item-3"], true]);
   assert.deepEqual((await harness.page(whole(items), "item-2:output", 2)).items.map(({ id }) => id), ["item-1", "item-2"]);
   await assert.rejects(harness.page(whole(items), "unknown", 2), { code: "invalid" });
+  const waits = [...items, item(5, "user_message", { text: "and this", messageId: "waits" })];
+  assert.equal((await harness.page(whole(waits), undefined, 1, ["waits"])).items[0].id, "item-3");
+  assert.deepEqual((await harness.page(whole(waits), "item-5", 1, ["waits"])).items.map(({ id }) => id), ["item-3"], "one that is hidden by now still marks its place");
   const long = Array.from({ length: 100 }, (_, index) => item(index, "assistant_message", { text: "y".repeat(16_000) }));
   const page = await harness.page(whole(long), undefined, 100);
   assert.ok(page.more && page.items.length < 20, "a page stays far below one protocol line");

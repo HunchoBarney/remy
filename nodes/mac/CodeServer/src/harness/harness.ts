@@ -748,7 +748,7 @@ export class Harness {
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: string | undefined; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
@@ -756,7 +756,7 @@ export class Harness {
     const later = (task.queue ?? []).filter(({ turnId }) => turnId !== change.turnId);
     const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(messageId === undefined ? {} : { messageId }), ...(from === undefined ? {} : { from }) }, ...later];
     // Without a prompt the engine has the message already, now for this turn.
-    const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, from: message.from ?? message.turnId, turnId: change.turnId } : message)) };
+    const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, from: [...(message.from ?? []), message.turnId], turnId: change.turnId } : message)) };
     this.state.saveTask({ ...kept, ...sent, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
   }
 
@@ -824,9 +824,9 @@ export class Harness {
     return next.length > 0 && !hold;
   }
 
-  /** The turns that messages he was told are in this one have now. */
+  /** The turns that the messages of this one have now. */
   carried(turnId: string): { threadId: string; turnId: string }[] {
-    return this.state.tasks.flatMap(({ threadId, queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from === turnId ? [{ threadId, turnId: message.turnId }] : [])));
+    return this.state.tasks.flatMap(({ threadId, queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from?.includes(turnId) ? [{ threadId, turnId: message.turnId }] : [])));
   }
 
   /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */

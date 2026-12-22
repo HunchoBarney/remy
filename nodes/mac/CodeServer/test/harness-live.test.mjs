@@ -376,8 +376,8 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.deepEqual(inputs(run), [RUNS_ON, "A.", "Go on."]);
   });
 
-  for (const [stops, reopened] of [[false, false], [true, false], [true, true]]) {
-    test(`a message T3 crashes on twice waits for him${stops ? ", who can stop it by its first turn" : ""}${reopened ? ", also after Remy was opened again" : ""}`, async () => {
+  for (const [stops, reopened] of [[undefined, false], ["first", false], ["second", false], ["first", true]]) {
+    test(`a message T3 crashes on twice waits for him${stops ? `, who can stop it by its ${stops} turn` : ""}${reopened ? ", also after Remy was opened again" : ""}`, async () => {
       const run = scratch();
       // Codex is still starting each time, so it never has the message.
       const slow = { env: { FAKE_CODEX_START_MS: "4000" } };
@@ -407,7 +407,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
         helper = await start(run, [], slow);
         assert.deepEqual((await helper.thread(threadId)).queue, queue);
       }
-      if (stops) assert.equal((await helper.ok("turn.stop", { turnId: once }, 60_000)).stopped, true);
+      if (stops) assert.equal((await helper.ok("turn.stop", { turnId: stops === "first" ? once : params.turnId }, 60_000)).stopped, true);
       const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
       assert.equal(await helper.ended(later), "completed");
       assert.deepEqual(inputs(run), ["Begin.", ...(stops ? [] : ["Next."]), "Go on."]);
