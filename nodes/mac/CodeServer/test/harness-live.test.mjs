@@ -222,6 +222,33 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     });
   }
 
+  test("what waited behind a stopped task runs in its own project, though his folder holds another one by now", async () => {
+    const run = scratch();
+    const first = run.repo;
+    run.repo = join(run.root, "picked");
+    const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    git(first, "worktree", "add", "-q", "-b", "picked", run.repo);
+    const one = ["--max-running", "1"];
+    let helper = await start(run, one);
+    const blocker = await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const { turnId, threadId } = await helper.task("Second.");
+    const { turnId: held } = await helper.say(threadId, "Held.", "queue");
+    for (const stopped of [turnId, blocker.turnId]) await helper.ok("turn.stop", { turnId: stopped }, 60_000);
+    await helper.ok("shutdown", {}, 60_000);
+    await helper.exited;
+    git(first, "worktree", "move", run.repo, join(run.root, "his"));
+    git(run.root, "clone", "-q", first, run.repo);
+
+    helper = await start(run, one);
+    await helper.ok("thread.list", {});
+    const { turnId: next } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(held), "completed", helper.stderr.slice(-2000));
+    assert.equal(await helper.ended(next), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "Held.", "Go on."]);
+    assert.equal(git(run.repo, "worktree", "list", "--porcelain").match(/^worktree /gm).length, 1);
+  });
+
   test("a message the agent hadn't read when Remy was closed is shown once while it waits for a place", async () => {
     const run = scratch();
     let helper = await start(run);

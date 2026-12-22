@@ -196,7 +196,7 @@ export const createWorktree = async (
 ): Promise<string | undefined> => {
   input.signal?.throwIfAborted();
   mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
-  await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000 });
+  await git.run(input.root, ["--git-dir", input.commonDir, "worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000 });
   claimWorktree(input);
   input.signal?.throwIfAborted();
   return fill(git, input);
