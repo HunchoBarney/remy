@@ -41,14 +41,20 @@ function Get-Engine {
     return @{ Type = $Matches[1]; Cpus = [int]$Matches[2]; Memory = [math]::Floor([long]$Matches[3] / 1GB); Version = [int]$Matches[4] }
 }
 
+# Docker Desktop is installed for everyone on the PC, or for him alone.
+function Find-DockerFile([string]$Name) {
+    foreach ($at in @($env:ProgramFiles, 'Docker\Docker'), @($env:LOCALAPPDATA, 'Programs\DockerDesktop')) {
+        if (-not $at[0]) { continue }
+        $file = Join-Path (Join-Path $at[0] $at[1]) $Name
+        if (Test-Path $file) { return $file }
+    }
+}
+
 function Find-Docker {
     $found = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }
     # Right after Docker is installed, windows that were already open don't know it yet.
-    if ($env:ProgramFiles) {
-        $file = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
-        if (Test-Path $file) { return $file }
-    }
+    return Find-DockerFile 'resources\bin\docker.exe'
 }
 
 function Start-Docker {
@@ -59,8 +65,8 @@ function Start-Docker {
     $engine = Get-Engine
     if (-not $engine) {
         Write-Host 'Docker is not running. Starting it...'
-        $app = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe' }
-        if ($app -and (Test-Path $app)) { Start-Process $app }
+        $app = Find-DockerFile 'Docker Desktop.exe'
+        if ($app) { Start-Process $app }
         $until = (Get-Date).AddSeconds($DockerWait)
         while (-not $engine -and (Get-Date) -lt $until) { Start-Sleep -Seconds 3; $engine = Get-Engine }
         if (-not $engine) { Quit "Docker didn't start. Open Docker Desktop, wait until it says it is running, then run this again." }
