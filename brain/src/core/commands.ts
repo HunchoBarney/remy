@@ -146,7 +146,6 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
       if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
-      if (command.issue && command.text !== undefined) work.expectCoder(command.issue, command.agent);
       const { id: made, title } = work.createThread(command);
       if (command.text !== undefined) {
         work.say(made, command.text, "me", undefined, undefined, from === "me");

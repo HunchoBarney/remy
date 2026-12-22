@@ -126,6 +126,33 @@ test("work on an issue that waited is checked again, and takes every comment how
   assert.equal(it.mac.started.length, 1);
 });
 
+test("a bot that can no longer code is given nothing more on a coding issue, by him or by the device", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "a/b" }] } }).made!;
+  const agent = it.change({ op: "agent.create", agent: { name: "Fixer", instructions: "Fix.", tools: "all" } }).made!;
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails", project } }).made!;
+  const lose = () => it.change({ op: "agent.update", agent, set: { tools: ["calendar"] } });
+  const done = start(it, "Fix it", { issue, agent });
+  it.mac.report(done.run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  const other = it.change({ op: "issue.create", issue: { title: "Logout fails", project } }).made!;
+  const going = start(it, "Fix that", { issue: other, agent });
+  it.drop();
+  it.change({ op: "thread.send", thread: going.thread, text: "And the footer" });
+  lose();
+  assert.throws(() => it.change({ op: "thread.send", thread: going.thread, text: "And the header" }), /Fixer can't write code/);
+  it.mac.report(going.run, { type: "state", state: "done" });
+  it.connect();
+  it.run();
+  assert.match(it.runs(going.thread)[0].reason!, /Fixer can't write code/, "what he added too late is checked before it starts");
+  const next = `run_${crypto.randomUUID()}`;
+  it.mac.begin(next, done.thread);
+  it.mac.report(next, { type: "state", state: "running" });
+  it.run();
+  assert.deepEqual([it.core.store.get("run", next), it.mac.runs.get(next)!.active, it.object("issue", issue).state], [undefined, false, "in_review"]);
+  assert.equal(it.mac.started.length, 2);
+});
+
 test("only what fits runs at once, one at a time in a thread, and each waiting run says why", () => {
   const it = pair(new RunnerStandIn("Studio Mac", 2));
   assert.throws(() => start(it), /gone/);

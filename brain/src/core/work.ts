@@ -193,7 +193,7 @@ export class Work {
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const on = issue ?? thread.issue;
-    if (on && !begun && !owed) this.expectCoder(on, who.id);
+    if (on && !owed) this.expectCoder(on, who.id);
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (thread.read_only || who.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
@@ -238,7 +238,7 @@ export class Work {
   }
 
   /** Refuses to put an agent that can't change code on an issue of a project that has some. */
-  expectCoder(issue: string, agent = REMY_AGENT): void {
+  private expectCoder(issue: string, agent: string): void {
     const why = this.noCoder(issue, agent);
     if (why) throw new CoreError("refused", why);
   }
@@ -283,6 +283,7 @@ export class Work {
 
   /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string): string | undefined {
+    if (run.issue) this.expectCoder(run.issue, run.agent);
     if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
     // A phone call takes no messages, so Remy goes on with it when the call ends.
     else if (!run.sent && run.runner) {
