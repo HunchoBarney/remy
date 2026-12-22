@@ -207,7 +207,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         if (mail) {
           const outlook = mail.app === "outlook";
           if (outlook && action.tool === "OUTLOOK_GET_MESSAGE" && action.arguments.message_id === mail.message) {
-            return turn.outlookSource?.stillLinked() && turn.canDispatch?.() !== false
+            return turn.outlookSource?.stillLinked() && turn.canDispatch?.(true) !== false
               ? untrusted("Outlook", JSON.stringify(turn.outlookSource.content))
               : "That Outlook message is no longer available.";
           }

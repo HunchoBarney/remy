@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import type { MailAnswer, MailPage, MailRequest, MailThread } from "../src/mail-contract.ts";
-import { MailDesk } from "../src/mail-desk.ts";
+import { MailDesk, type MailHost } from "../src/mail-desk.ts";
 import { addresses, FRAME_BYTES, headerText, htmlText, jsonBytes } from "../src/mail-read.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
@@ -10,7 +10,7 @@ import { memorySql } from "./sqlite.ts";
 const work = await connectionKey("gmail", "ca_work");
 const home = await connectionKey("gmail", "ca_home");
 
-function setup(readMs = 1000) {
+function setup(readMs = 1000, judged?: MailHost["judged"]) {
   const composio = new FakeComposio();
   const mine = composio.connect("ca_work", new FakeMailbox("kay@work.example"));
   const stored = new Map<string, unknown>();
@@ -21,7 +21,7 @@ function setup(readMs = 1000) {
       get: async () => undefined, put: async () => {},
       accounts: { get: async (key) => storage.get(`session:${key}`), put: async (key, id) => { if (id) await storage.put(`session:${key}`, id); else await storage.delete(`session:${key}`); } },
     }, composio.fetch as typeof fetch);
-    return new MailDesk({ apps: async () => apps, storage, sql: memorySql(), push: () => {}, wake: () => {}, fetch: composio.fetch as typeof fetch, readMs });
+    return new MailDesk({ apps: async () => apps, storage, sql: memorySql(), push: () => {}, wake: () => {}, fetch: composio.fetch as typeof fetch, readMs, judged });
   };
   const desk = wake();
   const ask = async (message: Record<string, unknown>, on = desk): Promise<any[]> => {
@@ -60,6 +60,50 @@ test("every kind of mail is in the list: sorting adds a kind and hides nothing",
   const [{ page }] = await ask({ type: "mail.list", view: { label: "INBOX" } });
   assert.deepEqual(new Set(page.rows.map((row: any) => row.sort.kind)).size, 3);
   assert.equal(page.rows.length, 3);
+});
+
+const HOUR = 3_600_000;
+
+test("a row says what the mail asks of him by the rules alone, and never offers a promotion", async () => {
+  const { mine, ask, composio } = setup();
+  const now = Date.now();
+  mine.add({ id: "p1", thread: "p", from: "Priya <priya@acme.example>", text: "Can you send the deck?", at: now - 3 * HOUR });
+  mine.add({ id: "q1", thread: "q", from: "Sam <sam@acme.example>", text: "Which room?", at: now - 5 * HOUR });
+  mine.add({ id: "q2", thread: "q", from: "Kay <kay@work.example>", to: "Sam <sam@acme.example>", labels: ["SENT"], text: "2A", at: now - 4 * HOUR });
+  mine.add({ id: "n", from: "Lee <lee@acme.example>", text: "Moved it to Tuesday. No reply needed.", at: now - 2 * HOUR });
+  mine.add({ id: "b", from: "Bay Power <billing@baypower.example>", subject: "Your bill is ready", text: "Amount due: $84.12, due " + new Date(now + 5 * 24 * HOUR).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) + ".", at: now - HOUR });
+  mine.add({ id: "o", from: "Deals <offers@shop.example>", subject: "50% off everything", text: "Shop now", labels: ["INBOX", "CATEGORY_PROMOTIONS"], at: now });
+  mine.add({ id: "old", from: "Jo <jo@acme.example>", text: "Are you free?", at: now - 40 * 24 * HOUR });
+  const [{ page }] = await ask({ type: "mail.list", view: { label: "INBOX" } });
+  const sort = Object.fromEntries(page.rows.map((row: any) => [row.id, row.sort]));
+  assert.deepEqual(sort.p, { kind: "person", matters: true });
+  assert.deepEqual([sort.q.reply, sort.q.matters], ["no", false]);
+  assert.equal(sort.n.reply, "no");
+  assert.deepEqual([sort.b.kind, sort.b.matters, sort.b.reply, sort.b.due > now + 4 * 24 * HOUR], ["bill", true, "no", true]);
+  assert.deepEqual([sort.o.kind, sort.o.matters], ["promotion", false]);
+  assert.deepEqual(sort.old, { kind: "person" });
+  assert.equal((await ask({ type: "mail.thread", account: work, thread: "q" }))[0].thread.sort.reply, "no");
+  await ask({ type: "mail.list", view: { label: "INBOX" } });
+  assert.equal(composio.of("GMAIL_FETCH_EMAILS").filter(({ args }) => /in:sent/.test(args.query)).length, 1);
+});
+
+test("mail still arrives when his sent mail can't be read, and doesn't claim he owes an answer", async () => {
+  const { composio, mine, ask } = setup();
+  mine.add({ id: "p", from: "Priya <priya@acme.example>", text: "Can you send the deck?", at: Date.now() });
+  composio.fault = (_tool, _account, args) => /in:sent/.test(args.query ?? "") ? { status: 500 } : undefined;
+  assert.deepEqual((await ask({ type: "mail.list", view: { label: "INBOX" } }))[0].page.rows[0].sort, { kind: "person" });
+  composio.fault = undefined;
+  assert.equal((await ask({ type: "mail.list", view: { label: "INBOX" } }))[0].page.rows[0].sort.matters, true);
+});
+
+test("what the judge said of a message is on its row, asked for under its mailbox", async () => {
+  const asked: string[] = [];
+  const { mine, ask } = setup(1000, async (account) => (id) => { asked.push(account + ":" + id); return { matters: true, reply: "yes", act: "draft", why: "Wants the deck", due: null }; });
+  mine.add({ id: "p", from: "Priya <priya@acme.example>", text: "Can you send the deck?", at: Date.now() });
+  mine.add({ id: "c", from: "Bank <no-reply@bank.example>", subject: "Your verification code", text: "Your verification code is 123456", at: Date.now() });
+  const [{ page }] = await ask({ type: "mail.list", view: { label: "INBOX" } });
+  assert.deepEqual(page.rows.find((row: any) => row.id === "p").sort, { kind: "person", matters: true, reply: "yes" });
+  assert.deepEqual(asked, ["ca_work:p"]);
 });
 
 test("paging walks the whole mailbox once, and only the mailboxes named by a cursor", async () => {

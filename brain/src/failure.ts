@@ -9,7 +9,7 @@ const DOING: Record<string, string> = {
   run: "review that task", tasks: "update your to-dos", "tasks.get": "load your to-dos", task: "look that up",
   suggestions: "load Remy's suggestions", "suggestions.settings": "save your suggestion settings", suggestion: "do that suggestion", "suggestion.feedback": "save that feedback",
   weather: "get the weather", scan: "check your mail scan",
-  feed: "load what needs you", "feed.act": "do that", "feed.draft": "draft that reply", "feed.detail": "open that item", "feed.send": "send that reply", "feed.mutes": "load your muted senders", "feed.unmute": "unmute that sender",
+  feed: "load what needs you", "feed.act": "do that", "feed.draft": "draft that reply", "feed.detail": "open that item", "feed.find": "search your mail", "feed.send": "send that reply", "feed.mutes": "load your muted senders", "feed.unmute": "unmute that sender",
   quick: "update your shortcuts", usage: "check your usage", billing: "open billing", place: "save your place",
   confirm: "finish that approval", memory: "update Remy's memory", "memory.list": "load Remy's memory",
   calendar: "change your calendar", "calendar.get": "load your calendar", "calendar.show": "show that event", event: "answer that invite",
