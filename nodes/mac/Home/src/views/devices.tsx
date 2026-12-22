@@ -30,8 +30,10 @@ const linkErrors: Record<DeviceLinkError, string> = {
   unavailable: "Codes aren't available right now. Try again later.",
 }
 
-/** One entry in the list: the TV is the Mac's paired TV from settings, the rest are installs. */
-type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen }
+/** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
+type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; detail?: ReactNode }
+/** Computers that aren't devices of his, and how one is added. `show` opens the one that was added. */
+export interface Computers { list: { id: string; name: string; status: string; online: boolean; detail: ReactNode }[]; add?: (show: (id: string) => void) => ReactNode }
 
 function useControl(id: string) {
   const client = useClient()
@@ -235,18 +237,20 @@ function Detail({ e, more }: { e: Entry; more?: ReactNode }) {
           {tv && <TvActions tv={tv} />}
         </div>
       </header>
-      <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
-      <Playing e={e} />
-      {e.runs.length > 0 && <Group title="Working on">{e.runs.map((r) => <RunLine key={r.id} run={r} />)}</Group>}
-      {more}
-      <Recent e={e} />
-      {e.s && !e.s.d.this && e.s.known && <Remove s={e.s} />}
+      {e.detail ?? <>
+        <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
+        <Playing e={e} />
+        {e.runs.length > 0 && <Group title="Working on">{e.runs.map((r) => <RunLine key={r.id} run={r} />)}</Group>}
+        {more}
+        <Recent e={e} />
+        {e.s && !e.s.d.this && e.s.known && <Remove s={e.s} />}
+      </>}
     </div>
   )
 }
 
 /** A code to add a device: the iPhone scans it, a PC or another Mac types it. It renews itself before it runs out. */
-function AddPanel({ onDone }: { onDone: () => void }) {
+function AddPanel({ onDone, children }: { onDone: () => void; children?: ReactNode }) {
   const client = useClient()
   const { deviceCode, errors } = useRemyState()
   useEffect(() => { client.linkDevice() }, [client])
@@ -273,6 +277,7 @@ function AddPanel({ onDone }: { onDone: () => void }) {
           <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={onDone}>Done</Button>
         </div>
       </Group>
+      {children}
     </div>
   )
 }
@@ -283,7 +288,7 @@ function tvEntry(tv: TvSettings, state: DeviceState | undefined, offline: boolea
 }
 
 /** Devices: every device in the home on the left, with what it's doing; the chosen one on the right with its controls, its agents and what Remy did there. */
-export function DevicesView({ more }: { more?: (device: Device) => ReactNode }) {
+export function DevicesView({ more, computers }: { more?: (device: Device) => ReactNode; computers?: Computers }) {
   const seen = useDevices()
   const client = useClient()
   const { settings, deviceStates, features, connection, errors } = useRemyState()
@@ -292,21 +297,24 @@ export function DevicesView({ more }: { more?: (device: Device) => ReactNode }) 
   const offline = connection === "offline"
   const entries: Entry[] = [
     ...(seen ?? []).map((s) => ({ id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name, status: s.status, dim: !s.online, stuck: s.stuck, runs: s.runs, s })),
+    ...(computers?.list ?? []).map((c): Entry => ({ id: c.id, kind: "windows", name: c.name, status: c.status, dim: !c.online, stuck: false, runs: [], detail: c.detail })),
     ...(settings?.tv ? [tvEntry(settings.tv, deviceStates.tv, offline)] : []),
   ]
   const current = entries.find((e) => e.id === chosen) ?? entries[0]
-  const online = (seen ?? []).filter((s) => s.online).length
+  const all = [...(seen ?? []), ...(computers?.list ?? [])]
+  const online = all.filter((s) => s.online).length
   const canAdd = features.includes("devices.link") && connection === "online"
   const listError = errors["load-devices"]
   useEffect(() => { if (!canAdd) setAdding(false) }, [canAdd])
+  const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
-        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : online + " of " + seen.length + " online"}</p>
+        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : online + " of " + all.length + " online"}</p>
         <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
-          {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => { setAdding(false); setChosen(e.id) }} />)}
+          {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}
         </nav>
         {canAdd && (
           <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors duration-150 hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
@@ -319,7 +327,7 @@ export function DevicesView({ more }: { more?: (device: Device) => ReactNode }) 
           {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
-                {adding ? <AddPanel onDone={() => setAdding(false)} /> : current && <Detail e={current} more={current.s && more?.(current.s.d)} />}
+                {adding ? <AddPanel onDone={() => setAdding(false)}>{computers?.add?.(show)}</AddPanel> : current && <Detail e={current} more={current.s && more?.(current.s.d)} />}
               </motion.div>
             </AnimatePresence>
           )}

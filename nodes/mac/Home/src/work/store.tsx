@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
-import { emptyWork, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
+import { emptyWork, type Answer, type Command, type Entry, type Invite, type Issue, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -13,6 +13,8 @@ export interface WorkSource {
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string): Promise<Workspace>
+  /** What adds a computer, the same one while it is still good. Rejects with a message a person can read. */
+  invite?(): Promise<Invite>
   /** Brings conversations whose title has these words into `read`. */
   find?(text: string): Promise<void>
   /** Loads conversations older than those in `read`; undefined when all are there. */

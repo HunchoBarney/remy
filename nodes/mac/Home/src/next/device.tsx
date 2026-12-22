@@ -5,17 +5,20 @@ import { DevicesView } from "@/views/devices"
 import { Group } from "@/views/settings"
 import { live } from "@/work/model"
 import { useWork } from "@/work/store"
+import { useComputers } from "./computer"
 import { projectChoice } from "./nav"
 import { agentOf, Dot, Face, stateWords, useMinute } from "./bits"
 import { threadPlace, type Route } from "./route"
 
-export const Devices = ({ route }: { route: Route }) => <DevicesView more={(device) => <DeviceMore device={device} route={route} />} />
+export function Devices({ route }: { route: Route }) {
+  const computers = useComputers((id) => <Work here={id} route={route} />)
+  return <DevicesView computers={computers} more={(device: Device) => <Work here={"dev_" + device.id.slice(0, 16)} route={route} />} />
+}
 
 /** The coding work that runs on a computer, and the projects it holds. */
-function DeviceMore({ device, route }: { device: Device; route: Route }) {
+function Work({ here, route }: { here: string; route: Route }) {
   const work = useWork()
   const now = useMinute()
-  const here = "dev_" + device.id.slice(0, 16)
   const threads = work.threads.filter((t) => t.runner_id === here).sort((a, b) => Number(live(b.state)) - Number(live(a.state)) || b.at - a.at).slice(0, 5)
   const projects = work.projects.flatMap((p) => { const folder = p.folders?.find((f) => f.runner === here); return folder ? [{ ...p, path: folder.name }] : [] })
   const row = "flex w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]"

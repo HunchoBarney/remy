@@ -43,12 +43,13 @@ async function home() {
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
-  const mac = { online: false, deaf: false, sent: [] as CoreInbound[] }
+  const mac = { online: false, deaf: false, sent: [] as CoreInbound[], runners: [] as { type: string; id?: string; runner?: string }[] }
   const core = new Core(sql, transaction, () => (mac.online ? [window] : []), { online: () => [], send: () => false })
   const client = new RemyClient({
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound) => {
       const message = raw as unknown as CoreInbound
+      if (raw.type.startsWith("runners.")) return void mac.runners.push(raw)
       if (!message.type.startsWith("core.")) return
       mac.sent.push(message)
       if (!mac.online) return queueMicrotask(() => push({ type: "error", id: message.id, error: "offline" }))
@@ -427,4 +428,51 @@ it("shows nothing of one home in the next", async () => {
   h.source.open(id)
   h.push({ type: "snapshot.clear" })
   expect(JSON.stringify([h.read(), h.source.entries(id)])).not.toContain("Private plan")
+})
+
+it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  const h = await open()
+  await h.connect()
+  expect(h.read().adds).toBe(false)
+  await h.connect([CORE, "runners"])
+  expect(h.read()).toMatchObject({ adds: true, computers: [] })
+  const answer = (more: object) => h.push({ type: "runners.invite", id: h.mac.runners.at(-1)!.id, ...more })
+  const first = h.source.invite()
+  answer({ code: "AAAA-BBBB-CCCC", expires: 1, command: "irm https://brain/pc | iex" })
+  expect(await first).toMatchObject({ code: "AAAA-BBBB-CCCC", command: "irm https://brain/pc | iex", until: Date.now() + 600_000 })
+  vi.advanceTimersByTime(300_000)
+  expect((await h.source.invite()).code).toBe("AAAA-BBBB-CCCC")
+  expect(h.mac.runners).toHaveLength(1)
+
+  h.core.change(() => {
+    h.core.store.add("runner", { id: "rnr_1", name: "KARANVIR-PC", kind: "pc", engines: ["codex"], parallel: 4, online: true })
+    h.core.store.add("runner", { id: "dev_1", name: "His own PC", kind: "pc", engines: ["codex"], parallel: 4, online: true })
+  })
+  await vi.waitFor(() => expect(h.read().computers).toMatchObject([{ id: "rnr_1", name: "KARANVIR-PC", online: true, parallel: 4 }]))
+  const second = h.source.invite()
+  expect(h.mac.runners).toHaveLength(2)
+  answer({ error: "rate_limited" })
+  await expect(second).rejects.toThrow("Too many codes for now. Try again in an hour.")
+  const third = h.source.invite()
+  answer({ code: "DDDD-EEEE-FFFF", expires: 1, command: "irm https://brain/pc | iex" })
+  expect((await third).code).toBe("DDDD-EEEE-FFFF")
+  vi.advanceTimersByTime(545_000)
+  void h.source.invite().catch(() => {})
+  expect(h.mac.runners).toHaveLength(4)
+})
+
+it("removes a computer once the brain says so, and never calls it done when the connection is lost", async () => {
+  const h = await open()
+  await h.connect([CORE, "runners"])
+  h.core.change(() => h.core.store.add("runner", { id: "rnr_1", name: "PC", kind: "pc", engines: [], parallel: 1, online: false }))
+  const lost = h.store.run({ type: "computer.remove", computer: "rnr_1" })
+  expect(h.mac.runners).toMatchObject([{ type: "runners.remove", runner: "rnr_1" }])
+  h.drop()
+  expect(await lost).toBeUndefined()
+  expect(h.error).toHaveBeenLastCalledWith("Remy didn’t confirm that. Check before you try again.")
+  await h.connect([CORE, "runners"])
+  const again = h.store.run({ type: "computer.remove", computer: "rnr_1" })
+  h.push({ type: "ok", id: h.mac.runners.at(-1)!.id })
+  expect(await again).toEqual({})
 })

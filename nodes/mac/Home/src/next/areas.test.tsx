@@ -15,8 +15,8 @@ import { Route } from "./route"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
 let root: Root | undefined
-const source = new MockWork("live")
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = "" })
+let source = new MockWork("live")
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.useRealTimers(); source = new MockWork("live") })
 
 async function open(Area: typeof People, ...messages: object[]) {
   let push: (message: Inbound) => void = () => {}
@@ -46,4 +46,44 @@ it("lists under a computer only the projects and work that are on it", async () 
   await act(async () => [...el.querySelectorAll("nav button")].find((b) => b.textContent!.includes("PC"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })))
   await vi.waitFor(() => expect(part("Projects")).toBe("ProjectsremyC:\\Code\\remymain"))
   expect(part("Coding")).toBeUndefined()
+})
+
+it("adds a PC that only codes: a code that renews itself, then the PC, then it is gone again", async () => {
+  vi.useFakeTimers()
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const { el, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] })
+  const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
+  const codes = vi.spyOn(source, "invite")
+  codes.mockRejectedValueOnce(new Error("Too many codes for now. Try again in an hour."))
+  await press("Add a device")
+  expect(part("A PC that only codes")).toContain("Too many codes for now. Try again in an hour.")
+  await press("Try again")
+  await pass(1180)
+  expect(part("A PC that only codes")).toMatch(/PowerShell.+irm https:\/\/brain\.remy\.example\/pc \| iex.+K7Q2-XPM4-9TRD(10:00|9:59) left/)
+  await pass(300_000)
+  expect(el.querySelector("[role=timer]")?.textContent).toMatch(/^(5:00|4:59) left$/)
+  expect(codes).toHaveBeenCalledTimes(2)
+  source.joins = 10_000
+  // A second at a time around the end, as it is on screen.
+  await pass(298_000)
+  for (let i = 0; i < 4; i++) await pass(1000)
+  expect(codes).toHaveBeenCalledTimes(3)
+  await pass(10_000)
+  expect([...el.querySelectorAll("h2")].map((h) => h.textContent)).toContain("KARANVIR-PC")
+  expect(el.querySelector("[aria-current=true]")?.textContent).toBe("KARANVIR-PCSetting up")
+  await pass(10_000)
+  expect(part("What it does")).toContain("Coding with CodexUp to 4 tasks at once")
+  await press("Remove…")
+  await press("Remove")
+  await pass(1000)
+  expect(el.querySelector("nav")?.textContent).not.toContain("KARANVIR-PC")
+})
+
+it("shows nothing of it to a brain that can't add computers", async () => {
+  const work = { ...source.read(), computers: [], adds: false }
+  vi.spyOn(source, "read").mockReturnValue(work)
+  const { el, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] })
+  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "Add a device")!.click() })
+  expect([...el.querySelectorAll("h2")].map((h) => h.textContent)).toContain("Add a device")
+  expect(part("A PC that only codes")).toBeUndefined()
 })
