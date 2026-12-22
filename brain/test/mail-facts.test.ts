@@ -56,6 +56,14 @@ test("words that only look like a hotel, a doctor or an address are not kept eit
   assert.deepEqual([1, 2, 3, 4].map((n) => [box.facts("m" + n)?.segments.length, box.facts("m" + n)?.segments[0]?.place]), Array(4).fill([1, undefined]));
 });
 
+test("a street never takes another address's city or postcode", async () => {
+  const places = ["2 People Blocked Main Street, use 800 Pine Avenue, Seattle, WA 98101", "400 Market Street, San Francisco, parking at 50 Main Street, Oakland, CA 94607",
+    "400 Market Street, San Francisco, CA 94105, parking at 50 Main Street, Oakland, CA 94607", "12 Oak Lane, Mill Valley, CA 94941", "12 Oak Lane, CA 94941"];
+  const box = mailbox(...places.map((place): Told => ({ subject: "Appointment confirmed", kind: "appointment", body: FILLER + "\nAppointment on January 8, 2027 at 11:30 AM\nLocation: " + place })));
+  await box.read();
+  assert.deepEqual(places.map((_, n) => box.facts("m" + n)?.segments[0]?.place), [undefined, "400 Market Street, San Francisco", "400 Market Street, San Francisco, CA 94105", "12 Oak Lane, CA 94941", "12 Oak Lane, CA 94941"]);
+});
+
 test("the names and places Home shows are kept", async () => {
   const box = mailbox(
     { subject: "Your appointment with Dr. Maya Chen is confirmed", kind: "appointment", body: FILLER + "\nAppointment with Dr. Maya Chen on January 8, 2027 at 11:30 AM\nLocation: 450 Sutter Street, Suite 1200, San Francisco, CA 94108\n" },

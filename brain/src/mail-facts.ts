@@ -152,15 +152,17 @@ const words = (text: string) => ` ${(text.toLowerCase().match(/[\p{L}\p{N}]+/gu)
 /** Hotel names Remy knows, the way it knows airlines and rental companies. */
 const HOTELS = ["Marriott", "Hilton", "Hyatt", "Sheraton", "Westin", "Ritz-Carlton", "Four Seasons", "Fairmont", "Radisson", "Wyndham", "Holiday Inn", "Best Western", "InterContinental", "Airbnb"];
 const STREET = /\b\d{1,6}[A-Z]? (?:[A-Z0-9][\w.'’-]{0,20} ){1,3}?(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|Lane|Ln|Way|Place|Pl|Court|Ct|Parkway|Pkwy|Highway|Hwy|Square|Sq|Terrace)\b\.?(?:,? (?:Suite|Ste|Unit|Floor|Fl|Room|Rm|#) ?(?:\d{1,5}[A-Z]?|[A-Z])\b)?/;
-const REGION = /, ([A-Z]{2})(?: (\d{5}(?:-\d{4})?|[A-Z]\d[A-Z] ?\d[A-Z]\d))?(?![\w])/;
+/** A state and postcode, straight after the street or after one town's name, never another street's further on. */
+const REGION = /^(?:, [A-Z][A-Za-z.'’-]{1,20}(?: [A-Z][A-Za-z.'’-]{1,20}){0,2})?, ([A-Z]{2})(?: (\d{5}(?:-\d{4})?|[A-Z]\d[A-Z] ?\d[A-Z]\d))?(?![\w])/;
 const CITIES = [...new Set(Object.values(AIRPORTS).map(([, city]) => city))];
 
 /** The parts of a printed place that are an address: number and street, unit, city, state and postcode. A city Remy knows or a postcode has to follow the street, because a street alone can be the end of a sentence. */
 function address(value: string): string | undefined {
   const street = STREET.exec(value);
   if (!street) return;
-  const after = value.slice(street.index + street[0].length), region = REGION.exec(after);
+  const after = value.slice(street.index + street[0].length);
   const city = CITIES.find((one) => after.startsWith(", " + one) && !/\w/.test(after[one.length + 2] ?? ""));
+  const region = REGION.exec(city ? after.slice(city.length + 2) : after);
   if (!city && !region?.[2]) return;
   return [street[0], ...(city ? [city] : []), ...(region ? [region[1] + (region[2] ? " " + region[2] : "")] : [])].join(", ");
 }
