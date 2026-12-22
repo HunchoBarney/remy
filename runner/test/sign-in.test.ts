@@ -88,13 +88,14 @@ test("a Brain that keeps refusing a message is left alone for longer each time",
 });
 
 test("a runner whose place was taken doesn't take it back", async (t) => {
-  const { brain, start } = await setUp(t);
+  const { root, brain, start } = await setUp(t);
   start();
-  await brain.command("run.start", spec("a", []));
-  await brain.ended("a");
+  await brain.command("run.start", spec("a", [{ text: "Working" }, { wait: 60_000 }]));
+  await brain.event("a", (event) => event.data.text === "Working");
   brain.replace();
   await sleep(1_500);
   assert.deepEqual([brain.hellos.length, brain.connected], [1, false]);
+  assert.match(readFileSync(path(root, "runner", "runs", "a", "events.jsonl"), "utf8"), /"state":"stopped"/, "its work stops too");
 });
 
 test("being told of a removal late doesn't stop the work of a runner that is connected again", async (t) => {

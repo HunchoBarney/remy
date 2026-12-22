@@ -93,6 +93,10 @@ test("the sandbox does a whole job, through a cut network, a killed container an
     await join();
     assert.equal(brain.joined.length, 2, "one for each time it joined, though this one took two tries");
     await box.setup("sh", "-c", "touch /secrets/runner/joining");
+    await brain.down();
+    await box.setup("node", "src/setup.ts", "known");
+    assert.match(await box.setup("sh", "-c", "ls /secrets/runner"), /joining/, "nothing is given up while the Brain can't say");
+    await brain.listen(undefined, "0.0.0.0");
     await box.setup("node", "src/setup.ts", "known");
     assert.equal(await box.setup("sh", "-c", "ls /secrets/runner"), "key\nsign-in.json");
   });

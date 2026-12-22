@@ -86,14 +86,21 @@ test("a token GitHub ended early is replaced, once", async (t) => {
 
 test("a token that ends halfway through a fetch isn't used again", async (t) => {
   const asked: boolean[] = [];
+  let away = false;
   const github = await new GitHub("/nowhere").listen();
   t.after(() => github.close());
-  const { url, github: hub } = await withGateway(t, { git: `http://127.0.0.1:${github.port}`, grant: async (run, refused) => { asked.push(refused); return hub.grant(run); } });
+  const { url, github: hub } = await withGateway(t, { git: `http://127.0.0.1:${github.port}`, grant: async (run, refused) => { asked.push(refused); if (away) throw new Error("The Brain is away."); return hub.grant(run); } });
   hub.runs.set("w", { repo: "owner/app", branch: "remy/w", access: "read" });
   const ask = (path: string, body?: string) => fetch(`${url("w")}/${path}`, { method: body ? "POST" : "GET", body, headers: { authorization: `Bearer ${KEY}` } }).then(({ status }) => status);
   assert.equal(await ask("git-upload-pack", "0000"), 403);
+  away = true;
+  assert.equal(await ask("info/refs?service=git-upload-pack"), 502);
+  assert.equal(asked.shift(), false);
+  assert.ok(asked.length && asked.every((refused) => refused), "a Brain that is away doesn't bring the old token back");
+  away = false;
+  asked.length = 0;
   await ask("info/refs?service=git-upload-pack");
-  assert.deepEqual(asked.slice(0, 2), [false, true]);
+  assert.equal(asked[0], true);
 });
 
 test("a push waits for a Brain that is away, and stops waiting when told", async (t) => {

@@ -46,9 +46,11 @@ if (step === "prepare") {
   }
 } else if (step === "known") {
   // Two of different joins are what a join that was cut short leaves.
-  const joined = SIGN_INS.every((file) => existsSync(file)) && new Set(SIGN_INS.map((file) => readSignIn(file).runner)).size === 1 && (await knows(readSignIn(SIGN_INS[0]!))) !== 401;
-  if (joined) forget("joining");
-  else process.exitCode = 1;
+  const whole = SIGN_INS.every((file) => existsSync(file)) && new Set(SIGN_INS.map((file) => readSignIn(file).runner)).size === 1;
+  const answer = whole ? await knows(readSignIn(SIGN_INS[0]!)) : 401;
+  if (answer === 401) process.exitCode = 1;
+  // Only a sure answer: if the Brain is away, these may be all that is left of a code that was used.
+  if (answer === 426) forget("joining");
 } else if (step === "forget") {
   forget("sign-in.json", "joining");
 } else {

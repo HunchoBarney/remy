@@ -10,7 +10,7 @@ interface Handlers {
   receive(message: Down): void;
   /** True while something is running or unsent. An idle link sends nothing often. */
   active(): boolean;
-  /** He removed this computer, so nobody waits for its work any more. */
+  /** He removed this computer or another copy took its place, so nobody waits for its work any more. */
   removed(): void;
 }
 
@@ -99,7 +99,7 @@ export class Link {
           const { opens } = this;
           void this.options.removed?.().then((is) => { if (is && opens === this.opens) this.handlers.removed(); }, () => {});
         }
-        if (code === REMOVED) this.handlers.removed();
+        if (code === REMOVED || code === REPLACED) this.handlers.removed();
         resolve({ welcomed, code });
       };
       this.beat = () => {

@@ -120,10 +120,10 @@ export class Gateway {
 
   /** The run's grant, or why it has none. A push always asks again, so a run the Brain has ended can't write. */
   private async grant(runId: string, writes: boolean, refused = this.turnedDown.has(runId)): Promise<Grant | string> {
-    this.turnedDown.delete(runId);
     const known = this.grants.get(runId);
     if (!writes && !refused && known && known.expiresAt - Date.now() > REFRESH_MS) return known;
     const grant = await this.options.grant(runId, refused);
+    this.turnedDown.delete(runId);
     if (typeof grant !== "string") this.grants.set(runId, grant);
     else this.grants.delete(runId);
     return grant;
