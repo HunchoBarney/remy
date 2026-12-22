@@ -16,9 +16,9 @@ const skip = spawnSync(shell, ["-NoProfile", "-Command", "exit 0"]).status !== 0
 const script = fileURLToPath(new URL("../pc/setup.ps1", import.meta.url));
 
 // Where Windows PowerShell keeps its list of commands. Without it, each start takes 20 seconds; GitHub's computers keep it in a place of their own.
-const cache = process.env.PSModuleAnalysisCachePath ?? (process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Microsoft", "Windows", "PowerShell", "ModuleAnalysisCache"));
+const cache = process.env.PSModuleAnalysisCachePath ?? join(tmpdir(), "remy-powershell-commands");
 /** Where nothing is installed, so no test finds or starts this computer's own Docker. */
-const own = (root: string) => ({ ...(cache && { PSModuleAnalysisCachePath: cache }), ProgramFiles: join(root, "nothing"), LOCALAPPDATA: join(root, "nothing") });
+const own = (root: string) => ({ PSModuleAnalysisCachePath: cache, ProgramFiles: join(root, "nothing"), LOCALAPPDATA: join(root, "nothing") });
 
 /** Stands in for Docker: it notes each command, and fails or answers as `state.json` says. */
 const DOCKER = `
