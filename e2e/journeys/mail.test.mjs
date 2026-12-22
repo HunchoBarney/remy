@@ -74,7 +74,7 @@ test("an email answered through Chat leaves the Inbox", async () => {
   await row.waitFor({ state: "detached", timeout: 15_000 })
 })
 
-test("Activity says what Remy did without internal ids", { todo: "A sent reply is listed with its raw thread id" }, async () => {
+test("Activity says what Remy did without internal ids", async () => {
   await me.go("Activity")
   await me.sees(/We are in, book it/)
   assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)

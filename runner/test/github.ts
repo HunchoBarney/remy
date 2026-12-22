@@ -1,19 +1,19 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Grant } from "../src/gateway.ts";
 import { env } from "./harness.ts";
 
 /**
- * Stands in for GitHub and for the broker that mints its tokens. Git's own http-backend serves the repositories in
+ * Stands in for GitHub, and for the Brain giving out its tokens. Git's own http-backend serves the repositories in
  * `root`, and only to a live token for that repository.
  */
 export class GitHub {
   private readonly root: string;
   private readonly tokens = new Map<string, { repo: string; expiresAt: number }>();
   private server: Server | undefined;
-  /** What the Brain started, as the broker knows it. */
+  /** What the Brain started. */
   readonly runs = new Map<string, Pick<Grant, "repo" | "branch" | "access">>();
   lifeMs = 3_600_000;
   minted = 0;
@@ -22,10 +22,13 @@ export class GitHub {
 
   constructor(root: string) { this.root = root; }
 
-  grant = async (runId: string): Promise<Grant | undefined> => {
-    if (this.down) throw new Error("The broker is away.");
+  /** Ends every token before its time. */
+  forget(): void { this.tokens.clear(); }
+
+  grant = async (runId: string): Promise<Grant | string> => {
+    if (this.down) throw new Error("The Brain is away.");
     const run = this.runs.get(runId);
-    if (!run) return undefined;
+    if (!run) return "Remy isn't running that.";
     const token = `ghs_standin${++this.minted}`;
     const expiresAt = Date.now() + this.lifeMs;
     this.tokens.set(token, { repo: run.repo.toLowerCase(), expiresAt });
@@ -35,7 +38,6 @@ export class GitHub {
   async listen(host = "127.0.0.1"): Promise<this> {
     this.server = createServer((request, response) => {
       const url = new URL(request.url!, "http://github");
-      if (url.pathname === "/broker") return void this.broker(request, response);
       const token = Buffer.from(request.headers.authorization?.replace("Basic ", "") ?? "", "base64").toString().replace("x-access-token:", "");
       const known = this.tokens.get(token);
       const repo = /^\/([^/]+\/[^/]+)\.git\//.exec(url.pathname)?.[1]?.toLowerCase();
@@ -72,20 +74,6 @@ export class GitHub {
     await once(this.server, "listening");
     return this;
   }
-  /** The broker over HTTP, for a gateway in another container. */
-  private async broker(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body = "";
-    for await (const chunk of request) body += chunk;
-    if (request.headers.authorization !== "Bearer broker-secret") return void response.writeHead(401).end();
-    const asked = JSON.parse(body);
-    if (this.down) return void response.writeHead(503).end("The broker is away.");
-    if (asked.model) return void response.end("sk-standin");
-    const grant = await this.grant(asked.grant).catch(() => null);
-    if (grant === null) response.writeHead(503).end();
-    else if (!grant) response.writeHead(404).end();
-    else response.end(JSON.stringify(grant));
-  }
-
   get port(): number { return (this.server!.address() as AddressInfo).port; }
   close(): void { this.server?.closeAllConnections(); this.server?.close(); }
 }
