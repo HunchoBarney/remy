@@ -1369,6 +1369,8 @@ export class Home extends DurableObject<Env> {
   private alone = ALONE_MS;
   /** Replies their install may have missed, by install and request (or a receipt's run), for when it asks after a dropped connection. In memory only: the receipts keep no words. */
   private readonly unheard = new Map<string, { node: string; conn?: string; at: number; turns: string[]; asks: boolean; frames: string[] }>();
+  /** Each install's newest connection, open or not. In memory only: what a late Stop could reach is too. */
+  private readonly newest = new Map<string, string>();
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -2178,7 +2180,9 @@ export class Home extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const place = request.headers.get(PLACE);
     const ipPlace = place ? checkedPlace(JSON.parse(decodeURIComponent(place)), "ip") : undefined;
-    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn: crypto.randomUUID(), at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(scoped ? { receiptsRequired: true } : {}), ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
+    const conn = crypto.randomUUID();
+    if (node) this.newest.set(node, conn);
+    server.serializeAttachment({ install, home: request.headers.get(HOME) ?? undefined, checked: Date.now(), node, conn, at: Date.now(), receiptGeneration, keyed: request.headers.get(KEYED) === "1", registeredKey: request.headers.get(REGISTERED_KEY) ?? undefined, proven: request.headers.get(PROVEN) ?? undefined, ...(scoped ? { receiptsRequired: true } : {}), ...(ipPlace ? { ipPlace } : {}) } satisfies Partial<Attachment>);
     if (home) await this.ctx.storage.put("homeName", home);
     if (home === OWNER) await this.ctx.storage.delete("nodeTokenHash");
     if (await this.ctx.storage.get("placeMac")) await this.ctx.storage.delete("placeMac");
@@ -3359,7 +3363,7 @@ export class Home extends DurableObject<Env> {
         if (node && !this.wiped) this.openExchanges.stop(node, message.run);
         const current = node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws);
         /** Late from a connection a newer one replaced, Stop reaches only what that connection asked for. */
-        const installWide = node !== undefined && (current || !this.hasSocket(node));
+        const installWide = node !== undefined && (current || (this.newest.get(node) ?? conn) === conn);
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
@@ -3369,6 +3373,8 @@ export class Home extends DurableObject<Env> {
           }
           if (pending && this.pendingNode === node && this.pendingRun) this.cancelReceipt(this.pendingRun.id);
         }
+        const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
+        if (installWide) for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
         if (current) {
           if (message.run === undefined) {
             this.botSessions.delete(ws);
@@ -3382,8 +3388,6 @@ export class Home extends DurableObject<Env> {
               this.ctx.waitUntil(this.schedule());
             }
           }
-          const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
-          for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
           if (pending && this.pendingConfirm === pending && !cloud && (!this.pendingRun || !isReceiptRun(this.pendingRun.id)) && stops(this.pendingNode, this.pendingRun?.id)) {
             this.clearConfirm();
             ws.send(JSON.stringify({ type: "confirm.cleared", id: pending.id, outcome: "no" }));
@@ -7111,7 +7115,8 @@ export class Home extends DurableObject<Env> {
     }
     if (clarificationScope && !sameClarificationScope(clarificationScope, this.clarificationScope(ws))) return;
     const stoppedBeforeRun = (): undefined => {
-      if (!(ws.readyState >= 2)) ws.send(JSON.stringify({ type: "reply", id, text: "Okay, I stopped.", state: "done", ms: 0, actions: [], history: false }));
+      const to = this.outlives(ws) ? this.reach(ws) : ws;
+      if (to && !(to.readyState >= 2)) to.send(JSON.stringify({ type: "reply", id, text: "Okay, I stopped.", state: "done", ms: 0, actions: [], history: false }));
     };
     if (ingress?.admission?.live() === false) return stoppedBeforeRun();
     const captured = ingress?.voiceConfirmation;
@@ -7238,6 +7243,7 @@ export class Home extends DurableObject<Env> {
     if (!clarification && !this.wiped && origin.install && origin.home && !fresh && !mailScope && !confirmId && task === undefined
       && (via === "typed" || via === "voice") && typeof text === "string" && homeBriefingRequest(text)) {
       const status = await this.mailConnectScan.status();
+      if (ingress?.admission?.live() === false) return stoppedBeforeRun();
       if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || unheard()) return;
       const local = via === "voice" && speechTrusted && origin.localSpeech === true && (origin.itemSpeech === true || this.connectScanCapable(origin));
       const ranked = this.openSuggestions(ws, "briefing");
@@ -7264,6 +7270,7 @@ export class Home extends DurableObject<Env> {
         }
         const { home, timeZone } = attached(ws);
         const old = (await this.facts.recall("passport country for travel", 40)).filter((fact) => passportFromFact(fact.text)).map((fact) => fact.id);
+        if (ingress?.admission?.live() === false) return stoppedBeforeRun();
         if (work?.abort.signal.aborted || !this.receiptDispatch(id)) return;
         this.passportAsked = undefined;
         await this.facts.remember(passportNote(country), "person", old);
