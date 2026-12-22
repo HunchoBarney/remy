@@ -68,6 +68,8 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var started = false
     private lazy var brain = BrainLink(tools: appOnly ? nil : tools)
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
+    /// The window's talk button, nil while it's switched off (`AppVoice.key`).
+    private lazy var talk: AppVoice? = AppVoice.offered() ? AppVoice(brain: brain, engine: { [unowned self] in self.voice }) : nil
     private lazy var buddy = RemyBuddy()
     private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
@@ -252,7 +254,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onDecline = { [weak self] id in self?.answerBuddy(id: id, yes: false) }
         buddy.onClick = { [weak self] in self?.home.window.show() }
         if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
-        home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
+        home.ask = { [weak self] id, text, receipt, _ in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
             guard let self, !self.paused else { return }
@@ -378,20 +380,28 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             home.fromBrain(message)
         }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
-        brain.onRunEnded = { [weak self] id in self?.home.replaced(id: id) }
+        brain.onRunEnded = { [weak self] id in
+            self?.talk?.replaced(id)
+            self?.home.replaced(id: id)
+        }
         brain.onReplyWithoutHistory = { [weak self] id in self?.home.replyWithoutHistory(id: id) }
-        brain.onReply = { [weak self] id, text, state, _, _, _ in self?.home.replied(id: id, text: text, state: state) }
+        brain.onReply = { [weak self] id, text, state, _, quiet, brain in
+            self?.talk?.replied(id, text: text, state: state, quiet: quiet, brain: brain)
+            self?.home.replied(id: id, text: text, state: state)
+        }
+        wireTalk()
         brain.onFeatures = { [weak self] types in
             guard let self else { return }
+            talk?.brainChanged()
             tvAllowed = types.contains("tv") || types.contains("devices.pair")
             onboarding.tvEnabled = tvAllowed || TVSettings(.standard).enabled
             onboarding.devicesEnabled = types.contains("devices.link")
             home.settingsChanged()
         }
-        home.ask = { [weak self] id, text, receipt in
+        home.ask = { [weak self] id, text, receipt, card in
             guard let self, !held, !paused else { return }
             home.requested(id: id, text: text)
-            brain.request(id: id, text: text, receipt: receipt)
+            brain.request(id: id, text: text, receipt: receipt, card: card)
         }
         home.stop = { [weak self] run in self?.brain.stopRun(run) }
         home.pause = { [weak self] on in
@@ -399,7 +409,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             paused = on
             UserDefaults.standard.set(on, forKey: Self.pausedKey)
             home.paused(on)
-            if on { brain.stop(pausing: true) } else { startServices() }
+            if on {
+                talk?.stop()
+                brain.stop(pausing: true)
+            } else { startServices() }
         }
         home.native = {
             SettingsSnapshot(mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
@@ -416,6 +429,23 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             default: throw CocoaError(.featureUnsupported)
             }
         }
+    }
+
+    private func wireTalk() {
+        guard let talk else { return }
+        brain.offerVoice = true
+        talk.blocked = { [weak self] in
+            guard let self, started, !held else { return "Sign in to talk to Remy." }
+            return paused ? "Resume Remy to talk." : nil
+        }
+        talk.onRequested = { [weak self] id, text in self?.home.requested(id: id, text: text) }
+        talk.onShown = { [weak self] in self?.home.show($0) }
+        home.talk = (available: { talk.available }, press: { on in
+            if on { return await talk.start() }
+            talk.stop()
+            return nil
+        })
+        home.window.onClose = { talk.stop() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -595,7 +625,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func requireSignIn(_ status: Account.Status) {
         markSignInProblem(status)
         brain.stop()
-        if !appOnly { voice.disarm() }
+        if appOnly { talk?.stop() } else { voice.disarm() }
         onboarding.suspend()
         recoverSignIn()
     }
@@ -632,6 +662,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func holdForSignOut() {
         if appOnly {
             if signOutIntent.pending { home.window.present(.waiting(Self.signingOutMessage)) }
+            talk?.stop()
             brain.stop()
             return
         }
@@ -838,7 +869,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        if appOnly { return }
+        if appOnly {
+            talk?.stop()
+            return
+        }
         if let settingsKeyMonitor { NSEvent.removeMonitor(settingsKeyMonitor) }
         handsFreeTouches.terminate()
     }

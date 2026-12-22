@@ -170,7 +170,7 @@ describe("Code workspace", () => {
     await act(async () => { answer() })
     expect(v.field().value).toBe("Fails late")
     await v.click("Engine")
-    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
     expect(document.body.textContent).toContain("Finish signing in in your browser.")
   })
 
@@ -205,7 +205,7 @@ describe("Code workspace", () => {
     await v.reopen()
     await v.click("Engine")
     expect(document.body.textContent).toContain("Finish signing in in your browser.")
-    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
     await v.click("Refresh")
     expect(v.button("Connect ChatGPT").disabled).toBe(false)
     await v.reopen()
@@ -429,11 +429,23 @@ describe("Code workspace", () => {
     expect(v.send).toHaveBeenLastCalledWith({ type: "disconnect" })
   })
 
-  it("lets a sign-in abandoned in the browser start again after Refresh", async () => {
+  it("says a finished task could only read while Code can't make changes, and why Edit is off", async () => {
+    const v = mount({ modes: ["ask"], folders: [{ ...store, mode: "ask" }] })
+    await v.click("Cart, Completed")
+    expect(v.el.textContent).toContain("Codex could only read this project, so it changed no files. Code can’t make changes yet.")
+    await v.click("Folder permissions")
+    expect(document.body.textContent).toContain("Not available yet. For now Codex can read your project and answer.")
+    act(() => v.push({ modes: ["ask", "edit"] }))
+    expect(v.el.textContent).not.toContain("could only read")
+  })
+
+  it("lets a sign-in abandoned in the browser start again at once, or be cleared with Refresh", async () => {
     const v = mount({ codex: "signedOut" })
     await v.click("Engine")
     await v.click("Connect ChatGPT")
-    expect(v.button("Connect ChatGPT").disabled).toBe(true)
+    expect(v.button("Connect ChatGPT").disabled).toBe(false)
+    await v.click("Connect ChatGPT")
+    expect(v.send.mock.calls.filter(([command]) => command.type === "connect")).toHaveLength(2)
     await v.click("Refresh")
     expect(document.body.textContent).not.toContain("Finish signing in")
     expect(v.button("Connect ChatGPT").disabled).toBe(false)
