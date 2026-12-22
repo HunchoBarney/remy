@@ -19,8 +19,9 @@ type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
 interface Waiting { message: Asked; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
+/** `code` is why the brain turned it down, or "unsent" when it was held back here and the brain never heard of it. */
 export class Refused extends Error {
-  constructor(message: string, readonly code?: Failure["code"]) { super(message) }
+  constructor(message: string, readonly code?: Failure["code"] | "unsent") { super(message) }
 }
 const OFFLINE = "Remy is offline. Nothing was sent."
 const UNSURE = "Remy didn’t confirm that. Check before you try again."
@@ -302,7 +303,7 @@ export class CoreSource implements WorkSource {
 
   /** Refuses while his edits to this project's repositories are on their way, because work would start in one he doesn't see. */
   private saved(project?: string) {
-    if (project && this.saving.has(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "conflict")
+    if (project && this.saving.has(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "unsent")
   }
 
   /** Waits for these runs to end, and returns those that haven’t in time. */

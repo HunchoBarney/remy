@@ -391,6 +391,20 @@ it("starts no work while his edits to the project's repositories are on their wa
   expect(h.runOf(given!.id!)).toMatchObject({ runner: "dev_pc", repo: "him/bare" })
 })
 
+it("tells a start held back here from one the Brain turned down", async () => {
+  const h = await coding()
+  h.hold()
+  const added = h.edit("him/new")
+  const start = { type: "thread.start", text: "Fix it", agent: "remy", project: h.project, runner: "dev_pc", repo: "him/old" } as const
+  await h.store.run(start)
+  expect(h.store.failure(start)).toBe("unsent")
+  h.release()
+  await added
+  const other = { ...start, repo: "him/new" }
+  await h.store.run(other)
+  expect(h.store.failure(other)).toBe("refused")
+})
+
 it("starts no work in another repository than the one he saw", async () => {
   const h = await coding()
   h.hold()

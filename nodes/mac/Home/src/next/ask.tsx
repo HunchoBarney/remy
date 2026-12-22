@@ -89,7 +89,11 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     setDraft({ text: "" })
     const answer = await run(command)
     setSending(false)
-    if (!answer) return setDraft((now) => (now.text ? now : { ...draft, sent: store.refused(command) ? undefined : command }))
+    if (!answer) {
+      // One held back here says nothing about an earlier press of it that got no answer.
+      const failure = store.failure(command)
+      return setDraft((now) => (now.text ? now : { ...draft, sent: failure === "refused" ? undefined : failure === "unsent" ? draft.sent : command }))
+    }
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
 

@@ -161,9 +161,18 @@ it("chooses the bot and the computer afresh when he moves an unanswered one to a
   expect(second.agent).not.toBe(first.agent)
 })
 
-it("is a new press after one that was turned down, with what is there by then", async () => {
+it("stays the same press when sending it again is held back before it leaves", async () => {
+  const h = await unanswered()
+  h.run.mockRejectedValueOnce(new Refused("Still being saved.", "unsent"))
+  await h.press("Send")
+  await h.press("Send")
+  const [first, second, third] = h.sent()
+  expect([second, third]).toEqual([first, first])
+})
+
+it.each(["conflict", "unsent"] as const)("is a new press after one that was turned down (%s), with what is there by then", async (code) => {
   const h = await open({ project: "site" })
-  h.run.mockRejectedValueOnce(new Refused("remy-site no longer starts in him/old.", "conflict"))
+  h.run.mockRejectedValueOnce(new Refused("remy-site no longer starts in him/old.", code))
   await h.type("Fix the footer")
   await h.press("Send")
   await h.now({ projects: source.read().projects.map((p) => (p.id === "site" ? { ...p, repo: "him/new", repos: [{ repo: "him/new" }] } : p)) })

@@ -63,7 +63,7 @@ export class WorkStore {
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
-  private turned = new WeakSet<Command>()
+  private failed = new WeakMap<Command, "refused" | "unsent">()
   constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now()) {}
 
   subscribe = (listener: () => void) => {
@@ -87,8 +87,8 @@ export class WorkStore {
     return this.shown
   }
 
-  /** Whether this was turned down, so nothing came of it. Without an answer, it may have been done. */
-  refused = (command: Command) => this.turned.has(command)
+  /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
+  failure = (command: Command) => this.failed.get(command)
 
   run = async (command: Command): Promise<Answer | undefined> => {
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
@@ -101,7 +101,7 @@ export class WorkStore {
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code) this.turned.add(command)
+      if (error instanceof Error && "code" in error && error.code) this.failed.set(command, error.code === "unsent" ? "unsent" : "refused")
       this.onError(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
       return undefined
     } finally {
