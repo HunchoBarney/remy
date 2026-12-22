@@ -24,6 +24,7 @@ export const REMY_POLICY: ManagedPolicyDocument = {
     enableProviderUpdateChecks: locked(false),
     autoUpdateProviders: locked(false),
     promptSuggestionsEnabled: locked(false),
+    responseStreamingMode: locked("live"),
     enableAgentBrowserAccess: locked(false),
     enablePreviewTunnel: locked(false),
     keepAwakeWhileAgentsWork: locked(false),
